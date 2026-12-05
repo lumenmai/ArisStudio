@@ -58,6 +58,8 @@ namespace ArisStudio
         private bool isWaiting;
         private float waitTimer;
         private float waitSeconds;
+        private bool isWaitingL2dTimeline;
+        private int scheduleSessionVersion;
 
         private string textDataPath;
         private string[] textsData;
@@ -116,6 +118,19 @@ namespace ArisStudio
                 isWaiting = false;
                 waitTimer = 0;
                 isPlaying = true;
+                return;
+            }
+
+            if (isWaitingL2dTimeline)
+            {
+                autoTimer = 0;
+                isPlaying = false;
+
+                if (bgSprFactory == null || !bgSprFactory.IsAnyTimelinePlaying())
+                {
+                    isWaitingL2dTimeline = false;
+                    isPlaying = true;
+                }
                 return;
             }
 
@@ -205,6 +220,14 @@ namespace ArisStudio
 
         public void SetPlay()
         {
+            if (isWaitingL2dTimeline)
+            {
+                bgSprFactory?.SkipActiveTimeline();
+                isWaitingL2dTimeline = false;
+                isPlaying = true;
+                return;
+            }
+
             if (isTyping)
             {
                 textArea.PlayAllText();
@@ -294,6 +317,14 @@ namespace ArisStudio
 
             autoTimer = 0;
             runLineNumber = 0;
+            isPlaying = false;
+            isTyping = false;
+            isSelecting = false;
+            isBanner = false;
+            isWaiting = false;
+            waitTimer = 0f;
+            isWaitingL2dTimeline = false;
+            scheduleSessionVersion++;
 
             debugConsole.PrintLog("\n<color=orange>Initialize</color>");
         }
@@ -603,7 +634,25 @@ namespace ArisStudio
                     // BgSpr / L2D
                     case "bgS":
                     case "l2d":
+                    {
+                        var l2dTokens = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (l2dTokens.Length >= 2 && l2dTokens[1].Equals("wait", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isWaitingL2dTimeline = bgSprFactory != null && bgSprFactory.IsAnyTimelinePlaying();
+                            if (isWaitingL2dTimeline)
+                            {
+                                isPlaying = false;
+                            }
+                            break;
+                        }
                         bgSprFactory.BgSprCommand(text);
+                        break;
+                    }
+
+                    // Non-blocking delayed cue
+                    case "at":
+                    case "delay":
+                        HandleDelayedCommand(text);
                         break;
 
                     // Camera
@@ -643,6 +692,63 @@ namespace ArisStudio
                         sprFactory.SprCommand($"s {text}");
                         break;
                 }
+            }
+        }
+
+        private void HandleDelayedCommand(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+
+            var trimmed = text.Trim();
+            var i = 0;
+            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) return;
+
+            var secStart = i;
+            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
+            var secStr = trimmed.Substring(secStart, i - secStart);
+            if (!float.TryParse(secStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var delaySeconds))
+            {
+                debugConsole?.PrintLog($"<color=yellow>Invalid delay seconds in command: {text}</color>");
+                return;
+            }
+
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) return;
+
+            var subCommand = trimmed.Substring(i).Trim();
+            if (string.IsNullOrEmpty(subCommand)) return;
+
+            if (delaySeconds <= 0f)
+            {
+                ParseTextIntoCommand(subCommand);
+                return;
+            }
+
+            StartCoroutine(RunDelayedCommandCoroutine(delaySeconds, subCommand, scheduleSessionVersion));
+        }
+
+        private IEnumerator RunDelayedCommandCoroutine(float delaySeconds, string subCommand, int expectedSessionVersion)
+        {
+            var elapsed = 0f;
+            while (elapsed < delaySeconds)
+            {
+                if (expectedSessionVersion != scheduleSessionVersion) yield break;
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+
+            if (expectedSessionVersion != scheduleSessionVersion) yield break;
+
+            try
+            {
+                ParseTextIntoCommand(subCommand);
+            }
+            catch (Exception e)
+            {
+                debugConsole?.PrintLog(e.Message);
+                Debug.LogException(e);
             }
         }
 

@@ -45,6 +45,7 @@ namespace ArisStudio.Sound
         private Coroutine l2dBgmCoroutine;
         private int l2dVoiceRequestVersion;
         private Coroutine l2dVoiceCoroutine;
+        private int l2dSfxSessionVersion;
 
         private void Awake()
         {
@@ -79,6 +80,7 @@ namespace ArisStudio.Sound
             EnsureVoice();
             CancelL2dBgmState();
             CancelL2dVoiceState();
+            l2dSfxSessionVersion++;
 
             bgmList.Clear();
             bgmLoopPoints.Clear();
@@ -962,6 +964,118 @@ namespace ArisStudio.Sound
             }
 
             return $"{voiceIdOrFile}.ogg";
+        }
+
+        #endregion
+
+        #region L2D SFX Linkage
+
+        public void PlayL2dSfx(string clipName, float volume = 1f, float pitch = 1f)
+        {
+            if (string.IsNullOrEmpty(clipName) || se == null) return;
+
+            if (TryGetCachedSoundEffect(clipName, out var cachedClip))
+            {
+                se.PlayOneShotWithParams(clipName, cachedClip, volume, pitch);
+                return;
+            }
+
+            StartCoroutine(LoadAndPlayL2dSfxCoroutine(clipName, volume, pitch, l2dSfxSessionVersion));
+        }
+
+        private IEnumerator LoadAndPlayL2dSfxCoroutine(string clipName, float volume, float pitch, int sessionVersion)
+        {
+            if (string.IsNullOrEmpty(soundEffectDataPath))
+            {
+                debugConsole?.PrintLog($"<color=yellow>L2D SFX path not configured: {clipName}</color>");
+                yield break;
+            }
+
+            var resolvedName = ResolveL2dSfxFileName(clipName);
+            if (string.IsNullOrEmpty(resolvedName))
+            {
+                debugConsole?.PrintLog($"<color=yellow>L2D SFX not found: {clipName}</color>");
+                yield break;
+            }
+
+            var fullPath = BuildSoundPath(soundEffectDataPath, resolvedName);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+            {
+                yield return www.SendWebRequest();
+                if (sessionVersion != l2dSfxSessionVersion) yield break;
+
+                if (www.result != UnityWebRequest.Result.Success)
+                {
+                    debugConsole?.PrintLog($"<color=yellow>Failed to load L2D SFX: {resolvedName} ({www.error})</color>");
+                    yield break;
+                }
+
+                var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (clip == null)
+                {
+                    debugConsole?.PrintLog($"<color=yellow>Failed to decode L2D SFX: {resolvedName}</color>");
+                    yield break;
+                }
+
+                soundEffectList[clipName] = clip;
+                se?.PlayOneShotWithParams(clipName, clip, volume, pitch);
+            }
+        }
+
+        private bool TryGetCachedSoundEffect(string clipName, out AudioClip clip)
+        {
+            if (soundEffectList.TryGetValue(clipName, out clip) && clip != null) return true;
+
+            var stem = Path.GetFileNameWithoutExtension(clipName);
+            foreach (var kv in soundEffectList)
+            {
+                if (kv.Value == null) continue;
+                if (string.Equals(kv.Key, clipName, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(stem) && string.Equals(kv.Key, stem, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(stem) &&
+                    string.Equals(Path.GetFileNameWithoutExtension(kv.Key), stem, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+            }
+
+            clip = null;
+            return false;
+        }
+
+        private string ResolveL2dSfxFileName(string clipName)
+        {
+            var isHttp = soundEffectDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                         soundEffectDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+            if (isHttp)
+            {
+                return SelectAudioType(clipName) != AudioType.UNKNOWN ? clipName : $"{clipName}.wav";
+            }
+
+            string[] candidates = SelectAudioType(clipName) != AudioType.UNKNOWN
+                ? new[] { clipName }
+                : new[] { clipName, $"{clipName}.wav", $"{clipName}.ogg", $"{clipName}.mp3" };
+
+            for (var i = 0; i < candidates.Length; i++)
+            {
+                var localPath = ToLocalFilePath(BuildSoundPath(soundEffectDataPath, candidates[i]));
+                if (File.Exists(localPath))
+                {
+                    return candidates[i];
+                }
+            }
+
+            return null;
         }
 
         #endregion

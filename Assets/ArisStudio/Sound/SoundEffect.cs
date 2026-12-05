@@ -138,6 +138,27 @@ namespace ArisStudio.Sound
             target.channelVolume = GetIdVolume(id);
             target.source.clip = ac;
             target.source.loop = loop;
+            target.source.pitch = 1f;
+            target.source.volume = globalVolume * target.channelVolume;
+            target.isPaused = false;
+            target.startOrder = ++nextStartOrder;
+            target.source.Play();
+
+            lastUsedChannel = target;
+        }
+
+        public void PlayOneShotWithParams(string id, AudioClip clip, float volume = 1f, float pitch = 1f)
+        {
+            if (clip == null) return;
+            EnsureInitialized();
+            down = false;
+
+            var target = AcquireChannel();
+            target.activeId = id;
+            target.channelVolume = Mathf.Clamp01(volume);
+            target.source.clip = clip;
+            target.source.loop = false;
+            target.source.pitch = Mathf.Clamp(pitch, 0.25f, 3f);
             target.source.volume = globalVolume * target.channelVolume;
             target.isPaused = false;
             target.startOrder = ++nextStartOrder;
@@ -297,6 +318,7 @@ namespace ArisStudio.Sound
         {
             ch.source.Stop();
             ch.source.loop = false;
+            ch.source.pitch = 1f;
             ch.activeId = null;
             ch.isPaused = false;
         }

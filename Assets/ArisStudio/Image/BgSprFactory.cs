@@ -10,6 +10,36 @@ using UnityEngine;
 
 namespace ArisStudio.Image
 {
+    [Serializable]
+    public class L2dTimelineData
+    {
+        public string lobby;
+        public float duration;
+        public float uiHideAt = -1f;
+        public float uiShowAt = -1f;
+        public List<L2dSpineClipData> spineClips = new List<L2dSpineClipData>();
+        public List<L2dSfxClipData> sfxClips = new List<L2dSfxClipData>();
+    }
+
+    [Serializable]
+    public class L2dSpineClipData
+    {
+        public string target;   // "scene" or "home"
+        public string anim;     // e.g. "Start_Idle_01", "Idle_01"
+        public float start;
+        public float duration;
+        public bool loop;
+    }
+
+    [Serializable]
+    public class L2dSfxClipData
+    {
+        public string clip;     // e.g. "SE_Phone_01"
+        public float start;
+        public float volume = 1f;
+        public float pitch = 1f;
+    }
+
     public class BgSprFactory : MonoBehaviour
     {
         public DebugConsole debugConsole;
@@ -51,6 +81,13 @@ namespace ArisStudio.Image
             public bool hasExplicitLoadAnim;
             public string assetKey;
             public string boundBgm;
+            public L2dTimelineData timelineData;
+            public bool allowSpineVoiceEvents;
+            public int? activeVoicePartFilter;
+            public bool timelinePlaying;
+            public bool timelineHideUiPermanent;
+            public string lastSpineVoiceToken;
+            public float lastSpineVoiceTime = -10f;
             public readonly Dictionary<string, List<string>> boundVoices = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             public Coroutine moveCoroutine;
             public Coroutine scaleCoroutine;
@@ -307,8 +344,14 @@ namespace ArisStudio.Image
                 entryAnim = entryAnim,
                 hasExplicitLoadAnim = hasExplicitLoadAnim,
                 assetKey = assetKey,
-                boundBgm = boundBgm
+                boundBgm = boundBgm,
+                timelineData = LoadTimelineForEntry(resolvedPath, assetKey, id)
             };
+
+            if (skeletonAnimation.AnimationState != null)
+            {
+                skeletonAnimation.AnimationState.Event += (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
+            }
 
             if (sceneSkeletonDataAsset != null)
             {
@@ -333,6 +376,11 @@ namespace ArisStudio.Image
                 }
                 sceneAnimComp.Update(0f);
                 sceneAnimComp.LateUpdate();
+
+                if (sceneAnimComp.AnimationState != null)
+                {
+                    sceneAnimComp.AnimationState.Event += (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
+                }
 
                 var sceneMeshRenderer = sceneGo.GetComponent<MeshRenderer>();
                 if (sceneMeshRenderer != null)
@@ -366,6 +414,9 @@ namespace ArisStudio.Image
                     break;
                 case "start":
                     HandleStart(tokens);
+                    break;
+                case "skip":
+                    HandleSkip(tokens);
                     break;
                 case "hide":
                     HandleHide(tokens);
@@ -433,6 +484,9 @@ namespace ArisStudio.Image
                 if (kv.Key != id && kv.Value != null)
                 {
                     kv.Value.animVersion++;
+                    kv.Value.allowSpineVoiceEvents = false;
+                    kv.Value.activeVoicePartFilter = null;
+                    kv.Value.timelinePlaying = false;
                     StopEntryCoroutines(kv.Value);
                     if (kv.Value.gameObject != null)
                     {
@@ -447,6 +501,9 @@ namespace ArisStudio.Image
 
             StopEntryCoroutines(entry);
             entry.animVersion++;
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
+            entry.timelinePlaying = false;
             if (entry.introSceneGo != null)
             {
                 entry.introSceneGo.SetActive(false);
@@ -544,6 +601,7 @@ namespace ArisStudio.Image
                 && entry.introSceneGo != null
                 && !string.IsNullOrEmpty(entry.introSceneAnim);
 
+            entry.timelineHideUiPermanent = hideUi;
             onL2dHideUiChanged?.Invoke(hideUi);
 
             if (!skipBgm)
@@ -555,23 +613,46 @@ namespace ArisStudio.Image
                 }
             }
 
+            if (shouldPlayIntro && entry.timelineData != null)
+            {
+                entry.timelinePlaying = true;
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
+                    entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                    entry.introSceneGo.SetActive(false);
+                }
+                entry.gameObject.SetActive(false);
+                soundFactory?.StopL2dVoice();
+                entry.introCoroutine = StartCoroutine(
+                    PlayTimelineCoroutine(entry, entry.animVersion, hideUi, skipVoice, inlineVoices, forceVoice));
+                return;
+            }
+
             if (hasIntroScene)
             {
-                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition;
+                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
                 entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
                 entry.gameObject.SetActive(false);
                 entry.introSceneGo.SetActive(true);
 
-                var pendingEntryVoices = !skipVoice
+                var homeData = GetSkeletonData(entry);
+                var useSpineEventsForIntro = !skipVoice
+                    && (inlineVoices == null || inlineVoices.Count == 0)
+                    && !TryGetBoundVoice(entry, new[] { "0", "start", "start_idle_01" }, out _)
+                    && (autoVoiceEnabled || forceVoice)
+                    && AnimationHasVoiceEvent(entry, homeData, entry.entryAnim);
+
+                var pendingEntryVoices = (!skipVoice && !useSpineEventsForIntro)
                     ? ResolveStartVoicesForEntry(entry, inlineVoices, forceVoice)
                     : null;
-                if (pendingEntryVoices != null && pendingEntryVoices.Count > 0)
+                if (skipVoice || (pendingEntryVoices != null && pendingEntryVoices.Count > 0))
                 {
                     soundFactory?.StopL2dVoice();
                 }
 
                 entry.introCoroutine = StartCoroutine(
-                    PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion));
+                    PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion, useSpineEventsForIntro));
                 return;
             }
 
@@ -592,13 +673,13 @@ namespace ArisStudio.Image
             entry.skeletonAnimation.Update(0f);
             entry.gameObject.SetActive(true);
 
-            if (!skipVoice && (shouldPlayIntro || forceVoice || (inlineVoices != null && inlineVoices.Count > 0)))
+            if (skipVoice)
             {
-                PlayStartVoiceForEntry(entry, inlineVoices, forceVoice);
+                DispatchStartVoice(entry, GetSkeletonData(entry), true, inlineVoices, forceVoice, false);
             }
-            else if (skipVoice)
+            else if (shouldPlayIntro || forceVoice || (inlineVoices != null && inlineVoices.Count > 0))
             {
-                soundFactory?.StopL2dVoice();
+                DispatchStartVoice(entry, GetSkeletonData(entry), false, inlineVoices, forceVoice, shouldPlayIntro);
             }
         }
 
@@ -607,18 +688,25 @@ namespace ArisStudio.Image
             if (tokens.Length < 3) return;
             if (!TryGetEntry(tokens[2], out var entry)) return;
 
+            var hideUi = false;
             var forceVoice = false;
             var skipVoice = false;
             List<string> inlineVoices = null;
             for (var i = 3; i < tokens.Length; i++)
             {
                 var tok = tokens[i];
-                if (tok.Equals("withvoice", StringComparison.OrdinalIgnoreCase))
+                if (tok.Equals("hideui", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("pure", StringComparison.OrdinalIgnoreCase))
+                {
+                    hideUi = true;
+                }
+                else if (tok.Equals("withvoice", StringComparison.OrdinalIgnoreCase))
                 {
                     forceVoice = true;
                     skipVoice = false;
                 }
-                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase))
+                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("mute", StringComparison.OrdinalIgnoreCase))
                 {
                     skipVoice = true;
                     forceVoice = false;
@@ -630,32 +718,66 @@ namespace ArisStudio.Image
             }
 
             InterruptIntroAndActivateMain(entry, false);
+            entry.timelineHideUiPermanent = hideUi;
+            if (hideUi)
+            {
+                onL2dHideUiChanged?.Invoke(true);
+            }
+
+            if (entry.timelineData != null)
+            {
+                entry.timelinePlaying = true;
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
+                    entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                    entry.introSceneGo.SetActive(false);
+                }
+                entry.gameObject.SetActive(false);
+                soundFactory?.StopL2dVoice();
+                entry.introCoroutine = StartCoroutine(
+                    PlayTimelineCoroutine(entry, entry.animVersion, hideUi, skipVoice, inlineVoices, forceVoice));
+                return;
+            }
 
             if (entry.introSceneGo != null && !string.IsNullOrEmpty(entry.introSceneAnim))
             {
-                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition;
+                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
                 entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
                 entry.gameObject.SetActive(false);
                 entry.introSceneGo.SetActive(true);
 
-                var pendingEntryVoices = !skipVoice
+                var homeData = GetSkeletonData(entry);
+                var useSpineEventsForIntro = !skipVoice
+                    && (inlineVoices == null || inlineVoices.Count == 0)
+                    && !TryGetBoundVoice(entry, new[] { "0", "start", "start_idle_01" }, out _)
+                    && (autoVoiceEnabled || forceVoice)
+                    && AnimationHasVoiceEvent(entry, homeData, entry.entryAnim);
+
+                var pendingEntryVoices = (!skipVoice && !useSpineEventsForIntro)
                     ? ResolveStartVoicesForEntry(entry, inlineVoices, forceVoice)
                     : null;
-                if (pendingEntryVoices != null && pendingEntryVoices.Count > 0)
+                if (skipVoice || (pendingEntryVoices != null && pendingEntryVoices.Count > 0))
                 {
                     soundFactory?.StopL2dVoice();
                 }
 
                 entry.introCoroutine = StartCoroutine(
-                    PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion));
+                    PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion, useSpineEventsForIntro));
                 return;
+            }
+
+            if (entry.gameObject != null && !entry.gameObject.activeSelf)
+            {
+                entry.gameObject.SetActive(true);
             }
 
             var state = entry.skeletonAnimation.AnimationState;
             state.ClearTracks();
             entry.skeletonAnimation.Skeleton.SetToSetupPose();
 
-            if (!string.IsNullOrEmpty(entry.entryAnim))
+            var hasEntryAnim = !string.IsNullOrEmpty(entry.entryAnim);
+            if (hasEntryAnim)
             {
                 if (!string.IsNullOrEmpty(entry.defaultIdleAnim) && entry.entryAnim != entry.defaultIdleAnim)
                 {
@@ -678,10 +800,87 @@ namespace ArisStudio.Image
 
             entry.skeletonAnimation.Update(0f);
 
-            if (!skipVoice)
+            DispatchStartVoice(entry, GetSkeletonData(entry), skipVoice, inlineVoices, forceVoice, hasEntryAnim);
+        }
+
+        private void HandleSkip(string[] tokens)
+        {
+            if (tokens.Length >= 3)
             {
-                PlayStartVoiceForEntry(entry, inlineVoices, forceVoice);
+                if (TryGetEntry(tokens[2], out var entry))
+                {
+                    SkipTimelineForEntry(entry);
+                }
+                return;
             }
+
+            SkipActiveTimeline();
+        }
+
+        public bool IsAnyTimelinePlaying()
+        {
+            foreach (var kv in bgSprList)
+            {
+                if (kv.Value != null && kv.Value.timelinePlaying)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public void SkipActiveTimeline()
+        {
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry != null && (entry.timelinePlaying || entry.introCoroutine != null))
+                {
+                    SkipTimelineForEntry(entry);
+                }
+            }
+        }
+
+        private void SkipTimelineForEntry(BgSprEntry entry)
+        {
+            if (entry == null) return;
+
+            entry.animVersion++;
+            StopEntryCoroutines(entry);
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
+            entry.timelinePlaying = false;
+
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
+
+            if (entry.gameObject != null)
+            {
+                entry.gameObject.SetActive(true);
+                if (entry.skeletonAnimation != null && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    var state = entry.skeletonAnimation.AnimationState;
+                    if (state != null)
+                    {
+                        state.ClearTracks();
+                        entry.skeletonAnimation.Skeleton.SetToSetupPose();
+                        state.SetAnimation(0, entry.defaultIdleAnim, true);
+                        entry.skeletonAnimation.Update(0f);
+                        entry.skeletonAnimation.LateUpdate();
+                    }
+                }
+            }
+
+            if (!entry.timelineHideUiPermanent)
+            {
+                onL2dHideUiChanged?.Invoke(false);
+            }
+
+            soundFactory?.StopL2dVoice();
+            debugConsole?.PrintLog($"Skip L2D Timeline: <color=lime>{entry.assetKey}</color>");
         }
 
         private void HandleHide(string[] tokens)
@@ -704,6 +903,9 @@ namespace ArisStudio.Image
                 if (TryGetEntry(targetId, out var entry))
                 {
                     entry.animVersion++;
+                    entry.allowSpineVoiceEvents = false;
+                    entry.activeVoicePartFilter = null;
+                    entry.timelinePlaying = false;
                     StopEntryCoroutines(entry);
                     entry.gameObject.SetActive(false);
                     if (entry.introSceneGo != null)
@@ -731,6 +933,9 @@ namespace ArisStudio.Image
                 if (kv.Value != null)
                 {
                     kv.Value.animVersion++;
+                    kv.Value.allowSpineVoiceEvents = false;
+                    kv.Value.activeVoicePartFilter = null;
+                    kv.Value.timelinePlaying = false;
                     StopEntryCoroutines(kv.Value);
                     if (kv.Value.gameObject != null)
                     {
@@ -810,6 +1015,8 @@ namespace ArisStudio.Image
             }
 
             InterruptIntroAndActivateMain(entry, true);
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
 
             var state = entry.skeletonAnimation.AnimationState;
             state.SetAnimation(track, animName, loop);
@@ -832,6 +1039,8 @@ namespace ArisStudio.Image
             if (!TryGetEntry(tokens[2], out var entry)) return;
 
             InterruptIntroAndActivateMain(entry, true);
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
 
             var state = entry.skeletonAnimation.AnimationState;
             if (state == null) return;
@@ -954,6 +1163,67 @@ namespace ArisStudio.Image
 
             InterruptIntroAndActivateMain(entry, true);
             var myVersion = entry.animVersion;
+
+            var hasBoundTalk = false;
+            if (!isPat)
+            {
+                var boundCheckKeys = new List<string>(4) { rawName, baseName };
+                if (TryExtractSlotIndexAfterPrefix(baseName, "Talk_", out var checkSlot))
+                {
+                    boundCheckKeys.Add(checkSlot.ToString(CultureInfo.InvariantCulture));
+                    boundCheckKeys.Add(checkSlot.ToString("D2", CultureInfo.InvariantCulture));
+                }
+                hasBoundTalk = TryGetBoundVoice(entry, boundCheckKeys, out _);
+            }
+
+            var hasSpineEvents =
+                (bodyAnim != null && AnimationHasVoiceEvent(entry, skeletonData, bodyAnim)) ||
+                (faceAnim != null && AnimationHasVoiceEvent(entry, skeletonData, faceAnim)) ||
+                (bodyAnim == null && faceAnim == null && exactAnim != null && AnimationHasVoiceEvent(entry, skeletonData, exactAnim));
+
+            if (!skipVoice && !isPat &&
+                (inlineVoices == null || inlineVoices.Count == 0) &&
+                !partNumber.HasValue &&
+                hasSpineEvents &&
+                !explicitLoop.HasValue &&
+                !hasBoundTalk &&
+                (autoVoiceEnabled || forceVoice))
+            {
+                soundFactory?.StopL2dVoice();
+                entry.allowSpineVoiceEvents = true;
+                entry.activeVoicePartFilter = null;
+
+                var evState = entry.skeletonAnimation.AnimationState;
+                if (bodyAnim != null || faceAnim != null)
+                {
+                    if (bodyAnim != null)
+                    {
+                        evState.SetAnimation(0, bodyAnim, false);
+                        if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+                        {
+                            evState.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                        }
+                    }
+
+                    if (faceAnim != null)
+                    {
+                        evState.SetAnimation(1, faceAnim, false);
+                        evState.AddEmptyAnimation(1, 0.25f, 0f);
+                    }
+                }
+                else
+                {
+                    evState.SetAnimation(0, exactAnim, false);
+                    if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+                    {
+                        evState.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    }
+                }
+                return;
+            }
+
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
 
             var resolvedVoices = skipVoice
                 ? null
@@ -1265,6 +1535,9 @@ namespace ArisStudio.Image
                 var entry = kv.Value;
                 if (entry == null) continue;
                 entry.animVersion++;
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                entry.timelinePlaying = false;
                 StopEntryCoroutines(entry);
                 if (entry.gameObject != null)
                 {
@@ -1821,7 +2094,11 @@ namespace ArisStudio.Image
             return false;
         }
 
-        private IEnumerator PlayIntroSceneThenHomeCoroutine(BgSprEntry entry, List<string> pendingEntryVoices, int myVersion)
+        private IEnumerator PlayIntroSceneThenHomeCoroutine(
+            BgSprEntry entry,
+            List<string> pendingEntryVoices,
+            int myVersion,
+            bool enableSpineVoiceOnHome = false)
         {
             if (entry == null || entry.introSceneGo == null || entry.introSceneAnimation == null || string.IsNullOrEmpty(entry.introSceneAnim))
             {
@@ -1865,6 +2142,12 @@ namespace ArisStudio.Image
                 entry.gameObject.SetActive(true);
             }
 
+            if (enableSpineVoiceOnHome)
+            {
+                entry.allowSpineVoiceEvents = true;
+                entry.activeVoicePartFilter = null;
+            }
+
             if (entry.skeletonAnimation != null)
             {
                 var state = entry.skeletonAnimation.AnimationState;
@@ -1897,6 +2180,589 @@ namespace ArisStudio.Image
             }
         }
 
+        private IEnumerator PlayTimelineCoroutine(
+            BgSprEntry entry,
+            int myVersion,
+            bool hideUi,
+            bool skipVoice,
+            List<string> inlineVoices,
+            bool forceVoice)
+        {
+            var tl = entry?.timelineData;
+            if (entry == null || tl == null)
+            {
+                if (entry != null) entry.timelinePlaying = false;
+                yield break;
+            }
+
+            entry.timelinePlaying = true;
+            entry.timelineHideUiPermanent = hideUi;
+
+            var spineClips = tl.spineClips ?? new List<L2dSpineClipData>();
+            var sfxClips = tl.sfxClips ?? new List<L2dSfxClipData>();
+
+            var spineStarted = new bool[spineClips.Count];
+            var spineEnded = new bool[spineClips.Count];
+            var sfxFired = new bool[sfxClips.Count];
+            var uiHideFired = tl.uiHideAt < 0f;
+            var uiShowFired = tl.uiShowAt < 0f;
+            var sceneInitialized = false;
+            var homeInitialized = false;
+            var homeVoiceDispatched = false;
+
+            var maxNonLoopSpineEnd = 0f;
+            var maxLoopSpineStart = 0f;
+            var lastHomeClipIndex = -1;
+            for (var i = 0; i < spineClips.Count; i++)
+            {
+                var c = spineClips[i];
+                if (c == null) continue;
+                var isScene = string.Equals(c.target, "scene", StringComparison.OrdinalIgnoreCase);
+                if (!isScene)
+                {
+                    lastHomeClipIndex = i;
+                }
+                if (c.loop)
+                {
+                    if (c.start > maxLoopSpineStart) maxLoopSpineStart = c.start;
+                }
+                else
+                {
+                    var end = c.start + Mathf.Max(0f, c.duration);
+                    if (end > maxNonLoopSpineEnd) maxNonLoopSpineEnd = end;
+                }
+            }
+
+            var maxSfxStart = 0f;
+            for (var i = 0; i < sfxClips.Count; i++)
+            {
+                if (sfxClips[i] != null && sfxClips[i].start > maxSfxStart)
+                {
+                    maxSfxStart = sfxClips[i].start;
+                }
+            }
+
+            var endTime = Mathf.Max(
+                tl.uiShowAt >= 0f ? tl.uiShowAt : 0f,
+                Mathf.Max(maxNonLoopSpineEnd, Mathf.Max(maxLoopSpineStart, maxSfxStart)));
+            if (endTime <= 0f)
+            {
+                endTime = Mathf.Max(0f, tl.duration);
+            }
+
+            var t = 0f;
+            while (entry.animVersion == myVersion)
+            {
+                if (!uiHideFired && tl.uiHideAt >= 0f && t >= tl.uiHideAt)
+                {
+                    uiHideFired = true;
+                    onL2dHideUiChanged?.Invoke(true);
+                }
+
+                for (var i = 0; i < spineClips.Count; i++)
+                {
+                    var clip = spineClips[i];
+                    if (clip == null) continue;
+                    var isScene = string.Equals(clip.target, "scene", StringComparison.OrdinalIgnoreCase);
+
+                    if (!spineStarted[i] && t >= clip.start)
+                    {
+                        spineStarted[i] = true;
+                        if (isScene)
+                        {
+                            if (entry.introSceneGo != null && entry.introSceneAnimation != null)
+                            {
+                                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
+                                entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                                entry.introSceneGo.SetActive(true);
+                                var sceneState = entry.introSceneAnimation.AnimationState;
+                                if (!sceneInitialized)
+                                {
+                                    sceneInitialized = true;
+                                    sceneState.ClearTracks();
+                                    entry.introSceneAnimation.Skeleton.SetToSetupPose();
+                                }
+                                var sceneData = entry.introSceneAnimation.Skeleton?.Data ?? entry.introSceneAnimation.skeletonDataAsset?.GetSkeletonData(false);
+                                var animName = FindAnimationExactIgnoreCase(sceneData, clip.anim) ?? entry.introSceneAnim;
+                                if (!string.IsNullOrEmpty(animName))
+                                {
+                                    sceneState.SetAnimation(0, animName, clip.loop);
+                                }
+                                entry.introSceneAnimation.Update(0f);
+                                entry.introSceneAnimation.LateUpdate();
+                            }
+                        }
+                        else
+                        {
+                            if (entry.gameObject != null && entry.skeletonAnimation != null)
+                            {
+                                entry.gameObject.SetActive(true);
+                                var homeState = entry.skeletonAnimation.AnimationState;
+                                if (!homeInitialized)
+                                {
+                                    homeInitialized = true;
+                                    homeState.ClearTracks();
+                                    entry.skeletonAnimation.Skeleton.SetToSetupPose();
+                                }
+                                var homeData = GetSkeletonData(entry);
+                                var animName = FindAnimationExactIgnoreCase(homeData, clip.anim);
+                                if (string.IsNullOrEmpty(animName))
+                                {
+                                    animName = clip.loop ? entry.defaultIdleAnim : entry.entryAnim;
+                                }
+                                if (!string.IsNullOrEmpty(animName))
+                                {
+                                    homeState.SetAnimation(0, animName, clip.loop);
+                                    if (!clip.loop && i == lastHomeClipIndex && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                                    {
+                                        homeState.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                                    }
+                                }
+                                entry.skeletonAnimation.Update(0f);
+                                entry.skeletonAnimation.LateUpdate();
+
+                                if (!homeVoiceDispatched &&
+                                    (string.IsNullOrEmpty(entry.entryAnim) ||
+                                     string.Equals(animName, entry.entryAnim, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    homeVoiceDispatched = true;
+                                    DispatchStartVoice(entry, homeData, skipVoice, inlineVoices, forceVoice, true);
+                                }
+                            }
+                        }
+                    }
+
+                    if (spineStarted[i] && !spineEnded[i] && !clip.loop && isScene && clip.duration > 0f && t >= clip.start + clip.duration)
+                    {
+                        spineEnded[i] = true;
+                        if (entry.introSceneGo != null)
+                        {
+                            entry.introSceneGo.SetActive(false);
+                        }
+                    }
+                }
+
+                for (var i = 0; i < sfxClips.Count; i++)
+                {
+                    if (!sfxFired[i] && sfxClips[i] != null && t >= sfxClips[i].start)
+                    {
+                        sfxFired[i] = true;
+                        var sfx = sfxClips[i];
+                        if (!string.IsNullOrEmpty(sfx.clip))
+                        {
+                            soundFactory?.PlayL2dSfx(sfx.clip, sfx.volume, sfx.pitch);
+                        }
+                    }
+                }
+
+                if (!uiShowFired && tl.uiShowAt >= 0f && t >= tl.uiShowAt)
+                {
+                    uiShowFired = true;
+                    if (!entry.timelineHideUiPermanent)
+                    {
+                        onL2dHideUiChanged?.Invoke(false);
+                    }
+                }
+
+                if (t >= endTime)
+                {
+                    break;
+                }
+
+                yield return null;
+                t += Time.deltaTime;
+            }
+
+            if (entry.animVersion != myVersion)
+            {
+                entry.timelinePlaying = false;
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.SetActive(false);
+                }
+                yield break;
+            }
+
+            entry.timelinePlaying = false;
+            entry.introCoroutine = null;
+
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
+
+            if (entry.gameObject != null)
+            {
+                entry.gameObject.SetActive(true);
+                if (entry.skeletonAnimation != null && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    var state = entry.skeletonAnimation.AnimationState;
+                    if (state != null)
+                    {
+                        var cur = state.GetCurrent(0);
+                        if (cur == null || cur.Animation == null ||
+                            !string.Equals(cur.Animation.Name, entry.defaultIdleAnim, StringComparison.OrdinalIgnoreCase) ||
+                            !cur.Loop)
+                        {
+                            state.SetAnimation(0, entry.defaultIdleAnim, true);
+                        }
+                    }
+                }
+            }
+
+            if (!uiShowFired && tl.uiShowAt >= 0f && !entry.timelineHideUiPermanent)
+            {
+                onL2dHideUiChanged?.Invoke(false);
+            }
+        }
+
+        private void DispatchStartVoice(
+            BgSprEntry entry,
+            SkeletonData homeSkeletonData,
+            bool skipVoice,
+            List<string> inlineVoices,
+            bool forceVoice,
+            bool allowSpineEventsForEntryAnim)
+        {
+            if (entry == null) return;
+            if (skipVoice)
+            {
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                soundFactory?.StopL2dVoice();
+                return;
+            }
+
+            if (inlineVoices != null && inlineVoices.Count > 0)
+            {
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                soundFactory?.PlayL2dVoiceSequence(inlineVoices);
+                return;
+            }
+
+            if (TryGetBoundVoice(entry, new[] { "0", "start", "start_idle_01" }, out var boundStart))
+            {
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                soundFactory?.PlayL2dVoiceSequence(boundStart);
+                return;
+            }
+
+            if (allowSpineEventsForEntryAnim &&
+                (autoVoiceEnabled || forceVoice) &&
+                !string.IsNullOrEmpty(entry.entryAnim) &&
+                AnimationHasVoiceEvent(entry, homeSkeletonData, entry.entryAnim))
+            {
+                entry.allowSpineVoiceEvents = true;
+                entry.activeVoicePartFilter = null;
+                return;
+            }
+
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
+            PlayStartVoiceForEntry(entry, inlineVoices, forceVoice);
+        }
+
+        private void OnSpineEvent(BgSprEntry entry, TrackEntry trackEntry, Spine.Event e)
+        {
+            if (entry == null || e == null || e.Data == null) return;
+
+            var token = ExtractSpineEventToken(e);
+            if (string.IsNullOrEmpty(token)) return;
+
+            var isMemorialVoice = token.IndexOf("MemorialLobby", StringComparison.OrdinalIgnoreCase) >= 0;
+            string resolvedVoiceRelPath = null;
+            if (!isMemorialVoice)
+            {
+                resolvedVoiceRelPath = ResolveVoiceClipPathByName(entry, token);
+            }
+
+            if (isMemorialVoice || !string.IsNullOrEmpty(resolvedVoiceRelPath))
+            {
+                if (!entry.allowSpineVoiceEvents) return;
+
+                if (entry.activeVoicePartFilter.HasValue &&
+                    TryExtractMemorialLobbyPart(token, out var partNum) &&
+                    partNum != entry.activeVoicePartFilter.Value)
+                {
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(resolvedVoiceRelPath))
+                {
+                    resolvedVoiceRelPath = ResolveVoiceClipPathByName(entry, token);
+                }
+
+                if (!string.IsNullOrEmpty(resolvedVoiceRelPath))
+                {
+                    var now = Time.unscaledTime;
+                    if (string.Equals(entry.lastSpineVoiceToken, token, StringComparison.OrdinalIgnoreCase) &&
+                        now - entry.lastSpineVoiceTime < 0.08f)
+                    {
+                        return;
+                    }
+                    entry.lastSpineVoiceToken = token;
+                    entry.lastSpineVoiceTime = now;
+
+                    soundFactory?.PlayL2dVoiceSequence(new List<string> { resolvedVoiceRelPath }, 0f, null);
+                    var trackTime = trackEntry != null ? trackEntry.TrackTime : 0f;
+                    debugConsole?.PrintLog($"Spine Event Voice: <color=lime>{token}</color> @ {trackTime:F2}s");
+                    Debug.Log($"Spine Event Voice: {token} @ {trackTime:F2}s");
+                }
+                return;
+            }
+
+            if (token.StartsWith("SE_", StringComparison.OrdinalIgnoreCase) ||
+                token.StartsWith("SFX_", StringComparison.OrdinalIgnoreCase))
+            {
+                soundFactory?.PlayL2dSfx(token, 0.7f, 1f);
+            }
+        }
+
+        private bool AnimationHasVoiceEvent(BgSprEntry entry, SkeletonData data, string animName)
+        {
+            if (data == null || string.IsNullOrEmpty(animName)) return false;
+            var anim = data.FindAnimation(animName);
+            if (anim == null || anim.Timelines == null) return false;
+
+            var timelines = anim.Timelines.Items;
+            for (var i = 0; i < anim.Timelines.Count; i++)
+            {
+                var eventTimeline = timelines[i] as EventTimeline;
+                if (eventTimeline == null || eventTimeline.Events == null) continue;
+
+                var events = eventTimeline.Events;
+                for (var j = 0; j < events.Length; j++)
+                {
+                    var ev = events[j];
+                    if (ev == null || ev.Data == null) continue;
+                    var token = ExtractSpineEventToken(ev);
+                    if (string.IsNullOrEmpty(token)) continue;
+                    if (token.IndexOf("MemorialLobby", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return true;
+                    }
+                    if (entry != null && !string.IsNullOrEmpty(ResolveVoiceClipPathByName(entry, token)))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static string ExtractSpineEventToken(Spine.Event e)
+        {
+            if (e == null || e.Data == null) return null;
+
+            var dataName = CleanEventToken(e.Data.Name);
+            var strVal = CleanEventToken(e.String);
+            var dataStrVal = CleanEventToken(e.Data.@String);
+            var audioPath = CleanEventToken(e.Data.AudioPath);
+
+            var isGenericName = string.IsNullOrEmpty(dataName) ||
+                                dataName.Equals("Sound", StringComparison.OrdinalIgnoreCase) ||
+                                dataName.Equals("Voice", StringComparison.OrdinalIgnoreCase) ||
+                                dataName.Equals("Talk", StringComparison.OrdinalIgnoreCase) ||
+                                dataName.Equals("SE", StringComparison.OrdinalIgnoreCase) ||
+                                dataName.Equals("SFX", StringComparison.OrdinalIgnoreCase) ||
+                                dataName.Equals("Audio", StringComparison.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrEmpty(strVal)) return strVal;
+            if (!isGenericName && !string.IsNullOrEmpty(dataName)) return dataName;
+            if (!string.IsNullOrEmpty(dataStrVal)) return dataStrVal;
+            if (!string.IsNullOrEmpty(audioPath)) return audioPath;
+            return dataName;
+        }
+
+        private static string CleanEventToken(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0) return null;
+
+            var slash = Math.Max(trimmed.LastIndexOf('/'), trimmed.LastIndexOf('\\'));
+            if (slash >= 0 && slash < trimmed.Length - 1)
+            {
+                trimmed = trimmed.Substring(slash + 1);
+            }
+
+            var dot = trimmed.LastIndexOf('.');
+            if (dot > 0)
+            {
+                trimmed = trimmed.Substring(0, dot);
+            }
+
+            return trimmed.Trim();
+        }
+
+        private static bool TryExtractMemorialLobbyPart(string token, out int partNum)
+        {
+            partNum = -1;
+            if (string.IsNullOrEmpty(token)) return false;
+
+            const string marker = "MemorialLobby_";
+            var idx = token.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+
+            var tail = token.Substring(idx + marker.Length);
+            var parts = tail.Split(new[] { '_' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) return false;
+
+            var partSeg = parts[1];
+            var digitLen = 0;
+            while (digitLen < partSeg.Length && partSeg[digitLen] >= '0' && partSeg[digitLen] <= '9')
+            {
+                digitLen++;
+            }
+
+            if (digitLen == 0) return false;
+            return int.TryParse(partSeg.Substring(0, digitLen), NumberStyles.Integer, CultureInfo.InvariantCulture, out partNum) &&
+                   partNum > 0;
+        }
+
+        private string ResolveVoiceClipPathByName(BgSprEntry entry, string token)
+        {
+            if (soundFactory == null || string.IsNullOrEmpty(token)) return null;
+
+            var rawVoicePath = soundFactory.VoiceDataPath;
+            if (string.IsNullOrEmpty(rawVoicePath) || IsHttpUrl(rawVoicePath))
+            {
+                return null;
+            }
+
+            var voiceRoot = ToLocalFilePath(rawVoicePath);
+            if (string.IsNullOrEmpty(voiceRoot) || !Directory.Exists(voiceRoot))
+            {
+                return null;
+            }
+
+            var charStem = entry?.assetKey ?? string.Empty;
+            if (charStem.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && charStem.Length > 5)
+            {
+                charStem = charStem.Substring(0, charStem.Length - 5);
+            }
+
+            var candidateStems = new List<string>(2) { token };
+            if (token.Length >= 2 &&
+                char.IsLetter(token[token.Length - 1]) &&
+                char.IsDigit(token[token.Length - 2]))
+            {
+                candidateStems.Add(token.Substring(0, token.Length - 1));
+            }
+
+            var vocJpDir = FindSubdirectoryIgnoreCase(voiceRoot, "VOC_JP");
+            var candidateDirs = new List<string>(4);
+            if (!string.IsNullOrEmpty(charStem))
+            {
+                candidateDirs.Add(FindSubdirectoryIgnoreCase(voiceRoot, $"JP_{charStem}"));
+                candidateDirs.Add(FindSubdirectoryIgnoreCase(voiceRoot, charStem));
+                candidateDirs.Add(FindSubdirectoryIgnoreCase(vocJpDir, $"JP_{charStem}"));
+            }
+            candidateDirs.Add(voiceRoot);
+
+            for (var s = 0; s < candidateStems.Count; s++)
+            {
+                var targetStem = candidateStems[s];
+                for (var d = 0; d < candidateDirs.Count; d++)
+                {
+                    var dir = candidateDirs[d];
+                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+
+                    var files = Directory.GetFiles(dir);
+                    string bestFile = null;
+                    var bestRank = int.MaxValue;
+                    for (var f = 0; f < files.Length; f++)
+                    {
+                        var filePath = files[f];
+                        var extRank = GetAudioExtensionRank(Path.GetExtension(filePath));
+                        if (extRank < 0) continue;
+
+                        var fileStem = Path.GetFileNameWithoutExtension(filePath);
+                        if (string.Equals(fileStem, targetStem, StringComparison.OrdinalIgnoreCase) && extRank < bestRank)
+                        {
+                            bestRank = extRank;
+                            bestFile = filePath;
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(bestFile))
+                    {
+                        return MakeRelativeUnixPath(voiceRoot, bestFile);
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private L2dTimelineData LoadTimelineForEntry(string resolvedPath, string assetKey, string id)
+        {
+            if (string.IsNullOrEmpty(resolvedPath) || IsHttpUrl(resolvedPath))
+            {
+                return null;
+            }
+
+            var localBase = ToLocalFilePath(resolvedPath);
+            var candidates = new List<string>(2) { localBase + "_timeline.json" };
+            if (localBase.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && localBase.Length > 5)
+            {
+                candidates.Add(localBase.Substring(0, localBase.Length - 5) + "_timeline.json");
+            }
+
+            string foundPath = null;
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                if (File.Exists(candidates[i]))
+                {
+                    foundPath = candidates[i];
+                    break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(foundPath))
+            {
+                var dir = Path.GetDirectoryName(localBase);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                {
+                    var files = Directory.GetFiles(dir, "*_timeline.json");
+                    for (var i = 0; i < candidates.Count && string.IsNullOrEmpty(foundPath); i++)
+                    {
+                        var targetFile = Path.GetFileName(candidates[i]);
+                        for (var f = 0; f < files.Length; f++)
+                        {
+                            if (string.Equals(Path.GetFileName(files[f]), targetFile, StringComparison.OrdinalIgnoreCase))
+                            {
+                                foundPath = files[f];
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(foundPath)) return null;
+
+            try
+            {
+                var json = File.ReadAllText(foundPath, Encoding.UTF8);
+                if (string.IsNullOrEmpty(json)) return null;
+                var data = JsonUtility.FromJson<L2dTimelineData>(json);
+                if (data != null)
+                {
+                    debugConsole?.PrintLog($"Loaded L2D Timeline: <color=lime>{id}</color> ({data.duration:F2}s)");
+                }
+                return data;
+            }
+            catch (Exception ex)
+            {
+                debugConsole?.PrintLog($"<color=yellow>Failed to load L2D Timeline ({foundPath}): {ex.Message}</color>");
+                return null;
+            }
+        }
+
         private void ReturnEntryToIdle(BgSprEntry entry, int expectedVersion)
         {
             if (entry == null || entry.gameObject == null || !entry.gameObject.activeInHierarchy) return;
@@ -1917,6 +2783,7 @@ namespace ArisStudio.Image
         {
             if (entry == null) return;
             entry.animVersion++;
+            entry.timelinePlaying = false;
             if (entry.introCoroutine != null)
             {
                 StopCoroutine(entry.introCoroutine);
@@ -1946,7 +2813,7 @@ namespace ArisStudio.Image
                 tr.localPosition = Vector3.LerpUnclamped(startPos, targetPos, t);
                 if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
                 {
-                    entry.introSceneGo.transform.localPosition = tr.localPosition;
+                    entry.introSceneGo.transform.localPosition = tr.localPosition + new Vector3(0f, 0f, -0.1f);
                 }
                 yield return null;
             }
@@ -1956,7 +2823,7 @@ namespace ArisStudio.Image
                 tr.localPosition = targetPos;
                 if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
                 {
-                    entry.introSceneGo.transform.localPosition = targetPos;
+                    entry.introSceneGo.transform.localPosition = targetPos + new Vector3(0f, 0f, -0.1f);
                 }
             }
             entry.moveCoroutine = null;
@@ -2009,6 +2876,7 @@ namespace ArisStudio.Image
                 StopCoroutine(entry.introCoroutine);
                 entry.introCoroutine = null;
             }
+            entry.timelinePlaying = false;
         }
 
         private bool TryGetEntry(string id, out BgSprEntry entry)
