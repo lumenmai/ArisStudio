@@ -894,12 +894,14 @@ namespace ArisStudio
                 var pendingCliLine = cliStartLinePending;
                 cliStartTargetPending = null;
                 cliStartLinePending = 0;
+                var hasCliJumpTarget = false;
 
                 if (!string.IsNullOrEmpty(pendingCliTarget))
                 {
                     if (targetList.TryGetValue(pendingCliTarget, out var targetLineIndex))
                     {
                         runLineNumber = targetLineIndex;
+                        hasCliJumpTarget = targetLineIndex > 0;
                         debugConsole?.PrintLog($"CLI Start Target: <color=lime>{pendingCliTarget}</color> (Line {targetLineIndex})");
                     }
                     else
@@ -924,6 +926,7 @@ namespace ArisStudio
                     if (foundIndex >= 0)
                     {
                         runLineNumber = foundIndex;
+                        hasCliJumpTarget = foundIndex > 0;
                         debugConsole?.PrintLog($"CLI Start Line: <color=lime>L{pendingCliLine}</color> (Expanded {foundIndex})");
                     }
                     else
@@ -940,12 +943,16 @@ namespace ArisStudio
                     cliAutoStartPending = false;
                     cliAutoEnablePending = false;
                     cliAutoStartCoroutine = StartCoroutine(
-                        StartCliPlaybackRoutine(enableAuto, scheduleSessionVersion, runLineNumber));
+                        StartCliPlaybackRoutine(enableAuto, scheduleSessionVersion, runLineNumber, hasCliJumpTarget));
                 }
             }
         }
 
-        private IEnumerator StartCliPlaybackRoutine(bool enableAuto, int expectedSessionVersion, int expectedStartLine)
+        private IEnumerator StartCliPlaybackRoutine(
+            bool enableAuto,
+            int expectedSessionVersion,
+            int expectedStartLine,
+            bool replayPreTargetState = false)
         {
             // Close DebugConsole and Settings panel so CLI-launched stories start directly in player view.
             if (debugConsole != null && debugConsole.gameObject.activeSelf)
@@ -1004,7 +1011,428 @@ namespace ArisStudio
                 !isWaitingL2dTimeline &&
                 !isTyping)
             {
+                if (replayPreTargetState && expectedStartLine > 0)
+                {
+                    ReplayStageStateBeforeLine(expectedStartLine);
+                }
+
                 isPlaying = true;
+            }
+        }
+
+        private void ReplayStageStateBeforeLine(int exclusiveEndIndex)
+        {
+            if (textsData == null || exclusiveEndIndex <= 0)
+            {
+                return;
+            }
+
+            var limit = Math.Min(exclusiveEndIndex, textsData.Length);
+            for (var i = 0; i < limit; i++)
+            {
+                var rawLine = textsData[i];
+                if (string.IsNullOrWhiteSpace(rawLine))
+                {
+                    continue;
+                }
+
+                var trimmed = rawLine.Trim();
+                if (trimmed.Length == 0 ||
+                    trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("=", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (tokens.Length == 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var cmd = tokens[0].ToLowerInvariant();
+                    switch (cmd)
+                    {
+                        case "bg":
+                            ReplayBgCommand(trimmed, tokens);
+                            break;
+
+                        case "spinebg":
+                            bgSprFactory?.SpineBgCommand(trimmed);
+                            break;
+
+                        case "cover":
+                            ReplayCoverCommand(tokens);
+                            break;
+
+                        case "bgs":
+                        case "l2d":
+                            ReplayL2dCommand(trimmed, tokens);
+                            break;
+
+                        case "bgm":
+                            ReplayBgmCommand(tokens);
+                            break;
+
+                        case "spr":
+                            ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: true, isImplicitSCommand: false);
+                            break;
+
+                        case "s":
+                            ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: false);
+                            break;
+
+                        case "text":
+                            ReplayTextCommand(tokens);
+                            break;
+
+                        case "load":
+                        case "char":
+                        case "target":
+                        case "end":
+                        case "changetxt":
+                        case "wait":
+                        case "auto":
+                        case "jump":
+                        case "txt":
+                        case "t":
+                        case "tc":
+                        case "th":
+                        case "st":
+                        case "stm":
+                        case "button":
+                        case "buttons":
+                        case "label":
+                        case "banner":
+                        case "banner2":
+                        case "screen":
+                        case "curtain":
+                        case "speedline":
+                        case "smoke":
+                        case "dust":
+                        case "snow":
+                        case "rain":
+                        case "se":
+                        case "voice":
+                        case "at":
+                        case "delay":
+                        case "cam":
+                        case "camera":
+                        case "filter":
+                        case "fx":
+                        case "bgfx":
+                        case "transition":
+                        case "trans":
+                        case "video":
+                        case "ui":
+                            break;
+
+                        default:
+                            if (tokens.Length >= 2)
+                            {
+                                ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: true);
+                            }
+                            break;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
+                }
+            }
+
+            ApplyDialogueDisplayMode();
+        }
+
+        private void ReplayBgCommand(string trimmed, string[] tokens)
+        {
+            if (tokens.Length < 2) return;
+            var bgAction = tokens[1].ToLowerInvariant();
+            if (bgAction == "spine")
+            {
+                bgSprFactory?.SpineBgCommand(trimmed);
+                return;
+            }
+
+            if (bgAction == "set" || bgAction == "fade" || bgAction == "crossfade" || bgAction == "change")
+            {
+                if (tokens.Length >= 3)
+                {
+                    bgSprFactory?.HideActiveSpineBgs();
+                    imageFactory?.ImageCommand($"bg change {tokens[2]}");
+                    imageFactory?.ImageCommand("bg showD");
+                }
+            }
+            else if (bgAction == "show" || bgAction == "showd")
+            {
+                bgSprFactory?.HideActiveSpineBgs();
+                imageFactory?.ImageCommand("bg showD");
+            }
+            else if (bgAction == "hide" || bgAction == "hided")
+            {
+                bgSprFactory?.HideActiveSpineBgs();
+                imageFactory?.ImageCommand("bg hideD");
+            }
+        }
+
+        private void ReplayCoverCommand(string[] tokens)
+        {
+            if (tokens.Length < 2) return;
+            var coverAction = tokens[1].ToLowerInvariant();
+            if (coverAction == "set" || coverAction == "add" || coverAction == "show" ||
+                coverAction == "hide" || coverAction == "clear")
+            {
+                var cmd = tokens.Length > 2
+                    ? $"cover {coverAction} {string.Join(" ", tokens, 2, tokens.Length - 2)}"
+                    : $"cover {coverAction}";
+                imageFactory?.ImageCommand(cmd);
+            }
+        }
+
+        private void ReplayL2dCommand(string trimmed, string[] tokens)
+        {
+            if (tokens.Length < 2) return;
+            var l2dVerb = tokens[1].ToLowerInvariant();
+            if (l2dVerb == "wait")
+            {
+                // Pre-target l2d wait implies the intro timeline already settled before the target line.
+                bgSprFactory?.SkipActiveTimeline();
+                return;
+            }
+
+            if (l2dVerb == "talk" || l2dVerb == "act" || l2dVerb == "pat")
+            {
+                return;
+            }
+
+            if (l2dVerb == "show" || l2dVerb == "start")
+            {
+                bgSprFactory?.BgSprCommand(trimmed);
+                if (bgSprFactory != null && bgSprFactory.HasActiveL2d())
+                {
+                    sprFactory?.SprCommand("s hideD all");
+                }
+                return;
+            }
+
+            if (l2dVerb == "hide" || l2dVerb == "clear" ||
+                l2dVerb == "anim" || l2dVerb == "state" ||
+                l2dVerb == "skin" || l2dVerb == "move" ||
+                l2dVerb == "scale" || l2dVerb == "idle" ||
+                l2dVerb == "bind" || l2dVerb == "unbind" ||
+                l2dVerb == "autobgm")
+            {
+                bgSprFactory?.BgSprCommand(trimmed);
+            }
+        }
+
+        private void ReplayBgmCommand(string[] tokens)
+        {
+            if (tokens.Length < 2 || soundFactory == null) return;
+            var bgmAction = tokens[1].ToLowerInvariant();
+            switch (bgmAction)
+            {
+                case "set":
+                    if (tokens.Length >= 3)
+                    {
+                        soundFactory.SoundCommand($"bgm set {tokens[2]}");
+                        soundFactory.SoundCommand("bgm play");
+                    }
+                    break;
+
+                case "play":
+                    soundFactory.SoundCommand("bgm play");
+                    break;
+
+                case "stop":
+                    soundFactory.SoundCommand("bgm stop");
+                    break;
+
+                case "loop":
+                case "once":
+                    soundFactory.SoundCommand(tokens.Length > 2
+                        ? $"bgm {bgmAction} {string.Join(" ", tokens, 2, tokens.Length - 2)}"
+                        : $"bgm {bgmAction}");
+                    break;
+
+                case "v":
+                case "vol":
+                    if (tokens.Length >= 3)
+                    {
+                        soundFactory.SoundCommand($"bgm {bgmAction} {tokens[2]}");
+                    }
+                    break;
+
+                case "fade":
+                    if (tokens.Length >= 3)
+                    {
+                        soundFactory.SoundCommand($"bgm vol {tokens[2]}");
+                    }
+                    break;
+
+                case "pause":
+                    soundFactory.SoundCommand("bgm pause");
+                    break;
+
+                case "down":
+                    soundFactory.SoundCommand("bgm vol 0");
+                    break;
+
+                default:
+                    soundFactory.SoundCommand($"bgm set {tokens[1]}");
+                    soundFactory.SoundCommand("bgm play");
+                    break;
+            }
+        }
+
+        private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand)
+        {
+            if (sprFactory == null) return;
+
+            if (isOldSprSyntax)
+            {
+                if (tokens.Length < 2) return;
+                var v = tokens[1].ToLowerInvariant();
+                if (v == "layout")
+                {
+                    sprFactory.SprCommand("spr layout 0");
+                    return;
+                }
+                if (v == "autolayout")
+                {
+                    if (tokens.Length >= 3)
+                    {
+                        sprFactory.SprCommand(trimmed);
+                    }
+                    return;
+                }
+                if (tokens.Length < 3) return;
+                ReplayNormalizedSpriteAction(tokens[2], v, tokens, 3);
+                return;
+            }
+
+            if (!isImplicitSCommand)
+            {
+                if (tokens.Length < 2) return;
+                var t1 = tokens[1].ToLowerInvariant();
+                if (t1 == "layout")
+                {
+                    sprFactory.SprCommand("spr layout 0");
+                    return;
+                }
+                if (t1 == "autolayout")
+                {
+                    if (tokens.Length >= 3)
+                    {
+                        sprFactory.SprCommand(trimmed);
+                    }
+                    return;
+                }
+                if ((t1 == "hide" || t1 == "hided") &&
+                    tokens.Length >= 3 &&
+                    tokens[2].Equals("all", StringComparison.OrdinalIgnoreCase))
+                {
+                    sprFactory.SprCommand("s hideD all");
+                    return;
+                }
+                if (tokens.Length < 3) return;
+                ReplayNormalizedSpriteAction(tokens[1], tokens[2].ToLowerInvariant(), tokens, 3);
+                return;
+            }
+
+            if (tokens.Length < 2) return;
+            ReplayNormalizedSpriteAction(tokens[0], tokens[1].ToLowerInvariant(), tokens, 2);
+        }
+
+        private void ReplayNormalizedSpriteAction(string id, string verb, string[] tokens, int argStart)
+        {
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(verb)) return;
+
+            switch (verb)
+            {
+                case "emo":
+                case "emoinit":
+                case "jump":
+                case "hophop":
+                case "greeting":
+                case "stiff":
+                case "shakex":
+                case "shakey":
+                    break;
+
+                case "show":
+                case "showd":
+                case "ar":
+                case "al":
+                    sprFactory.SprCommand(tokens.Length > argStart
+                        ? $"spr showD {id} {tokens[argStart]}"
+                        : $"spr showD {id}");
+                    break;
+
+                case "hide":
+                case "hided":
+                case "dl":
+                case "dr":
+                case "falldownl":
+                case "falldownr":
+                    sprFactory.SprCommand($"spr hideD {id}");
+                    break;
+
+                case "move":
+                case "movex":
+                    if (tokens.Length > argStart)
+                    {
+                        sprFactory.SprCommand($"s {id} x {tokens[argStart]}");
+                    }
+                    break;
+
+                case "movey":
+                    if (tokens.Length > argStart)
+                    {
+                        sprFactory.SprCommand($"s {id} y {tokens[argStart]}");
+                    }
+                    break;
+
+                case "pos":
+                case "slot":
+                case "x":
+                case "y":
+                case "z":
+                case "state":
+                case "skin":
+                case "close":
+                case "back":
+                case "hl":
+                    sprFactory.SprCommand(tokens.Length > argStart
+                        ? $"s {id} {verb} {string.Join(" ", tokens, argStart, tokens.Length - argStart)}"
+                        : $"s {id} {verb}");
+                    break;
+            }
+        }
+
+        private void ReplayTextCommand(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (tokens[1].Equals("mode", StringComparison.OrdinalIgnoreCase))
+            {
+                switch (tokens[2].ToLowerInvariant())
+                {
+                    case "auto":
+                        dialogueDisplayMode = DialogueDisplayMode.Auto;
+                        break;
+                    case "box":
+                        dialogueDisplayMode = DialogueDisplayMode.Box;
+                        break;
+                    case "frameless":
+                        dialogueDisplayMode = DialogueDisplayMode.Frameless;
+                        break;
+                }
+            }
+            else if (tokens[1].Equals("size", StringComparison.OrdinalIgnoreCase))
+            {
+                textArea?.TextCommand($"text size {tokens[2]}");
             }
         }
 
