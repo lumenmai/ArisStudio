@@ -151,9 +151,22 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                mpb = new MaterialPropertyBlock();
+                if (mpb == null) mpb = new MaterialPropertyBlock();
+                hiding = false;
+                hideTimer = 0f;
+                showTimer = 0f;
                 showing = true;
-                gameObject.SetActive(true);
+                if (IsComm)
+                {
+                    if (md != null) md.material.SetColor(Color1, new Color(1, 1, 1, 0f));
+                }
+                else if (md != null)
+                {
+                    mpb.SetFloat(FillPhase, 1f);
+                    md.SetPropertyBlock(mpb);
+                }
+
+                (sa != null ? sa.gameObject : gameObject).SetActive(true);
             }
             else
             {
@@ -165,12 +178,50 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                mpb = new MaterialPropertyBlock();
+                if (mpb == null) mpb = new MaterialPropertyBlock();
+                showing = false;
+                showTimer = 0f;
+                hideTimer = 0f;
                 hiding = true;
             }
             else
             {
                 cs.Hide();
+            }
+        }
+
+        public void CancelTransitionState(bool setVisible)
+        {
+            if (isSpr)
+            {
+                showing = false;
+                hiding = false;
+                showTimer = 0f;
+                hideTimer = 0f;
+
+                if (setVisible && md != null)
+                {
+                    if (IsComm)
+                    {
+                        md.material.SetColor(Color1, new Color(1, 1, 1, 1f));
+                    }
+                    else
+                    {
+                        if (mpb == null) mpb = new MaterialPropertyBlock();
+                        mpb.SetFloat(FillPhase, 0f);
+                        md.SetPropertyBlock(mpb);
+                    }
+                }
+
+                (sa != null ? sa.gameObject : gameObject).SetActive(setVisible);
+            }
+            else if (cs != null)
+            {
+                cs.CancelTransitionState(setVisible);
+            }
+            else
+            {
+                gameObject.SetActive(setVisible);
             }
         }
 

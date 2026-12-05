@@ -740,6 +740,13 @@ namespace ArisStudio.Spr
             }
         }
 
+        private static void SetSpriteVisibilityDirect(GameObject sprGo, bool visible)
+        {
+            var sprState = sprGo.GetComponent<SprState>();
+            if (sprState != null) sprState.CancelTransitionState(visible);
+            else sprGo.SetActive(visible);
+        }
+
         private void HideAllSprites(bool direct)
         {
             foreach (var kv in ssList)
@@ -748,7 +755,7 @@ namespace ArisStudio.Spr
 
                 if (direct)
                 {
-                    kv.Value.SetActive(false);
+                    SetSpriteVisibilityDirect(kv.Value, false);
                 }
                 else
                 {
@@ -819,8 +826,15 @@ namespace ArisStudio.Spr
                 var direct = l[1] == "hideD";
                 if (ssList.TryGetValue(l[2], out var allSprGo) && allSprGo != null)
                 {
-                    if (direct) allSprGo.SetActive(false);
-                    else allSprGo.GetComponent<SprState>().Hide();
+                    if (direct)
+                    {
+                        SetSpriteVisibilityDirect(allSprGo, false);
+                    }
+                    else
+                    {
+                        var sprState = allSprGo.GetComponent<SprState>();
+                        if (sprState != null) sprState.Hide();
+                    }
                     showList.Remove(l[2]);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                 }
@@ -878,7 +892,7 @@ namespace ArisStudio.Spr
 
                     if (verb == "showD")
                     {
-                        sprGo.SetActive(true);
+                        SetSpriteVisibilityDirect(sprGo, true);
                     }
                     else
                     {
@@ -902,7 +916,7 @@ namespace ArisStudio.Spr
                 }
                 case "hideD":
                 {
-                    sprGo.SetActive(false);
+                    SetSpriteVisibilityDirect(sprGo, false);
                     showList.Remove(id);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;

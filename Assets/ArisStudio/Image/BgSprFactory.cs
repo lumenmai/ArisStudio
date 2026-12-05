@@ -1533,11 +1533,13 @@ namespace ArisStudio.Image
         private void HandleHide(string[] tokens)
         {
             var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
+            var restoreBgm = HasTokenIgnoreCase(tokens, 2, "restorebgm");
             var keepVoice = HasTokenIgnoreCase(tokens, 2, "keepvoice");
             string targetId = null;
             for (var i = 2; i < tokens.Length; i++)
             {
                 if (!tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase) &&
+                    !tokens[i].Equals("restorebgm", StringComparison.OrdinalIgnoreCase) &&
                     !tokens[i].Equals("keepvoice", StringComparison.OrdinalIgnoreCase))
                 {
                     targetId = tokens[i];
@@ -1576,7 +1578,7 @@ namespace ArisStudio.Image
                 onL2dHideUiChanged?.Invoke(false);
                 if (!keepBgm)
                 {
-                    soundFactory?.RestorePreL2dBgm();
+                    soundFactory?.ExitL2dBgm(restorePrevious: restoreBgm);
                 }
                 if (!keepVoice)
                 {
@@ -2175,6 +2177,7 @@ namespace ArisStudio.Image
         private void HandleClear(string[] tokens)
         {
             var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
+            var restoreBgm = HasTokenIgnoreCase(tokens, 2, "restorebgm");
             var keepVoice = HasTokenIgnoreCase(tokens, 2, "keepvoice");
 
             foreach (var kv in bgSprList)
@@ -2205,7 +2208,7 @@ namespace ArisStudio.Image
             onL2dHideUiChanged?.Invoke(false);
             if (!keepBgm)
             {
-                soundFactory?.RestorePreL2dBgm();
+                soundFactory?.ExitL2dBgm(restorePrevious: restoreBgm);
             }
             if (!keepVoice)
             {

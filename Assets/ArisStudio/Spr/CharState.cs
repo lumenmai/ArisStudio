@@ -98,13 +98,41 @@ namespace ArisStudio.Spr
 
         public void Show()
         {
+            hiding = false;
+            hideTimer = 0f;
+            showTimer = 0f;
             showing = true;
             gameObject.SetActive(true);
         }
 
         public void Hide()
         {
+            showing = false;
+            showTimer = 0f;
+            hideTimer = 0f;
             hiding = true;
+        }
+
+        public void CancelTransitionState(bool setVisible)
+        {
+            showing = false;
+            hiding = false;
+            showTimer = 0f;
+            hideTimer = 0f;
+
+            if (setVisible && sd != null)
+            {
+                if (isComm)
+                {
+                    sd.material.SetColor(Color1, new Color(1, 1, 1, 1f));
+                }
+                else
+                {
+                    sd.material.SetFloat(FillPhase, 0f);
+                }
+            }
+
+            gameObject.SetActive(setVisible);
         }
 
         public void HighLight(float f)
