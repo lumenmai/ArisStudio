@@ -17,13 +17,17 @@ namespace ArisStudio.Spr
         //EyeClose
         private bool isEyeClose;
         private float closeTimer;
+        private float nextBlinkInterval;
         private string eyeCloseName;
-        private const float CloseInterval = 5;
+        private const float MinBlinkInterval = 3.5f;
+        private const float MaxBlinkInterval = 4.5f;
+        private const float DoubleBlinkChance = 0.35f;
+        private const float DoubleBlinkGap = 0.05f;
 
         //Show, Hide
         private float showTimer, hideTimer;
-        private const float ChangeShowTime = 0.4f;
-        private const float ChangeHideTime = 0.4f;
+        private const float ChangeShowTime = 1.0f;
+        private const float ChangeHideTime = 0.6f;
 
         private bool showing, hiding;
 
@@ -40,17 +44,25 @@ namespace ArisStudio.Spr
             if (isEyeClose)
             {
                 closeTimer += Time.deltaTime;
-                if (closeTimer >= CloseInterval)
+                if (closeTimer >= nextBlinkInterval)
                 {
-                    sa.AnimationState.AddAnimation(1, eyeCloseName, false, 0);
-                    closeTimer = 0;
+                    var firstBlink = sa.AnimationState.AddAnimation(1, eyeCloseName, false, 0);
+                    if (UnityEngine.Random.value < DoubleBlinkChance)
+                    {
+                        float secondDelay = firstBlink?.Animation != null
+                            ? firstBlink.Animation.Duration + DoubleBlinkGap
+                            : DoubleBlinkGap;
+                        sa.AnimationState.AddAnimation(1, eyeCloseName, false, secondDelay);
+                    }
+
+                    ResetBlinkTimer();
                 }
             }
 
             if (showing)
             {
                 showTimer += Time.deltaTime;
-                if (showTimer >= ChangeShowTime || showTimer / ChangeShowTime >= 0.95f)
+                if (showTimer >= ChangeShowTime)
                 {
                     showTimer = 0;
                     if (IsComm)
@@ -82,7 +94,7 @@ namespace ArisStudio.Spr
             else if (hiding)
             {
                 hideTimer += Time.deltaTime;
-                if (hideTimer >= ChangeHideTime || hideTimer / ChangeHideTime >= 0.95f)
+                if (hideTimer >= ChangeHideTime)
                 {
                     hideTimer = 0;
                     if (IsComm)
@@ -113,12 +125,19 @@ namespace ArisStudio.Spr
             }
         }
 
+        private void ResetBlinkTimer()
+        {
+            closeTimer = 0f;
+            nextBlinkInterval = UnityEngine.Random.Range(MinBlinkInterval, MaxBlinkInterval);
+        }
+
         public void SprInit()
         {
             sa = GetComponent<SkeletonAnimation>();
             md = GetComponent<MeshRenderer>();
             IsComm = md.material.name == "Comm (Instance)";
             isSpr = true;
+            ResetBlinkTimer();
         }
 
         public void CharInit(Dictionary<string, Sprite> charSpriteList)
@@ -190,7 +209,7 @@ namespace ArisStudio.Spr
                 if (stateName.EndsWith("01"))
                 {
                     isEyeClose = false;
-                    closeTimer = 0;
+                    ResetBlinkTimer();
                     foreach (var a in sa.skeleton.Data.Animations.Where(a => a.Name.EndsWith("lose_" + stateName)))
                     {
                         eyeCloseName = a.Name;
@@ -200,7 +219,7 @@ namespace ArisStudio.Spr
                 else
                 {
                     isEyeClose = false;
-                    closeTimer = 0;
+                    ResetBlinkTimer();
                 }
 
                 sa.AnimationState.SetAnimation(1, stateName, true);

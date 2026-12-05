@@ -59,6 +59,7 @@ namespace ArisStudio.Image
 
         private const float DefaultMoveDuration = 0.5f;
         private const float DefaultScaleDuration = 0.5f;
+        private const float TalkToIdleMixDuration = 0.8f;
         private const float AutoFrameRefScale = 0.01f;
         private const float AutoFrameOverscan = 1.03f;
         private const float CamViewHeight = 20f;
@@ -101,6 +102,7 @@ namespace ArisStudio.Image
 
         private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>();
         private readonly Dictionary<string, string> bgmMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private string activeL2dId;
 
         public void Configure(DebugConsole console, Spr.SprFactory spr, Sound.SoundFactory sound = null)
         {
@@ -128,6 +130,7 @@ namespace ArisStudio.Image
             sessionVersion++;
             autoBgmEnabled = true;
             autoVoiceEnabled = true;
+            activeL2dId = null;
             StopAllCoroutines();
 
             foreach (var kv in bgSprList)
@@ -873,7 +876,8 @@ namespace ArisStudio.Image
                     HandleHide(tokens);
                     break;
                 case "state":
-                    HandleState(tokens);
+                case "anim":
+                    HandleState(InsertActiveL2dIdIfOmitted(tokens));
                     break;
                 case "idle":
                     HandleIdle(tokens);
@@ -881,7 +885,7 @@ namespace ArisStudio.Image
                 case "talk":
                 case "act":
                 case "pat":
-                    HandleTalk(tokens, verb);
+                    HandleTalk(InsertActiveL2dIdIfOmitted(tokens), verb);
                     break;
                 case "trackclear":
                 case "cleartrack":
@@ -924,15 +928,90 @@ namespace ArisStudio.Image
             }
         }
 
+        private static bool IsL2dEntryActive(BgSprEntry entry)
+        {
+            if (entry == null || entry.isSpineBg) return false;
+            return (entry.gameObject != null && entry.gameObject.activeSelf)
+                || (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
+                || entry.timelinePlaying;
+        }
+
+        private string FindAnyActiveL2dId(string excludeId = null)
+        {
+            foreach (var kv in bgSprList)
+            {
+                if (!string.IsNullOrEmpty(excludeId) &&
+                    string.Equals(kv.Key, excludeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (IsL2dEntryActive(kv.Value))
+                {
+                    return kv.Key;
+                }
+            }
+
+            return null;
+        }
+
+        private string ResolveActiveL2dId()
+        {
+            if (!string.IsNullOrEmpty(activeL2dId) &&
+                bgSprList.TryGetValue(activeL2dId, out var cur) &&
+                IsL2dEntryActive(cur))
+            {
+                return activeL2dId;
+            }
+
+            var scanned = FindAnyActiveL2dId();
+            if (!string.IsNullOrEmpty(scanned))
+            {
+                return scanned;
+            }
+
+            if (!string.IsNullOrEmpty(activeL2dId) &&
+                bgSprList.TryGetValue(activeL2dId, out var fallback) &&
+                fallback != null &&
+                !fallback.isSpineBg &&
+                fallback.gameObject != null)
+            {
+                return activeL2dId;
+            }
+
+            return null;
+        }
+
+        private string[] InsertActiveL2dIdIfOmitted(string[] tokens)
+        {
+            if (tokens == null || tokens.Length < 3) return tokens;
+            if (bgSprList.ContainsKey(tokens[2])) return tokens;
+
+            var fallbackId = ResolveActiveL2dId();
+            if (string.IsNullOrEmpty(fallbackId)) return tokens;
+
+            var shifted = new string[tokens.Length + 1];
+            shifted[0] = tokens[0];
+            shifted[1] = tokens[1];
+            shifted[2] = fallbackId;
+            Array.Copy(tokens, 2, shifted, 3, tokens.Length - 2);
+            return shifted;
+        }
+
         private void HandleShow(string[] tokens)
         {
             if (tokens.Length < 3) return;
             var id = tokens[2];
             if (!TryGetEntry(id, out var entry)) return;
 
+            if (!entry.isSpineBg)
+            {
+                activeL2dId = id;
+            }
+
             foreach (var kv in bgSprList)
             {
-                if (kv.Key != id && kv.Value != null)
+                if (kv.Key != id && kv.Value != null && kv.Value.isSpineBg == entry.isSpineBg)
                 {
                     kv.Value.animVersion++;
                     kv.Value.allowSpineVoiceEvents = false;
@@ -1139,6 +1218,11 @@ namespace ArisStudio.Image
             if (tokens.Length < 3) return;
             if (!TryGetEntry(tokens[2], out var entry)) return;
 
+            if (!entry.isSpineBg)
+            {
+                activeL2dId = tokens[2];
+            }
+
             var hideUi = false;
             var forceVoice = false;
             var skipVoice = false;
@@ -1265,7 +1349,17 @@ namespace ArisStudio.Image
                 return;
             }
 
-            SkipActiveTimeline();
+            if (SkipActiveTimeline())
+            {
+                return;
+            }
+
+            var fallbackId = ResolveActiveL2dId();
+            if (!string.IsNullOrEmpty(fallbackId) &&
+                TryGetEntry(fallbackId, out var fallbackEntry))
+            {
+                SkipTimelineForEntry(fallbackEntry);
+            }
         }
 
         public bool IsAnyTimelinePlaying()
@@ -1379,16 +1473,20 @@ namespace ArisStudio.Image
             return resolved;
         }
 
-        public void SkipActiveTimeline()
+        public bool SkipActiveTimeline()
         {
+            var skipped = false;
             foreach (var kv in bgSprList)
             {
                 var entry = kv.Value;
-                if (entry != null && (entry.timelinePlaying || entry.introCoroutine != null))
+                if (entry != null && !entry.isSpineBg && (entry.timelinePlaying || entry.introCoroutine != null))
                 {
                     SkipTimelineForEntry(entry);
+                    skipped = true;
                 }
             }
+
+            return skipped;
         }
 
         private void SkipTimelineForEntry(BgSprEntry entry)
@@ -1447,64 +1545,43 @@ namespace ArisStudio.Image
                 }
             }
 
-            if (!string.IsNullOrEmpty(targetId))
+            if (string.IsNullOrEmpty(targetId))
             {
-                if (TryGetEntry(targetId, out var entry))
+                targetId = ResolveActiveL2dId();
+                if (string.IsNullOrEmpty(targetId))
                 {
-                    entry.animVersion++;
-                    entry.allowSpineVoiceEvents = false;
-                    entry.activeVoicePartFilter = null;
-                    entry.timelinePlaying = false;
-                    StopEntryCoroutines(entry);
-                    entry.gameObject.SetActive(false);
-                    if (entry.introSceneGo != null)
-                    {
-                        entry.introSceneGo.SetActive(false);
-                    }
-                }
-                if (!HasActiveBgSpr())
-                {
-                    onL2dHideUiChanged?.Invoke(false);
-                    if (!keepBgm)
-                    {
-                        soundFactory?.RestorePreL2dBgm();
-                    }
-                    if (!keepVoice)
-                    {
-                        soundFactory?.StopL2dVoice();
-                    }
-                }
-                return;
-            }
-
-            foreach (var kv in bgSprList)
-            {
-                if (kv.Value != null)
-                {
-                    kv.Value.animVersion++;
-                    kv.Value.allowSpineVoiceEvents = false;
-                    kv.Value.activeVoicePartFilter = null;
-                    kv.Value.timelinePlaying = false;
-                    StopEntryCoroutines(kv.Value);
-                    if (kv.Value.gameObject != null)
-                    {
-                        kv.Value.gameObject.SetActive(false);
-                    }
-                    if (kv.Value.introSceneGo != null)
-                    {
-                        kv.Value.introSceneGo.SetActive(false);
-                    }
+                    return;
                 }
             }
 
-            onL2dHideUiChanged?.Invoke(false);
-            if (!keepBgm)
+            if (TryGetEntry(targetId, out var entry))
             {
-                soundFactory?.RestorePreL2dBgm();
+                entry.animVersion++;
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                entry.timelinePlaying = false;
+                StopEntryCoroutines(entry);
+                entry.gameObject.SetActive(false);
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.SetActive(false);
+                }
+                if (string.Equals(activeL2dId, targetId, StringComparison.OrdinalIgnoreCase))
+                {
+                    activeL2dId = FindAnyActiveL2dId(excludeId: targetId);
+                }
             }
-            if (!keepVoice)
+            if (!HasActiveBgSpr())
             {
-                soundFactory?.StopL2dVoice();
+                onL2dHideUiChanged?.Invoke(false);
+                if (!keepBgm)
+                {
+                    soundFactory?.RestorePreL2dBgm();
+                }
+                if (!keepVoice)
+                {
+                    soundFactory?.StopL2dVoice();
+                }
             }
         }
 
@@ -1582,10 +1659,31 @@ namespace ArisStudio.Image
             }
         }
 
+        private static void QueueIdleAfterTalk(Spine.AnimationState state, BgSprEntry entry)
+        {
+            if (state == null || entry == null || string.IsNullOrEmpty(entry.defaultIdleAnim)) return;
+            var idleEntry = state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+            if (idleEntry != null)
+            {
+                idleEntry.MixDuration = TalkToIdleMixDuration;
+            }
+        }
+
+        private static void SetIdleFromTalk(Spine.AnimationState state, BgSprEntry entry)
+        {
+            if (state == null || entry == null || string.IsNullOrEmpty(entry.defaultIdleAnim)) return;
+            var idleEntry = state.SetAnimation(0, entry.defaultIdleAnim, true);
+            if (idleEntry != null)
+            {
+                idleEntry.MixDuration = TalkToIdleMixDuration;
+            }
+        }
+
         private void HandleIdle(string[] tokens)
         {
-            if (tokens.Length < 3) return;
-            if (!TryGetEntry(tokens[2], out var entry)) return;
+            var id = tokens.Length >= 3 ? tokens[2] : ResolveActiveL2dId();
+            if (string.IsNullOrEmpty(id)) return;
+            if (!TryGetEntry(id, out var entry)) return;
 
             InterruptIntroAndActivateMain(entry, true);
             entry.allowSpineVoiceEvents = false;
@@ -1594,14 +1692,11 @@ namespace ArisStudio.Image
             var state = entry.skeletonAnimation.AnimationState;
             if (state == null) return;
 
-            if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
-            {
-                state.SetAnimation(0, entry.defaultIdleAnim, true);
-            }
+            SetIdleFromTalk(state, entry);
 
             for (var t = 1; t <= 4; t++)
             {
-                state.SetEmptyAnimation(t, 0.2f);
+                state.SetEmptyAnimation(t, t == 1 ? TalkToIdleMixDuration : 0.2f);
             }
         }
 
@@ -1748,25 +1843,19 @@ namespace ArisStudio.Image
                     if (bodyAnim != null)
                     {
                         evState.SetAnimation(0, bodyAnim, false);
-                        if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
-                        {
-                            evState.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
-                        }
+                        QueueIdleAfterTalk(evState, entry);
                     }
 
                     if (faceAnim != null)
                     {
                         evState.SetAnimation(1, faceAnim, false);
-                        evState.AddEmptyAnimation(1, 0.25f, 0f);
+                        evState.AddEmptyAnimation(1, TalkToIdleMixDuration, 0f);
                     }
                 }
                 else
                 {
                     evState.SetAnimation(0, exactAnim, false);
-                    if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
-                    {
-                        evState.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
-                    }
+                    QueueIdleAfterTalk(evState, entry);
                 }
                 return;
             }
@@ -1808,9 +1897,9 @@ namespace ArisStudio.Image
                 if (bodyAnim != null)
                 {
                     state.SetAnimation(0, bodyAnim, loop);
-                    if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                    if (!loop)
                     {
-                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                        QueueIdleAfterTalk(state, entry);
                     }
                 }
 
@@ -1819,16 +1908,16 @@ namespace ArisStudio.Image
                     state.SetAnimation(1, faceAnim, loop);
                     if (!loop)
                     {
-                        state.AddEmptyAnimation(1, 0.25f, 0f);
+                        state.AddEmptyAnimation(1, TalkToIdleMixDuration, 0f);
                     }
                 }
             }
             else
             {
                 state.SetAnimation(0, exactAnim, loop);
-                if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                if (!loop)
                 {
-                    state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    QueueIdleAfterTalk(state, entry);
                 }
             }
 
@@ -1868,13 +1957,14 @@ namespace ArisStudio.Image
 
         private void HandleAnims(string[] tokens)
         {
-            if (tokens.Length < 3) return;
-            if (!TryGetEntry(tokens[2], out var entry)) return;
+            var id = tokens.Length >= 3 ? tokens[2] : ResolveActiveL2dId();
+            if (string.IsNullOrEmpty(id)) return;
+            if (!TryGetEntry(id, out var entry)) return;
 
             var skeletonData = GetSkeletonData(entry);
             if (skeletonData == null)
             {
-                debugConsole?.PrintLog($"<color=yellow>BgSpr has no SkeletonData: {tokens[2]}</color>");
+                debugConsole?.PrintLog($"<color=yellow>BgSpr has no SkeletonData: {id}</color>");
                 return;
             }
 
@@ -1886,8 +1976,8 @@ namespace ArisStudio.Image
             }
 
             var joined = animNames.Count > 0 ? string.Join(", ", animNames) : "(none)";
-            debugConsole?.PrintLog($"BgSpr anims [{tokens[2]}] ({animNames.Count}): <color=cyan>{joined}</color>");
-            Debug.Log($"BgSpr anims [{tokens[2]}] ({animNames.Count}): {joined}");
+            debugConsole?.PrintLog($"BgSpr anims [{id}] ({animNames.Count}): <color=cyan>{joined}</color>");
+            Debug.Log($"BgSpr anims [{id}] ({animNames.Count}): {joined}");
         }
 
         private void HandleSkin(string[] tokens)
@@ -1925,6 +2015,10 @@ namespace ArisStudio.Image
             if (dur <= 0f)
             {
                 entry.gameObject.transform.localPosition = targetPos;
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localPosition = targetPos + new Vector3(0f, 0f, -0.1f);
+                }
                 return;
             }
 
@@ -1949,6 +2043,10 @@ namespace ArisStudio.Image
             if (dur <= 0f)
             {
                 entry.gameObject.transform.localScale = targetScale;
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localScale = targetScale;
+                }
                 return;
             }
 
@@ -2082,7 +2180,7 @@ namespace ArisStudio.Image
             foreach (var kv in bgSprList)
             {
                 var entry = kv.Value;
-                if (entry == null) continue;
+                if (entry == null || entry.isSpineBg) continue;
                 entry.animVersion++;
                 entry.allowSpineVoiceEvents = false;
                 entry.activeVoicePartFilter = null;
@@ -2101,6 +2199,8 @@ namespace ArisStudio.Image
                     entry.introSceneGo.SetActive(false);
                 }
             }
+
+            activeL2dId = null;
 
             onL2dHideUiChanged?.Invoke(false);
             if (!keepBgm)
@@ -2633,6 +2733,7 @@ namespace ArisStudio.Image
             foreach (var kv in bgSprList)
             {
                 if (kv.Value != null &&
+                    !kv.Value.isSpineBg &&
                     ((kv.Value.gameObject != null && kv.Value.gameObject.activeSelf) ||
                      (kv.Value.introSceneGo != null && kv.Value.introSceneGo.activeSelf)))
                 {
@@ -3324,11 +3425,8 @@ namespace ArisStudio.Image
             var state = entry.skeletonAnimation.AnimationState;
             if (state == null) return;
 
-            if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
-            {
-                state.SetAnimation(0, entry.defaultIdleAnim, true);
-            }
-            state.SetEmptyAnimation(1, 0.25f);
+            SetIdleFromTalk(state, entry);
+            state.SetEmptyAnimation(1, TalkToIdleMixDuration);
         }
 
         private void InterruptIntroAndActivateMain(BgSprEntry entry, bool activateMain)

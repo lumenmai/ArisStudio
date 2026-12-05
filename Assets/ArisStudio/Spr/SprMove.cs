@@ -20,6 +20,11 @@ namespace ArisStudio.Spr
         private float shakeXt, shakeYt;
         private bool xShaking, yShaking;
 
+        //CloseUp
+        private float characterWorldHeight = 30.12f;
+        private bool isCloseUp;
+        private float appliedCloseDeltaY;
+
         private void Update()
         {
             if (xMoving)
@@ -136,16 +141,33 @@ namespace ArisStudio.Spr
             yMoving = true;
         }
 
+        public void SetCharacterWorldHeight(float heightWorld)
+        {
+            if (heightWorld > 1f)
+            {
+                characterWorldHeight = heightWorld;
+            }
+        }
+
         public void Close()
         {
-            sprBase.transform.localScale = new Vector3(1.5f, 1.5f, 1);
-            sprBase.transform.localPosition = new Vector3(sprBase.transform.localPosition.x, sprBase.transform.localPosition.y - 8.5f, 0);
+            if (isCloseUp) return;
+
+            appliedCloseDeltaY = Mathf.Clamp(0.25f * characterWorldHeight, 5.5f, 9.5f);
+            var pos = sprBase.transform.localPosition;
+            sprBase.transform.localScale = new Vector3(1.5f, 1.5f, 1f);
+            sprBase.transform.localPosition = new Vector3(pos.x, pos.y - appliedCloseDeltaY, pos.z);
+            isCloseUp = true;
         }
 
         public void Back()
         {
             sprBase.transform.localScale = Vector3.one;
-            sprBase.transform.localPosition = new Vector3(sprBase.transform.localPosition.x, sprBase.transform.localPosition.y + 8.5f, 0);
+            if (!isCloseUp) return;
+
+            var pos = sprBase.transform.localPosition;
+            sprBase.transform.localPosition = new Vector3(pos.x, pos.y + appliedCloseDeltaY, pos.z);
+            isCloseUp = false;
         }
 
         public void ShakeX(float xa, float xh, float xt)

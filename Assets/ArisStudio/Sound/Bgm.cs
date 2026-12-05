@@ -6,6 +6,8 @@ namespace ArisStudio.Sound
 {
     public class Bgm : MonoBehaviour
     {
+        private const string BgmVolumePrefKey = "ArisStudio.BgmVolume";
+
         public Slider vSlider;
         public Text vText;
 
@@ -15,6 +17,7 @@ namespace ArisStudio.Sound
         private float downTime;
         private const float ChangeDownTime = 1;
         private float ov;
+        private bool isRestoring;
 
         private bool hasLoopInterval;
         private float loopStartSec;
@@ -61,6 +64,7 @@ namespace ArisStudio.Sound
         private void Awake()
         {
             EnsureSource();
+            RestoreSavedVolume();
         }
 
         private void EnsureSource()
@@ -99,7 +103,7 @@ namespace ArisStudio.Sound
             }
             else
             {
-                bgm.volume = downTime / ChangeDownTime * ov;
+                bgm.volume = (1f - Mathf.Clamp01(downTime / ChangeDownTime)) * ov;
             }
         }
 
@@ -211,12 +215,43 @@ namespace ArisStudio.Sound
 
         public void ChangeVolume()
         {
+            ApplySliderVolume(saveToPrefs: !isRestoring);
+        }
+
+        public void RefreshVolumeFromSlider()
+        {
+            ApplySliderVolume(saveToPrefs: false);
+        }
+
+        private void ApplySliderVolume(bool saveToPrefs)
+        {
             EnsureSource();
             StopFade();
             down = false;
             var vTmp = vSlider != null ? Mathf.Clamp01(vSlider.value / 10f) : bgm.volume;
             if (vText != null) vText.text = $"{vTmp:F1} v";
             bgm.volume = vTmp;
+
+            if (saveToPrefs)
+            {
+                PlayerPrefs.SetFloat(BgmVolumePrefKey, vTmp);
+                PlayerPrefs.Save();
+            }
+        }
+
+        private void RestoreSavedVolume()
+        {
+            if (!PlayerPrefs.HasKey(BgmVolumePrefKey)) return;
+
+            isRestoring = true;
+            try
+            {
+                SetVolume(PlayerPrefs.GetFloat(BgmVolumePrefKey));
+            }
+            finally
+            {
+                isRestoring = false;
+            }
         }
 
         public void Fade(float targetVol, float duration)
@@ -274,6 +309,7 @@ namespace ArisStudio.Sound
             EnsureSource();
             StopFade();
             ov = bgm.volume;
+            downTime = 0f;
             down = true;
         }
     }

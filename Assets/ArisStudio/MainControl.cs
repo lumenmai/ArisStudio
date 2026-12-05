@@ -61,7 +61,13 @@ namespace ArisStudio
         private float waitSeconds;
         private bool isWaitingL2dTimeline;
         private int scheduleSessionVersion;
+        private bool cliAutoStartPending;
+        private bool cliAutoEnablePending;
+        private Coroutine cliAutoStartCoroutine;
+        private string lastCliScriptUri;
+        private string lastCliScriptDisplayName;
 
+        private string localDataRootPath;
         private string textDataPath;
         private string[] textsData;
         private int textsLength;
@@ -101,9 +107,11 @@ namespace ArisStudio
             transitionController.Configure(debugConsole);
 
             end = GetComponent<End>();
+            end?.Configure(soundFactory);
             menuGo = GameObject.Find("FrontSide/Menu") ?? GameObject.Find("Menu");
 
             SetLocalDataPath();
+            ApplyCommandLineArguments();
         }
 
         private void Update()
@@ -195,6 +203,7 @@ namespace ArisStudio
              var rootPath = Directory.GetParent(Application.dataPath).ToString();
 #endif
             var localDataPath = Path.Combine(rootPath, "Data");
+            localDataRootPath = localDataPath;
             sprFactory.SetSprDataPath(localDataPath);
             imageFactory.SetImageDataPath(localDataPath);
             soundFactory.SetSoundDataPath(localDataPath);
@@ -203,12 +212,18 @@ namespace ArisStudio
             bgFxFactory?.SetDataPath(localDataPath);
             textDataPath = Path.Combine(rootPath, "0Txt");
 
+            if (textArea != null)
+            {
+                textArea.LoadDataFont(localDataPath);
+            }
+
             debugConsole.PrintLog("Set Local Data Path");
         }
 
         public void SetWebPath()
         {
             var url = setWebPathInputField.text;
+            localDataRootPath = url;
             sprFactory.SetSprDataPath(url);
             imageFactory.SetImageDataPath(url);
             soundFactory.SetSoundDataPath(url);
@@ -284,24 +299,222 @@ namespace ArisStudio
 
         public void LoadTextData()
         {
-            StartCoroutine(SetTextData(Path.Combine(textDataPath, $"{loadTxtInputField.text}.txt")));
+            var inputText = loadTxtInputField != null ? loadTxtInputField.text : string.Empty;
+            if (!string.IsNullOrEmpty(lastCliScriptUri) &&
+                string.Equals(inputText, lastCliScriptDisplayName, StringComparison.Ordinal))
+            {
+                StartCoroutine(SetTextData(lastCliScriptUri));
+                return;
+            }
+
+            lastCliScriptUri = null;
+            lastCliScriptDisplayName = null;
+            StartCoroutine(SetTextData(Path.Combine(textDataPath, $"{inputText}.txt")));
         }
 
         private void LoadTextData(string txtName)
         {
+            lastCliScriptUri = null;
+            lastCliScriptDisplayName = null;
             StartCoroutine(SetTextData(Path.Combine(textDataPath, $"{txtName}.txt")));
+        }
+
+        private void SyncAutoButtonUi(bool enabled)
+        {
+            var shortcut = FindObjectOfType<OtherShortcut>();
+            if (shortcut == null) return;
+            if (shortcut.autoButtonDefault != null) shortcut.autoButtonDefault.SetActive(!enabled);
+            if (shortcut.autoButtonSelect != null) shortcut.autoButtonSelect.SetActive(enabled);
+        }
+
+        private void ApplyCommandLineArguments()
+        {
+            var args = Environment.GetCommandLineArgs();
+            if (args == null || args.Length <= 1) return;
+
+            var enableAuto = false;
+            string scriptArg = null;
+
+            for (var i = 1; i < args.Length; i++)
+            {
+                var arg = args[i];
+                if (string.IsNullOrEmpty(arg)) continue;
+
+                if (arg.Equals("-auto", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--auto", StringComparison.OrdinalIgnoreCase))
+                {
+                    enableAuto = true;
+                }
+                else if ((arg.Equals("-script", StringComparison.OrdinalIgnoreCase) ||
+                          arg.Equals("--script", StringComparison.OrdinalIgnoreCase)) &&
+                         i + 1 < args.Length)
+                {
+                    scriptArg = args[++i];
+                }
+                else if (arg.StartsWith("-script=", StringComparison.OrdinalIgnoreCase))
+                {
+                    scriptArg = arg.Substring("-script=".Length);
+                }
+                else if (arg.StartsWith("--script=", StringComparison.OrdinalIgnoreCase))
+                {
+                    scriptArg = arg.Substring("--script=".Length);
+                }
+            }
+
+            if (enableAuto)
+            {
+                SetAuto(true);
+                SyncAutoButtonUi(true);
+                cliAutoEnablePending = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(scriptArg))
+            {
+                cliAutoEnablePending = false;
+                return;
+            }
+
+            var cleaned = scriptArg.Trim().Trim('"');
+            if (string.IsNullOrEmpty(cleaned))
+            {
+                cliAutoEnablePending = false;
+                return;
+            }
+
+            cliAutoStartPending = true;
+
+            var scriptName = cleaned.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
+                ? cleaned.Substring(0, cleaned.Length - 4)
+                : cleaned;
+
+            if (File.Exists(cleaned))
+            {
+                var fullPath = Path.GetFullPath(cleaned);
+                var uri = new Uri(fullPath).AbsoluteUri;
+                var displayName = Path.GetFileNameWithoutExtension(fullPath);
+                lastCliScriptUri = uri;
+                lastCliScriptDisplayName = displayName;
+                if (loadTxtInputField != null)
+                {
+                    loadTxtInputField.text = displayName;
+                }
+                StartCoroutine(SetTextData(uri));
+                return;
+            }
+
+            if (!Path.IsPathRooted(cleaned) && !string.IsNullOrEmpty(textDataPath))
+            {
+                var combinedPath = Path.Combine(textDataPath, cleaned);
+                if (File.Exists(combinedPath))
+                {
+                    var fullPath = Path.GetFullPath(combinedPath);
+                    var uri = new Uri(fullPath).AbsoluteUri;
+                    lastCliScriptUri = uri;
+                    lastCliScriptDisplayName = scriptName;
+                    if (loadTxtInputField != null)
+                    {
+                        loadTxtInputField.text = scriptName;
+                    }
+                    StartCoroutine(SetTextData(uri));
+                    return;
+                }
+            }
+
+            if (loadTxtInputField != null)
+            {
+                loadTxtInputField.text = scriptName;
+            }
+            LoadTextData(scriptName);
         }
 
         private IEnumerator SetTextData(string textPath)
         {
-            var www = UnityWebRequest.Get(textPath);
-            yield return www.SendWebRequest();
-            textsData = www.downloadHandler.text.Split('\n');
+            using (var www = UnityWebRequest.Get(textPath))
+            {
+                yield return www.SendWebRequest();
+                if (www.result != UnityWebRequest.Result.Success)
+                {
+                    cliAutoStartPending = false;
+                    cliAutoEnablePending = false;
+                    debugConsole?.PrintLog($"<color=red>Load Text Data Failed: {textPath} ({www.error})</color>");
+                    yield break;
+                }
 
-            textsLength = textsData.Length;
-            PreLoad(textsData);
+                var rawLines = (www.downloadHandler.text ?? string.Empty).Split('\n');
+                var processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
+                textsData = processed.ExpandedLines;
+                textsLength = textsData.Length;
+                PreLoad(textsData, processed.ImplicitPreloadCommands);
 
-            debugConsole.PrintLog($"Load Text Data: <color=lime>{textPath}</color>");
+                debugConsole.PrintLog($"Load Text Data: <color=lime>{textPath}</color>");
+
+                if (cliAutoStartPending)
+                {
+                    var enableAuto = cliAutoEnablePending;
+                    cliAutoStartPending = false;
+                    cliAutoEnablePending = false;
+                    cliAutoStartCoroutine = StartCoroutine(
+                        StartCliPlaybackRoutine(enableAuto, scheduleSessionVersion, runLineNumber));
+                }
+            }
+        }
+
+        private IEnumerator StartCliPlaybackRoutine(bool enableAuto, int expectedSessionVersion, int expectedStartLine)
+        {
+            // Close DebugConsole and Settings panel so CLI-launched stories start directly in player view.
+            if (debugConsole != null && debugConsole.gameObject.activeSelf)
+            {
+                debugConsole.gameObject.SetActive(false);
+            }
+
+            var shortcut = FindObjectOfType<OtherShortcut>();
+            if (shortcut != null)
+            {
+                if (shortcut.settingArea != null && shortcut.settingArea.activeSelf)
+                {
+                    shortcut.settingArea.SetActive(false);
+                }
+
+                if (enableAuto)
+                {
+                    if (shortcut.autoButtonDefault != null) shortcut.autoButtonDefault.SetActive(false);
+                    if (shortcut.autoButtonSelect != null) shortcut.autoButtonSelect.SetActive(true);
+                }
+            }
+            else
+            {
+                var settingMenu = FindObjectOfType<SettingMenu>();
+                if (settingMenu != null && settingMenu.settingArea != null && settingMenu.settingArea.activeSelf)
+                {
+                    settingMenu.settingArea.SetActive(false);
+                }
+            }
+
+            // Allow local async UnityWebRequest preloads (BG/Cover/BGM/SE/Voice) to settle before line 0 runs.
+            yield return new WaitForSeconds(0.8f);
+            cliAutoStartCoroutine = null;
+
+            if (expectedSessionVersion != scheduleSessionVersion)
+            {
+                yield break;
+            }
+
+            if (enableAuto)
+            {
+                SetAuto(true);
+                SyncAutoButtonUi(true);
+            }
+
+            if (runLineNumber == expectedStartLine &&
+                !isPlaying &&
+                !isBanner &&
+                !isSelecting &&
+                !isWaiting &&
+                !isWaitingL2dTimeline &&
+                !isTyping)
+            {
+                isPlaying = true;
+            }
         }
 
         private void Initialize()
@@ -336,6 +549,12 @@ namespace ArisStudio
             isWaiting = false;
             waitTimer = 0f;
             isWaitingL2dTimeline = false;
+            if (cliAutoStartCoroutine != null)
+            {
+                StopCoroutine(cliAutoStartCoroutine);
+                cliAutoStartCoroutine = null;
+            }
+
             scheduleSessionVersion++;
 
             debugConsole.PrintLog("\n<color=orange>Initialize</color>");
@@ -489,9 +708,20 @@ namespace ArisStudio
             }
         }
 
-        private void PreLoad(string[] texts)
+        private void PreLoad(string[] texts, List<string> implicitPreloadCommands = null)
         {
             Initialize();
+
+            if (implicitPreloadCommands != null)
+            {
+                foreach (var cmd in implicitPreloadCommands)
+                {
+                    if (!string.IsNullOrWhiteSpace(cmd))
+                    {
+                        PreLoad(cmd.Trim());
+                    }
+                }
+            }
 
             for (var lineIndex = 0; lineIndex < texts.Length; lineIndex++)
             {
@@ -530,6 +760,10 @@ namespace ArisStudio
                 string[] tt;
                 switch (l[0])
                 {
+                    case "load":
+                    case "char":
+                        break;
+
                     // End
                     case "end":
                         end.EndCommand(text);
@@ -623,7 +857,7 @@ namespace ArisStudio
 
                     // Label
                     case "label":
-                        label.SetLabelText(l[1]);
+                        label.SetLabelText(text);
                         break;
                     // Banner
                     case "banner":

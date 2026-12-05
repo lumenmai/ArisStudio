@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -19,13 +20,26 @@ namespace ArisStudio.Spr
         private GameObject sprBaseGo;
 
         private string sprDataPath, charDataPath;
-        private const float SprScale = 0.0136f;
+        private const float SprScale = 0.01236364f;
 
 
         Dictionary<string, GameObject> ssList = new Dictionary<string, GameObject>();
         // Dictionary<string, GameObject> charList = new Dictionary<string, GameObject>();
 
         List<string> showList = new List<string>();
+        private bool autoLayoutEnabled = false;
+        private float autoLayoutSpeed = 0f;
+
+        private static readonly float[] Layout1X = { 0f };
+        private static readonly float[] Layout1Z = { 0.3f };
+        private static readonly float[] Layout2X = { -5.93f, 5.93f };
+        private static readonly float[] Layout2Z = { 0.2f, 0.2f };
+        private static readonly float[] Layout3X = { -10.37f, 0f, 10.37f };
+        private static readonly float[] Layout3Z = { 0.1f, 0.3f, 0.1f };
+        private static readonly float[] Layout4X = { -11.2f, -3.75f, 3.75f, 11.2f };
+        private static readonly float[] Layout4Z = { 0.1f, 0.25f, 0.25f, 0.1f };
+        private static readonly float[] Layout5X = { -10.37f, -5.93f, 0f, 5.93f, 10.37f };
+        private static readonly float[] Layout5Z = { 0.1f, 0.2f, 0.3f, 0.2f, 0.1f };
 
         private void Start()
         {
@@ -47,6 +61,9 @@ namespace ArisStudio.Spr
             }
 
             ssList.Clear();
+            showList.Clear();
+            autoLayoutEnabled = false;
+            autoLayoutSpeed = 0f;
         }
 
         public void CreateSprGameObjectWithDef(string nameId, string sprName)
@@ -91,6 +108,8 @@ namespace ArisStudio.Spr
             {
                 skeletonAnimation.AnimationState.SetAnimation(0, "00", true);
             }
+
+            ApplyCharacterVerticalCalibration(sprGo, sprSkeletonDataAsset, skeletonAnimation, SprScale);
 
             sprGo.GetComponent<SprState>().SprInit();
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
@@ -154,13 +173,14 @@ namespace ArisStudio.Spr
                 skelData = uwr.downloadHandler.data;
             }
 
+            var appliedScale = SprScale * scale;
             var sprSkeletonDataAsset = CreateRuntimeSkeletonDataAsset(
                 customName,
                 atlasTxt,
                 textures,
                 skelData,
                 stateMaterial,
-                SprScale * scale);
+                appliedScale);
 
             var sprBaseClone = Instantiate(sprBaseGo);
             sprBaseClone.name = nameId;
@@ -173,6 +193,8 @@ namespace ArisStudio.Spr
 
             skeletonAnimation.AnimationState.SetAnimation(0, idle, true);
 
+            ApplyCharacterVerticalCalibration(sprGo, sprSkeletonDataAsset, skeletonAnimation, appliedScale);
+
             sprGo.GetComponent<SprState>().SprInit();
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
@@ -181,6 +203,52 @@ namespace ArisStudio.Spr
             debugConsole.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
 
             sprGo.SetActive(false);
+        }
+
+        private static void ApplyCharacterVerticalCalibration(
+            GameObject sprGo,
+            SkeletonDataAsset skeletonDataAsset,
+            SkeletonAnimation skeletonAnimation,
+            float appliedScale)
+        {
+            var heightWorld = 0f;
+            var skeletonData = skeletonAnimation != null && skeletonAnimation.Skeleton != null
+                ? skeletonAnimation.Skeleton.Data
+                : (skeletonDataAsset != null ? skeletonDataAsset.GetSkeletonData(true) : null);
+
+            if (skeletonData != null && skeletonData.Height > 100f)
+            {
+                heightWorld = skeletonData.Height * appliedScale;
+            }
+            else if (skeletonAnimation != null && skeletonAnimation.Skeleton != null)
+            {
+                skeletonAnimation.Update(0f);
+                float[] tempBuf = null;
+                skeletonAnimation.Skeleton.GetBounds(out _, out _, out _, out var bh, ref tempBuf);
+                if (bh > 1f)
+                {
+                    heightWorld = bh;
+                }
+            }
+
+            if (heightWorld <= 1f)
+            {
+                heightWorld = 2436.6f * appliedScale;
+            }
+
+            sprGo.transform.localPosition = new Vector3(0f, 0.8f + 0.01f * heightWorld, 0f);
+
+            var sprMove = sprGo.GetComponent<SprMove>();
+            if (sprMove != null)
+            {
+                sprMove.SetCharacterWorldHeight(heightWorld);
+            }
+
+            var sprAnim = sprGo.GetComponent<SprAnimation>();
+            if (sprAnim != null)
+            {
+                sprAnim.SetCharacterWorldHeight(heightWorld);
+            }
         }
 
         public static IEnumerator LoadRuntimeSkeletonDataAsset(
@@ -403,21 +471,265 @@ namespace ArisStudio.Spr
         {
             foreach (var s in showList)
             {
-                var sprState = ssList[s].GetComponent<SprState>();
-                if (sprState.IsComm) continue;
+                if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
+                var sprState = sprGo.GetComponent<SprState>();
+                if (sprState == null || sprState.IsComm) continue;
                 if (s == nameId)
                 {
                     sprState.HighLight(1);
                 }
                 else
                 {
-                    sprState.HighLight(0.5f);
+                    sprState.HighLight(0.7f);
+                }
+            }
+        }
+
+        public static bool TryResolveSlotAlias(string token, bool allowBareSlotNumber, out float x, out float defaultZ)
+        {
+            x = 0f;
+            defaultZ = 0f;
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            switch (token.Trim().ToLowerInvariant())
+            {
+                case "farleft":
+                case "left2":
+                case "fl":
+                case "p1":
+                case "slot1":
+                case "#1":
+                    x = -10.37f;
+                    defaultZ = 0.1f;
+                    return true;
+                case "left":
+                case "l":
+                case "p2":
+                case "slot2":
+                case "#2":
+                    x = -5.93f;
+                    defaultZ = 0.2f;
+                    return true;
+                case "center":
+                case "mid":
+                case "c":
+                case "p3":
+                case "slot3":
+                case "#3":
+                    x = 0f;
+                    defaultZ = 0.3f;
+                    return true;
+                case "right":
+                case "r":
+                case "p4":
+                case "slot4":
+                case "#4":
+                    x = 5.93f;
+                    defaultZ = 0.2f;
+                    return true;
+                case "farright":
+                case "right2":
+                case "fr":
+                case "p5":
+                case "slot5":
+                case "#5":
+                    x = 10.37f;
+                    defaultZ = 0.1f;
+                    return true;
+                case "1":
+                    if (!allowBareSlotNumber) return false;
+                    x = -10.37f;
+                    defaultZ = 0.1f;
+                    return true;
+                case "2":
+                    if (!allowBareSlotNumber) return false;
+                    x = -5.93f;
+                    defaultZ = 0.2f;
+                    return true;
+                case "3":
+                    if (!allowBareSlotNumber) return false;
+                    x = 0f;
+                    defaultZ = 0.3f;
+                    return true;
+                case "4":
+                    if (!allowBareSlotNumber) return false;
+                    x = 5.93f;
+                    defaultZ = 0.2f;
+                    return true;
+                case "5":
+                    if (!allowBareSlotNumber) return false;
+                    x = 10.37f;
+                    defaultZ = 0.1f;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public static bool TryParseTargetX(
+            string token,
+            bool allowBareSlotNumber,
+            out float x,
+            out bool hasDefaultZ,
+            out float defaultZ)
+        {
+            x = 0f;
+            hasDefaultZ = false;
+            defaultZ = 0f;
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            if (allowBareSlotNumber)
+            {
+                if (TryResolveSlotAlias(token, true, out x, out defaultZ))
+                {
+                    hasDefaultZ = true;
+                    return true;
+                }
+
+                return TryParseFloat(token, out x);
+            }
+
+            if (TryParseFloat(token, out x))
+            {
+                return true;
+            }
+
+            if (TryResolveSlotAlias(token, false, out x, out defaultZ))
+            {
+                hasDefaultZ = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryParseFloat(string token, out float value)
+        {
+            return float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+
+        private static bool TryParseAutoLayoutToggle(string token, out bool enabled)
+        {
+            enabled = false;
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            switch (token.Trim().ToLowerInvariant())
+            {
+                case "on":
+                case "true":
+                case "1":
+                    enabled = true;
+                    return true;
+                case "off":
+                case "false":
+                case "0":
+                    enabled = false;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static float GetSpriteLocalZ(GameObject sprGo, SprMove sprMove)
+        {
+            var posTransform = sprMove != null && sprMove.sprBase != null
+                ? sprMove.sprBase.transform
+                : sprGo.transform.parent;
+            return posTransform != null ? posTransform.localPosition.z : 0f;
+        }
+
+        private static void ApplySlotPosition(GameObject sprGo, float targetX, bool hasDefaultZ, float defaultZ)
+        {
+            var sprMove = sprGo.GetComponent<SprMove>();
+            if (sprMove == null) return;
+
+            sprMove.SetX(targetX);
+            if (hasDefaultZ && Mathf.Approximately(GetSpriteLocalZ(sprGo, sprMove), 0f))
+            {
+                sprMove.SetZ(defaultZ);
+            }
+        }
+
+        private void AddToShowList(string id)
+        {
+            if (!showList.Contains(id))
+            {
+                showList.Add(id);
+            }
+        }
+
+        public void ApplyLayout(float speed = 0f)
+        {
+            var activeSprites = new List<GameObject>(showList.Count);
+            foreach (var id in showList)
+            {
+                if (ssList.TryGetValue(id, out var sprGo) && sprGo != null)
+                {
+                    activeSprites.Add(sprGo);
+                }
+            }
+
+            var count = activeSprites.Count;
+            if (count == 0) return;
+
+            for (var i = 0; i < count; i++)
+            {
+                var sprGo = activeSprites[i];
+                var sprMove = sprGo.GetComponent<SprMove>();
+                if (sprMove == null) continue;
+
+                float targetX;
+                float targetZ;
+                switch (count)
+                {
+                    case 1:
+                        targetX = Layout1X[i];
+                        targetZ = Layout1Z[i];
+                        break;
+                    case 2:
+                        targetX = Layout2X[i];
+                        targetZ = Layout2Z[i];
+                        break;
+                    case 3:
+                        targetX = Layout3X[i];
+                        targetZ = Layout3Z[i];
+                        break;
+                    case 4:
+                        targetX = Layout4X[i];
+                        targetZ = Layout4Z[i];
+                        break;
+                    case 5:
+                        targetX = Layout5X[i];
+                        targetZ = Layout5Z[i];
+                        break;
+                    default:
+                        var t = (float)i / (count - 1);
+                        targetX = Mathf.Lerp(-12.0f, 12.0f, t);
+                        targetZ = 0.1f + 0.2f * (1f - Mathf.Abs(2f * t - 1f));
+                        break;
+                }
+
+                if (speed > 0f)
+                {
+                    sprMove.Move2X(targetX, speed);
+                }
+                else
+                {
+                    sprMove.SetX(targetX);
+                }
+
+                var currentZ = GetSpriteLocalZ(sprGo, sprMove);
+                if (Mathf.Abs(currentZ) < 0.5f)
+                {
+                    sprMove.SetZ(targetZ);
                 }
             }
         }
 
         public void SprCommand(string sprCommand)
         {
+            if (string.IsNullOrWhiteSpace(sprCommand)) return;
+
             if (sprCommand.StartsWith("spr"))
             {
                 OldSprCommand(sprCommand);
@@ -428,256 +740,321 @@ namespace ArisStudio.Spr
             }
         }
 
-        private void SCommand(string sCommand)
+        private void HideAllSprites(bool direct)
         {
-            var l = sCommand.Split(' ');
-
-            switch (l[2])
+            foreach (var kv in ssList)
             {
-                // SprState
-                case "show":
-                {
-                    ssList[l[1]].GetComponent<SprState>().Show();
-                    showList.Add(l[1]);
-                    break;
-                }
-                case "hide":
-                {
-                    ssList[l[1]].GetComponent<SprState>().Hide();
-                    showList.Remove(l[1]);
-                    break;
-                }
-                case "showD":
-                {
-                    ssList[l[1]].gameObject.SetActive(true);
-                    showList.Add(l[1]);
-                    break;
-                }
-                case "hideD":
-                {
-                    ssList[l[1]].gameObject.SetActive(false);
-                    showList.Remove(l[1]);
-                    break;
-                }
-                case "hl":
-                {
-                    ssList[l[1]].GetComponent<SprState>().HighLight(float.Parse(l[3]));
-                    break;
-                }
-                case "skin":
-                {
-                    ssList[l[1]].GetComponent<SprState>().SetSkin(l[3]);
-                    break;
-                }
-                case "state":
-                {
-                    ssList[l[1]].GetComponent<SprState>().SetState(l[3]);
-                    break;
-                }
+                if (kv.Value == null || !kv.Value.activeSelf) continue;
 
-                // SprEmotion
-                case "emo":
+                if (direct)
                 {
-                    ssList[l[1]].GetComponent<OldSprEmotion>().PlayEmoticon(l[3]);
-                    break;
+                    kv.Value.SetActive(false);
                 }
-                case "emoInit":
+                else
                 {
-                    ssList[l[1]].GetComponent<OldSprEmotion>().InitEmoticon();
-                    break;
-                }
-
-                // SprAnimation
-                case "empty":
-                {
-                    ssList[l[1]].GetComponent<SprAnimation>().Empty();
-                    break;
-                }
-                case "up":
-                {
-                    ssList[l[1]].GetComponent<SprAnimation>().Up();
-                    break;
-                }
-                case "down":
-                {
-                    ssList[l[1]].GetComponent<SprAnimation>().Down();
-                    break;
-                }
-
-                // SprMove
-                case "x":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().SetX(float.Parse(l[3]));
-                    break;
-                }
-                case "y":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().SetY(float.Parse(l[3]));
-                    break;
-                }
-                case "z":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().SetZ(float.Parse(l[3]));
-                    break;
-                }
-                case "move":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().Move2X(float.Parse(l[3]), float.Parse(l[4]));
-                    break;
-                }
-                case "moveX":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().Move2X(float.Parse(l[3]), float.Parse(l[4]));
-                    break;
-                }
-                case "moveY":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().Move2Y(float.Parse(l[3]), float.Parse(l[4]));
-                    break;
-                }
-                case "close":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().Close();
-                    break;
-                }
-                case "back":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().Back();
-                    break;
-                }
-                case "shakeX":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().ShakeX(float.Parse(l[3]), float.Parse(l[4]), float.Parse(l[5]));
-                    break;
-                }
-                case "shakeY":
-                {
-                    ssList[l[1]].GetComponent<SprMove>().ShakeY(float.Parse(l[3]), float.Parse(l[4]), float.Parse(l[5]));
-                    break;
+                    var sprState = kv.Value.GetComponent<SprState>();
+                    if (sprState != null) sprState.Hide();
                 }
             }
+
+            showList.Clear();
+        }
+
+        private bool TryHandleLayoutCommand(string[] l)
+        {
+            if (l.Length < 2) return false;
+
+            if (l[1] == "layout")
+            {
+                var speed = 0f;
+                if (l.Length >= 3 && !TryParseFloat(l[2], out speed))
+                {
+                    return true;
+                }
+
+                ApplyLayout(speed);
+                return true;
+            }
+
+            if (l[1] == "autolayout")
+            {
+                if (l.Length < 3 || !TryParseAutoLayoutToggle(l[2], out var enabled))
+                {
+                    return true;
+                }
+
+                var speed = 0f;
+                if (l.Length >= 4 && !TryParseFloat(l[3], out speed))
+                {
+                    return true;
+                }
+
+                autoLayoutEnabled = enabled;
+                autoLayoutSpeed = enabled ? speed : 0f;
+                if (autoLayoutEnabled && showList.Count > 0)
+                {
+                    ApplyLayout(autoLayoutSpeed);
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        private void SCommand(string sCommand)
+        {
+            var l = sCommand.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (l.Length < 2) return;
+
+            if ((l.Length == 2 || !ssList.ContainsKey(l[1])) && TryHandleLayoutCommand(l))
+            {
+                return;
+            }
+
+            if (l.Length < 3) return;
+
+            if ((l[1] == "hide" || l[1] == "hideD") && l[2].Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                var direct = l[1] == "hideD";
+                if (ssList.TryGetValue(l[2], out var allSprGo) && allSprGo != null)
+                {
+                    if (direct) allSprGo.SetActive(false);
+                    else allSprGo.GetComponent<SprState>().Hide();
+                    showList.Remove(l[2]);
+                    if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
+                }
+                else
+                {
+                    HideAllSprites(direct);
+                }
+
+                return;
+            }
+
+            ExecuteSpriteCommand(l[1], l[2], l);
         }
 
         // ReSharper disable Unity.PerformanceAnalysis
         private void OldSprCommand(string sprCommand)
         {
-            var l = sprCommand.Split(' ');
-            switch (l[1])
+            var l = sprCommand.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (l.Length < 2) return;
+
+            if (TryHandleLayoutCommand(l))
+            {
+                return;
+            }
+
+            if (l.Length < 3) return;
+
+            ExecuteSpriteCommand(l[2], l[1], l);
+        }
+
+        private void ExecuteSpriteCommand(string id, string verb, string[] l)
+        {
+            if ((verb == "hide" || verb == "hideD") &&
+                id.Equals("all", StringComparison.OrdinalIgnoreCase) &&
+                !ssList.ContainsKey(id))
+            {
+                HideAllSprites(verb == "hideD");
+                return;
+            }
+
+            if (!ssList.TryGetValue(id, out var sprGo) || sprGo == null) return;
+
+            switch (verb)
             {
                 // SprState
                 case "show":
+                case "showD":
                 {
-                    ssList[l[2]].GetComponent<SprState>().Show();
-                    showList.Add(l[2]);
+                    var hasExplicitPos = false;
+                    if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
+                    {
+                        ApplySlotPosition(sprGo, targetX, hasDefaultZ, defaultZ);
+                        hasExplicitPos = true;
+                    }
+
+                    if (verb == "showD")
+                    {
+                        sprGo.SetActive(true);
+                    }
+                    else
+                    {
+                        sprGo.GetComponent<SprState>().Show();
+                    }
+
+                    AddToShowList(id);
+                    if (!hasExplicitPos && autoLayoutEnabled)
+                    {
+                        ApplyLayout(autoLayoutSpeed);
+                    }
+
                     break;
                 }
                 case "hide":
                 {
-                    ssList[l[2]].GetComponent<SprState>().Hide();
-                    showList.Remove(l[2]);
-                    break;
-                }
-                case "showD":
-                {
-                    ssList[l[2]].gameObject.SetActive(true);
-                    showList.Add(l[2]);
+                    sprGo.GetComponent<SprState>().Hide();
+                    showList.Remove(id);
+                    if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
                 case "hideD":
                 {
-                    ssList[l[2]].gameObject.SetActive(false);
-                    showList.Remove(l[2]);
+                    sprGo.SetActive(false);
+                    showList.Remove(id);
+                    if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
                 case "hl":
                 {
-                    ssList[l[2]].GetComponent<SprState>().HighLight(float.Parse(l[3]));
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var hlVal))
+                    {
+                        sprGo.GetComponent<SprState>().HighLight(hlVal);
+                    }
                     break;
                 }
                 case "skin":
                 {
-                    ssList[l[2]].GetComponent<SprState>().SetSkin(l[3]);
+                    if (l.Length >= 4) sprGo.GetComponent<SprState>().SetSkin(l[3]);
                     break;
                 }
                 case "state":
                 {
-                    ssList[l[2]].GetComponent<SprState>().SetState(l[3]);
+                    if (l.Length >= 4) sprGo.GetComponent<SprState>().SetState(l[3]);
                     break;
                 }
 
                 // SprEmotion
                 case "emo":
                 {
-                    ssList[l[2]].GetComponent<OldSprEmotion>().PlayEmoticon(l[3]);
+                    if (l.Length >= 4) sprGo.GetComponent<OldSprEmotion>().PlayEmoticon(l[3]);
+                    break;
+                }
+                case "emoInit":
+                {
+                    sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
                     break;
                 }
 
                 // SprAnimation
                 case "empty":
                 {
-                    ssList[l[2]].GetComponent<SprAnimation>().Empty();
+                    sprGo.GetComponent<SprAnimation>().Empty();
                     break;
                 }
                 case "up":
                 {
-                    ssList[l[2]].GetComponent<SprAnimation>().Up();
+                    sprGo.GetComponent<SprAnimation>().Up();
                     break;
                 }
                 case "down":
                 {
-                    ssList[l[2]].GetComponent<SprAnimation>().Down();
+                    sprGo.GetComponent<SprAnimation>().Down();
+                    break;
+                }
+                case "jump":
+                {
+                    sprGo.GetComponent<SprAnimation>().Jump();
+                    break;
+                }
+                case "hophop":
+                {
+                    sprGo.GetComponent<SprAnimation>().HopHop();
+                    break;
+                }
+                case "greeting":
+                {
+                    sprGo.GetComponent<SprAnimation>().Greeting();
                     break;
                 }
 
                 // SprMove
+                case "pos":
+                case "slot":
+                {
+                    if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
+                    {
+                        ApplySlotPosition(sprGo, targetX, hasDefaultZ, defaultZ);
+                    }
+                    break;
+                }
                 case "x":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().SetX(float.Parse(l[3]));
+                    if (l.Length >= 4 && TryParseTargetX(l[3], false, out var targetX, out _, out _))
+                    {
+                        sprGo.GetComponent<SprMove>().SetX(targetX);
+                    }
                     break;
                 }
                 case "y":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().SetY(float.Parse(l[3]));
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var yVal))
+                    {
+                        sprGo.GetComponent<SprMove>().SetY(yVal);
+                    }
                     break;
                 }
                 case "z":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().SetZ(float.Parse(l[3]));
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var zVal))
+                    {
+                        sprGo.GetComponent<SprMove>().SetZ(zVal);
+                    }
                     break;
                 }
                 case "move":
-                {
-                    ssList[l[2]].GetComponent<SprMove>().Move2X(float.Parse(l[3]), float.Parse(l[4]));
-                    break;
-                }
                 case "moveX":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().Move2X(float.Parse(l[3]), float.Parse(l[4]));
+                    if (l.Length >= 5 &&
+                        TryParseTargetX(l[3], false, out var targetX, out _, out _) &&
+                        TryParseFloat(l[4], out var speed))
+                    {
+                        sprGo.GetComponent<SprMove>().Move2X(targetX, speed);
+                    }
                     break;
                 }
                 case "moveY":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().Move2Y(float.Parse(l[3]), float.Parse(l[4]));
+                    if (l.Length >= 5 &&
+                        TryParseFloat(l[3], out var yVal) &&
+                        TryParseFloat(l[4], out var speed))
+                    {
+                        sprGo.GetComponent<SprMove>().Move2Y(yVal, speed);
+                    }
                     break;
                 }
                 case "close":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().Close();
+                    sprGo.GetComponent<SprMove>().Close();
                     break;
                 }
                 case "back":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().Back();
+                    sprGo.GetComponent<SprMove>().Back();
                     break;
                 }
                 case "shakeX":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().ShakeX(float.Parse(l[3]), float.Parse(l[4]), float.Parse(l[5]));
+                    if (l.Length >= 6 &&
+                        TryParseFloat(l[3], out var xa) &&
+                        TryParseFloat(l[4], out var xh) &&
+                        TryParseFloat(l[5], out var xt))
+                    {
+                        sprGo.GetComponent<SprMove>().ShakeX(xa, xh, xt);
+                    }
                     break;
                 }
                 case "shakeY":
                 {
-                    ssList[l[2]].GetComponent<SprMove>().ShakeY(float.Parse(l[3]), float.Parse(l[4]), float.Parse(l[5]));
+                    if (l.Length >= 6 &&
+                        TryParseFloat(l[3], out var ya) &&
+                        TryParseFloat(l[4], out var yh) &&
+                        TryParseFloat(l[5], out var yt))
+                    {
+                        sprGo.GetComponent<SprMove>().ShakeY(ya, yh, yt);
+                    }
                     break;
                 }
             }

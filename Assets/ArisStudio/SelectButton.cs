@@ -27,7 +27,9 @@ namespace ArisStudio
         public Text text33;
 
         private bool isSelecting;
+        private bool staticTextLayoutsConfigured;
         private Coroutine autoSelectCoroutine;
+        private Font currentFont;
 
         private readonly List<string> optionTargets = new List<string>();
         private readonly List<Button> activeButtons = new List<Button>();
@@ -40,6 +42,17 @@ namespace ArisStudio
         private const float DynamicDefaultSpacing = 125f;
         private const float DynamicMaxSpan = 680f;
         private const float DynamicCenterY = 100f;
+        private const float TextHorizontalPadding = 40f;
+        private const float TextVerticalPadding = 6f;
+        private const float FallbackMaxTextWidth = 1260f;
+        private const float FallbackMaxTextHeight = 88f;
+        private const int BestFitMinSize = 26;
+        private const int BestFitMaxSize = 40;
+
+        private void Awake()
+        {
+            ConfigureStaticButtonTextLayouts();
+        }
 
         private void Update()
         {
@@ -93,8 +106,30 @@ namespace ArisStudio
             Initialize();
         }
 
+        public void SetFont(Font f)
+        {
+            if (f == null) return;
+
+            currentFont = f;
+            if (text1 != null) text1.font = f;
+            if (text21 != null) text21.font = f;
+            if (text22 != null) text22.font = f;
+            if (text31 != null) text31.font = f;
+            if (text32 != null) text32.font = f;
+            if (text33 != null) text33.font = f;
+
+            for (var i = 0; i < dynamicTexts.Count; i++)
+            {
+                if (dynamicTexts[i] != null)
+                {
+                    dynamicTexts[i].font = f;
+                }
+            }
+        }
+
         public void Initialize()
         {
+            ConfigureStaticButtonTextLayouts();
             isSelecting = false;
             if (autoSelectCoroutine != null)
             {
@@ -220,6 +255,15 @@ namespace ArisStudio
 
                 var btn = cloneGo.GetComponent<Button>();
                 var txt = cloneGo.GetComponentInChildren<Text>(true);
+                if (txt != null)
+                {
+                    if (currentFont != null)
+                    {
+                        txt.font = currentFont;
+                    }
+
+                    ConfigureButtonTextLayout(txt);
+                }
 
                 // Replace persistent scene-serialized onClick calls (which point to Select(1)).
                 btn.onClick = new Button.ButtonClickedEvent();
@@ -228,6 +272,46 @@ namespace ArisStudio
 
                 dynamicButtons.Add(btn);
                 dynamicTexts.Add(txt);
+            }
+        }
+
+        private void ConfigureStaticButtonTextLayouts()
+        {
+            if (staticTextLayoutsConfigured) return;
+            staticTextLayoutsConfigured = true;
+
+            ConfigureButtonTextLayout(text1);
+            ConfigureButtonTextLayout(text21);
+            ConfigureButtonTextLayout(text22);
+            ConfigureButtonTextLayout(text31);
+            ConfigureButtonTextLayout(text32);
+            ConfigureButtonTextLayout(text33);
+        }
+
+        private static void ConfigureButtonTextLayout(Text label)
+        {
+            if (label == null) return;
+
+            label.resizeTextForBestFit = true;
+            label.resizeTextMinSize = BestFitMinSize;
+            label.resizeTextMaxSize = BestFitMaxSize;
+            label.horizontalOverflow = HorizontalWrapMode.Wrap;
+            label.verticalOverflow = VerticalWrapMode.Truncate;
+            label.lineSpacing = 1.0f;
+
+            var rt = label.rectTransform;
+            if (rt == null) return;
+
+            if (rt.anchorMin == Vector2.zero && rt.anchorMax == Vector2.one)
+            {
+                rt.offsetMin = new Vector2(TextHorizontalPadding, TextVerticalPadding);
+                rt.offsetMax = new Vector2(-TextHorizontalPadding, -TextVerticalPadding);
+            }
+            else
+            {
+                rt.sizeDelta = new Vector2(
+                    Mathf.Min(rt.sizeDelta.x, FallbackMaxTextWidth),
+                    Mathf.Min(rt.sizeDelta.y, FallbackMaxTextHeight));
             }
         }
     }

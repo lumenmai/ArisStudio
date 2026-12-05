@@ -7,6 +7,7 @@ namespace ArisStudio.Sound
     public class SoundEffect : MonoBehaviour
     {
         private const int MaxChannels = 16;
+        private const string SeVolumePrefKey = "ArisStudio.SeVolume";
 
         public Slider vSlider;
         public Text vText;
@@ -31,6 +32,7 @@ namespace ArisStudio.Sound
         private float downTime;
         private const float ChangeDownTime = 1;
         private float ov;
+        private bool isRestoring;
 
         private void Awake()
         {
@@ -55,7 +57,22 @@ namespace ArisStudio.Sound
                 channelVolume = 1f
             });
 
-            if (vSlider != null)
+            if (PlayerPrefs.HasKey(SeVolumePrefKey))
+            {
+                isRestoring = true;
+                try
+                {
+                    globalVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(SeVolumePrefKey));
+                    if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(globalVolume * 10f));
+                    if (vText != null) vText.text = $"{globalVolume:F1} v";
+                    ApplyVolumes();
+                }
+                finally
+                {
+                    isRestoring = false;
+                }
+            }
+            else if (vSlider != null)
             {
                 globalVolume = Mathf.Clamp01(vSlider.value / 10f);
                 if (vText != null) vText.text = $"{globalVolume:F1} v";
@@ -89,7 +106,7 @@ namespace ArisStudio.Sound
             }
             else
             {
-                globalVolume = downTime / ChangeDownTime * ov;
+                globalVolume = (1f - Mathf.Clamp01(downTime / ChangeDownTime)) * ov;
                 ApplyVolumes();
             }
         }
@@ -100,7 +117,7 @@ namespace ArisStudio.Sound
             Stop();
             idVolumes.Clear();
             lastUsedChannel = null;
-            ChangeVolume();
+            ApplySliderVolume(saveToPrefs: false);
         }
 
         public void SetSoundEffect(AudioClip ac)
@@ -383,6 +400,11 @@ namespace ArisStudio.Sound
 
         public void ChangeVolume()
         {
+            ApplySliderVolume(saveToPrefs: !isRestoring);
+        }
+
+        private void ApplySliderVolume(bool saveToPrefs)
+        {
             EnsureInitialized();
             down = false;
             if (vSlider != null)
@@ -391,12 +413,19 @@ namespace ArisStudio.Sound
             }
             if (vText != null) vText.text = $"{globalVolume:F1} v";
             ApplyVolumes();
+
+            if (saveToPrefs)
+            {
+                PlayerPrefs.SetFloat(SeVolumePrefKey, globalVolume);
+                PlayerPrefs.Save();
+            }
         }
 
         public void Down()
         {
             EnsureInitialized();
             ov = globalVolume;
+            downTime = 0f;
             down = true;
         }
     }

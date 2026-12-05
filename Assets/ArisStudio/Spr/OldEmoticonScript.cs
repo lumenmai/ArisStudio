@@ -88,6 +88,25 @@ namespace ArisStudio.Spr
                 { "SFX_Emoticon_Motion_Twinkle", new EmotionAlias("Twinkle", "SFX_Emoticon_Motion_Twinkle") },
             };
 
+        private static readonly Dictionary<string, Vector2> EmotionTargetLocalPos =
+            new Dictionary<string, Vector2>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "E", new Vector2(-2.54f, 16.27f) },
+                { "Q", new Vector2(-2.67f, 14.14f) },
+                { "Twinkle", new Vector2(-3.80f, 15.02f) },
+                { "Heart", new Vector2(-4.20f, 16.00f) },
+                { "Sweat", new Vector2(-2.67f, 15.02f) },
+                { "Aggro", new Vector2(-2.00f, 14.39f) },
+                { "Sad", new Vector2(-2.67f, 15.02f) },
+                { "Shy", new Vector2(-2.00f, 14.26f) },
+                { "Idea", new Vector2(-2.20f, 15.02f) },
+                { "Note", new Vector2(-3.60f, 15.02f) },
+                { "Chat", new Vector2(-2.50f, 13.80f) },
+                { "EQ", new Vector2(-3.00f, 14.26f) },
+                { RuntimeZzzKey, new Vector2(-2.34f, 13.76f) },
+                { "Zzz", new Vector2(-2.34f, 13.76f) },
+            };
+
         private static readonly Dictionary<string, AudioClip> CachedClips = new Dictionary<string, AudioClip>();
         private static Sprite cachedZzzSprite;
 
@@ -107,6 +126,7 @@ namespace ArisStudio.Spr
             if (string.IsNullOrEmpty(emoticon)) return;
 
             StopCurrentEmotion();
+            if (!gameObject.activeInHierarchy) return;
 
             var targetChildName = emoticon;
             string audioResourceName = null;
@@ -130,6 +150,8 @@ namespace ArisStudio.Spr
                 return;
             }
 
+            ApplyEmotionLocalPosition(targetChildName, targetTf.localPosition);
+
             animName = targetChildName;
             gm = targetTf.gameObject;
             anim = gm.GetComponent<Animator>();
@@ -151,7 +173,10 @@ namespace ArisStudio.Spr
 
                 gm.SetActive(true);
                 EnsureOverrideAudioSource();
-                overrideAudioSource.PlayOneShot(overrideClip);
+                if (CanPlayAudioSource(overrideAudioSource))
+                {
+                    overrideAudioSource.PlayOneShot(overrideClip);
+                }
             }
             else
             {
@@ -164,6 +189,22 @@ namespace ArisStudio.Spr
             }
 
             playing = true;
+        }
+
+        private void ApplyEmotionLocalPosition(string emotionKey, Vector3 childLocalPos)
+        {
+            if (!EmotionTargetLocalPos.TryGetValue(emotionKey, out var target)) return;
+
+            var scale = transform.localScale;
+            transform.localPosition = new Vector3(
+                target.x - childLocalPos.x * scale.x,
+                target.y - childLocalPos.y * scale.y,
+                -1f);
+        }
+
+        private static bool CanPlayAudioSource(AudioSource audioSource)
+        {
+            return audioSource != null && audioSource.enabled && audioSource.gameObject.activeInHierarchy;
         }
 
         private void Update()
@@ -253,6 +294,7 @@ namespace ArisStudio.Spr
                 return;
             }
 
+            ApplyEmotionLocalPosition(RuntimeZzzKey, Vector3.zero);
             zzzObject.SetActive(true);
             zzzCoroutine = StartCoroutine(PlayZzzRoutine());
         }

@@ -47,6 +47,17 @@ namespace ArisStudio.Sound
         private int l2dVoiceRequestVersion;
         private Coroutine l2dVoiceCoroutine;
         private int l2dSfxSessionVersion;
+        private Coroutine endingBgmFadeCoroutine;
+        private int endingBgmFadeVersion;
+        private AudioSource endingBgmSource;
+        private float endingBgmRestoreVolume;
+        private bool hasEndingBgmRestoreVolume;
+
+        private const string UiClickSfxFileName = "UI_Button_Touch.wav";
+        private string cachedUiClickSfxDataPath;
+        private bool hasCheckedUiClickSfx;
+        private bool hasLocalUiClickSfx;
+        private SelectButton cachedSelectButton;
 
         private void Awake()
         {
@@ -71,14 +82,24 @@ namespace ArisStudio.Sound
 
         public void SetSoundDataPath(string rootPath)
         {
+            var nextSoundEffectDataPath = Path.Combine(rootPath, "SoundEffect");
+            if (!string.Equals(soundEffectDataPath, nextSoundEffectDataPath, StringComparison.Ordinal))
+            {
+                cachedUiClickSfxDataPath = null;
+                hasCheckedUiClickSfx = false;
+                hasLocalUiClickSfx = false;
+                soundEffectList.Remove(UiClickSfxFileName);
+            }
+
             bgmDataPath = Path.Combine(rootPath, "Bgm");
-            soundEffectDataPath = Path.Combine(rootPath, "SoundEffect");
+            soundEffectDataPath = nextSoundEffectDataPath;
             voiceDataPath = Path.Combine(rootPath, "Voice");
         }
 
         public void Initialize()
         {
             EnsureVoice();
+            CancelEndingBgmFade();
             CancelL2dBgmState();
             CancelL2dVoiceState();
             l2dSfxSessionVersion++;
@@ -87,7 +108,7 @@ namespace ArisStudio.Sound
             bgmLoopPoints.Clear();
             bgm.Stop();
             bgm.ClearLoopInterval();
-            bgm.ChangeVolume();
+            bgm.RefreshVolumeFromSlider();
 
             soundEffectList.Clear();
             se.ResetState();
@@ -234,6 +255,7 @@ namespace ArisStudio.Sound
                         break;
                     }
 
+                    CancelEndingBgmFade();
                     CancelL2dBgmState();
                     bgm.SetBgm(bgmClip);
                     if (bgmLoopPoints.TryGetValue(l[2], out var presetLoop))
@@ -244,10 +266,12 @@ namespace ArisStudio.Sound
                     break;
 
                 case "play":
+                    CancelEndingBgmFade();
                     bgm.Play();
                     break;
 
                 case "stop":
+                    CancelEndingBgmFade();
                     CancelL2dBgmState();
                     bgm.Stop();
                     break;
@@ -260,6 +284,7 @@ namespace ArisStudio.Sound
                 case "vol":
                     if (l.Length >= 3 && TryParseFloat(l[2], out var bgmVol))
                     {
+                        CancelEndingBgmFade();
                         bgm.SetVolume(bgmVol);
                     }
                     break;
@@ -271,6 +296,7 @@ namespace ArisStudio.Sound
                 case "fade":
                     if (l.Length >= 4 && TryParseFloat(l[2], out var targetVol) && TryParseFloat(l[3], out var duration))
                     {
+                        CancelEndingBgmFade();
                         bgm.Fade(targetVol, duration);
                         debugConsole?.PrintLog($"Fade Bgm: <color=lime>{targetVol:F2}</color> ({duration:F2}s)");
                     }
@@ -537,11 +563,80 @@ namespace ArisStudio.Sound
             }
         }
 
+        public void FadeOutAndStopBgm(float duration = 1.2f)
+        {
+            CancelEndingBgmFade();
+
+            if (bgm == null) return;
+            var bgmSource = bgm.GetComponent<AudioSource>();
+            if (bgmSource == null || !bgmSource.isPlaying) return;
+
+            var savedVolume = bgmSource.volume;
+            if (duration <= 0f)
+            {
+                bgm.Stop();
+                bgmSource.volume = savedVolume;
+                return;
+            }
+
+            endingBgmSource = bgmSource;
+            endingBgmRestoreVolume = savedVolume;
+            hasEndingBgmRestoreVolume = true;
+            endingBgmFadeVersion++;
+            endingBgmFadeCoroutine = StartCoroutine(
+                FadeOutAndStopBgmCoroutine(bgmSource, savedVolume, duration, endingBgmFadeVersion));
+        }
+
+        private void CancelEndingBgmFade()
+        {
+            endingBgmFadeVersion++;
+            if (endingBgmFadeCoroutine != null)
+            {
+                StopCoroutine(endingBgmFadeCoroutine);
+                endingBgmFadeCoroutine = null;
+            }
+
+            if (hasEndingBgmRestoreVolume && endingBgmSource != null)
+            {
+                endingBgmSource.volume = endingBgmRestoreVolume;
+            }
+
+            endingBgmSource = null;
+            hasEndingBgmRestoreVolume = false;
+        }
+
+        private IEnumerator FadeOutAndStopBgmCoroutine(AudioSource bgmSource, float startVolume, float duration, int version)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (version != endingBgmFadeVersion || bgmSource == null) yield break;
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                bgmSource.volume = Mathf.Lerp(startVolume, 0f, t);
+                yield return null;
+            }
+
+            if (version != endingBgmFadeVersion) yield break;
+
+            bgm?.Stop();
+            if (bgmSource != null)
+            {
+                bgmSource.volume = startVolume;
+            }
+
+            endingBgmFadeCoroutine = null;
+            endingBgmSource = null;
+            hasEndingBgmRestoreVolume = false;
+        }
+
         #region L2D BGM Linkage
 
         public void PlayL2dBgm(string bgmIdOrFile, float fadeDuration = 0.6f)
         {
             if (string.IsNullOrEmpty(bgmIdOrFile) || bgm == null) return;
+
+            CancelEndingBgmFade();
 
             if (!hasSavedL2dBgm)
             {
@@ -828,10 +923,15 @@ namespace ArisStudio.Sound
             l2dVoiceCoroutine = StartCoroutine(PlayL2dVoiceSequenceCoroutine(specs, gapSeconds, l2dVoiceRequestVersion, onComplete));
         }
 
-        public void StopL2dVoice()
+        public void StopVoice()
         {
             CancelL2dVoiceState();
             voice?.Stop();
+        }
+
+        public void StopL2dVoice()
+        {
+            StopVoice();
         }
 
         private void CancelL2dVoiceState()
@@ -971,7 +1071,69 @@ namespace ArisStudio.Sound
 
         #region L2D SFX Linkage
 
+        public void PlayUiClickSfx()
+        {
+            if (HasLocalUiClickSfx() && se != null)
+            {
+                PlayOneShotSeFromData(UiClickSfxFileName, 1f);
+                return;
+            }
+
+            PlayFallbackSelectSound();
+        }
+
+        private bool HasLocalUiClickSfx()
+        {
+            if (string.IsNullOrEmpty(soundEffectDataPath))
+            {
+                return false;
+            }
+
+            if (hasCheckedUiClickSfx &&
+                string.Equals(cachedUiClickSfxDataPath, soundEffectDataPath, StringComparison.Ordinal))
+            {
+                return hasLocalUiClickSfx;
+            }
+
+            cachedUiClickSfxDataPath = soundEffectDataPath;
+            hasCheckedUiClickSfx = true;
+
+            if (soundEffectDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                soundEffectDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                hasLocalUiClickSfx = false;
+                return false;
+            }
+
+            var localFilePath = ToLocalFilePath(Path.Combine(soundEffectDataPath, UiClickSfxFileName));
+            hasLocalUiClickSfx = File.Exists(localFilePath);
+            return hasLocalUiClickSfx;
+        }
+
+        private void PlayFallbackSelectSound()
+        {
+            if (cachedSelectButton == null)
+            {
+                cachedSelectButton = FindObjectOfType<SelectButton>(true);
+            }
+
+            if (cachedSelectButton != null && cachedSelectButton.selectSound != null)
+            {
+                cachedSelectButton.selectSound.Play();
+            }
+        }
+
+        public void PlayOneShotSeFromData(string fileName, float volumeScale = 1f)
+        {
+            PlayOneShotSeInternal(fileName, volumeScale, 1f, silentOnMissing: true);
+        }
+
         public void PlayL2dSfx(string clipName, float volume = 1f, float pitch = 1f)
+        {
+            PlayOneShotSeInternal(clipName, volume, pitch, silentOnMissing: false);
+        }
+
+        private void PlayOneShotSeInternal(string clipName, float volume, float pitch, bool silentOnMissing)
         {
             if (string.IsNullOrEmpty(clipName) || se == null) return;
 
@@ -981,21 +1143,27 @@ namespace ArisStudio.Sound
                 return;
             }
 
-            StartCoroutine(LoadAndPlayL2dSfxCoroutine(clipName, volume, pitch, l2dSfxSessionVersion));
+            StartCoroutine(LoadAndPlaySfxCoroutine(clipName, volume, pitch, l2dSfxSessionVersion, silentOnMissing));
         }
 
-        private IEnumerator LoadAndPlayL2dSfxCoroutine(string clipName, float volume, float pitch, int sessionVersion)
+        private IEnumerator LoadAndPlaySfxCoroutine(string clipName, float volume, float pitch, int sessionVersion, bool silentOnMissing)
         {
             if (string.IsNullOrEmpty(soundEffectDataPath))
             {
-                debugConsole?.PrintLog($"<color=yellow>L2D SFX path not configured: {clipName}</color>");
+                if (!silentOnMissing)
+                {
+                    debugConsole?.PrintLog($"<color=yellow>L2D SFX path not configured: {clipName}</color>");
+                }
                 yield break;
             }
 
             var resolvedName = ResolveL2dSfxFileName(clipName);
             if (string.IsNullOrEmpty(resolvedName))
             {
-                debugConsole?.PrintLog($"<color=yellow>L2D SFX not found: {clipName}</color>");
+                if (!silentOnMissing)
+                {
+                    debugConsole?.PrintLog($"<color=yellow>L2D SFX not found: {clipName}</color>");
+                }
                 yield break;
             }
 
@@ -1007,14 +1175,20 @@ namespace ArisStudio.Sound
 
                 if (www.result != UnityWebRequest.Result.Success)
                 {
-                    debugConsole?.PrintLog($"<color=yellow>Failed to load L2D SFX: {resolvedName} ({www.error})</color>");
+                    if (!silentOnMissing)
+                    {
+                        debugConsole?.PrintLog($"<color=yellow>Failed to load L2D SFX: {resolvedName} ({www.error})</color>");
+                    }
                     yield break;
                 }
 
                 var clip = DownloadHandlerAudioClip.GetContent(www);
                 if (clip == null)
                 {
-                    debugConsole?.PrintLog($"<color=yellow>Failed to decode L2D SFX: {resolvedName}</color>");
+                    if (!silentOnMissing)
+                    {
+                        debugConsole?.PrintLog($"<color=yellow>Failed to decode L2D SFX: {resolvedName}</color>");
+                    }
                     yield break;
                 }
 

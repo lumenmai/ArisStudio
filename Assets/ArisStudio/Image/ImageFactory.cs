@@ -172,7 +172,7 @@ namespace ArisStudio.Image
 
                             StopBgCrossfade(clearOverlay: true);
                             var bgSetTmp = backgroundList[l[2]];
-                            backgroundImage.rectTransform.sizeDelta = new Vector2(bgSetTmp.width, bgSetTmp.height) * 1.6f;
+                            backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgSetTmp.width, bgSetTmp.height);
                             backgroundImage.texture = bgSetTmp;
                             backgroundImage.color = new Color(1, 1, 1, 0);
                             bgShowTimer = 0f;
@@ -195,7 +195,7 @@ namespace ArisStudio.Image
                             bgShowing = false;
                             bgHiding = false;
                             var bgChangeTmp = backgroundList[l[2]];
-                            backgroundImage.rectTransform.sizeDelta = new Vector2(bgChangeTmp.width, bgChangeTmp.height) * 1.6f;
+                            backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgChangeTmp.width, bgChangeTmp.height);
                             backgroundImage.texture = bgChangeTmp;
                             break;
 
@@ -342,7 +342,7 @@ namespace ArisStudio.Image
                 if (bgOverlayImage != null && bgOverlayImage.gameObject.activeSelf && bgOverlayImage.texture != null && bgOverlayImage.color.a > 0.5f)
                 {
                     var prevTex = bgOverlayImage.texture;
-                    backgroundImage.rectTransform.sizeDelta = new Vector2(prevTex.width, prevTex.height) * 1.6f;
+                    backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(prevTex.width, prevTex.height);
                     backgroundImage.texture = prevTex;
                     backgroundImage.color = new Color(1, 1, 1, bgOverlayImage.color.a);
                 }
@@ -354,7 +354,7 @@ namespace ArisStudio.Image
 
             if (duration <= 0f)
             {
-                backgroundImage.rectTransform.sizeDelta = new Vector2(nextTex.width, nextTex.height) * 1.6f;
+                backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(nextTex.width, nextTex.height);
                 backgroundImage.texture = nextTex;
                 backgroundImage.color = Color.white;
                 if (bgOverlayImage != null)
@@ -368,9 +368,19 @@ namespace ArisStudio.Image
             bgCrossfadeCoroutine = StartCoroutine(CrossfadeBackgroundCoroutine(nextTex, duration));
         }
 
+        private static Vector2 ComputeBgAspectFillSize(float texWidth, float texHeight)
+        {
+            const float refW = 1920f;
+            const float refH = 1080f;
+            const float shakeMargin = 2048f / 1920f; // ~1.0667f
+            if (texWidth <= 0f || texHeight <= 0f) return new Vector2(refW * shakeMargin, refH * shakeMargin);
+            var scale = Mathf.Max(refW / texWidth, refH / texHeight) * shakeMargin;
+            return new Vector2(texWidth * scale, texHeight * scale);
+        }
+
         private IEnumerator CrossfadeBackgroundCoroutine(Texture2D nextTex, float duration)
         {
-            bgOverlayImage.rectTransform.sizeDelta = new Vector2(nextTex.width, nextTex.height) * 1.6f;
+            bgOverlayImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(nextTex.width, nextTex.height);
             bgOverlayImage.texture = nextTex;
             bgOverlayImage.color = new Color(1, 1, 1, 0);
             bgOverlayImage.gameObject.SetActive(true);
@@ -387,7 +397,7 @@ namespace ArisStudio.Image
                 yield return null;
             }
 
-            backgroundImage.rectTransform.sizeDelta = new Vector2(nextTex.width, nextTex.height) * 1.6f;
+            backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(nextTex.width, nextTex.height);
             backgroundImage.texture = nextTex;
             backgroundImage.color = Color.white;
 

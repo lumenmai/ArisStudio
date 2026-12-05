@@ -1,15 +1,29 @@
 ﻿using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 
 namespace ArisStudio
 {
     public class OtherShortcut : MonoBehaviour
     {
+        private const float PlayAdvanceCooldown = 0.15f;
+
         public GameObject settingArea, autoButtonDefault, autoButtonSelect;
         public DebugConsole debugConsole;
         public MainControl mainControl;
 
+        private float scrollCooldownTimer;
+        private float ctrlSkipTimer;
+        private SelectButton cachedSelectButton;
+        private ScreenSetting cachedScreenSetting;
+
         private void Update()
         {
+            if (scrollCooldownTimer > 0f)
+            {
+                scrollCooldownTimer -= Time.unscaledDeltaTime;
+            }
+
             if (debugConsole.gameObject.activeSelf)
             {
                 if (Input.GetKeyDown(KeyCode.Return))
@@ -22,6 +36,12 @@ namespace ArisStudio
                     debugConsole.gameObject.SetActive(false);
                 }
 
+                return;
+            }
+
+            if (IsInputFieldFocused())
+            {
+                ctrlSkipTimer = 0f;
                 return;
             }
 
@@ -66,13 +86,102 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.F))
             {
-                Screen.fullScreen = !Screen.fullScreen;
+                ToggleFullScreen();
             }
 
-            if (Input.GetKeyDown(KeyCode.H) && (settingArea == null || !settingArea.activeSelf))
+            var isStoryPlaybackMode = settingArea == null || !settingArea.activeSelf;
+            if (isStoryPlaybackMode)
+            {
+                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+                {
+                    mainControl.SetPlay();
+                }
+
+                if (Input.mouseScrollDelta.y < -0.05f && scrollCooldownTimer <= 0f)
+                {
+                    mainControl.SetPlay();
+                    scrollCooldownTimer = PlayAdvanceCooldown;
+                }
+
+                var isCtrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+                if (isCtrlHeld && !Input.GetKey(KeyCode.D) && !IsSelectChoiceActive())
+                {
+                    ctrlSkipTimer += Time.unscaledDeltaTime;
+                    if (ctrlSkipTimer >= PlayAdvanceCooldown)
+                    {
+                        ctrlSkipTimer = 0f;
+                        mainControl.SetPlay();
+                    }
+                }
+                else
+                {
+                    ctrlSkipTimer = 0f;
+                }
+            }
+            else
+            {
+                ctrlSkipTimer = 0f;
+            }
+
+            if (Input.GetKeyDown(KeyCode.H) && isStoryPlaybackMode)
             {
                 mainControl.ToggleUiVisibility();
             }
+        }
+
+        private static bool IsInputFieldFocused()
+        {
+            return EventSystem.current != null &&
+                   EventSystem.current.currentSelectedGameObject != null &&
+                   EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null;
+        }
+
+        private bool IsSelectChoiceActive()
+        {
+            if (cachedSelectButton == null)
+            {
+                cachedSelectButton = mainControl != null && mainControl.selectButton != null
+                    ? mainControl.selectButton
+                    : FindObjectOfType<SelectButton>(true);
+            }
+
+            if (cachedSelectButton == null) return false;
+
+            if ((cachedSelectButton.button1 != null && cachedSelectButton.button1.gameObject.activeInHierarchy) ||
+                (cachedSelectButton.button21 != null && cachedSelectButton.button21.gameObject.activeInHierarchy) ||
+                (cachedSelectButton.button31 != null && cachedSelectButton.button31.gameObject.activeInHierarchy))
+            {
+                return true;
+            }
+
+            var activeChildButtons = cachedSelectButton.GetComponentsInChildren<Button>(false);
+            for (var i = 0; i < activeChildButtons.Length; i++)
+            {
+                if (activeChildButtons[i] != null && activeChildButtons[i].gameObject != cachedSelectButton.gameObject)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void ToggleFullScreen()
+        {
+            if (cachedScreenSetting == null)
+            {
+                cachedScreenSetting = FindObjectOfType<ScreenSetting>(true);
+            }
+
+            if (cachedScreenSetting != null)
+            {
+                cachedScreenSetting.ChangeFullScreen();
+                return;
+            }
+
+            Screen.fullScreen = !Screen.fullScreen;
+            PlayerPrefs.SetInt("ArisStudio.FullScreen", Screen.fullScreen ? 1 : 0);
+            PlayerPrefs.Save();
         }
     }
 }
