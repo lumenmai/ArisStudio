@@ -797,10 +797,14 @@ namespace ArisStudio.Sound
 
         #region L2D Voice Linkage
 
-        public void PlayL2dVoiceSequence(IList<string> voiceSpecs, float gapSeconds = 0.15f)
+        public void PlayL2dVoiceSequence(IList<string> voiceSpecs, float gapSeconds = 0.15f, Action onComplete = null)
         {
             CancelL2dVoiceState();
-            if (voiceSpecs == null || voiceSpecs.Count == 0) return;
+            if (voiceSpecs == null || voiceSpecs.Count == 0)
+            {
+                onComplete?.Invoke();
+                return;
+            }
 
             var specs = new List<string>(voiceSpecs.Count);
             for (var i = 0; i < voiceSpecs.Count; i++)
@@ -812,9 +816,13 @@ namespace ArisStudio.Sound
                 }
             }
 
-            if (specs.Count == 0) return;
+            if (specs.Count == 0)
+            {
+                onComplete?.Invoke();
+                return;
+            }
 
-            l2dVoiceCoroutine = StartCoroutine(PlayL2dVoiceSequenceCoroutine(specs, gapSeconds, l2dVoiceRequestVersion));
+            l2dVoiceCoroutine = StartCoroutine(PlayL2dVoiceSequenceCoroutine(specs, gapSeconds, l2dVoiceRequestVersion, onComplete));
         }
 
         public void StopL2dVoice()
@@ -833,7 +841,7 @@ namespace ArisStudio.Sound
             }
         }
 
-        private IEnumerator PlayL2dVoiceSequenceCoroutine(List<string> specs, float gapSeconds, int version)
+        private IEnumerator PlayL2dVoiceSequenceCoroutine(List<string> specs, float gapSeconds, int version, Action onComplete)
         {
             for (var i = 0; i < specs.Count; i++)
             {
@@ -897,6 +905,7 @@ namespace ArisStudio.Sound
             if (version == l2dVoiceRequestVersion)
             {
                 l2dVoiceCoroutine = null;
+                onComplete?.Invoke();
             }
         }
 

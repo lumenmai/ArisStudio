@@ -41,6 +41,9 @@ namespace ArisStudio.Image
         {
             public GameObject gameObject;
             public SkeletonAnimation skeletonAnimation;
+            public GameObject introSceneGo;
+            public SkeletonAnimation introSceneAnimation;
+            public string introSceneAnim;
             public Vector3 baseLocalPosition;
             public Vector3 baseLocalScale;
             public string defaultIdleAnim;
@@ -51,6 +54,8 @@ namespace ArisStudio.Image
             public readonly Dictionary<string, List<string>> boundVoices = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             public Coroutine moveCoroutine;
             public Coroutine scaleCoroutine;
+            public Coroutine introCoroutine;
+            public int animVersion;
         }
 
         private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>();
@@ -85,9 +90,17 @@ namespace ArisStudio.Image
 
             foreach (var kv in bgSprList)
             {
-                if (kv.Value != null && kv.Value.gameObject != null)
+                if (kv.Value != null)
                 {
-                    Destroy(kv.Value.gameObject);
+                    kv.Value.animVersion++;
+                    if (kv.Value.gameObject != null)
+                    {
+                        Destroy(kv.Value.gameObject);
+                    }
+                    if (kv.Value.introSceneGo != null)
+                    {
+                        Destroy(kv.Value.introSceneGo);
+                    }
                 }
             }
 
@@ -168,14 +181,40 @@ namespace ArisStudio.Image
 
             if (loadVersion != sessionVersion || skeletonDataAsset == null) yield break;
 
+            var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
+            var assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem;
+
+            SkeletonDataAsset sceneSkeletonDataAsset = null;
+            if (assetKey.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && !IsHttpUrl(resolvedPath))
+            {
+                var scenePath = ResolveSiblingScenePath(resolvedPath);
+                if (!string.IsNullOrEmpty(scenePath))
+                {
+                    yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
+                        scenePath,
+                        Path.GetFileName(scenePath),
+                        bgMaterial,
+                        loadScale,
+                        asset => sceneSkeletonDataAsset = asset,
+                        debugConsole);
+
+                    if (loadVersion != sessionVersion) yield break;
+                }
+            }
+
             EnsureBgSprBase();
 
             if (bgSprList.TryGetValue(id, out var existing) && existing != null)
             {
+                existing.animVersion++;
                 StopEntryCoroutines(existing);
                 if (existing.gameObject != null)
                 {
                     Destroy(existing.gameObject);
+                }
+                if (existing.introSceneGo != null)
+                {
+                    Destroy(existing.introSceneGo);
                 }
                 bgSprList.Remove(id);
             }
@@ -258,7 +297,6 @@ namespace ArisStudio.Image
                 go.transform.localPosition = new Vector3(-localCenterOffset.x, -localCenterOffset.y, 0f);
             }
 
-            var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
             var entry = new BgSprEntry
             {
                 gameObject = go,
@@ -268,9 +306,45 @@ namespace ArisStudio.Image
                 defaultIdleAnim = defaultIdleAnim,
                 entryAnim = entryAnim,
                 hasExplicitLoadAnim = hasExplicitLoadAnim,
-                assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem,
+                assetKey = assetKey,
                 boundBgm = boundBgm
             };
+
+            if (sceneSkeletonDataAsset != null)
+            {
+                var sceneGo = new GameObject(id + "_scene");
+                sceneGo.transform.SetParent(bgSprBase.transform, false);
+                sceneGo.transform.localPosition = entry.baseLocalPosition;
+                sceneGo.transform.localScale = entry.baseLocalScale;
+
+                var sceneAnimComp = SkeletonAnimation.AddToGameObject(sceneGo, sceneSkeletonDataAsset);
+                sceneAnimComp.Initialize(false);
+                if (sceneAnimComp.AnimationState?.Data != null)
+                {
+                    sceneAnimComp.AnimationState.Data.DefaultMix = 0.2f;
+                }
+                sceneAnimComp.Skeleton.SetSlotsToSetupPose();
+
+                var sceneSkeletonData = sceneAnimComp.Skeleton?.Data ?? sceneSkeletonDataAsset.GetSkeletonData(false);
+                var introSceneAnim = SelectSceneIntroAnimationName(sceneSkeletonData);
+                if (!string.IsNullOrEmpty(introSceneAnim))
+                {
+                    sceneAnimComp.AnimationState.SetAnimation(0, introSceneAnim, false);
+                }
+                sceneAnimComp.Update(0f);
+                sceneAnimComp.LateUpdate();
+
+                var sceneMeshRenderer = sceneGo.GetComponent<MeshRenderer>();
+                if (sceneMeshRenderer != null)
+                {
+                    sceneMeshRenderer.sortingOrder = 0;
+                }
+
+                sceneGo.SetActive(false);
+                entry.introSceneGo = sceneGo;
+                entry.introSceneAnimation = sceneAnimComp;
+                entry.introSceneAnim = introSceneAnim;
+            }
 
             bgSprList[id] = entry;
             go.SetActive(false);
@@ -298,6 +372,9 @@ namespace ArisStudio.Image
                     break;
                 case "state":
                     HandleState(tokens);
+                    break;
+                case "idle":
+                    HandleIdle(tokens);
                     break;
                 case "talk":
                 case "act":
@@ -353,13 +430,27 @@ namespace ArisStudio.Image
 
             foreach (var kv in bgSprList)
             {
-                if (kv.Key != id && kv.Value != null && kv.Value.gameObject != null)
+                if (kv.Key != id && kv.Value != null)
                 {
-                    kv.Value.gameObject.SetActive(false);
+                    kv.Value.animVersion++;
+                    StopEntryCoroutines(kv.Value);
+                    if (kv.Value.gameObject != null)
+                    {
+                        kv.Value.gameObject.SetActive(false);
+                    }
+                    if (kv.Value.introSceneGo != null)
+                    {
+                        kv.Value.introSceneGo.SetActive(false);
+                    }
                 }
             }
 
             StopEntryCoroutines(entry);
+            entry.animVersion++;
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
 
             var hideUi = false;
             var skipIntro = false;
@@ -374,9 +465,20 @@ namespace ArisStudio.Image
             for (var i = 3; i < tokens.Length; i++)
             {
                 var tok = tokens[i];
-                if (tok.Equals("hideui", StringComparison.OrdinalIgnoreCase))
+                if (tok.Equals("hideui", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("pure", StringComparison.OrdinalIgnoreCase))
                 {
                     hideUi = true;
+                }
+                else if (tok.Equals("bg", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Story background preset: skip intro cut, keep current BGM, suppress lobby voice.
+                    skipIntro = true;
+                    forceIntro = false;
+                    skipBgm = true;
+                    forceBgm = false;
+                    skipVoice = true;
+                    forceVoice = false;
                 }
                 else if (tok.Equals("nointro", StringComparison.OrdinalIgnoreCase) ||
                          tok.Equals("skipintro", StringComparison.OrdinalIgnoreCase))
@@ -409,7 +511,8 @@ namespace ArisStudio.Image
                     forceVoice = true;
                     skipVoice = false;
                 }
-                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase))
+                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("mute", StringComparison.OrdinalIgnoreCase))
                 {
                     skipVoice = true;
                     forceVoice = false;
@@ -431,15 +534,50 @@ namespace ArisStudio.Image
             entry.gameObject.transform.localPosition = entry.baseLocalPosition + new Vector3(x, y, 0f);
             entry.gameObject.transform.localScale = entry.baseLocalScale * scale;
 
-            var state = entry.skeletonAnimation.AnimationState;
-            state.ClearTracks();
-            entry.skeletonAnimation.Skeleton.SetToSetupPose();
-
             var shouldPlayIntro = !skipIntro
                 && !string.IsNullOrEmpty(entry.entryAnim)
                 && !string.IsNullOrEmpty(entry.defaultIdleAnim)
                 && entry.entryAnim != entry.defaultIdleAnim
                 && (forceIntro || !entry.hasExplicitLoadAnim);
+
+            var hasIntroScene = shouldPlayIntro
+                && entry.introSceneGo != null
+                && !string.IsNullOrEmpty(entry.introSceneAnim);
+
+            onL2dHideUiChanged?.Invoke(hideUi);
+
+            if (!skipBgm)
+            {
+                var resolvedBgm = ResolveBgmForEntry(entry, inlineBgm, forceBgm);
+                if (!string.IsNullOrEmpty(resolvedBgm))
+                {
+                    soundFactory?.PlayL2dBgm(resolvedBgm);
+                }
+            }
+
+            if (hasIntroScene)
+            {
+                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition;
+                entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                entry.gameObject.SetActive(false);
+                entry.introSceneGo.SetActive(true);
+
+                var pendingEntryVoices = !skipVoice
+                    ? ResolveStartVoicesForEntry(entry, inlineVoices, forceVoice)
+                    : null;
+                if (pendingEntryVoices != null && pendingEntryVoices.Count > 0)
+                {
+                    soundFactory?.StopL2dVoice();
+                }
+
+                entry.introCoroutine = StartCoroutine(
+                    PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion));
+                return;
+            }
+
+            var state = entry.skeletonAnimation.AnimationState;
+            state.ClearTracks();
+            entry.skeletonAnimation.Skeleton.SetToSetupPose();
 
             if (shouldPlayIntro)
             {
@@ -454,20 +592,13 @@ namespace ArisStudio.Image
             entry.skeletonAnimation.Update(0f);
             entry.gameObject.SetActive(true);
 
-            onL2dHideUiChanged?.Invoke(hideUi);
-
-            if (!skipBgm)
-            {
-                var resolvedBgm = ResolveBgmForEntry(entry, inlineBgm, forceBgm);
-                if (!string.IsNullOrEmpty(resolvedBgm))
-                {
-                    soundFactory?.PlayL2dBgm(resolvedBgm);
-                }
-            }
-
             if (!skipVoice && (shouldPlayIntro || forceVoice || (inlineVoices != null && inlineVoices.Count > 0)))
             {
                 PlayStartVoiceForEntry(entry, inlineVoices, forceVoice);
+            }
+            else if (skipVoice)
+            {
+                soundFactory?.StopL2dVoice();
             }
         }
 
@@ -496,6 +627,28 @@ namespace ArisStudio.Image
                 {
                     inlineVoices = ParseVoiceSpecList(tok.Substring(6));
                 }
+            }
+
+            InterruptIntroAndActivateMain(entry, false);
+
+            if (entry.introSceneGo != null && !string.IsNullOrEmpty(entry.introSceneAnim))
+            {
+                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition;
+                entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                entry.gameObject.SetActive(false);
+                entry.introSceneGo.SetActive(true);
+
+                var pendingEntryVoices = !skipVoice
+                    ? ResolveStartVoicesForEntry(entry, inlineVoices, forceVoice)
+                    : null;
+                if (pendingEntryVoices != null && pendingEntryVoices.Count > 0)
+                {
+                    soundFactory?.StopL2dVoice();
+                }
+
+                entry.introCoroutine = StartCoroutine(
+                    PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion));
+                return;
             }
 
             var state = entry.skeletonAnimation.AnimationState;
@@ -550,7 +703,13 @@ namespace ArisStudio.Image
             {
                 if (TryGetEntry(targetId, out var entry))
                 {
+                    entry.animVersion++;
+                    StopEntryCoroutines(entry);
                     entry.gameObject.SetActive(false);
+                    if (entry.introSceneGo != null)
+                    {
+                        entry.introSceneGo.SetActive(false);
+                    }
                 }
                 if (!HasActiveBgSpr())
                 {
@@ -569,9 +728,18 @@ namespace ArisStudio.Image
 
             foreach (var kv in bgSprList)
             {
-                if (kv.Value != null && kv.Value.gameObject != null)
+                if (kv.Value != null)
                 {
-                    kv.Value.gameObject.SetActive(false);
+                    kv.Value.animVersion++;
+                    StopEntryCoroutines(kv.Value);
+                    if (kv.Value.gameObject != null)
+                    {
+                        kv.Value.gameObject.SetActive(false);
+                    }
+                    if (kv.Value.introSceneGo != null)
+                    {
+                        kv.Value.introSceneGo.SetActive(false);
+                    }
                 }
             }
 
@@ -641,6 +809,8 @@ namespace ArisStudio.Image
                 return;
             }
 
+            InterruptIntroAndActivateMain(entry, true);
+
             var state = entry.skeletonAnimation.AnimationState;
             state.SetAnimation(track, animName, loop);
             if (!loop)
@@ -653,6 +823,27 @@ namespace ArisStudio.Image
                 {
                     state.AddEmptyAnimation(track, 0.25f, 0f);
                 }
+            }
+        }
+
+        private void HandleIdle(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            InterruptIntroAndActivateMain(entry, true);
+
+            var state = entry.skeletonAnimation.AnimationState;
+            if (state == null) return;
+
+            if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+            {
+                state.SetAnimation(0, entry.defaultIdleAnim, true);
+            }
+
+            for (var t = 1; t <= 4; t++)
+            {
+                state.SetEmptyAnimation(t, 0.2f);
             }
         }
 
@@ -669,6 +860,19 @@ namespace ArisStudio.Image
             }
 
             var rawName = tokens[3];
+            int? partNumber = null;
+            var dashIdx = rawName.LastIndexOf('-');
+            if (dashIdx > 0 && dashIdx < rawName.Length - 1)
+            {
+                var suffixPart = rawName.Substring(dashIdx + 1);
+                if (int.TryParse(suffixPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedDashPart) &&
+                    parsedDashPart > 0)
+                {
+                    partNumber = parsedDashPart;
+                    rawName = rawName.Substring(0, dashIdx);
+                }
+            }
+
             var baseName = rawName;
             if (baseName.Length > 2 &&
                 (baseName.EndsWith("_M", StringComparison.OrdinalIgnoreCase) ||
@@ -683,7 +887,10 @@ namespace ArisStudio.Image
                 baseName = verb == "pat" ? $"Pat_{padded}" : $"Talk_{padded}";
             }
 
-            var loop = baseName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
+            var isPat = string.Equals(verb, "pat", StringComparison.OrdinalIgnoreCase) ||
+                        baseName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
+
+            bool? explicitLoop = null;
             var forceVoice = false;
             var skipVoice = false;
             List<string> inlineVoices = null;
@@ -692,22 +899,24 @@ namespace ArisStudio.Image
                 var tok = tokens[i];
                 if (tok.Equals("true", StringComparison.OrdinalIgnoreCase) ||
                     tok.Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("hold", StringComparison.OrdinalIgnoreCase) ||
                     tok == "1")
                 {
-                    loop = true;
+                    explicitLoop = true;
                 }
                 else if (tok.Equals("false", StringComparison.OrdinalIgnoreCase) ||
                          tok.Equals("once", StringComparison.OrdinalIgnoreCase) ||
                          tok == "0")
                 {
-                    loop = false;
+                    explicitLoop = false;
                 }
                 else if (tok.Equals("withvoice", StringComparison.OrdinalIgnoreCase))
                 {
                     forceVoice = true;
                     skipVoice = false;
                 }
-                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase))
+                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("mute", StringComparison.OrdinalIgnoreCase))
                 {
                     skipVoice = true;
                     forceVoice = false;
@@ -716,13 +925,65 @@ namespace ArisStudio.Image
                 {
                     inlineVoices = ParseVoiceSpecList(tok.Substring(6));
                 }
+                else if (tok.StartsWith("part=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var partRaw = tok.Substring(5).Trim();
+                    if (int.TryParse(partRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedPart) &&
+                        parsedPart > 0)
+                    {
+                        partNumber = parsedPart;
+                    }
+                    else
+                    {
+                        debugConsole?.PrintLog($"<color=yellow>Invalid L2D voice part: {tok}</color>");
+                    }
+                }
             }
 
             var bodyAnim = FindAnimationWithSuffix(skeletonData, baseName, "_M");
             var faceAnim = FindAnimationWithSuffix(skeletonData, baseName, "_A");
-            var state = entry.skeletonAnimation.AnimationState;
-            var playedAnim = false;
+            var exactAnim = (bodyAnim == null && faceAnim == null)
+                ? FindAnimationExactIgnoreCase(skeletonData, rawName)
+                : null;
 
+            if (bodyAnim == null && faceAnim == null && exactAnim == null)
+            {
+                debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {rawName}</color>");
+                return;
+            }
+
+            InterruptIntroAndActivateMain(entry, true);
+            var myVersion = entry.animVersion;
+
+            var resolvedVoices = skipVoice
+                ? null
+                : ResolveTalkVoicesForEntry(entry, rawName, baseName, verb, inlineVoices, forceVoice, partNumber);
+            var hasVoice = resolvedVoices != null && resolvedVoices.Count > 0;
+
+            bool loop;
+            bool syncReturnToVoice;
+            if (explicitLoop.HasValue)
+            {
+                loop = explicitLoop.Value;
+                syncReturnToVoice = false;
+            }
+            else if (isPat)
+            {
+                loop = true;
+                syncReturnToVoice = false;
+            }
+            else if (hasVoice)
+            {
+                loop = true;
+                syncReturnToVoice = true;
+            }
+            else
+            {
+                loop = false;
+                syncReturnToVoice = false;
+            }
+
+            var state = entry.skeletonAnimation.AnimationState;
             if (bodyAnim != null || faceAnim != null)
             {
                 if (bodyAnim != null)
@@ -742,32 +1003,27 @@ namespace ArisStudio.Image
                         state.AddEmptyAnimation(1, 0.25f, 0f);
                     }
                 }
-
-                playedAnim = true;
             }
             else
             {
-                var exactAnim = FindAnimationExactIgnoreCase(skeletonData, rawName);
-                if (exactAnim != null)
+                state.SetAnimation(0, exactAnim, loop);
+                if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
                 {
-                    state.SetAnimation(0, exactAnim, loop);
-                    if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
-                    {
-                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
-                    }
-                    playedAnim = true;
+                    state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
                 }
             }
 
-            if (!playedAnim)
+            if (hasVoice)
             {
-                debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {rawName}</color>");
-                return;
+                Action onComplete = syncReturnToVoice
+                    ? (Action)(() => ReturnEntryToIdle(entry, myVersion))
+                    : null;
+                soundFactory.PlayL2dVoiceSequence(resolvedVoices, 0.15f, onComplete);
             }
-
-            if (!skipVoice)
+            else if (skipVoice || !isPat)
             {
-                PlayTalkVoiceForEntry(entry, rawName, baseName, verb, inlineVoices, forceVoice);
+                // Starting a silent/muted talk line stops any lingering voice from the previous line.
+                soundFactory?.StopL2dVoice();
             }
         }
 
@@ -1008,12 +1264,19 @@ namespace ArisStudio.Image
             {
                 var entry = kv.Value;
                 if (entry == null) continue;
+                entry.animVersion++;
                 StopEntryCoroutines(entry);
                 if (entry.gameObject != null)
                 {
                     entry.gameObject.transform.localPosition = entry.baseLocalPosition;
                     entry.gameObject.transform.localScale = entry.baseLocalScale;
                     entry.gameObject.SetActive(false);
+                }
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition;
+                    entry.introSceneGo.transform.localScale = entry.baseLocalScale;
+                    entry.introSceneGo.SetActive(false);
                 }
             }
 
@@ -1028,49 +1291,54 @@ namespace ArisStudio.Image
             }
         }
 
-        private void PlayStartVoiceForEntry(BgSprEntry entry, List<string> inlineVoices, bool forceVoice)
+        private List<string> ResolveStartVoicesForEntry(BgSprEntry entry, List<string> inlineVoices, bool forceVoice)
         {
-            if (entry == null || soundFactory == null) return;
+            if (entry == null || soundFactory == null) return null;
 
-            List<string> voices = null;
             if (inlineVoices != null && inlineVoices.Count > 0)
             {
-                voices = inlineVoices;
+                return inlineVoices;
             }
-            else if (TryGetBoundVoice(entry, new[] { "0", "start", "start_idle_01" }, out var bound))
+            if (TryGetBoundVoice(entry, new[] { "0", "start", "start_idle_01" }, out var bound))
             {
-                voices = bound;
+                return bound;
             }
-            else if (autoVoiceEnabled || forceVoice)
+            if (autoVoiceEnabled || forceVoice)
             {
-                voices = ResolveAutoVoiceSequence(entry, 0);
+                return ResolveAutoVoiceSequence(entry, 0);
             }
 
+            return null;
+        }
+
+        private void PlayStartVoiceForEntry(BgSprEntry entry, List<string> inlineVoices, bool forceVoice)
+        {
+            var voices = ResolveStartVoicesForEntry(entry, inlineVoices, forceVoice);
             if (voices != null && voices.Count > 0)
             {
                 soundFactory.PlayL2dVoiceSequence(voices);
             }
         }
 
-        private void PlayTalkVoiceForEntry(
+        private List<string> ResolveTalkVoicesForEntry(
             BgSprEntry entry,
             string rawName,
             string baseName,
             string verb,
             List<string> inlineVoices,
-            bool forceVoice)
+            bool forceVoice,
+            int? partNumber = null)
         {
-            if (entry == null || soundFactory == null) return;
+            if (entry == null || soundFactory == null) return null;
 
             var isPat = string.Equals(verb, "pat", StringComparison.OrdinalIgnoreCase) ||
                         baseName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
 
-            List<string> voices = null;
             if (inlineVoices != null && inlineVoices.Count > 0)
             {
-                voices = inlineVoices;
+                return inlineVoices;
             }
-            else if (isPat)
+            if (isPat)
             {
                 var candidates = new List<string>(4) { baseName };
                 if (!IsDigitsOnly(rawName))
@@ -1084,33 +1352,29 @@ namespace ArisStudio.Image
                 }
                 if (TryGetBoundVoice(entry, candidates, out var boundPat))
                 {
-                    voices = boundPat;
+                    return boundPat;
                 }
-            }
-            else
-            {
-                var hasTalkSlot = TryExtractSlotIndexAfterPrefix(baseName, "Talk_", out var talkSlot);
-                var candidates = new List<string>(4) { rawName, baseName };
-                if (hasTalkSlot)
-                {
-                    candidates.Add(talkSlot.ToString(CultureInfo.InvariantCulture));
-                    candidates.Add(talkSlot.ToString("D2", CultureInfo.InvariantCulture));
-                }
-
-                if (TryGetBoundVoice(entry, candidates, out var boundTalk))
-                {
-                    voices = boundTalk;
-                }
-                else if (hasTalkSlot && (autoVoiceEnabled || forceVoice))
-                {
-                    voices = ResolveAutoVoiceSequence(entry, talkSlot);
-                }
+                return null;
             }
 
-            if (voices != null && voices.Count > 0)
+            var hasTalkSlot = TryExtractSlotIndexAfterPrefix(baseName, "Talk_", out var talkSlot);
+            var talkCandidates = new List<string>(4) { rawName, baseName };
+            if (hasTalkSlot)
             {
-                soundFactory.PlayL2dVoiceSequence(voices);
+                talkCandidates.Add(talkSlot.ToString(CultureInfo.InvariantCulture));
+                talkCandidates.Add(talkSlot.ToString("D2", CultureInfo.InvariantCulture));
             }
+
+            if (TryGetBoundVoice(entry, talkCandidates, out var boundTalk))
+            {
+                return boundTalk;
+            }
+            if (hasTalkSlot && (autoVoiceEnabled || forceVoice))
+            {
+                return ResolveAutoVoiceSequence(entry, talkSlot, partNumber);
+            }
+
+            return null;
         }
 
         private static bool TryGetBoundVoice(BgSprEntry entry, IList<string> keys, out List<string> voices)
@@ -1213,7 +1477,7 @@ namespace ArisStudio.Image
             return false;
         }
 
-        private List<string> ResolveAutoVoiceSequence(BgSprEntry entry, int slotIndex)
+        private List<string> ResolveAutoVoiceSequence(BgSprEntry entry, int slotIndex, int? partNumber = null)
         {
             if (soundFactory == null || entry == null || string.IsNullOrEmpty(entry.assetKey) || slotIndex < 0)
             {
@@ -1291,6 +1555,31 @@ namespace ArisStudio.Image
                             }
                         }
                     }
+                }
+
+                if (partNumber.HasValue)
+                {
+                    if (multiParts.Count > 0)
+                    {
+                        if (multiParts.TryGetValue(partNumber.Value, out var exactPartPath))
+                        {
+                            return new List<string> { MakeRelativeUnixPath(voiceRoot, exactPartPath) };
+                        }
+                        debugConsole?.PrintLog($"<color=yellow>L2D voice part={partNumber.Value} not found for slot {slotIndex}</color>");
+                        return null;
+                    }
+
+                    if (!string.IsNullOrEmpty(singleFile))
+                    {
+                        if (partNumber.Value == 1)
+                        {
+                            return new List<string> { MakeRelativeUnixPath(voiceRoot, singleFile) };
+                        }
+                        debugConsole?.PrintLog($"<color=yellow>L2D voice part={partNumber.Value} not found for slot {slotIndex}</color>");
+                        return null;
+                    }
+
+                    continue;
                 }
 
                 if (multiParts.Count > 0)
@@ -1521,13 +1810,126 @@ namespace ArisStudio.Image
         {
             foreach (var kv in bgSprList)
             {
-                if (kv.Value != null && kv.Value.gameObject != null && kv.Value.gameObject.activeSelf)
+                if (kv.Value != null &&
+                    ((kv.Value.gameObject != null && kv.Value.gameObject.activeSelf) ||
+                     (kv.Value.introSceneGo != null && kv.Value.introSceneGo.activeSelf)))
                 {
                     return true;
                 }
             }
 
             return false;
+        }
+
+        private IEnumerator PlayIntroSceneThenHomeCoroutine(BgSprEntry entry, List<string> pendingEntryVoices, int myVersion)
+        {
+            if (entry == null || entry.introSceneGo == null || entry.introSceneAnimation == null || string.IsNullOrEmpty(entry.introSceneAnim))
+            {
+                yield break;
+            }
+
+            var sceneState = entry.introSceneAnimation.AnimationState;
+            sceneState.ClearTracks();
+            entry.introSceneAnimation.Skeleton.SetToSetupPose();
+            var tr = sceneState.SetAnimation(0, entry.introSceneAnim, false);
+            entry.introSceneAnimation.Update(0f);
+            entry.introSceneAnimation.LateUpdate();
+
+            var maxWait = tr != null && tr.Animation != null
+                ? Mathf.Max(0.1f, tr.Animation.Duration + 0.05f)
+                : 0.1f;
+            var elapsed = 0f;
+
+            while (entry.animVersion == myVersion && tr != null && !tr.IsComplete && elapsed < maxWait)
+            {
+                yield return null;
+                elapsed += Time.deltaTime;
+            }
+
+            if (entry.animVersion != myVersion)
+            {
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.SetActive(false);
+                }
+                yield break;
+            }
+
+            entry.introCoroutine = null;
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
+            if (entry.gameObject != null)
+            {
+                entry.gameObject.SetActive(true);
+            }
+
+            if (entry.skeletonAnimation != null)
+            {
+                var state = entry.skeletonAnimation.AnimationState;
+                state.ClearTracks();
+                entry.skeletonAnimation.Skeleton.SetToSetupPose();
+                if (!string.IsNullOrEmpty(entry.entryAnim))
+                {
+                    if (!string.IsNullOrEmpty(entry.defaultIdleAnim) && entry.entryAnim != entry.defaultIdleAnim)
+                    {
+                        state.SetAnimation(0, entry.entryAnim, false);
+                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    }
+                    else
+                    {
+                        state.SetAnimation(0, entry.entryAnim, true);
+                    }
+                }
+                else if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    state.SetAnimation(0, entry.defaultIdleAnim, true);
+                }
+
+                entry.skeletonAnimation.Update(0f);
+                entry.skeletonAnimation.LateUpdate();
+            }
+
+            if (pendingEntryVoices != null && pendingEntryVoices.Count > 0)
+            {
+                soundFactory?.PlayL2dVoiceSequence(pendingEntryVoices);
+            }
+        }
+
+        private void ReturnEntryToIdle(BgSprEntry entry, int expectedVersion)
+        {
+            if (entry == null || entry.gameObject == null || !entry.gameObject.activeInHierarchy) return;
+            if (entry.animVersion != expectedVersion) return;
+            if (entry.skeletonAnimation == null) return;
+
+            var state = entry.skeletonAnimation.AnimationState;
+            if (state == null) return;
+
+            if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+            {
+                state.SetAnimation(0, entry.defaultIdleAnim, true);
+            }
+            state.SetEmptyAnimation(1, 0.25f);
+        }
+
+        private void InterruptIntroAndActivateMain(BgSprEntry entry, bool activateMain)
+        {
+            if (entry == null) return;
+            entry.animVersion++;
+            if (entry.introCoroutine != null)
+            {
+                StopCoroutine(entry.introCoroutine);
+                entry.introCoroutine = null;
+            }
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
+            if (activateMain && entry.gameObject != null && !entry.gameObject.activeSelf)
+            {
+                entry.gameObject.SetActive(true);
+            }
         }
 
         private IEnumerator MoveEntryCoroutine(BgSprEntry entry, Vector3 targetPos, float duration)
@@ -1542,10 +1944,21 @@ namespace ArisStudio.Image
                 elapsed += Time.deltaTime;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 tr.localPosition = Vector3.LerpUnclamped(startPos, targetPos, t);
+                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
+                {
+                    entry.introSceneGo.transform.localPosition = tr.localPosition;
+                }
                 yield return null;
             }
 
-            if (tr != null) tr.localPosition = targetPos;
+            if (tr != null)
+            {
+                tr.localPosition = targetPos;
+                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
+                {
+                    entry.introSceneGo.transform.localPosition = targetPos;
+                }
+            }
             entry.moveCoroutine = null;
         }
 
@@ -1561,10 +1974,21 @@ namespace ArisStudio.Image
                 elapsed += Time.deltaTime;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 tr.localScale = Vector3.LerpUnclamped(startScale, targetScale, t);
+                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
+                {
+                    entry.introSceneGo.transform.localScale = tr.localScale;
+                }
                 yield return null;
             }
 
-            if (tr != null) tr.localScale = targetScale;
+            if (tr != null)
+            {
+                tr.localScale = targetScale;
+                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
+                {
+                    entry.introSceneGo.transform.localScale = targetScale;
+                }
+            }
             entry.scaleCoroutine = null;
         }
 
@@ -1579,6 +2003,11 @@ namespace ArisStudio.Image
             {
                 StopCoroutine(entry.scaleCoroutine);
                 entry.scaleCoroutine = null;
+            }
+            if (entry.introCoroutine != null)
+            {
+                StopCoroutine(entry.introCoroutine);
+                entry.introCoroutine = null;
             }
         }
 
@@ -1721,6 +2150,53 @@ namespace ArisStudio.Image
             }
 
             return skeletonData.Animations.Count > 0 ? skeletonData.Animations.Items[0].Name : null;
+        }
+
+        private static string SelectSceneIntroAnimationName(SkeletonData skeletonData)
+        {
+            if (skeletonData == null) return null;
+            if (skeletonData.FindAnimation("Start_Idle_01") != null)
+            {
+                return "Start_Idle_01";
+            }
+            return skeletonData.Animations.Count > 0 ? skeletonData.Animations.Items[0].Name : null;
+        }
+
+        private static string ResolveSiblingScenePath(string resolvedPath)
+        {
+            var localResolved = ToLocalFilePath(resolvedPath);
+            if (string.IsNullOrEmpty(localResolved)) return null;
+
+            var dir = Path.GetDirectoryName(localResolved);
+            var fileStem = Path.GetFileName(localResolved);
+            if (string.IsNullOrEmpty(fileStem) ||
+                !fileStem.EndsWith("_home", StringComparison.OrdinalIgnoreCase) ||
+                fileStem.Length <= 5)
+            {
+                return null;
+            }
+
+            var sceneStem = fileStem.Substring(0, fileStem.Length - 5) + "_scene";
+            var directCandidate = string.IsNullOrEmpty(dir) ? sceneStem : Path.Combine(dir, sceneStem);
+            if (File.Exists(directCandidate + ".skel"))
+            {
+                return directCandidate;
+            }
+
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                var files = Directory.GetFiles(dir, "*.skel");
+                for (var i = 0; i < files.Length; i++)
+                {
+                    var stem = Path.GetFileNameWithoutExtension(files[i]);
+                    if (string.Equals(stem, sceneStem, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Path.Combine(dir, stem);
+                    }
+                }
+            }
+
+            return null;
         }
 
         private static bool IsHttpUrl(string path)
