@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using ArisStudio.Image;
 using ArisStudio.ScreenEffect;
@@ -31,6 +32,10 @@ namespace ArisStudio
         private ImageFactory imageFactory;
         private SoundFactory soundFactory;
         private ScreenEffectFactory screenEffectFactory;
+        private BgSprFactory bgSprFactory;
+        private CameraController cameraController;
+        private ScreenFilterEffect screenFilterEffect;
+        private VideoFactory videoFactory;
         private End end;
 
         private bool isPlaying, isTyping, isSelecting, isBanner;
@@ -57,6 +62,22 @@ namespace ArisStudio
             imageFactory = GetComponent<ImageFactory>();
             soundFactory = GetComponent<SoundFactory>();
             screenEffectFactory = GetComponent<ScreenEffectFactory>();
+
+            bgSprFactory = GetComponent<BgSprFactory>() ?? gameObject.AddComponent<BgSprFactory>();
+            bgSprFactory.Configure(debugConsole, sprFactory);
+
+            cameraController = GetComponent<CameraController>() ?? gameObject.AddComponent<CameraController>();
+            cameraController.Configure(debugConsole, imageFactory);
+
+            var mainCam = Camera.main;
+            if (mainCam != null)
+            {
+                screenFilterEffect = mainCam.GetComponent<ScreenFilterEffect>() ?? mainCam.gameObject.AddComponent<ScreenFilterEffect>();
+                screenFilterEffect.Configure(debugConsole);
+            }
+
+            videoFactory = GetComponent<VideoFactory>() ?? gameObject.AddComponent<VideoFactory>();
+            videoFactory.Configure(debugConsole);
 
             end = GetComponent<End>();
 
@@ -132,6 +153,8 @@ namespace ArisStudio
             sprFactory.SetSprDataPath(localDataPath);
             imageFactory.SetImageDataPath(localDataPath);
             soundFactory.SetSoundDataPath(localDataPath);
+            bgSprFactory?.SetDataPath(localDataPath);
+            videoFactory?.SetVideoDataPath(localDataPath);
             textDataPath = Path.Combine(rootPath, "0Txt");
 
             debugConsole.PrintLog("Set Local Data Path");
@@ -143,6 +166,8 @@ namespace ArisStudio
             sprFactory.SetSprDataPath(url);
             imageFactory.SetImageDataPath(url);
             soundFactory.SetSoundDataPath(url);
+            bgSprFactory?.SetDataPath(url);
+            videoFactory?.SetVideoDataPath(url);
 
             debugConsole.PrintLog($"Set Web Path: <color=lime>{url}</color>");
         }
@@ -231,6 +256,10 @@ namespace ArisStudio
             imageFactory.Initialize();
             soundFactory.Initialize();
             screenEffectFactory.Initialize();
+            bgSprFactory?.Initialize();
+            cameraController?.Initialize();
+            screenFilterEffect?.Initialize();
+            videoFactory?.Initialize();
             end.Clear();
             selectButton.Initialize();
 
@@ -314,6 +343,35 @@ namespace ArisStudio
                     {
                         var voiceRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
                         soundFactory.LoadVoice(textSplit[2], voiceRelPath);
+                        break;
+                    }
+                    case "bgS":
+                    case "l2d":
+                    {
+                        var bgScale = 0f;
+                        string bgAnim = null;
+                        if (textSplit.Length >= 5)
+                        {
+                            if (float.TryParse(textSplit[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedScale))
+                            {
+                                bgScale = parsedScale;
+                                if (textSplit.Length >= 6)
+                                {
+                                    bgAnim = textSplit[5];
+                                }
+                            }
+                            else
+                            {
+                                bgAnim = textSplit[4];
+                            }
+                        }
+                        bgSprFactory.LoadBgSpr(textSplit[2], textSplit[3], bgScale, bgAnim);
+                        break;
+                    }
+                    case "video":
+                    {
+                        var videoRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
+                        videoFactory.LoadVideo(textSplit[2], videoRelPath);
                         break;
                     }
                 }
@@ -500,6 +558,28 @@ namespace ArisStudio
                         break;
                     case "voice":
                         soundFactory.SoundCommand(text);
+                        break;
+
+                    // BgSpr / L2D
+                    case "bgS":
+                    case "l2d":
+                        bgSprFactory.BgSprCommand(text);
+                        break;
+
+                    // Camera
+                    case "cam":
+                    case "camera":
+                        cameraController.CameraCommand(text);
+                        break;
+
+                    // ScreenFilter
+                    case "filter":
+                        screenFilterEffect?.FilterCommand(text);
+                        break;
+
+                    // Video
+                    case "video":
+                        videoFactory.VideoCommand(text);
                         break;
 
                     default:
