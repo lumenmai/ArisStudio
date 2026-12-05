@@ -689,6 +689,8 @@ namespace ArisStudio.Spr
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove == null) return;
 
+            sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
+
             var targetX = sprMove.GetX();
             if (l.Length >= 4 && TryParseTargetX(l[3], true, out var parsedX, out var hasDefaultZ, out var defaultZ))
             {
@@ -993,11 +995,19 @@ namespace ArisStudio.Spr
                 case "show":
                 case "showd":
                 {
+                    sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
+
                     var hasExplicitPos = false;
                     if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
                     {
                         ApplySlotPosition(sprGo, targetX, hasDefaultZ, defaultZ);
                         hasExplicitPos = true;
+                    }
+
+                    var sprMove = sprGo.GetComponent<SprMove>();
+                    if (sprMove != null && !hasExplicitPos)
+                    {
+                        sprMove.SetX(sprMove.GetX());
                     }
 
                     if (normalizedVerb == "showd")
@@ -1100,6 +1110,7 @@ namespace ArisStudio.Spr
                 {
                     if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
                     {
+                        sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
                         ApplySlotPosition(sprGo, targetX, hasDefaultZ, defaultZ);
                     }
                     break;

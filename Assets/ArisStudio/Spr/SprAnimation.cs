@@ -242,8 +242,8 @@ namespace ArisStudio.Spr
             baseTf.localRotation = savedBaseLocalRotation * Quaternion.Euler(0f, 0f, recoilAngle);
 
             activeAnimCoroutine = null;
-            onHidden?.Invoke();
             RestoreProceduralBaseline();
+            onHidden?.Invoke();
         }
 
         private IEnumerator PlayVerticalWaveCoroutine(int hops, float hopDuration, float peakOffset)
