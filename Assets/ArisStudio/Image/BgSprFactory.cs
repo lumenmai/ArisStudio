@@ -39,6 +39,9 @@ namespace ArisStudio.Image
             public SkeletonAnimation skeletonAnimation;
             public Vector3 baseLocalPosition;
             public Vector3 baseLocalScale;
+            public string defaultIdleAnim;
+            public string entryAnim;
+            public bool hasExplicitLoadAnim;
             public Coroutine moveCoroutine;
             public Coroutine scaleCoroutine;
         }
@@ -172,13 +175,19 @@ namespace ArisStudio.Image
 
             var skeletonAnimation = SkeletonAnimation.AddToGameObject(go, skeletonDataAsset);
             skeletonAnimation.Initialize(false);
+            if (skeletonAnimation.AnimationState?.Data != null)
+            {
+                skeletonAnimation.AnimationState.Data.DefaultMix = 0.2f;
+            }
             skeletonAnimation.Skeleton.SetSlotsToSetupPose();
 
             var skeletonData = skeletonAnimation.Skeleton.Data;
-            var selectedAnim = SelectAnimationName(skeletonData, requestedAnim);
-            if (!string.IsNullOrEmpty(selectedAnim))
+            var hasExplicitLoadAnim = !string.IsNullOrEmpty(requestedAnim);
+            var defaultIdleAnim = SelectAnimationName(skeletonData, requestedAnim);
+            var entryAnim = skeletonData.FindAnimation("Start_Idle_01") != null ? "Start_Idle_01" : null;
+            if (!string.IsNullOrEmpty(defaultIdleAnim))
             {
-                skeletonAnimation.AnimationState.SetAnimation(0, selectedAnim, true);
+                skeletonAnimation.AnimationState.SetAnimation(0, defaultIdleAnim, true);
             }
 
             skeletonAnimation.Update(0f);
@@ -242,7 +251,10 @@ namespace ArisStudio.Image
                 gameObject = go,
                 skeletonAnimation = skeletonAnimation,
                 baseLocalPosition = go.transform.localPosition,
-                baseLocalScale = go.transform.localScale
+                baseLocalScale = go.transform.localScale,
+                defaultIdleAnim = defaultIdleAnim,
+                entryAnim = entryAnim,
+                hasExplicitLoadAnim = hasExplicitLoadAnim
             };
 
             bgSprList[id] = entry;
@@ -257,16 +269,33 @@ namespace ArisStudio.Image
             var tokens = commandText.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length < 2) return;
 
-            switch (tokens[1])
+            var verb = tokens[1].ToLowerInvariant();
+            switch (verb)
             {
                 case "show":
                     HandleShow(tokens);
+                    break;
+                case "start":
+                    HandleStart(tokens);
                     break;
                 case "hide":
                     HandleHide(tokens);
                     break;
                 case "state":
                     HandleState(tokens);
+                    break;
+                case "talk":
+                case "act":
+                case "pat":
+                    HandleTalk(tokens, verb);
+                    break;
+                case "trackclear":
+                case "cleartrack":
+                    HandleTrackClear(tokens);
+                    break;
+                case "anims":
+                case "list":
+                    HandleAnims(tokens);
                     break;
                 case "skin":
                     HandleSkin(tokens);
@@ -300,14 +329,29 @@ namespace ArisStudio.Image
             StopEntryCoroutines(entry);
 
             var hideUi = false;
+            var skipIntro = false;
+            var forceIntro = false;
             var numericArgs = new List<float>(3);
             for (var i = 3; i < tokens.Length; i++)
             {
-                if (tokens[i].Equals("hideui", StringComparison.OrdinalIgnoreCase))
+                var tok = tokens[i];
+                if (tok.Equals("hideui", StringComparison.OrdinalIgnoreCase))
                 {
                     hideUi = true;
                 }
-                else if (TryParseFloat(tokens[i], out var val))
+                else if (tok.Equals("nointro", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("skipintro", StringComparison.OrdinalIgnoreCase))
+                {
+                    skipIntro = true;
+                    forceIntro = false;
+                }
+                else if (tok.Equals("intro", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("start", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceIntro = true;
+                    skipIntro = false;
+                }
+                else if (TryParseFloat(tok, out var val))
                 {
                     numericArgs.Add(val);
                 }
@@ -319,9 +363,64 @@ namespace ArisStudio.Image
 
             entry.gameObject.transform.localPosition = entry.baseLocalPosition + new Vector3(x, y, 0f);
             entry.gameObject.transform.localScale = entry.baseLocalScale * scale;
+
+            var state = entry.skeletonAnimation.AnimationState;
+            state.ClearTracks();
+            entry.skeletonAnimation.Skeleton.SetToSetupPose();
+
+            var shouldPlayIntro = !skipIntro
+                && !string.IsNullOrEmpty(entry.entryAnim)
+                && !string.IsNullOrEmpty(entry.defaultIdleAnim)
+                && entry.entryAnim != entry.defaultIdleAnim
+                && (forceIntro || !entry.hasExplicitLoadAnim);
+
+            if (shouldPlayIntro)
+            {
+                state.SetAnimation(0, entry.entryAnim, false);
+                state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+            }
+            else if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+            {
+                state.SetAnimation(0, entry.defaultIdleAnim, true);
+            }
+
+            entry.skeletonAnimation.Update(0f);
             entry.gameObject.SetActive(true);
 
             onL2dHideUiChanged?.Invoke(hideUi);
+        }
+
+        private void HandleStart(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            var state = entry.skeletonAnimation.AnimationState;
+            state.ClearTracks();
+            entry.skeletonAnimation.Skeleton.SetToSetupPose();
+
+            if (!string.IsNullOrEmpty(entry.entryAnim))
+            {
+                if (!string.IsNullOrEmpty(entry.defaultIdleAnim) && entry.entryAnim != entry.defaultIdleAnim)
+                {
+                    state.SetAnimation(0, entry.entryAnim, false);
+                    state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                }
+                else
+                {
+                    state.SetAnimation(0, entry.entryAnim, true);
+                }
+            }
+            else
+            {
+                debugConsole?.PrintLog($"<color=yellow>BgSpr entry animation 'Start_Idle_01' not found: {tokens[2]}</color>");
+                if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    state.SetAnimation(0, entry.defaultIdleAnim, true);
+                }
+            }
+
+            entry.skeletonAnimation.Update(0f);
         }
 
         private void HandleHide(string[] tokens)
@@ -357,24 +456,197 @@ namespace ArisStudio.Image
 
             var animName = tokens[3];
             var loop = true;
-            if (tokens.Length >= 5)
+            var track = 0;
+            var loopSpecified = false;
+            var trackSpecified = false;
+
+            for (var i = 4; i < tokens.Length; i++)
             {
-                if (tokens[4].Equals("false", StringComparison.OrdinalIgnoreCase) ||
-                    tokens[4] == "0" ||
-                    tokens[4].Equals("once", StringComparison.OrdinalIgnoreCase))
+                var tok = tokens[i];
+                if (tok.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("once", StringComparison.OrdinalIgnoreCase))
                 {
                     loop = false;
+                    loopSpecified = true;
+                }
+                else if (tok.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("loop", StringComparison.OrdinalIgnoreCase))
+                {
+                    loop = true;
+                    loopSpecified = true;
+                }
+                else if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedInt))
+                {
+                    if (tokens.Length == 5 && parsedInt == 0)
+                    {
+                        loop = false;
+                        loopSpecified = true;
+                        track = 0;
+                        trackSpecified = true;
+                    }
+                    else if (!trackSpecified && parsedInt >= 0 && parsedInt <= 4)
+                    {
+                        track = parsedInt;
+                        trackSpecified = true;
+                    }
+                    else if (!loopSpecified && (parsedInt == 0 || parsedInt == 1))
+                    {
+                        loop = parsedInt != 0;
+                        loopSpecified = true;
+                    }
                 }
             }
 
-            var skeletonData = entry.skeletonAnimation.Skeleton?.Data ?? entry.skeletonAnimation.skeletonDataAsset?.GetSkeletonData(false);
+            var skeletonData = GetSkeletonData(entry);
             if (skeletonData == null || skeletonData.FindAnimation(animName) == null)
             {
                 debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {animName}</color>");
                 return;
             }
 
-            entry.skeletonAnimation.AnimationState.SetAnimation(0, animName, loop);
+            var state = entry.skeletonAnimation.AnimationState;
+            state.SetAnimation(track, animName, loop);
+            if (!loop)
+            {
+                if (track == 0 && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                }
+                else if (track > 0)
+                {
+                    state.AddEmptyAnimation(track, 0.25f, 0f);
+                }
+            }
+        }
+
+        private void HandleTalk(string[] tokens, string verb)
+        {
+            if (tokens.Length < 4) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            var skeletonData = GetSkeletonData(entry);
+            if (skeletonData == null)
+            {
+                debugConsole?.PrintLog($"<color=yellow>BgSpr has no SkeletonData: {tokens[2]}</color>");
+                return;
+            }
+
+            var rawName = tokens[3];
+            var baseName = rawName;
+            if (baseName.Length > 2 &&
+                (baseName.EndsWith("_M", StringComparison.OrdinalIgnoreCase) ||
+                 baseName.EndsWith("_A", StringComparison.OrdinalIgnoreCase)))
+            {
+                baseName = baseName.Substring(0, baseName.Length - 2);
+            }
+
+            if (IsDigitsOnly(baseName))
+            {
+                var padded = baseName.Length == 1 ? "0" + baseName : baseName;
+                baseName = verb == "pat" ? $"Pat_{padded}" : $"Talk_{padded}";
+            }
+
+            var loop = baseName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
+            if (tokens.Length >= 5)
+            {
+                var flag = tokens[4];
+                if (flag.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                    flag.Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                    flag == "1")
+                {
+                    loop = true;
+                }
+                else if (flag.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                         flag.Equals("once", StringComparison.OrdinalIgnoreCase) ||
+                         flag == "0")
+                {
+                    loop = false;
+                }
+            }
+
+            var bodyAnim = FindAnimationWithSuffix(skeletonData, baseName, "_M");
+            var faceAnim = FindAnimationWithSuffix(skeletonData, baseName, "_A");
+            var state = entry.skeletonAnimation.AnimationState;
+
+            if (bodyAnim != null || faceAnim != null)
+            {
+                if (bodyAnim != null)
+                {
+                    state.SetAnimation(0, bodyAnim, loop);
+                    if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                    {
+                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    }
+                }
+
+                if (faceAnim != null)
+                {
+                    state.SetAnimation(1, faceAnim, loop);
+                    if (!loop)
+                    {
+                        state.AddEmptyAnimation(1, 0.25f, 0f);
+                    }
+                }
+
+                return;
+            }
+
+            var exactAnim = FindAnimationExactIgnoreCase(skeletonData, rawName);
+            if (exactAnim != null)
+            {
+                state.SetAnimation(0, exactAnim, loop);
+                if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                }
+                return;
+            }
+
+            debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {rawName}</color>");
+        }
+
+        private void HandleTrackClear(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            var state = entry.skeletonAnimation.AnimationState;
+            if (tokens.Length >= 4 &&
+                int.TryParse(tokens[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var track) &&
+                track >= 0)
+            {
+                state.SetEmptyAnimation(track, 0.2f);
+                return;
+            }
+
+            for (var t = 1; t <= 4; t++)
+            {
+                state.SetEmptyAnimation(t, 0.2f);
+            }
+        }
+
+        private void HandleAnims(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            var skeletonData = GetSkeletonData(entry);
+            if (skeletonData == null)
+            {
+                debugConsole?.PrintLog($"<color=yellow>BgSpr has no SkeletonData: {tokens[2]}</color>");
+                return;
+            }
+
+            var animNames = new List<string>(skeletonData.Animations.Count);
+            for (var i = 0; i < skeletonData.Animations.Count; i++)
+            {
+                var anim = skeletonData.Animations.Items[i];
+                if (anim != null) animNames.Add(anim.Name);
+            }
+
+            var joined = animNames.Count > 0 ? string.Join(", ", animNames) : "(none)";
+            debugConsole?.PrintLog($"BgSpr anims [{tokens[2]}] ({animNames.Count}): <color=cyan>{joined}</color>");
+            Debug.Log($"BgSpr anims [{tokens[2]}] ({animNames.Count}): {joined}");
         }
 
         private void HandleSkin(string[] tokens)
@@ -583,6 +855,67 @@ namespace ArisStudio.Image
             }
 
             return l2dCandidate;
+        }
+
+        private static SkeletonData GetSkeletonData(BgSprEntry entry)
+        {
+            return entry.skeletonAnimation.Skeleton?.Data
+                ?? entry.skeletonAnimation.skeletonDataAsset?.GetSkeletonData(false);
+        }
+
+        private static string FindAnimationWithSuffix(SkeletonData skeletonData, string baseName, string suffix)
+        {
+            if (skeletonData == null || string.IsNullOrEmpty(baseName)) return null;
+
+            var target = baseName + suffix;
+            if (skeletonData.FindAnimation(target) != null)
+            {
+                return target;
+            }
+
+            var exactIgnoreCase = FindAnimationExactIgnoreCase(skeletonData, target);
+            if (exactIgnoreCase != null)
+            {
+                return exactIgnoreCase;
+            }
+
+            for (var i = 0; i < skeletonData.Animations.Count; i++)
+            {
+                var anim = skeletonData.Animations.Items[i];
+                if (anim != null && anim.Name.StartsWith(target, StringComparison.OrdinalIgnoreCase))
+                {
+                    return anim.Name;
+                }
+            }
+
+            return null;
+        }
+
+        private static string FindAnimationExactIgnoreCase(SkeletonData skeletonData, string animName)
+        {
+            if (skeletonData == null || string.IsNullOrEmpty(animName)) return null;
+            if (skeletonData.FindAnimation(animName) != null) return animName;
+
+            for (var i = 0; i < skeletonData.Animations.Count; i++)
+            {
+                var anim = skeletonData.Animations.Items[i];
+                if (anim != null && anim.Name.Equals(animName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return anim.Name;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool IsDigitsOnly(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (value[i] < '0' || value[i] > '9') return false;
+            }
+            return true;
         }
 
         private static string SelectAnimationName(SkeletonData skeletonData, string requestedAnim)
