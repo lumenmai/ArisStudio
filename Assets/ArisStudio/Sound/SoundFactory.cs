@@ -5,6 +5,8 @@ using System.Globalization;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Networking;
+using UnityEngine.UI;
+using UIImage = UnityEngine.UI.Image;
 
 namespace ArisStudio.Sound
 {
@@ -48,11 +50,87 @@ namespace ArisStudio.Sound
         private int l2dVoiceRequestVersion;
         private Coroutine l2dVoiceCoroutine;
         private int l2dSfxSessionVersion;
+        private const string MasterVolumePrefKey = "ArisStudio.MasterVolume";
+        private const string MasterMutePrefKey = "ArisStudio.MasterMute";
+        private const string BgmVolumePrefKey = "ArisStudio.BgmVolume";
+        private const string BgmMutePrefKey = "ArisStudio.BgmMute";
+        private const string SeVolumePrefKey = "ArisStudio.SeVolume";
+        private const string SeMutePrefKey = "ArisStudio.SeMute";
+        private const string VoiceVolumePrefKey = "ArisStudio.VoiceVolume";
+        private const string VoiceMutePrefKey = "ArisStudio.VoiceMute";
+
+        private static bool sharedAudioPrefsLoaded;
+        private static float masterVolume = 1f;
+        private static bool masterMuted;
+        private static bool bgmMuted;
+        private static bool seMuted;
+        private static bool voiceMuted;
+
+        public static float MasterVolume
+        {
+            get
+            {
+                EnsureSharedAudioPrefsLoaded();
+                return masterVolume;
+            }
+        }
+
+        public static bool MasterMuted
+        {
+            get
+            {
+                EnsureSharedAudioPrefsLoaded();
+                return masterMuted;
+            }
+        }
+
+        public static bool BgmMuted
+        {
+            get
+            {
+                EnsureSharedAudioPrefsLoaded();
+                return bgmMuted;
+            }
+        }
+
+        public static bool SeMuted
+        {
+            get
+            {
+                EnsureSharedAudioPrefsLoaded();
+                return seMuted;
+            }
+        }
+
+        public static bool VoiceMuted
+        {
+            get
+            {
+                EnsureSharedAudioPrefsLoaded();
+                return voiceMuted;
+            }
+        }
+
+        private sealed class MuteButtonUi
+        {
+            public Button button;
+            public UIImage background;
+            public Text label;
+        }
+
+        private Coroutine bgmCommandFadeCoroutine;
+        private int bgmCommandFadeVersion;
         private Coroutine endingBgmFadeCoroutine;
         private int endingBgmFadeVersion;
-        private AudioSource endingBgmSource;
-        private float endingBgmRestoreVolume;
-        private bool hasEndingBgmRestoreVolume;
+
+        private bool soundSettingsUiBuilt;
+        private bool isRestoringUi;
+        private Slider masterSlider;
+        private Text masterValueText;
+        private MuteButtonUi masterMuteButton;
+        private MuteButtonUi bgmMuteButton;
+        private MuteButtonUi seMuteButton;
+        private MuteButtonUi voiceMuteButton;
 
         private const string UiClickSfxFileName = "UI_Button_Touch.wav";
         private string cachedUiClickSfxDataPath;
@@ -62,7 +140,60 @@ namespace ArisStudio.Sound
 
         private void Awake()
         {
+            EnsureSharedAudioPrefsLoaded();
             EnsureVoice();
+        }
+
+        private void Start()
+        {
+            SetupSoundSettingsUI();
+            RefreshAllVolumes();
+        }
+
+        private static void EnsureSharedAudioPrefsLoaded()
+        {
+            if (sharedAudioPrefsLoaded) return;
+            sharedAudioPrefsLoaded = true;
+
+            masterVolume = PlayerPrefs.HasKey(MasterVolumePrefKey)
+                ? Mathf.Clamp01(PlayerPrefs.GetFloat(MasterVolumePrefKey))
+                : 1f;
+            masterMuted = PlayerPrefs.HasKey(MasterMutePrefKey) && PlayerPrefs.GetInt(MasterMutePrefKey) != 0;
+            bgmMuted = PlayerPrefs.HasKey(BgmMutePrefKey) && PlayerPrefs.GetInt(BgmMutePrefKey) != 0;
+            seMuted = PlayerPrefs.HasKey(SeMutePrefKey) && PlayerPrefs.GetInt(SeMutePrefKey) != 0;
+            voiceMuted = PlayerPrefs.HasKey(VoiceMutePrefKey) && PlayerPrefs.GetInt(VoiceMutePrefKey) != 0;
+        }
+
+        public static float ComputeEffectiveGain(float logicalVolume, bool channelMuted)
+        {
+            EnsureSharedAudioPrefsLoaded();
+            if (masterMuted || channelMuted) return 0f;
+            return Mathf.Clamp01(logicalVolume * masterVolume);
+        }
+
+        public static float ComputeEffectiveBgmGain(float logicalVolume)
+        {
+            EnsureSharedAudioPrefsLoaded();
+            return ComputeEffectiveGain(logicalVolume, bgmMuted);
+        }
+
+        public static float ComputeEffectiveSeGain(float logicalVolume)
+        {
+            EnsureSharedAudioPrefsLoaded();
+            return ComputeEffectiveGain(logicalVolume, seMuted);
+        }
+
+        public static float ComputeEffectiveVoiceGain(float logicalVolume)
+        {
+            EnsureSharedAudioPrefsLoaded();
+            return ComputeEffectiveGain(logicalVolume, voiceMuted);
+        }
+
+        public void RefreshAllVolumes()
+        {
+            bgm?.ApplyEffectiveVolume();
+            se?.ApplyVolumes();
+            voice?.ApplyEffectiveVolume();
         }
 
         private void EnsureVoice()
@@ -100,6 +231,7 @@ namespace ArisStudio.Sound
         public void Initialize()
         {
             EnsureVoice();
+            CancelBgmCommandFade(restoreFadeScale: true);
             CancelEndingBgmFade();
             CancelL2dBgmState();
             CancelL2dVoiceState();
@@ -117,6 +249,398 @@ namespace ArisStudio.Sound
             voiceList.Clear();
             voice.ResetState();
         }
+
+        #region Settings Sound UI
+
+        private void SetupSoundSettingsUI()
+        {
+            if (soundSettingsUiBuilt) return;
+            if (bgm == null || bgm.vSlider == null || se == null || se.vSlider == null) return;
+
+            var settingSound = bgm.vSlider.transform.parent;
+            if (settingSound == null) return;
+
+            EnsureVoice();
+
+            var templateRow = bgm.vSlider.gameObject;
+            var bgmLabelText = FindRowLabelText(bgm.vSlider.transform, bgm.vText);
+            var seLabelText = FindRowLabelText(se.vSlider.transform, se.vText);
+            var buttonSprite = templateRow.transform.Find("Background")?.GetComponent<UIImage>()?.sprite;
+            var fallbackFont = bgmLabelText != null ? bgmLabelText.font : null;
+
+            // Clone BgmSetting row twice for Master (top) and Voice (bottom).
+            var masterRowGo = Instantiate(templateRow, settingSound);
+            masterRowGo.name = "MasterSetting";
+            masterSlider = masterRowGo.GetComponent<Slider>();
+            var masterLabelText = FindRowLabelText(masterRowGo.transform, null, "BgmV");
+            if (masterLabelText != null) masterLabelText.gameObject.name = "MasterLabel";
+            masterValueText = FindChildTextByName(masterRowGo.transform, "BgmV");
+            if (masterValueText != null) masterValueText.gameObject.name = "MasterV";
+
+            var voiceRowGo = Instantiate(templateRow, settingSound);
+            voiceRowGo.name = "VoiceSetting";
+            var voiceSlider = voiceRowGo.GetComponent<Slider>();
+            var voiceLabelText = FindRowLabelText(voiceRowGo.transform, null, "BgmV");
+            if (voiceLabelText != null) voiceLabelText.gameObject.name = "VoiceLabel";
+            var voiceValueText = FindChildTextByName(voiceRowGo.transform, "BgmV");
+            if (voiceValueText != null) voiceValueText.gameObject.name = "VoiceV";
+
+            // Replace persistent scene-serialized Slider.onValueChanged calls on clones (which point to Bgm.ChangeVolume).
+            if (masterSlider != null) masterSlider.onValueChanged = new Slider.SliderEvent();
+            if (voiceSlider != null) voiceSlider.onValueChanged = new Slider.SliderEvent();
+
+            // 4 evenly spaced rows + Reset button inside SettingSound (800x720, Y in [-360, +360]).
+            ConfigureSoundRowLayout(masterRowGo.transform, masterLabelText, masterValueText, "Master", 235f);
+            ConfigureSoundRowLayout(bgm.vSlider.transform, bgmLabelText, bgm.vText, "BGM", 105f);
+            ConfigureSoundRowLayout(se.vSlider.transform, seLabelText, se.vText, "SE", -25f);
+            ConfigureSoundRowLayout(voiceRowGo.transform, voiceLabelText, voiceValueText, "Voice", -155f);
+
+            masterRowGo.transform.SetSiblingIndex(0);
+            bgm.vSlider.transform.SetSiblingIndex(1);
+            se.vSlider.transform.SetSiblingIndex(2);
+            voiceRowGo.transform.SetSiblingIndex(3);
+
+            var resetButton = CreateResetSoundDefaultsButton(settingSound, buttonSprite, fallbackFont);
+            if (resetButton != null)
+            {
+                resetButton.transform.SetSiblingIndex(4);
+                resetButton.onClick.AddListener(ResetSoundDefaults);
+            }
+
+            masterMuteButton = CreateMuteButton(masterRowGo.transform, buttonSprite, fallbackFont);
+            bgmMuteButton = CreateMuteButton(bgm.vSlider.transform, buttonSprite, fallbackFont);
+            seMuteButton = CreateMuteButton(se.vSlider.transform, buttonSprite, fallbackFont);
+            voiceMuteButton = CreateMuteButton(voiceRowGo.transform, buttonSprite, fallbackFont);
+
+            isRestoringUi = true;
+            try
+            {
+                if (masterSlider != null) masterSlider.SetValueWithoutNotify(Mathf.Round(MasterVolume * 10f));
+                if (masterValueText != null) masterValueText.text = $"{MasterVolume:F1} v";
+                voice.BindUI(voiceSlider, voiceValueText);
+
+                UpdateMuteButtonVisual(masterMuteButton, MasterMuted);
+                UpdateMuteButtonVisual(bgmMuteButton, BgmMuted);
+                UpdateMuteButtonVisual(seMuteButton, SeMuted);
+                UpdateMuteButtonVisual(voiceMuteButton, VoiceMuted);
+            }
+            finally
+            {
+                isRestoringUi = false;
+            }
+
+            if (masterSlider != null) masterSlider.onValueChanged.AddListener(_ => OnMasterSliderChanged());
+            if (voiceSlider != null) voiceSlider.onValueChanged.AddListener(_ => voice.ChangeVolume());
+
+            if (masterMuteButton != null) masterMuteButton.button.onClick.AddListener(ToggleMasterMute);
+            if (bgmMuteButton != null) bgmMuteButton.button.onClick.AddListener(ToggleBgmMute);
+            if (seMuteButton != null) seMuteButton.button.onClick.AddListener(ToggleSeMute);
+            if (voiceMuteButton != null) voiceMuteButton.button.onClick.AddListener(ToggleVoiceMute);
+
+            soundSettingsUiBuilt = true;
+        }
+
+        private static Text FindRowLabelText(Transform rowTransform, Text excludedText, string excludedName = null)
+        {
+            if (rowTransform == null) return null;
+            var texts = rowTransform.GetComponentsInChildren<Text>(true);
+            for (var i = 0; i < texts.Length; i++)
+            {
+                var t = texts[i];
+                if (t == null || t == excludedText) continue;
+                if (!string.IsNullOrEmpty(excludedName) && string.Equals(t.gameObject.name, excludedName, StringComparison.Ordinal)) continue;
+                if (string.Equals(t.gameObject.name, "MuteButtonText", StringComparison.Ordinal)) continue;
+                return t;
+            }
+
+            return null;
+        }
+
+        private static Text FindChildTextByName(Transform rowTransform, string childName)
+        {
+            if (rowTransform == null || string.IsNullOrEmpty(childName)) return null;
+            var child = rowTransform.Find(childName);
+            return child != null ? child.GetComponent<Text>() : null;
+        }
+
+        private static void ConfigureSoundRowLayout(Transform rowTransform, Text labelText, Text valueText, string title, float yPos)
+        {
+            var rowRt = rowTransform as RectTransform;
+            if (rowRt != null)
+            {
+                rowRt.anchorMin = new Vector2(0.5f, 0.5f);
+                rowRt.anchorMax = new Vector2(0.5f, 0.5f);
+                rowRt.pivot = new Vector2(1f, 0.5f);
+                rowRt.sizeDelta = new Vector2(420f, 20f);
+                rowRt.anchoredPosition = new Vector2(60f, yPos);
+            }
+
+            if (labelText != null)
+            {
+                labelText.text = title;
+                labelText.fontSize = 34;
+                var labelRt = labelText.rectTransform;
+                labelRt.anchorMin = new Vector2(0.5f, 0.5f);
+                labelRt.anchorMax = new Vector2(0.5f, 0.5f);
+                labelRt.pivot = new Vector2(0.5f, 0.5f);
+                labelRt.anchoredPosition = new Vector2(0f, 38f);
+                labelRt.sizeDelta = new Vector2(420f, 50f);
+            }
+
+            if (valueText != null)
+            {
+                valueText.fontSize = 34;
+                var valueRt = valueText.rectTransform;
+                valueRt.anchorMin = new Vector2(1f, 0.5f);
+                valueRt.anchorMax = new Vector2(1f, 0.5f);
+                valueRt.pivot = new Vector2(0f, 0.5f);
+                valueRt.anchoredPosition = new Vector2(10f, 0f);
+                valueRt.sizeDelta = new Vector2(130f, 60f);
+            }
+        }
+
+        private static MuteButtonUi CreateMuteButton(Transform rowTransform, Sprite buttonSprite, Font font)
+        {
+            var btnGo = new GameObject("MuteButton", typeof(RectTransform), typeof(CanvasRenderer), typeof(UIImage), typeof(Button));
+            btnGo.layer = rowTransform.gameObject.layer;
+            btnGo.transform.SetParent(rowTransform, false);
+
+            var rt = btnGo.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(1f, 0.5f);
+            rt.anchorMax = new Vector2(1f, 0.5f);
+            rt.pivot = new Vector2(0f, 0.5f);
+            rt.anchoredPosition = new Vector2(150f, 0f);
+            rt.sizeDelta = new Vector2(140f, 48f);
+
+            var img = btnGo.GetComponent<UIImage>();
+            if (buttonSprite != null)
+            {
+                img.sprite = buttonSprite;
+                img.type = UIImage.Type.Sliced;
+            }
+
+            var btn = btnGo.GetComponent<Button>();
+            btn.targetGraphic = img;
+
+            var textGo = new GameObject("MuteButtonText", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+            textGo.layer = rowTransform.gameObject.layer;
+            textGo.transform.SetParent(btnGo.transform, false);
+
+            var textRt = textGo.GetComponent<RectTransform>();
+            textRt.anchorMin = Vector2.zero;
+            textRt.anchorMax = Vector2.one;
+            textRt.offsetMin = Vector2.zero;
+            textRt.offsetMax = Vector2.zero;
+
+            var label = textGo.GetComponent<Text>();
+            if (font != null) label.font = font;
+            label.fontSize = 26;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.raycastTarget = false;
+
+            return new MuteButtonUi
+            {
+                button = btn,
+                background = img,
+                label = label
+            };
+        }
+
+        private static Button CreateResetSoundDefaultsButton(Transform settingSound, Sprite buttonSprite, Font font)
+        {
+            if (settingSound == null) return null;
+
+            var btnGo = new GameObject("ResetSoundDefaultsButton", typeof(RectTransform), typeof(CanvasRenderer), typeof(UIImage), typeof(Button));
+            btnGo.layer = settingSound.gameObject.layer;
+            btnGo.transform.SetParent(settingSound, false);
+
+            var rt = btnGo.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = new Vector2(0f, -275f);
+            rt.sizeDelta = new Vector2(440f, 56f);
+            rt.localScale = Vector3.one;
+
+            var img = btnGo.GetComponent<UIImage>();
+            if (buttonSprite != null)
+            {
+                img.sprite = buttonSprite;
+                img.type = UIImage.Type.Sliced;
+            }
+            img.color = Color.white;
+
+            var btn = btnGo.GetComponent<Button>();
+            btn.targetGraphic = img;
+            btn.transition = Selectable.Transition.ColorTint;
+            btn.navigation = new Navigation { mode = Navigation.Mode.None };
+            var colors = btn.colors;
+            colors.normalColor = new Color(0.92f, 0.94f, 0.97f, 1f);
+            colors.highlightedColor = new Color(0.86f, 0.92f, 0.98f, 1f);
+            colors.pressedColor = new Color(0.75f, 0.84f, 0.93f, 1f);
+            colors.selectedColor = colors.normalColor;
+            btn.colors = colors;
+
+            var textGo = new GameObject("ResetSoundDefaultsText", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+            textGo.layer = settingSound.gameObject.layer;
+            textGo.transform.SetParent(btnGo.transform, false);
+
+            var textRt = textGo.GetComponent<RectTransform>();
+            textRt.anchorMin = Vector2.zero;
+            textRt.anchorMax = Vector2.one;
+            textRt.offsetMin = Vector2.zero;
+            textRt.offsetMax = Vector2.zero;
+
+            var label = textGo.GetComponent<Text>();
+            if (font != null) label.font = font;
+            label.text = "Reset Sound Defaults";
+            label.fontSize = 28;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.color = new Color(0.19607843f, 0.19607843f, 0.19607843f, 1f);
+            label.raycastTarget = false;
+
+            return btn;
+        }
+
+        private static void UpdateMuteButtonVisual(MuteButtonUi ui, bool isMuted)
+        {
+            if (ui == null) return;
+
+            var bgColor = isMuted
+                ? new Color(0.85f, 0.28f, 0.28f, 1f)
+                : new Color(0.92f, 0.94f, 0.97f, 1f);
+            var highlightColor = isMuted
+                ? new Color(0.92f, 0.36f, 0.36f, 1f)
+                : new Color(0.98f, 0.98f, 1f, 1f);
+            var pressedColor = isMuted
+                ? new Color(0.72f, 0.22f, 0.22f, 1f)
+                : new Color(0.80f, 0.84f, 0.88f, 1f);
+
+            if (ui.background != null)
+            {
+                ui.background.color = bgColor;
+            }
+
+            if (ui.button != null)
+            {
+                var colors = ui.button.colors;
+                colors.normalColor = bgColor;
+                colors.highlightedColor = highlightColor;
+                colors.pressedColor = pressedColor;
+                colors.selectedColor = bgColor;
+                ui.button.colors = colors;
+            }
+
+            if (ui.label != null)
+            {
+                ui.label.text = isMuted ? "Muted" : "Mute";
+                ui.label.color = isMuted
+                    ? Color.white
+                    : new Color(0.19607843f, 0.19607843f, 0.19607843f, 1f);
+            }
+        }
+
+        private void OnMasterSliderChanged()
+        {
+            if (isRestoringUi || masterSlider == null) return;
+
+            EnsureSharedAudioPrefsLoaded();
+            masterVolume = Mathf.Clamp01(masterSlider.value / 10f);
+            if (masterValueText != null) masterValueText.text = $"{masterVolume:F1} v";
+            RefreshAllVolumes();
+
+            PlayerPrefs.SetFloat(MasterVolumePrefKey, masterVolume);
+            PlayerPrefs.Save();
+        }
+
+        private void ToggleMasterMute()
+        {
+            EnsureSharedAudioPrefsLoaded();
+            masterMuted = !masterMuted;
+            UpdateMuteButtonVisual(masterMuteButton, masterMuted);
+            RefreshAllVolumes();
+            PlayerPrefs.SetInt(MasterMutePrefKey, masterMuted ? 1 : 0);
+            PlayerPrefs.Save();
+            PlayUiClickSfx();
+        }
+
+        private void ToggleBgmMute()
+        {
+            EnsureSharedAudioPrefsLoaded();
+            bgmMuted = !bgmMuted;
+            UpdateMuteButtonVisual(bgmMuteButton, bgmMuted);
+            RefreshAllVolumes();
+            PlayerPrefs.SetInt(BgmMutePrefKey, bgmMuted ? 1 : 0);
+            PlayerPrefs.Save();
+            PlayUiClickSfx();
+        }
+
+        private void ToggleSeMute()
+        {
+            EnsureSharedAudioPrefsLoaded();
+            seMuted = !seMuted;
+            UpdateMuteButtonVisual(seMuteButton, seMuted);
+            RefreshAllVolumes();
+            PlayerPrefs.SetInt(SeMutePrefKey, seMuted ? 1 : 0);
+            PlayerPrefs.Save();
+            PlayUiClickSfx();
+        }
+
+        private void ToggleVoiceMute()
+        {
+            EnsureSharedAudioPrefsLoaded();
+            voiceMuted = !voiceMuted;
+            UpdateMuteButtonVisual(voiceMuteButton, voiceMuted);
+            RefreshAllVolumes();
+            PlayerPrefs.SetInt(VoiceMutePrefKey, voiceMuted ? 1 : 0);
+            PlayerPrefs.Save();
+            PlayUiClickSfx();
+        }
+
+        public void ResetSoundDefaults()
+        {
+            PlayerPrefs.DeleteKey(MasterVolumePrefKey);
+            PlayerPrefs.DeleteKey(MasterMutePrefKey);
+            PlayerPrefs.DeleteKey(BgmVolumePrefKey);
+            PlayerPrefs.DeleteKey(BgmMutePrefKey);
+            PlayerPrefs.DeleteKey(SeVolumePrefKey);
+            PlayerPrefs.DeleteKey(SeMutePrefKey);
+            PlayerPrefs.DeleteKey(VoiceVolumePrefKey);
+            PlayerPrefs.DeleteKey(VoiceMutePrefKey);
+            PlayerPrefs.Save();
+
+            sharedAudioPrefsLoaded = true;
+            masterVolume = 1f;
+            masterMuted = false;
+            bgmMuted = false;
+            seMuted = false;
+            voiceMuted = false;
+
+            isRestoringUi = true;
+            try
+            {
+                if (masterSlider != null) masterSlider.SetValueWithoutNotify(10f);
+                if (masterValueText != null) masterValueText.text = $"{masterVolume:F1} v";
+
+                if (bgm != null) bgm.SetVolume(0.3f);
+                if (se != null) se.SetVolume(1f);
+                if (voice != null) voice.SetVolume(1f);
+
+                UpdateMuteButtonVisual(masterMuteButton, masterMuted);
+                UpdateMuteButtonVisual(bgmMuteButton, bgmMuted);
+                UpdateMuteButtonVisual(seMuteButton, seMuted);
+                UpdateMuteButtonVisual(voiceMuteButton, voiceMuted);
+            }
+            finally
+            {
+                isRestoringUi = false;
+            }
+
+            RefreshAllVolumes();
+            PlayUiClickSfx();
+        }
+
+        #endregion
 
         #region Load Sound
 
@@ -258,6 +782,24 @@ namespace ArisStudio.Sound
 
                     CancelEndingBgmFade();
                     CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
+
+                    var hasSetFade = l.Length >= 4 && l[3].Equals("fade", StringComparison.OrdinalIgnoreCase);
+                    if (hasSetFade)
+                    {
+                        var setFadeDuration = 0.8f;
+                        if (l.Length >= 5 && TryParseFloat(l[4], out var parsedSetFade))
+                        {
+                            setFadeDuration = parsedSetFade;
+                        }
+
+                        if (setFadeDuration > 0f)
+                        {
+                            StartBgmSetFade(l[2], bgmClip, setFadeDuration);
+                            break;
+                        }
+                    }
+
+                    CancelBgmCommandFade(restoreFadeScale: true);
                     bgm.SetBgm(bgmClip);
                     if (bgmLoopPoints.TryGetValue(l[2], out var presetLoop))
                     {
@@ -267,6 +809,7 @@ namespace ArisStudio.Sound
                     break;
 
                 case "play":
+                    CancelBgmCommandFade(restoreFadeScale: true);
                     CancelEndingBgmFade();
                     CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
                     bgm.Play();
@@ -275,10 +818,29 @@ namespace ArisStudio.Sound
                 case "stop":
                     CancelEndingBgmFade();
                     CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
+
+                    var hasStopFade = l.Length >= 3 && l[2].Equals("fade", StringComparison.OrdinalIgnoreCase);
+                    if (hasStopFade)
+                    {
+                        var stopFadeDuration = 1.0f;
+                        if (l.Length >= 4 && TryParseFloat(l[3], out var parsedStopFade))
+                        {
+                            stopFadeDuration = parsedStopFade;
+                        }
+
+                        if (stopFadeDuration > 0f && bgm != null && bgm.IsPlaying)
+                        {
+                            StartBgmStopFade(stopFadeDuration);
+                            break;
+                        }
+                    }
+
+                    CancelBgmCommandFade(restoreFadeScale: true);
                     bgm.Stop();
                     break;
 
                 case "pause":
+                    CancelBgmCommandFade(restoreFadeScale: true);
                     CancelEndingBgmFade();
                     CancelL2dBgmState();
                     bgm.Pause();
@@ -288,6 +850,7 @@ namespace ArisStudio.Sound
                 case "vol":
                     if (l.Length >= 3 && TryParseFloat(l[2], out var bgmVol))
                     {
+                        CancelBgmCommandFade(restoreFadeScale: true);
                         CancelEndingBgmFade();
                         CancelL2dBgmState();
                         bgm.SetVolume(bgmVol);
@@ -302,6 +865,7 @@ namespace ArisStudio.Sound
                 case "fade":
                     if (l.Length >= 4 && TryParseFloat(l[2], out var targetVol) && TryParseFloat(l[3], out var duration))
                     {
+                        CancelBgmCommandFade(restoreFadeScale: false);
                         CancelEndingBgmFade();
                         CancelL2dBgmState();
                         bgm.Fade(targetVol, duration);
@@ -315,11 +879,122 @@ namespace ArisStudio.Sound
                     break;
 
                 case "down":
+                    CancelBgmCommandFade(restoreFadeScale: false);
                     CancelEndingBgmFade();
                     CancelL2dBgmState();
                     bgm.Down();
                     break;
             }
+        }
+
+        private void StartBgmSetFade(string bgmId, AudioClip bgmClip, float duration)
+        {
+            CancelBgmCommandFade(restoreFadeScale: false);
+            bgmCommandFadeVersion++;
+            bgmCommandFadeCoroutine = StartCoroutine(
+                BgmSetFadeCoroutine(bgmId, bgmClip, duration, bgmCommandFadeVersion));
+        }
+
+        private void StartBgmStopFade(float duration)
+        {
+            CancelBgmCommandFade(restoreFadeScale: false);
+            bgmCommandFadeVersion++;
+            bgmCommandFadeCoroutine = StartCoroutine(
+                BgmStopFadeCoroutine(bgm.FadeScale, duration, bgmCommandFadeVersion));
+        }
+
+        private void CancelBgmCommandFade(bool restoreFadeScale)
+        {
+            bgmCommandFadeVersion++;
+            if (bgmCommandFadeCoroutine != null)
+            {
+                StopCoroutine(bgmCommandFadeCoroutine);
+                bgmCommandFadeCoroutine = null;
+            }
+
+            if (restoreFadeScale && bgm != null)
+            {
+                bgm.SetFadeScale(1f);
+            }
+        }
+
+        private IEnumerator BgmSetFadeCoroutine(string bgmId, AudioClip bgmClip, float duration, int version)
+        {
+            if (bgm == null || bgmClip == null) yield break;
+
+            if (bgm.IsPlaying)
+            {
+                var halfDur = duration * 0.5f;
+                var startScale = bgm.FadeScale;
+                var elapsedOut = 0f;
+                while (elapsedOut < halfDur)
+                {
+                    if (version != bgmCommandFadeVersion || bgm == null) yield break;
+                    elapsedOut += Time.deltaTime;
+                    var t = Mathf.Clamp01(elapsedOut / halfDur);
+                    bgm.SetFadeScale(Mathf.Lerp(startScale, 0f, t));
+                    yield return null;
+                }
+
+                if (version != bgmCommandFadeVersion || bgm == null) yield break;
+
+                bgm.SetBgm(bgmClip, initialFadeScale: 0f);
+                if (bgmLoopPoints.TryGetValue(bgmId, out var presetLoop))
+                {
+                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                }
+
+                var elapsedIn = 0f;
+                while (elapsedIn < halfDur)
+                {
+                    if (version != bgmCommandFadeVersion || bgm == null) yield break;
+                    elapsedIn += Time.deltaTime;
+                    var t = Mathf.Clamp01(elapsedIn / halfDur);
+                    bgm.SetFadeScale(Mathf.Lerp(0f, 1f, t));
+                    yield return null;
+                }
+            }
+            else
+            {
+                bgm.SetBgm(bgmClip, initialFadeScale: 0f);
+                if (bgmLoopPoints.TryGetValue(bgmId, out var presetLoop))
+                {
+                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                }
+
+                var elapsedIn = 0f;
+                while (elapsedIn < duration)
+                {
+                    if (version != bgmCommandFadeVersion || bgm == null) yield break;
+                    elapsedIn += Time.deltaTime;
+                    var t = Mathf.Clamp01(elapsedIn / duration);
+                    bgm.SetFadeScale(Mathf.Lerp(0f, 1f, t));
+                    yield return null;
+                }
+            }
+
+            if (version != bgmCommandFadeVersion || bgm == null) yield break;
+            bgm.SetFadeScale(1f);
+            bgmCommandFadeCoroutine = null;
+            debugConsole?.PrintLog($"Set Bgm: <color=lime>{bgmId}</color>");
+        }
+
+        private IEnumerator BgmStopFadeCoroutine(float startScale, float duration, int version)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (version != bgmCommandFadeVersion || bgm == null) yield break;
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                bgm.SetFadeScale(Mathf.Lerp(startScale, 0f, t));
+                yield return null;
+            }
+
+            if (version != bgmCommandFadeVersion) yield break;
+
+            bgm?.Stop();
+            bgmCommandFadeCoroutine = null;
         }
 
         private void HandleBgmLoopCommand(string[] l)
@@ -575,26 +1250,24 @@ namespace ArisStudio.Sound
 
         public void FadeOutAndStopBgm(float duration = 1.2f)
         {
+            CancelBgmCommandFade(restoreFadeScale: false);
             CancelEndingBgmFade();
 
-            if (bgm == null) return;
-            var bgmSource = bgm.GetComponent<AudioSource>();
-            if (bgmSource == null || !bgmSource.isPlaying) return;
-
-            var savedVolume = bgmSource.volume;
-            if (duration <= 0f)
+            if (bgm == null || !bgm.IsPlaying)
             {
-                bgm.Stop();
-                bgmSource.volume = savedVolume;
+                bgm?.SetFadeScale(1f);
                 return;
             }
 
-            endingBgmSource = bgmSource;
-            endingBgmRestoreVolume = savedVolume;
-            hasEndingBgmRestoreVolume = true;
+            if (duration <= 0f)
+            {
+                bgm.Stop();
+                return;
+            }
+
             endingBgmFadeVersion++;
             endingBgmFadeCoroutine = StartCoroutine(
-                FadeOutAndStopBgmCoroutine(bgmSource, savedVolume, duration, endingBgmFadeVersion));
+                FadeOutAndStopBgmCoroutine(bgm.FadeScale, duration, endingBgmFadeVersion));
         }
 
         private void CancelEndingBgmFade()
@@ -604,40 +1277,26 @@ namespace ArisStudio.Sound
             {
                 StopCoroutine(endingBgmFadeCoroutine);
                 endingBgmFadeCoroutine = null;
+                bgm?.SetFadeScale(1f);
             }
-
-            if (hasEndingBgmRestoreVolume && endingBgmSource != null)
-            {
-                endingBgmSource.volume = endingBgmRestoreVolume;
-            }
-
-            endingBgmSource = null;
-            hasEndingBgmRestoreVolume = false;
         }
 
-        private IEnumerator FadeOutAndStopBgmCoroutine(AudioSource bgmSource, float startVolume, float duration, int version)
+        private IEnumerator FadeOutAndStopBgmCoroutine(float startScale, float duration, int version)
         {
             var elapsed = 0f;
             while (elapsed < duration)
             {
-                if (version != endingBgmFadeVersion || bgmSource == null) yield break;
+                if (version != endingBgmFadeVersion || bgm == null) yield break;
                 elapsed += Time.deltaTime;
                 var t = Mathf.Clamp01(elapsed / duration);
-                bgmSource.volume = Mathf.Lerp(startVolume, 0f, t);
+                bgm.SetFadeScale(Mathf.Lerp(startScale, 0f, t));
                 yield return null;
             }
 
             if (version != endingBgmFadeVersion) yield break;
 
             bgm?.Stop();
-            if (bgmSource != null)
-            {
-                bgmSource.volume = startVolume;
-            }
-
             endingBgmFadeCoroutine = null;
-            endingBgmSource = null;
-            hasEndingBgmRestoreVolume = false;
         }
 
         #region L2D BGM Linkage
@@ -656,6 +1315,7 @@ namespace ArisStudio.Sound
         {
             if (string.IsNullOrEmpty(bgmIdOrFile) || bgm == null) return;
 
+            CancelBgmCommandFade(restoreFadeScale: true);
             CancelEndingBgmFade();
 
             var isExitingL2d = l2dBgmCoroutine != null && hasL2dBgmBaselineVolume && !hasSavedL2dBgm;
@@ -683,11 +1343,22 @@ namespace ArisStudio.Sound
                 l2dBgmCoroutine = null;
             }
 
-            l2dBgmCoroutine = StartCoroutine(PlayL2dBgmCoroutine(bgmIdOrFile, fadeDuration, l2dBgmRequestVersion));
+            l2dBgmCoroutine = StartCoroutine(
+                PlayL2dBgmCoroutine(bgmIdOrFile, fadeDuration, l2dBgmBaselineVolume, l2dBgmRequestVersion));
+        }
+
+        public void KeepL2dBgm()
+        {
+            hasSavedL2dBgm = false;
+            savedL2dBgmClip = null;
+            savedL2dBgmWasPlaying = false;
         }
 
         public void ExitL2dBgm(bool restorePrevious = false, float fadeDuration = 0.6f)
         {
+            CancelBgmCommandFade(restoreFadeScale: true);
+            CancelEndingBgmFade();
+
             var wasTransitioning = l2dBgmCoroutine != null;
             l2dBgmRequestVersion++;
             if (l2dBgmCoroutine != null)
@@ -696,8 +1367,25 @@ namespace ArisStudio.Sound
                 l2dBgmCoroutine = null;
             }
 
-            if (!hasSavedL2dBgm || bgm == null)
+            if (bgm == null)
             {
+                hasL2dBgmBaselineVolume = false;
+                return;
+            }
+
+            if (!hasSavedL2dBgm)
+            {
+                if (!restorePrevious && bgm.IsPlaying)
+                {
+                    var currentVol = bgm.CurrentVolume;
+                    var fallbackBaseline = currentVol > 0.01f ? currentVol : GetBgmSliderVolume();
+                    l2dBgmBaselineVolume = fallbackBaseline;
+                    hasL2dBgmBaselineVolume = true;
+                    l2dBgmCoroutine = StartCoroutine(ExitL2dBgmCoroutine(
+                        null, false, fallbackBaseline, false, fadeDuration, l2dBgmRequestVersion));
+                    return;
+                }
+
                 hasL2dBgmBaselineVolume = false;
                 return;
             }
@@ -757,7 +1445,7 @@ namespace ArisStudio.Sound
             hasL2dBgmBaselineVolume = false;
         }
 
-        private IEnumerator PlayL2dBgmCoroutine(string bgmIdOrFile, float fadeDuration, int version)
+        private IEnumerator PlayL2dBgmCoroutine(string bgmIdOrFile, float fadeDuration, float targetVolume, int version)
         {
             if (!TryGetCachedBgm(bgmIdOrFile, out var clip))
             {
@@ -793,9 +1481,9 @@ namespace ArisStudio.Sound
 
             if (bgm.CurrentClip == clip && bgm.IsPlaying)
             {
-                if (Mathf.Abs(bgm.CurrentVolume - savedL2dBgmVolume) > 0.01f)
+                if (Mathf.Abs(bgm.CurrentVolume - targetVolume) > 0.01f)
                 {
-                    yield return FadeBgmVolumeCoroutine(bgm.CurrentVolume, savedL2dBgmVolume, fadeDuration * 0.55f, version);
+                    yield return FadeBgmVolumeCoroutine(bgm.CurrentVolume, targetVolume, fadeDuration * 0.55f, version);
                     if (version != l2dBgmRequestVersion) yield break;
                 }
                 l2dBgmCoroutine = null;
@@ -810,15 +1498,15 @@ namespace ArisStudio.Sound
             }
 
             bgm.ClearLoopInterval();
+            bgm.SetVolume(0f);
             bgm.SetBgm(clip);
             if (bgmLoopPoints.TryGetValue(bgmIdOrFile, out var presetLoop))
             {
                 bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
             }
-            bgm.SetVolume(0f);
 
-            var targetVolume = Mathf.Clamp01(savedL2dBgmVolume);
-            yield return FadeBgmVolumeCoroutine(0f, targetVolume, fadeDuration * 0.55f, version);
+            var clampedTarget = Mathf.Clamp01(targetVolume);
+            yield return FadeBgmVolumeCoroutine(0f, clampedTarget, fadeDuration * 0.55f, version);
             if (version != l2dBgmRequestVersion) yield break;
 
             debugConsole?.PrintLog($"L2D BGM: <color=lime>{bgmIdOrFile}</color>");
@@ -1192,6 +1880,7 @@ namespace ArisStudio.Sound
 
             if (cachedSelectButton != null && cachedSelectButton.selectSound != null)
             {
+                cachedSelectButton.selectSound.volume = ComputeEffectiveSeGain(se != null ? se.GlobalVolume : 1f);
                 cachedSelectButton.selectSound.Play();
             }
         }

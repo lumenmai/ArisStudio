@@ -10,12 +10,23 @@ namespace ArisStudio
         private const string FpsIndexPrefKey = "ArisStudio.FpsIndex";
         private const string FullScreenPrefKey = "ArisStudio.FullScreen";
         private const string VSyncPrefKey = "ArisStudio.VSync";
+        private const float CursorHideDelaySeconds = 3.0f;
+        private const float MouseMoveSqrThreshold = 4f;
+        private const float ScrollThreshold = 0.01f;
+
+        public static Func<bool> KeepCursorVisiblePredicate;
 
         public DebugConsole debugConsole;
 
         public Dropdown resolutionDropdown, fpsDropdown;
 
         private bool isRestoring;
+        private CursorAutoHideDriver cursorDriver;
+
+        private void Awake()
+        {
+            EnsureCursorDriver();
+        }
 
         private void Start()
         {
@@ -56,6 +67,49 @@ namespace ArisStudio
             {
                 isRestoring = false;
             }
+        }
+
+        private void OnDisable()
+        {
+            if (cursorDriver != null)
+            {
+                cursorDriver.ResetIdle();
+            }
+
+            Cursor.visible = true;
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus)
+            {
+                if (cursorDriver != null)
+                {
+                    cursorDriver.ResetIdle();
+                }
+
+                Cursor.visible = true;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            Cursor.visible = true;
+            if (cursorDriver != null)
+            {
+                Destroy(cursorDriver.gameObject);
+                cursorDriver = null;
+            }
+        }
+
+        private void EnsureCursorDriver()
+        {
+            if (cursorDriver != null) return;
+
+            // Keep cursor auto-hide running even while SettingArea/SettingRun is closed during gameplay.
+            var driverGo = new GameObject("CursorAutoHideDriver");
+            cursorDriver = driverGo.AddComponent<CursorAutoHideDriver>();
+            cursorDriver.Bind(this);
         }
 
         public void ChangeFullScreen()
@@ -153,6 +207,89 @@ namespace ArisStudio
             if (!isRestoring && debugConsole != null)
             {
                 debugConsole.PrintLog($"FPS = {fps}");
+            }
+        }
+
+        private sealed class CursorAutoHideDriver : MonoBehaviour
+        {
+            private ScreenSetting owner;
+            private Vector3 lastMousePos;
+            private float idleTimer;
+
+            public void Bind(ScreenSetting screenSetting)
+            {
+                owner = screenSetting;
+                lastMousePos = Input.mousePosition;
+                idleTimer = 0f;
+            }
+
+            public void ResetIdle()
+            {
+                idleTimer = 0f;
+                lastMousePos = Input.mousePosition;
+                if (!Cursor.visible)
+                {
+                    Cursor.visible = true;
+                }
+            }
+
+            private void Update()
+            {
+                if (owner == null)
+                {
+                    Destroy(gameObject);
+                    return;
+                }
+
+                var keepVisible = !Screen.fullScreen ||
+                                  owner.isActiveAndEnabled ||
+                                  (KeepCursorVisiblePredicate != null && KeepCursorVisiblePredicate());
+                if (keepVisible)
+                {
+                    ResetIdle();
+                    return;
+                }
+
+                var currentMousePos = Input.mousePosition;
+                var hasPointerActivity = (currentMousePos - lastMousePos).sqrMagnitude > MouseMoveSqrThreshold ||
+                                         Input.GetMouseButtonDown(0) ||
+                                         Input.GetMouseButtonDown(1) ||
+                                         Mathf.Abs(Input.mouseScrollDelta.y) > ScrollThreshold;
+                if (hasPointerActivity)
+                {
+                    lastMousePos = currentMousePos;
+                    idleTimer = 0f;
+                    if (!Cursor.visible)
+                    {
+                        Cursor.visible = true;
+                    }
+                    return;
+                }
+
+                idleTimer += Time.unscaledDeltaTime;
+                if (idleTimer >= CursorHideDelaySeconds && Cursor.visible)
+                {
+                    Cursor.visible = false;
+                }
+            }
+
+            private void OnDisable()
+            {
+                idleTimer = 0f;
+                Cursor.visible = true;
+            }
+
+            private void OnApplicationFocus(bool hasFocus)
+            {
+                if (!hasFocus)
+                {
+                    idleTimer = 0f;
+                    Cursor.visible = true;
+                }
+                else
+                {
+                    lastMousePos = Input.mousePosition;
+                }
             }
         }
     }

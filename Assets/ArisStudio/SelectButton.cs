@@ -2,6 +2,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace ArisStudio
@@ -29,16 +30,21 @@ namespace ArisStudio
         private bool isSelecting;
         private bool staticTextLayoutsConfigured;
         private Coroutine autoSelectCoroutine;
+        private Coroutine selectAnimationCoroutine;
         private Font currentFont;
 
+        public event Action<string> OnOptionSelected;
+
         private readonly List<string> optionTargets = new List<string>();
+        private readonly List<string> optionLabels = new List<string>();
         private readonly List<Button> activeButtons = new List<Button>();
         private readonly List<Vector3> activeBaseScales = new List<Vector3>();
         private readonly List<Button> dynamicButtons = new List<Button>();
         private readonly List<Text> dynamicTexts = new List<Text>();
 
         private const float WaitSelectTime = 3f;
-        private const float SelectWaitTime = 0.3f;
+        private const float SelectPressDuration = 0.06f;
+        private const float SelectExpandFadeDuration = 0.22f;
         private const float DynamicDefaultSpacing = 125f;
         private const float DynamicMaxSpan = 680f;
         private const float DynamicCenterY = 100f;
@@ -48,6 +54,9 @@ namespace ArisStudio
         private const float FallbackMaxTextHeight = 88f;
         private const int BestFitMinSize = 26;
         private const int BestFitMaxSize = 40;
+        private const float ButtonColorFadeDuration = 0.08f;
+        private static readonly Color HoverHighlightColor = new Color(0.90f, 0.96f, 1.00f, 1f);
+        private static readonly Color PressedHighlightColor = new Color(0.80f, 0.89f, 0.96f, 1f);
 
         private void Awake()
         {
@@ -80,8 +89,44 @@ namespace ArisStudio
                 autoSelectCoroutine = null;
             }
 
-            selectSound.Play();
-            StartCoroutine(SelectAndWait(i));
+            if (selectAnimationCoroutine != null)
+            {
+                StopCoroutine(selectAnimationCoroutine);
+                selectAnimationCoroutine = null;
+            }
+
+            var selectedText = GetOptionText(i - 1);
+            if (!string.IsNullOrEmpty(selectedText))
+            {
+                OnOptionSelected?.Invoke(selectedText);
+            }
+
+            if (selectSound != null)
+            {
+                selectSound.Play();
+            }
+
+            SetActiveButtonsClickAnimating(true);
+            selectAnimationCoroutine = StartCoroutine(SelectAndWait(i));
+        }
+
+        private string GetOptionText(int index)
+        {
+            if (index >= 0 && index < optionLabels.Count && !string.IsNullOrEmpty(optionLabels[index]))
+            {
+                return optionLabels[index];
+            }
+
+            if (index >= 0 && index < activeButtons.Count && activeButtons[index] != null)
+            {
+                var label = activeButtons[index].GetComponentInChildren<Text>(true);
+                if (label != null)
+                {
+                    return label.text;
+                }
+            }
+
+            return string.Empty;
         }
 
         private IEnumerator WaitAndSelect(int i)
@@ -94,14 +139,45 @@ namespace ArisStudio
         private IEnumerator SelectAndWait(int i)
         {
             var index = i - 1;
-            if (index >= 0 && index < activeButtons.Count && activeButtons[index] != null)
+            var targetName = optionTargets[index];
+            var clickedButton = index >= 0 && index < activeButtons.Count ? activeButtons[index] : null;
+            var baseScale = index >= 0 && index < activeBaseScales.Count ? activeBaseScales[index] : Vector3.one;
+
+            if (clickedButton != null)
             {
-                activeButtons[index].transform.localScale = activeBaseScales[index] * 0.9f;
+                var canvasGroup = clickedButton.GetComponent<CanvasGroup>() ?? clickedButton.gameObject.AddComponent<CanvasGroup>();
+                canvasGroup.alpha = 1f;
+
+                var buttonTransform = clickedButton.transform;
+                var pressScale = baseScale * 0.96f;
+                var expandScale = baseScale * 1.08f;
+
+                var elapsed = 0f;
+                while (elapsed < SelectPressDuration)
+                {
+                    elapsed += Time.unscaledDeltaTime;
+                    var t = Mathf.Clamp01(elapsed / SelectPressDuration);
+                    buttonTransform.localScale = Vector3.Lerp(baseScale, pressScale, t);
+                    yield return null;
+                }
+
+                elapsed = 0f;
+                while (elapsed < SelectExpandFadeDuration)
+                {
+                    elapsed += Time.unscaledDeltaTime;
+                    var t = Mathf.Clamp01(elapsed / SelectExpandFadeDuration);
+                    var easeOut = 1f - (1f - t) * (1f - t);
+                    buttonTransform.localScale = Vector3.Lerp(pressScale, expandScale, easeOut);
+                    canvasGroup.alpha = 1f - easeOut;
+                    yield return null;
+                }
+
+                buttonTransform.localScale = baseScale;
+                canvasGroup.alpha = 1f;
             }
 
-            yield return new WaitForSeconds(SelectWaitTime);
-
-            var targetName = optionTargets[index];
+            ResetActiveButtonsInteractionState();
+            selectAnimationCoroutine = null;
             mainControl.SetSelect(targetName);
             Initialize();
         }
@@ -137,52 +213,83 @@ namespace ArisStudio
                 autoSelectCoroutine = null;
             }
 
+            if (selectAnimationCoroutine != null)
+            {
+                StopCoroutine(selectAnimationCoroutine);
+                selectAnimationCoroutine = null;
+            }
+
             ResetVisualButtons();
         }
 
         private void ResetVisualButtons()
         {
             optionTargets.Clear();
+            optionLabels.Clear();
             activeButtons.Clear();
             activeBaseScales.Clear();
 
-            button1.gameObject.SetActive(false);
-            button21.gameObject.SetActive(false);
-            button22.gameObject.SetActive(false);
-            button31.gameObject.SetActive(false);
-            button32.gameObject.SetActive(false);
-            button33.gameObject.SetActive(false);
-
-            button1.transform.localScale = Vector3.one;
-            button21.transform.localScale = Vector3.one;
-            button22.transform.localScale = Vector3.one;
-            button31.transform.localScale = Vector3.one;
-            button32.transform.localScale = Vector3.one;
-            button33.transform.localScale = Vector3.one;
+            ResetButtonVisualState(button1);
+            ResetButtonVisualState(button21);
+            ResetButtonVisualState(button22);
+            ResetButtonVisualState(button31);
+            ResetButtonVisualState(button32);
+            ResetButtonVisualState(button33);
 
             for (var i = 0; i < dynamicButtons.Count; i++)
             {
-                if (dynamicButtons[i] != null)
-                {
-                    dynamicButtons[i].gameObject.SetActive(false);
-                    dynamicButtons[i].transform.localScale = Vector3.one;
-                }
+                ResetButtonVisualState(dynamicButtons[i]);
             }
         }
 
-        public void SelectCommandWithSelect(int i, string selectCommand)
+        private static void ResetButtonVisualState(Button btn)
         {
-            SelectCommand(selectCommand);
-            autoSelectCoroutine = StartCoroutine(WaitAndSelect(i));
+            if (btn == null) return;
+
+            btn.gameObject.SetActive(false);
+            var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
+            if (hoverEffect != null)
+            {
+                hoverEffect.SetBaseScale(Vector3.one);
+                hoverEffect.ResetInteractionState();
+            }
+
+            btn.transform.localScale = Vector3.one;
+            var canvasGroup = btn.GetComponent<CanvasGroup>();
+            if (canvasGroup != null)
+            {
+                canvasGroup.alpha = 1f;
+            }
         }
 
-        public void SelectCommand(string selectCommand)
+        public bool SelectCommandWithSelect(int i, string selectCommand)
+        {
+            if (!SelectCommand(selectCommand))
+            {
+                return false;
+            }
+
+            autoSelectCoroutine = StartCoroutine(WaitAndSelect(i));
+            return true;
+        }
+
+        public bool SelectCommand(string selectCommand)
         {
             Initialize();
 
+            if (string.IsNullOrEmpty(selectCommand))
+            {
+                Debug.LogWarning("[ArisStudio] Malformed button command: empty command.");
+                return false;
+            }
+
             var l = selectCommand.Split('`');
             var optionCount = (l.Length - 1) / 4;
-            if (optionCount <= 0) return;
+            if (optionCount <= 0)
+            {
+                Debug.LogWarning($"[ArisStudio] Malformed button command (0 options): {selectCommand}");
+                return false;
+            }
 
             switch (optionCount)
             {
@@ -203,22 +310,51 @@ namespace ArisStudio
                     break;
             }
 
+            if (activeButtons.Count == 0)
+            {
+                Debug.LogWarning($"[ArisStudio] Button command activated 0 buttons: {selectCommand}");
+                return false;
+            }
+
             isSelecting = true;
+            return true;
+        }
+
+        private static string FormatOptionText(string optionText)
+        {
+            return string.IsNullOrEmpty(optionText) ? string.Empty : optionText.Replace("<br>", "\n");
         }
 
         private void RegisterLegacyOption(Button btn, Text label, string optionText, string targetName)
         {
-            label.text = optionText;
+            if (btn == null || label == null) return;
+
+            var formattedText = FormatOptionText(optionText);
+            label.text = formattedText;
             btn.transform.localScale = Vector3.one;
+            var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
+            if (hoverEffect != null)
+            {
+                hoverEffect.SetBaseScale(Vector3.one);
+                hoverEffect.ResetInteractionState();
+            }
+            var canvasGroup = btn.GetComponent<CanvasGroup>();
+            if (canvasGroup != null)
+            {
+                canvasGroup.alpha = 1f;
+            }
             btn.gameObject.SetActive(true);
 
             optionTargets.Add(targetName);
+            optionLabels.Add(formattedText);
             activeButtons.Add(btn);
             activeBaseScales.Add(Vector3.one);
         }
 
         private void SetupDynamicOptions(string[] tokens, int optionCount)
         {
+            if (button1 == null) return;
+
             EnsureDynamicButtonPool(optionCount);
 
             var totalSpan = (optionCount - 1) * DynamicDefaultSpacing;
@@ -231,14 +367,29 @@ namespace ArisStudio
             {
                 var btn = dynamicButtons[i];
                 var label = dynamicTexts[i];
-                var rt = btn.GetComponent<RectTransform>();
+                if (btn == null || label == null) continue;
 
-                label.text = tokens[1 + i * 4];
+                var rt = btn.GetComponent<RectTransform>();
+                var formattedText = FormatOptionText(tokens[1 + i * 4]);
+
+                label.text = formattedText;
                 rt.anchoredPosition = new Vector2(0f, startY - i * spacing);
                 rt.localScale = baseScale;
+                var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
+                if (hoverEffect != null)
+                {
+                    hoverEffect.SetBaseScale(baseScale);
+                    hoverEffect.ResetInteractionState();
+                }
+                var canvasGroup = btn.GetComponent<CanvasGroup>();
+                if (canvasGroup != null)
+                {
+                    canvasGroup.alpha = 1f;
+                }
                 btn.gameObject.SetActive(true);
 
                 optionTargets.Add(tokens[3 + i * 4]);
+                optionLabels.Add(formattedText);
                 activeButtons.Add(btn);
                 activeBaseScales.Add(baseScale);
             }
@@ -270,6 +421,8 @@ namespace ArisStudio
                 var capturedIndex = cloneIndex;
                 btn.onClick.AddListener(() => Select(capturedIndex));
 
+                ConfigureButtonInteraction(btn);
+
                 dynamicButtons.Add(btn);
                 dynamicTexts.Add(txt);
             }
@@ -286,6 +439,58 @@ namespace ArisStudio
             ConfigureButtonTextLayout(text31);
             ConfigureButtonTextLayout(text32);
             ConfigureButtonTextLayout(text33);
+
+            ConfigureButtonInteraction(button1);
+            ConfigureButtonInteraction(button21);
+            ConfigureButtonInteraction(button22);
+            ConfigureButtonInteraction(button31);
+            ConfigureButtonInteraction(button32);
+            ConfigureButtonInteraction(button33);
+        }
+
+        private static void ConfigureButtonInteraction(Button btn)
+        {
+            if (btn == null) return;
+
+            var colors = btn.colors;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = HoverHighlightColor;
+            colors.pressedColor = PressedHighlightColor;
+            colors.fadeDuration = ButtonColorFadeDuration;
+            btn.colors = colors;
+
+            var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>() ?? btn.gameObject.AddComponent<SelectButtonHoverEffect>();
+            hoverEffect.SetBaseScale(Vector3.one);
+        }
+
+        private void SetActiveButtonsClickAnimating(bool active)
+        {
+            for (var i = 0; i < activeButtons.Count; i++)
+            {
+                var btn = activeButtons[i];
+                if (btn == null) continue;
+
+                var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
+                if (hoverEffect != null)
+                {
+                    hoverEffect.SetClickAnimating(active);
+                }
+            }
+        }
+
+        private void ResetActiveButtonsInteractionState()
+        {
+            for (var i = 0; i < activeButtons.Count; i++)
+            {
+                var btn = activeButtons[i];
+                if (btn == null) continue;
+
+                var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
+                if (hoverEffect != null)
+                {
+                    hoverEffect.ResetInteractionState();
+                }
+            }
         }
 
         private static void ConfigureButtonTextLayout(Text label)
@@ -312,6 +517,80 @@ namespace ArisStudio
                 rt.sizeDelta = new Vector2(
                     Mathf.Min(rt.sizeDelta.x, FallbackMaxTextWidth),
                     Mathf.Min(rt.sizeDelta.y, FallbackMaxTextHeight));
+            }
+        }
+
+        internal sealed class SelectButtonHoverEffect : MonoBehaviour,
+            IPointerEnterHandler,
+            IPointerExitHandler,
+            IPointerDownHandler,
+            IPointerUpHandler
+        {
+            private const float HoverScaleMultiplier = 1.025f;
+            private const float PressScaleMultiplier = 0.96f;
+            private const float ScaleLerpSpeed = 18f;
+
+            private Vector3 baseScale = Vector3.one;
+            private bool isHovered;
+            private bool isPressed;
+            private bool isAnimatingClick;
+
+            public void SetBaseScale(Vector3 scale)
+            {
+                baseScale = scale;
+            }
+
+            public void SetClickAnimating(bool active)
+            {
+                isAnimatingClick = active;
+            }
+
+            public void ResetInteractionState()
+            {
+                isHovered = false;
+                isPressed = false;
+                isAnimatingClick = false;
+                transform.localScale = baseScale;
+            }
+
+            public void OnPointerEnter(PointerEventData eventData)
+            {
+                isHovered = true;
+            }
+
+            public void OnPointerExit(PointerEventData eventData)
+            {
+                isHovered = false;
+                isPressed = false;
+            }
+
+            public void OnPointerDown(PointerEventData eventData)
+            {
+                if (eventData != null && eventData.button != PointerEventData.InputButton.Left) return;
+                isPressed = true;
+            }
+
+            public void OnPointerUp(PointerEventData eventData)
+            {
+                if (eventData != null && eventData.button != PointerEventData.InputButton.Left) return;
+                isPressed = false;
+            }
+
+            private void Update()
+            {
+                if (isAnimatingClick) return;
+
+                var targetMultiplier = isPressed ? PressScaleMultiplier : (isHovered ? HoverScaleMultiplier : 1f);
+                var targetScale = baseScale * targetMultiplier;
+                transform.localScale = Vector3.Lerp(transform.localScale, targetScale, Time.unscaledDeltaTime * ScaleLerpSpeed);
+            }
+
+            private void OnDisable()
+            {
+                isHovered = false;
+                isPressed = false;
+                isAnimatingClick = false;
+                transform.localScale = baseScale;
             }
         }
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -9,6 +10,16 @@ namespace ArisStudio
     {
         public List<string> ImplicitPreloadCommands = new List<string>();
         public string[] ExpandedLines = Array.Empty<string>();
+        public int[] ExpandedToSourceLine = Array.Empty<int>();
+        public List<string> Diagnostics = new List<string>();
+    }
+
+    public sealed class ScriptPreprocessResult
+    {
+        public readonly List<string> ImplicitPreloadCommands = new List<string>();
+        public readonly List<string> ExpandedLines = new List<string>();
+        public readonly List<int> ExpandedToSourceLine = new List<int>();
+        public readonly List<string> Diagnostics = new List<string>();
     }
 
     public static class ScriptPreprocessor
@@ -20,6 +31,7 @@ namespace ArisStudio
         private static readonly string[] BgmExtensions = { ".ogg", ".wav", ".mp3" };
         private static readonly string[] SeExtensions = { ".wav", ".ogg", ".mp3" };
         private static readonly string[] VoiceExtensions = { ".ogg", ".wav", ".mp3" };
+        private static readonly string[] SprExtensions = { ".skel", ".atlas" };
 
         private static readonly HashSet<string> KnownBgVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -55,34 +67,121 @@ namespace ArisStudio
             "bgm", "voice"
         };
 
+        private static readonly HashSet<string> KnownSprVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "show", "showD", "hide", "hideD", "hl", "skin", "state",
+            "emo", "emoInit",
+            "empty", "up", "down", "jump", "hophop", "greeting",
+            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "close", "back", "shakeX", "shakeY",
+            "layout", "autolayout",
+            "al", "ar", "dl", "dr", "falldownl", "falldownr", "stiff"
+        };
+
         private static readonly HashSet<string> BuiltInCommandKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "t", "th", "tc", "txt", "text",
+            "t", "th", "tc", "txt", "text", "st", "stm",
             "button", "buttonS", "label", "banner", "banner2",
             "wait", "auto", "jump", "end",
             "cam", "camera", "filter", "fx", "bgfx", "transition", "trans",
             "video", "ui", "screen", "curtain",
             "speedline", "smoke", "dust", "snow", "rain",
-            "ChangeTxt", "load", "char", "say", "sensei", "target", "at", "delay", "bgS"
+            "ChangeTxt", "load", "char", "say", "sensei", "target", "at", "delay", "bgS",
+            "show", "hide", "choice", "endchoice"
+        };
+
+        private static readonly HashSet<string> ReservedColonKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "choice", "load", "bg", "bgm", "se", "voice", "l2d", "bgs", "spr", "s",
+            "st", "stm", "label", "banner", "banner2", "button", "buttons", "text",
+            "wait", "auto", "at", "delay", "target", "jump", "end", "ui",
+            "cam", "camera", "filter", "fx", "bgfx", "transition", "trans",
+            "video", "screen", "curtain", "show", "hide", "char", "say",
+            "t", "th", "tc", "txt", "changetxt", "spinebg", "cover",
+            "speedline", "smoke", "dust", "snow", "rain", "endchoice"
+        };
+
+        private static readonly HashSet<string> KnownEmotionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Action", "Aggro", "Angry", "AngryNew", "Anxiety", "Bulb",
+            "Chat", "ChatNew", "Dot", "DotNew", "E", "EQ",
+            "Exclaim", "ExclaimNew", "Exclamation", "Heart", "HeartNew",
+            "Idea", "Music", "MusicNew", "Note", "Q", "Question", "QuestionNew",
+            "Respond", "RespondNew", "Sad", "Shy", "ShyNew", "Sigh", "Silence",
+            "Sparkle", "Steam", "Surprise", "SurpriseNew", "Sweat", "SweatDrop", "SweatNew",
+            "Tear", "Think", "Twinkle", "TwinkleNew", "Upset", "UpsetNew", "Zzz"
+        };
+
+        private static readonly HashSet<string> KnownActionVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "jump", "hophop", "greeting", "stiff", "up", "down", "empty",
+            "close", "back", "shake", "shakeX", "shakeY",
+            "al", "ar", "dl", "dr", "falldownL", "falldownR"
+        };
+
+        private static readonly HashSet<string> KnownSlotNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "left", "center", "right", "farleft", "farright",
+            "ll", "l", "c", "r", "rr",
+            "fl", "fr", "mid", "left2", "right2",
+            "p1", "p2", "p3", "p4", "p5",
+            "slot1", "slot2", "slot3", "slot4", "slot5",
+            "#1", "#2", "#3", "#4", "#5"
         };
 
         private struct CharProfile
         {
             public string DisplayName;
             public string Club;
+            public bool HasSprite;
         }
 
         private struct Token
         {
             public string Value;
             public bool IsFullyQuoted;
+            public char QuoteChar;
+        }
+
+        private struct SourceLineEntry
+        {
+            public string Text;
+            public int SourceLine;
+        }
+
+        private sealed class ChoiceOptionState
+        {
+            public string Label;
+            public int HeaderSourceLine;
+            public readonly List<SourceLineEntry> BodyLines = new List<SourceLineEntry>();
+        }
+
+        private sealed class ChoiceBlockState
+        {
+            public int OpenSourceLine;
+            public bool HasHighlight;
+            public int HighlightIndex;
+            public readonly List<ChoiceOptionState> Options = new List<ChoiceOptionState>();
+            public int NestedDepth;
+        }
+
+        private sealed class DialogueModifiers
+        {
+            public string State = string.Empty;
+            public string Pos = string.Empty;
+            public string Talk = string.Empty;
+            public string Voice = string.Empty;
+            public bool HasNameOverride;
+            public string NameOverride = string.Empty;
+            public bool HasClubOverride;
+            public string ClubOverride = string.Empty;
+            public readonly List<string> Emotions = new List<string>();
+            public readonly List<string> Actions = new List<string>();
         }
 
         private sealed class PreprocessContext
         {
             public readonly string LocalDataRoot;
-            public readonly List<string> ImplicitPreloadCommands = new List<string>();
-            public readonly List<string> ExpandedLines = new List<string>();
+            public readonly ScriptPreprocessResult Result = new ScriptPreprocessResult();
 
             public readonly Dictionary<string, string> KnownSprIds =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -115,27 +214,79 @@ namespace ArisStudio
             public readonly Dictionary<string, CharProfile> CharProfiles =
                 new Dictionary<string, CharProfile>(StringComparer.OrdinalIgnoreCase);
 
+            public readonly HashSet<string> ShownSprIds =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             public readonly HashSet<string> KnownTargetNames =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             public int SenseiCounter;
+            public int ChoiceCounter;
 
             public PreprocessContext(string localDataRoot)
             {
                 LocalDataRoot = localDataRoot ?? string.Empty;
             }
-        }
 
-        public static PreprocessedScript Process(string[] rawLines, string localDataRoot)
-        {
-            var result = new PreprocessedScript();
-            if (rawLines == null || rawLines.Length == 0)
+            public void EmitLine(string line, int sourceLine)
             {
-                return result;
+                Result.ExpandedLines.Add(line ?? string.Empty);
+                Result.ExpandedToSourceLine.Add(sourceLine);
             }
 
-            var ctx = new PreprocessContext(localDataRoot);
+            public void AddDiagnostic(int sourceLine, string severity, string message)
+            {
+                var prefix = sourceLine > 0 ? "[Script L" + sourceLine + "] " : "[Script] ";
+                Result.Diagnostics.Add(prefix + severity + ": " + message);
+            }
+        }
 
+        /// <summary>
+        /// Preprocesses a raw script into runtime-ready expanded lines, implicit preload commands, source line mappings, and diagnostics.
+        /// </summary>
+        public static PreprocessedScript Process(string[] rawLines, string localDataRoot)
+        {
+            var detailed = ProcessDetailed(rawLines, localDataRoot);
+            return new PreprocessedScript
+            {
+                ImplicitPreloadCommands = new List<string>(detailed.ImplicitPreloadCommands),
+                ExpandedLines = detailed.ExpandedLines.ToArray(),
+                ExpandedToSourceLine = detailed.ExpandedToSourceLine.ToArray(),
+                Diagnostics = new List<string>(detailed.Diagnostics)
+            };
+        }
+
+        /// <summary>
+        /// Preprocesses a raw script and returns the detailed <see cref="ScriptPreprocessResult"/> with line mapping and diagnostics.
+        /// </summary>
+        public static ScriptPreprocessResult ProcessDetailed(string[] rawLines, string localDataRoot)
+        {
+            var ctx = new PreprocessContext(localDataRoot);
+            if (rawLines == null || rawLines.Length == 0)
+            {
+                return ctx.Result;
+            }
+
+            ScanExplicitDeclarations(ctx, rawLines);
+
+            var entries = new List<SourceLineEntry>(rawLines.Length);
+            for (var i = 0; i < rawLines.Length; i++)
+            {
+                entries.Add(new SourceLineEntry
+                {
+                    Text = NormalizeLine(rawLines[i]),
+                    SourceLine = i + 1
+                });
+            }
+
+            ProcessLineSequence(ctx, entries);
+            RunStaticDiagnostics(ctx);
+
+            return ctx.Result;
+        }
+
+        private static void ScanExplicitDeclarations(PreprocessContext ctx, string[] rawLines)
+        {
             // Pass 1: scan all explicit `load ...` commands (excluding `load end`) and explicit `target ...` labels
             for (var i = 0; i < rawLines.Length; i++)
             {
@@ -158,47 +309,211 @@ namespace ArisStudio
 
                 RegisterExplicitLoad(ctx, tokens[1], tokens[2]);
             }
+        }
 
-            // Pass 2: line-by-line transform and implicit preload discovery
-            for (var i = 0; i < rawLines.Length; i++)
+        private static void ProcessLineSequence(PreprocessContext ctx, List<SourceLineEntry> entries)
+        {
+            ChoiceBlockState activeChoice = null;
+
+            for (var i = 0; i < entries.Count; i++)
             {
-                var line = NormalizeLine(rawLines[i]);
+                var entry = entries[i];
+                var line = entry.Text;
+                var sourceLine = entry.SourceLine;
 
-                if (line.Length == 0 ||
-                    line.StartsWith("//", StringComparison.Ordinal) ||
-                    line.StartsWith("=", StringComparison.Ordinal) ||
-                    StartsWithKeyword(line, "load") ||
-                    StartsWithKeyword(line, "target"))
+                if (activeChoice != null)
                 {
-                    ctx.ExpandedLines.Add(line);
+                    if (activeChoice.NestedDepth > 0)
+                    {
+                        if (TryParseChoiceOpener(line, out _, out _))
+                        {
+                            activeChoice.NestedDepth++;
+                        }
+                        else if (IsEndChoiceLine(line))
+                        {
+                            activeChoice.NestedDepth--;
+                        }
+
+                        if (activeChoice.Options.Count > 0)
+                        {
+                            activeChoice.Options[activeChoice.Options.Count - 1].BodyLines.Add(entry);
+                        }
+                        continue;
+                    }
+
+                    if (IsEndChoiceLine(line))
+                    {
+                        var completed = activeChoice;
+                        activeChoice = null;
+                        CompileChoiceBlock(ctx, completed);
+                        continue;
+                    }
+
+                    if (TryParseChoiceOpener(line, out _, out _))
+                    {
+                        if (activeChoice.Options.Count > 0)
+                        {
+                            activeChoice.NestedDepth++;
+                            activeChoice.Options[activeChoice.Options.Count - 1].BodyLines.Add(entry);
+                        }
+                        else
+                        {
+                            ctx.AddDiagnostic(sourceLine, "Warning", "Nested 'choice' block appeared before any option in outer 'choice'.");
+                        }
+                        continue;
+                    }
+
+                    if (IsChoiceOptionHeader(line))
+                    {
+                        var label = ParseChoiceOptionLabel(line, sourceLine, ctx.Result.Diagnostics);
+                        activeChoice.Options.Add(new ChoiceOptionState
+                        {
+                            Label = label,
+                            HeaderSourceLine = sourceLine
+                        });
+                        continue;
+                    }
+
+                    if (activeChoice.Options.Count > 0)
+                    {
+                        activeChoice.Options[activeChoice.Options.Count - 1].BodyLines.Add(entry);
+                    }
+                    else if (line.Length > 0 && !line.StartsWith("//", StringComparison.Ordinal))
+                    {
+                        ctx.AddDiagnostic(sourceLine, "Warning", "Unexpected content inside 'choice' block before first option.");
+                    }
                     continue;
                 }
 
-                if (StartsWithKeyword(line, "char"))
+                if (TryParseChoiceOpener(line, out var hasHighlight, out var highlightIdx))
                 {
-                    HandleCharCommand(ctx, line);
+                    activeChoice = new ChoiceBlockState
+                    {
+                        OpenSourceLine = sourceLine,
+                        HasHighlight = hasHighlight,
+                        HighlightIndex = highlightIdx
+                    };
                     continue;
                 }
 
-                if (StartsWithKeyword(line, "say"))
+                if (IsEndChoiceLine(line))
                 {
-                    HandleSayCommand(ctx, line);
+                    ctx.AddDiagnostic(sourceLine, "Warning", "Unexpected 'end choice' without matching 'choice'.");
                     continue;
                 }
 
-                if (StartsWithKeyword(line, "sensei"))
-                {
-                    HandleSenseiCommand(ctx, line);
-                    continue;
-                }
-
-                var rewritten = ProcessCommandLine(ctx, line, 0);
-                ctx.ExpandedLines.Add(rewritten);
+                ExpandAndEmitLine(ctx, line, sourceLine);
             }
 
-            result.ImplicitPreloadCommands = ctx.ImplicitPreloadCommands;
-            result.ExpandedLines = ctx.ExpandedLines.ToArray();
-            return result;
+            if (activeChoice != null)
+            {
+                ctx.AddDiagnostic(activeChoice.OpenSourceLine, "Error", "Unclosed 'choice' block (missing 'end choice').");
+                CompileChoiceBlock(ctx, activeChoice);
+            }
+        }
+
+        private static void ExpandAndEmitLine(PreprocessContext ctx, string line, int sourceLine)
+        {
+            if (line.Length == 0 ||
+                line.StartsWith("//", StringComparison.Ordinal) ||
+                line.StartsWith("=", StringComparison.Ordinal) ||
+                StartsWithKeyword(line, "load") ||
+                StartsWithKeyword(line, "target"))
+            {
+                ctx.EmitLine(line, sourceLine);
+                return;
+            }
+
+            var outLines = new List<string>(4);
+            ExpandSingleLine(ctx, line, sourceLine, 0, outLines);
+            for (var i = 0; i < outLines.Count; i++)
+            {
+                ctx.EmitLine(outLines[i], sourceLine);
+            }
+        }
+
+        private static void ExpandSingleLine(PreprocessContext ctx, string line, int sourceLine, int depth, List<string> outLines)
+        {
+            if (string.IsNullOrEmpty(line))
+            {
+                outLines.Add(line ?? string.Empty);
+                return;
+            }
+
+            if (line.StartsWith("//", StringComparison.Ordinal) ||
+                line.StartsWith("=", StringComparison.Ordinal) ||
+                StartsWithKeyword(line, "load") ||
+                StartsWithKeyword(line, "target"))
+            {
+                outLines.Add(line);
+                return;
+            }
+
+            // Handle delayed cue wrapper: `at <sec> <inner>` / `delay <sec> <inner>`
+            if (depth < 4 && (StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay")))
+            {
+                if (TrySplitDelayedCommand(line, out var delayPrefix, out var secStr, out var inner))
+                {
+                    var innerOut = new List<string>(4);
+                    ExpandSingleLine(ctx, inner, sourceLine, depth + 1, innerOut);
+                    for (var i = 0; i < innerOut.Count; i++)
+                    {
+                        if (!string.IsNullOrEmpty(innerOut[i]))
+                        {
+                            outLines.Add(delayPrefix + " " + secStr + " " + innerOut[i]);
+                        }
+                    }
+                    return;
+                }
+
+                outLines.Add(line);
+                return;
+            }
+
+            if (StartsWithKeyword(line, "char"))
+            {
+                HandleCharCommand(ctx, line, outLines);
+                return;
+            }
+
+            if (StartsWithKeyword(line, "say"))
+            {
+                HandleSayCommand(ctx, line, sourceLine, outLines);
+                return;
+            }
+
+            if (StartsWithKeyword(line, "sensei"))
+            {
+                var rest = line.Length > 6 ? line.Substring(6).Trim() : string.Empty;
+                HandleSenseiCommand(ctx, rest, line, sourceLine, outLines);
+                return;
+            }
+
+            if (StartsWithKeyword(line, "show"))
+            {
+                HandleShowCommand(ctx, line, outLines);
+                return;
+            }
+
+            if (StartsWithKeyword(line, "hide"))
+            {
+                HandleHideCommand(ctx, line, outLines);
+                return;
+            }
+
+            if (TryParseColonDialogue(line, out var speakerSpec, out var colonRest))
+            {
+                HandleColonDialogue(ctx, speakerSpec, colonRest, sourceLine, outLines);
+                return;
+            }
+
+            if (TryHandleBareNarratorLine(ctx, line, sourceLine, outLines))
+            {
+                return;
+            }
+
+            var rewritten = ProcessCommandLine(ctx, line, sourceLine);
+            outLines.Add(rewritten);
         }
 
         private static string NormalizeLine(string rawLine)
@@ -264,10 +579,10 @@ namespace ArisStudio
             }
         }
 
-        private static void HandleCharCommand(PreprocessContext ctx, string line)
+        private static void HandleCharCommand(PreprocessContext ctx, string line, List<string> outLines)
         {
             var tokens = TokenizeRespectingQuotes(line);
-            if (tokens.Count >= 3)
+            if (tokens.Count >= 2)
             {
                 var id = tokens[1].Value;
                 if (!string.IsNullOrEmpty(id))
@@ -276,16 +591,24 @@ namespace ArisStudio
                     {
                         id = canonicalId;
                     }
+
                     var hasNameOverride = false;
                     var nameOverride = string.Empty;
                     var hasClubOverride = false;
                     var clubOverride = string.Empty;
-                    var positional = new List<string>();
+                    var hasSprOverride = false;
+                    var sprOverride = string.Empty;
+                    var isComm = false;
+                    var positional = new List<Token>();
 
                     for (var i = 2; i < tokens.Count; i++)
                     {
                         var tok = tokens[i];
-                        if (!tok.IsFullyQuoted && TryParseKeyValue(tok.Value, "name", out var parsedName))
+                        if (!tok.IsFullyQuoted && IsCommFlag(tok.Value))
+                        {
+                            isComm = true;
+                        }
+                        else if (!tok.IsFullyQuoted && TryParseKeyValue(tok.Value, "name", out var parsedName))
                         {
                             hasNameOverride = true;
                             nameOverride = parsedName;
@@ -295,9 +618,14 @@ namespace ArisStudio
                             hasClubOverride = true;
                             clubOverride = parsedClub;
                         }
+                        else if (!tok.IsFullyQuoted && TryParseKeyValue(tok.Value, "spr", out var parsedSpr))
+                        {
+                            hasSprOverride = true;
+                            sprOverride = parsedSpr.Trim();
+                        }
                         else
                         {
-                            positional.Add(tok.Value);
+                            positional.Add(tok);
                         }
                     }
 
@@ -307,52 +635,229 @@ namespace ArisStudio
                         profile = new CharProfile
                         {
                             DisplayName = id,
-                            Club = string.Empty
+                            Club = string.Empty,
+                            HasSprite = ctx.KnownSprIds.ContainsKey(id)
                         };
                     }
 
-                    if (positional.Count == 0)
+                    if (hasSprOverride)
                     {
-                        // Mid-script override form: char <id> name="..." [club="..."]
+                        if (positional.Count >= 1) profile.DisplayName = positional[0].Value;
+                        if (positional.Count >= 2) profile.Club = positional[1].Value;
                         if (hasNameOverride) profile.DisplayName = nameOverride;
                         if (hasClubOverride) profile.Club = clubOverride;
+
+                        if (sprOverride.Equals("none", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(sprOverride))
+                        {
+                            profile.HasSprite = ctx.KnownSprIds.ContainsKey(id) &&
+                                                !sprOverride.Equals("none", StringComparison.OrdinalIgnoreCase);
+                        }
+                        else
+                        {
+                            profile.HasSprite = true;
+                            EnsureImplicitSpr(ctx, id, sprOverride, isComm);
+                        }
+
+                        ctx.CharProfiles[id] = profile;
+                    }
+                    else if (positional.Count == 0)
+                    {
+                        if (hasNameOverride) profile.DisplayName = nameOverride;
+                        if (hasClubOverride) profile.Club = clubOverride;
+
+                        if (!hasNameOverride && !hasClubOverride && !ctx.KnownSprIds.ContainsKey(id))
+                        {
+                            if (TryAutoProbeSprAsset(ctx.LocalDataRoot, id, out var probedAsset))
+                            {
+                                profile.HasSprite = true;
+                                EnsureImplicitSpr(ctx, id, probedAsset, isComm);
+                            }
+                        }
+
+                        ctx.CharProfiles[id] = profile;
+                    }
+                    else if (positional.Count >= 3)
+                    {
+                        // Legacy 4-arg form: char <id> <sprAsset> <displayName> <club> [comm]
+                        var sprAsset = positional[0].Value;
+                        profile.DisplayName = positional[1].Value;
+                        profile.Club = positional[2].Value;
+                        if (hasNameOverride) profile.DisplayName = nameOverride;
+                        if (hasClubOverride) profile.Club = clubOverride;
+
+                        if (!string.IsNullOrEmpty(sprAsset) &&
+                            !sprAsset.Equals("none", StringComparison.OrdinalIgnoreCase))
+                        {
+                            profile.HasSprite = true;
+                            EnsureImplicitSpr(ctx, id, sprAsset, isComm);
+                        }
+                        else if (sprAsset.Equals("none", StringComparison.OrdinalIgnoreCase))
+                        {
+                            profile.HasSprite = false;
+                        }
+
                         ctx.CharProfiles[id] = profile;
                     }
                     else
                     {
-                        // Declaration form: char <id> <sprAsset> [displayName] [club] [name=...] [club=...]
-                        var sprAsset = positional[0];
-                        if (positional.Count >= 2)
-                        {
-                            profile.DisplayName = positional[1];
-                        }
-                        if (positional.Count >= 3)
-                        {
-                            profile.Club = positional[2];
-                        }
-                        if (hasNameOverride) profile.DisplayName = nameOverride;
-                        if (hasClubOverride) profile.Club = clubOverride;
+                        // positional.Count is 1 or 2: disambiguate legacy <sprAsset> [name] vs smart <displayName> [club]
+                        var firstPos = positional[0];
+                        var treatAsSprAsset = HasSprAsset(ctx.LocalDataRoot, firstPos.Value) ||
+                                              (!firstPos.IsFullyQuoted && IsUnquotedAsciiSprAsset(firstPos.Value));
 
-                        ctx.CharProfiles[id] = profile;
-
-                        if (!string.IsNullOrEmpty(sprAsset))
+                        if (treatAsSprAsset)
                         {
-                            EnsureImplicitSpr(ctx, id, sprAsset);
+                            var sprAsset = firstPos.Value;
+                            if (positional.Count >= 2)
+                            {
+                                profile.DisplayName = positional[1].Value;
+                            }
+                            if (hasNameOverride) profile.DisplayName = nameOverride;
+                            if (hasClubOverride) profile.Club = clubOverride;
+
+                            profile.HasSprite = true;
+                            ctx.CharProfiles[id] = profile;
+                            EnsureImplicitSpr(ctx, id, sprAsset, isComm);
+                        }
+                        else
+                        {
+                            profile.DisplayName = firstPos.Value;
+                            if (positional.Count >= 2)
+                            {
+                                profile.Club = positional[1].Value;
+                            }
+                            if (hasNameOverride) profile.DisplayName = nameOverride;
+                            if (hasClubOverride) profile.Club = clubOverride;
+
+                            if (ctx.KnownSprIds.ContainsKey(id))
+                            {
+                                profile.HasSprite = true;
+                            }
+                            else if (TryAutoProbeSprAsset(ctx.LocalDataRoot, id, out var probedAsset))
+                            {
+                                profile.HasSprite = true;
+                                EnsureImplicitSpr(ctx, id, probedAsset, isComm);
+                            }
+                            else
+                            {
+                                profile.HasSprite = false;
+                            }
+
+                            ctx.CharProfiles[id] = profile;
                         }
                     }
                 }
             }
 
             // Preserve original char line (MainControl treats `case "char": break;` as no-op)
-            ctx.ExpandedLines.Add(line);
+            outLines.Add(line);
         }
 
-        private static void HandleSayCommand(PreprocessContext ctx, string line)
+        private static bool IsCommFlag(string value)
         {
-            var tokens = TokenizeRespectingQuotes(line);
+            return value.Equals("comm", StringComparison.OrdinalIgnoreCase) ||
+                   value.Equals("hologram", StringComparison.OrdinalIgnoreCase) ||
+                   value.Equals("sprC", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsUnquotedAsciiSprAsset(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length <= 4) return false;
+            if (!value.EndsWith("_spr", StringComparison.OrdinalIgnoreCase)) return false;
+
+            for (var i = 0; i < value.Length; i++)
+            {
+                var c = value[i];
+                if (c >= 128 || char.IsWhiteSpace(c)) return false;
+            }
+            return true;
+        }
+
+        private static bool TryAutoProbeSprAsset(string dataRootPath, string id, out string matchedAsset)
+        {
+            matchedAsset = null;
+            if (string.IsNullOrEmpty(id)) return false;
+
+            if (TryFindSprAssetName(dataRootPath, id + "_spr", out matchedAsset))
+            {
+                return true;
+            }
+
+            if (TryFindSprAssetName(dataRootPath, id, out matchedAsset))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool HasSprAsset(string dataRootPath, string candidate)
+        {
+            return TryFindSprAssetName(dataRootPath, candidate, out _);
+        }
+
+        private static bool TryFindSprAssetName(string dataRootPath, string candidate, out string matchedName)
+        {
+            matchedName = null;
+            if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(dataRootPath) || IsHttpUrl(dataRootPath))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < candidate.Length; i++)
+            {
+                if (char.IsWhiteSpace(candidate[i])) return false;
+            }
+
+            var fsRoot = NormalizeLocalRoot(dataRootPath);
+            if (string.IsNullOrEmpty(fsRoot)) return false;
+
+            try
+            {
+                var sprDir = Path.Combine(fsRoot, "Spr");
+                if (!Directory.Exists(sprDir)) return false;
+
+                for (var e = 0; e < SprExtensions.Length; e++)
+                {
+                    if (File.Exists(Path.Combine(sprDir, candidate + SprExtensions[e])))
+                    {
+                        matchedName = candidate;
+                        return true;
+                    }
+                }
+
+                var matchedFile = FindFileCaseInsensitive(sprDir, candidate, SprExtensions);
+                if (!string.IsNullOrEmpty(matchedFile))
+                {
+                    var extIdx = matchedFile.LastIndexOf('.');
+                    matchedName = extIdx > 0 ? matchedFile.Substring(0, extIdx) : matchedFile;
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            return false;
+        }
+
+        private static void HandleSayCommand(PreprocessContext ctx, string line, int sourceLine, List<string> outLines)
+        {
+            if (!TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote))
+            {
+                outLines.Add(line);
+                return;
+            }
+
+            if (hasUnclosedQuote)
+            {
+                ctx.AddDiagnostic(sourceLine, "Warning", "Unclosed quote in 'say' command.");
+            }
+
             if (tokens.Count < 2)
             {
-                ctx.ExpandedLines.Add(line);
+                outLines.Add(line);
                 return;
             }
 
@@ -379,39 +884,120 @@ namespace ArisStudio
                 optionStartIndex = 2;
             }
 
-            ParseSpeakerToken(speakerToken, out var charId, out var state);
+            EmitDialogueSequence(ctx, speakerToken, dialogueText, tokens, optionStartIndex, sourceLine, outLines);
+        }
 
-            var hasNameOverride = false;
-            var nameOverride = string.Empty;
-            var hasClubOverride = false;
-            var clubOverride = string.Empty;
-            var voiceSpec = string.Empty;
+        private static void HandleColonDialogue(
+            PreprocessContext ctx,
+            string speakerSpec,
+            string rest,
+            int sourceLine,
+            List<string> outLines)
+        {
+            ParseSpeakerToken(speakerSpec, out var speakerId, out _);
 
-            for (var i = optionStartIndex; i < tokens.Count; i++)
+            if (speakerId.Equals("sensei", StringComparison.OrdinalIgnoreCase))
             {
-                var tok = tokens[i];
-                if (tok.IsFullyQuoted) continue;
+                HandleSenseiCommand(ctx, rest, speakerSpec + ": " + rest, sourceLine, outLines);
+                return;
+            }
 
-                if (TryParseKeyValue(tok.Value, "name", out var parsedName))
+            string dialogueText;
+            List<Token> trailingTokens = null;
+            var trailingStart = 0;
+
+            if (string.IsNullOrEmpty(rest))
+            {
+                dialogueText = string.Empty;
+            }
+            else if (rest[0] == '"' || rest[0] == '`')
+            {
+                TryTokenizeRespectingQuotes(rest, out trailingTokens, out var hasUnclosedQuote);
+                if (hasUnclosedQuote)
                 {
-                    hasNameOverride = true;
-                    nameOverride = parsedName;
+                    ctx.AddDiagnostic(sourceLine, "Warning", "Unclosed quote in colon dialogue.");
                 }
-                else if (TryParseKeyValue(tok.Value, "club", out var parsedClub))
+
+                dialogueText = trailingTokens.Count > 0 ? trailingTokens[0].Value : string.Empty;
+                trailingStart = 1;
+            }
+            else
+            {
+                dialogueText = NormalizeUnquotedLineBreaks(rest);
+            }
+
+            EmitDialogueSequence(ctx, speakerSpec, dialogueText, trailingTokens, trailingStart, sourceLine, outLines);
+        }
+
+        private static bool TryHandleBareNarratorLine(PreprocessContext ctx, string line, int sourceLine, List<string> outLines)
+        {
+            if (string.IsNullOrEmpty(line) || line[0] != '"')
+            {
+                return false;
+            }
+
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (tokens.Count != 1 || !tokens[0].IsFullyQuoted || tokens[0].QuoteChar != '"')
+            {
+                return false;
+            }
+
+            if (hasUnclosedQuote)
+            {
+                ctx.AddDiagnostic(sourceLine, "Warning", "Unclosed quote in narrator dialogue line.");
+            }
+
+            var safeText = SanitizeBackticks(tokens[0].Value);
+            outLines.Add("t `` `` `" + safeText + "`");
+            return true;
+        }
+
+        private static void EmitDialogueSequence(
+            PreprocessContext ctx,
+            string speakerSpec,
+            string dialogueText,
+            List<Token> trailingTokens,
+            int trailingStartIndex,
+            int sourceLine,
+            List<string> outLines)
+        {
+            ParseSpeakerToken(speakerSpec, out var charId, out var modifierSpec);
+
+            var mods = new DialogueModifiers();
+            if (!string.IsNullOrEmpty(modifierSpec))
+            {
+                ParseModifiersFromList(modifierSpec, mods);
+            }
+
+            if (trailingTokens != null)
+            {
+                for (var i = trailingStartIndex; i < trailingTokens.Count; i++)
                 {
-                    hasClubOverride = true;
-                    clubOverride = parsedClub;
-                }
-                else if (TryParseKeyValue(tok.Value, "voice", out var parsedVoice))
-                {
-                    voiceSpec = parsedVoice.Trim();
+                    var tok = trailingTokens[i];
+                    if (tok.IsFullyQuoted) continue;
+                    if (TryParseKeyValueParts(tok.Value, out var key, out var val))
+                    {
+                        ApplyKeyValueModifier(key, val, mods);
+                    }
                 }
             }
 
-            var isNarrator = string.IsNullOrEmpty(charId) || charId == "_" || charId == "-";
+            var isExplicitNarrator = string.IsNullOrEmpty(charId) || charId == "_" || charId == "-";
+            var isNamedNarrator = !isExplicitNarrator &&
+                                  charId.Equals("narrator", StringComparison.OrdinalIgnoreCase) &&
+                                  !ctx.KnownSprIds.ContainsKey(charId) &&
+                                  !ctx.CharProfiles.ContainsKey(charId);
+            var isNarrator = isExplicitNarrator || isNamedNarrator;
+
             string resolvedCharId = null;
             var hasLoadedSpr = !isNarrator && ctx.KnownSprIds.TryGetValue(charId, out resolvedCharId);
             var canonicalCharId = hasLoadedSpr ? resolvedCharId : charId;
+
+            if (!isNarrator && hasLoadedSpr && ctx.CharProfiles.TryGetValue(canonicalCharId, out var sprProfile) && !sprProfile.HasSprite)
+            {
+                // Profile explicitly marked as spr=none (no active sprite)
+                hasLoadedSpr = false;
+            }
 
             string displayName;
             string club;
@@ -432,19 +1018,50 @@ namespace ArisStudio
                 club = string.Empty;
             }
 
-            // Apply single-line overrides without mutating stored CharProfile
-            if (hasNameOverride) displayName = nameOverride;
-            if (hasClubOverride) club = clubOverride;
+            if (mods.HasNameOverride) displayName = mods.NameOverride;
+            if (mods.HasClubOverride) club = mods.ClubOverride;
 
-            if (hasLoadedSpr && !string.IsNullOrEmpty(state))
+            if (hasLoadedSpr)
             {
-                ctx.ExpandedLines.Add("spr state " + canonicalCharId + " " + state);
+                if (!string.IsNullOrEmpty(mods.Pos))
+                {
+                    var normalizedSlot = NormalizeSlotName(mods.Pos);
+                    if (ctx.ShownSprIds.Contains(canonicalCharId))
+                    {
+                        outLines.Add("s " + canonicalCharId + " pos " + normalizedSlot);
+                    }
+                    else
+                    {
+                        outLines.Add("spr show " + canonicalCharId + " " + normalizedSlot);
+                        ctx.ShownSprIds.Add(canonicalCharId);
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(mods.State))
+                {
+                    outLines.Add("spr state " + canonicalCharId + " " + mods.State);
+                }
+
+                for (var i = 0; i < mods.Emotions.Count; i++)
+                {
+                    outLines.Add("spr emo " + canonicalCharId + " " + mods.Emotions[i]);
+                }
+
+                for (var i = 0; i < mods.Actions.Count; i++)
+                {
+                    EmitSpriteActionCommand(ctx, canonicalCharId, mods.Actions[i], outLines);
+                }
             }
 
-            if (!string.IsNullOrEmpty(voiceSpec))
+            if (!string.IsNullOrEmpty(mods.Talk))
             {
-                var voiceId = RegisterImplicitVoice(ctx, voiceSpec);
-                ctx.ExpandedLines.Add("voice play " + voiceId);
+                outLines.Add("l2d talk " + mods.Talk);
+            }
+
+            if (!string.IsNullOrEmpty(mods.Voice))
+            {
+                var voiceId = RegisterImplicitVoice(ctx, mods.Voice);
+                outLines.Add("voice play " + voiceId);
             }
 
             var safeName = SanitizeBackticks(displayName);
@@ -453,37 +1070,154 @@ namespace ArisStudio
 
             if (hasLoadedSpr)
             {
-                ctx.ExpandedLines.Add("th " + canonicalCharId + " `" + safeName + "` `" + safeClub + "` `" + safeText + "`");
+                outLines.Add("th " + canonicalCharId + " `" + safeName + "` `" + safeClub + "` `" + safeText + "`");
             }
             else
             {
-                ctx.ExpandedLines.Add("t `" + safeName + "` `" + safeClub + "` `" + safeText + "`");
+                outLines.Add("t `" + safeName + "` `" + safeClub + "` `" + safeText + "`");
             }
         }
 
-        private static void HandleSenseiCommand(PreprocessContext ctx, string line)
+        private static void EmitSpriteActionCommand(PreprocessContext ctx, string canonicalCharId, string actionVerb, List<string> outLines)
         {
-            var tokens = TokenizeRespectingQuotes(line);
-            if (tokens.Count < 2)
+            if (string.IsNullOrEmpty(actionVerb)) return;
+
+            var trimmed = actionVerb.Trim();
+            if (trimmed.Equals("shake", StringComparison.OrdinalIgnoreCase))
             {
-                ctx.ExpandedLines.Add(line);
+                outLines.Add("s " + canonicalCharId + " shakeX 22 0.2 3");
                 return;
             }
 
-            string promptText;
-            if (tokens.Count == 2)
+            if (trimmed.Equals("al", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("ar", StringComparison.OrdinalIgnoreCase))
             {
-                promptText = tokens[1].Value;
+                ctx.ShownSprIds.Add(canonicalCharId);
+            }
+            else if (trimmed.Equals("dl", StringComparison.OrdinalIgnoreCase) ||
+                     trimmed.Equals("dr", StringComparison.OrdinalIgnoreCase) ||
+                     trimmed.Equals("falldownl", StringComparison.OrdinalIgnoreCase) ||
+                     trimmed.Equals("falldownr", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.ShownSprIds.Remove(canonicalCharId);
+            }
+
+            outLines.Add("s " + canonicalCharId + " " + trimmed);
+        }
+
+        private static void ParseModifiersFromList(string spec, DialogueModifiers mods)
+        {
+            var items = SplitUnquoted(spec, ',');
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i].Trim();
+                if (item.Length == 0) continue;
+
+                if (TryParseKeyValueParts(item, out var key, out var value))
+                {
+                    ApplyKeyValueModifier(key, value, mods);
+                }
+                else
+                {
+                    var unquoted = UnquoteSingleSegment(item, out _);
+                    ApplyPositionalModifier(unquoted, mods);
+                }
+            }
+        }
+
+        private static void ApplyKeyValueModifier(string key, string value, DialogueModifiers mods)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+
+            switch (key.Trim().ToLowerInvariant())
+            {
+                case "emo":
+                    if (!string.IsNullOrEmpty(value)) mods.Emotions.Add(value.Trim());
+                    break;
+                case "act":
+                    if (!string.IsNullOrEmpty(value)) mods.Actions.Add(value.Trim());
+                    break;
+                case "pos":
+                    mods.Pos = value.Trim();
+                    break;
+                case "state":
+                    mods.State = value.Trim();
+                    break;
+                case "talk":
+                    mods.Talk = value.Trim();
+                    break;
+                case "voice":
+                    mods.Voice = value.Trim();
+                    break;
+                case "name":
+                    mods.HasNameOverride = true;
+                    mods.NameOverride = value;
+                    break;
+                case "club":
+                    mods.HasClubOverride = true;
+                    mods.ClubOverride = value;
+                    break;
+            }
+        }
+
+        private static void ApplyPositionalModifier(string item, DialogueModifiers mods)
+        {
+            if (string.IsNullOrEmpty(item)) return;
+
+            if (IsKnownEmotionName(item))
+            {
+                mods.Emotions.Add(item);
+            }
+            else if (KnownActionVerbs.Contains(item))
+            {
+                mods.Actions.Add(item);
+            }
+            else if (KnownSlotNames.Contains(item))
+            {
+                mods.Pos = item;
             }
             else
             {
-                var sb = new StringBuilder(tokens[1].Value);
-                for (var i = 2; i < tokens.Count; i++)
-                {
-                    sb.Append(' ').Append(tokens[i].Value);
-                }
+                mods.State = item;
+            }
+        }
 
-                promptText = sb.ToString();
+        private static bool IsKnownEmotionName(string item)
+        {
+            if (KnownEmotionNames.Contains(item)) return true;
+            return item.StartsWith("Motion_", StringComparison.OrdinalIgnoreCase) ||
+                   item.StartsWith("SFX_Emoticon_Motion_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void HandleSenseiCommand(
+            PreprocessContext ctx,
+            string rest,
+            string rawLine,
+            int sourceLine,
+            List<string> outLines)
+        {
+            if (string.IsNullOrEmpty(rest))
+            {
+                outLines.Add(rawLine);
+                return;
+            }
+
+            // Support optional colon right after `sensei` (e.g. `sensei: "..."`)
+            if (rest[0] == ':')
+            {
+                rest = rest.Substring(1).Trim();
+                if (string.IsNullOrEmpty(rest))
+                {
+                    outLines.Add(rawLine);
+                    return;
+                }
+            }
+
+            var options = ParseSenseiOptions(rest, sourceLine, ctx.Result.Diagnostics);
+            if (options.Count == 0)
+            {
+                outLines.Add(rawLine);
+                return;
             }
 
             string targetName;
@@ -493,64 +1227,676 @@ namespace ArisStudio
                 targetName = "__sensei_" + ctx.SenseiCounter;
             } while (!ctx.KnownTargetNames.Add(targetName));
 
-            var safeText = SanitizeBackticks(promptText);
-            ctx.ExpandedLines.Add("button `" + safeText + "` `" + targetName + "`");
-            ctx.ExpandedLines.Add("target " + targetName);
+            var sb = new StringBuilder("button");
+            var safeTarget = SanitizeBackticks(targetName);
+            for (var i = 0; i < options.Count; i++)
+            {
+                sb.Append(" `").Append(SanitizeBackticks(options[i])).Append("` `").Append(safeTarget).Append('`');
+            }
+
+            outLines.Add(sb.ToString());
+            outLines.Add("target " + targetName);
         }
 
-        private static string ProcessCommandLine(PreprocessContext ctx, string line, int depth)
+        private static List<string> ParseSenseiOptions(string rest, int sourceLine, List<string> diagnostics)
+        {
+            var options = new List<string>();
+            var pipeParts = SplitUnquoted(rest, '|');
+
+            if (pipeParts.Count > 1)
+            {
+                for (var i = 0; i < pipeParts.Count; i++)
+                {
+                    var seg = pipeParts[i].Trim();
+                    if (seg.Length == 0) continue;
+
+                    var text = UnquoteSingleSegment(seg, out var unclosed);
+                    if (unclosed)
+                    {
+                        diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'sensei' command.");
+                    }
+                    options.Add(text);
+                }
+                return options;
+            }
+
+            TryTokenizeRespectingQuotes(rest, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'sensei' command.");
+            }
+
+            if (tokens.Count == 0)
+            {
+                return options;
+            }
+
+            var allQuoted = true;
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].IsFullyQuoted)
+                {
+                    allQuoted = false;
+                    break;
+                }
+            }
+
+            if (allQuoted && tokens.Count >= 2)
+            {
+                for (var i = 0; i < tokens.Count; i++)
+                {
+                    options.Add(tokens[i].Value);
+                }
+                return options;
+            }
+
+            if (tokens.Count == 1)
+            {
+                var val = tokens[0].IsFullyQuoted
+                    ? tokens[0].Value
+                    : NormalizeUnquotedLineBreaks(tokens[0].Value);
+                options.Add(val);
+                return options;
+            }
+
+            var joined = new StringBuilder();
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (i > 0) joined.Append(' ');
+                joined.Append(tokens[i].Value);
+            }
+            options.Add(NormalizeUnquotedLineBreaks(joined.ToString()));
+            return options;
+        }
+
+        private static void HandleShowCommand(PreprocessContext ctx, string line, List<string> outLines)
+        {
+            var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2)
+            {
+                outLines.Add(line);
+                return;
+            }
+
+            // Support 2-arg form `show aru left` or `show aru -3.5`
+            if (tokens.Length == 3 &&
+                tokens[1].IndexOf('@') < 0 &&
+                !ctx.KnownSprIds.ContainsKey(tokens[2]) &&
+                IsSlotOrNumericX(tokens[2]))
+            {
+                var id = ResolveCanonicalSprId(ctx, tokens[1]);
+                var slot = NormalizeSlotName(tokens[2]);
+                outLines.Add("spr show " + id + " " + slot);
+                ctx.ShownSprIds.Add(id);
+                return;
+            }
+
+            var withoutSlotCount = 0;
+            for (var i = 1; i < tokens.Length; i++)
+            {
+                var spec = tokens[i];
+                var atIdx = spec.IndexOf('@');
+                if (atIdx > 0 && atIdx < spec.Length - 1)
+                {
+                    var rawId = spec.Substring(0, atIdx);
+                    var slot = NormalizeSlotName(spec.Substring(atIdx + 1));
+                    var id = ResolveCanonicalSprId(ctx, rawId);
+                    outLines.Add("spr show " + id + " " + slot);
+                    ctx.ShownSprIds.Add(id);
+                }
+                else
+                {
+                    var id = ResolveCanonicalSprId(ctx, spec);
+                    outLines.Add("spr show " + id);
+                    ctx.ShownSprIds.Add(id);
+                    withoutSlotCount++;
+                }
+            }
+
+            if (withoutSlotCount >= 2)
+            {
+                outLines.Add("spr layout");
+            }
+        }
+
+        private static void HandleHideCommand(PreprocessContext ctx, string line, List<string> outLines)
+        {
+            var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2)
+            {
+                outLines.Add(line);
+                return;
+            }
+
+            if (tokens.Length == 2 && tokens[1].Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                outLines.Add("s hide all");
+                ctx.ShownSprIds.Clear();
+                return;
+            }
+
+            for (var i = 1; i < tokens.Length; i++)
+            {
+                var id = ResolveCanonicalSprId(ctx, tokens[i]);
+                outLines.Add("s " + id + " hide");
+                ctx.ShownSprIds.Remove(id);
+            }
+        }
+
+        private static string ResolveCanonicalSprId(PreprocessContext ctx, string rawId)
+        {
+            return ctx.KnownSprIds.TryGetValue(rawId, out var canonicalId) ? canonicalId : rawId;
+        }
+
+        private static bool IsSlotOrNumericX(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            if (KnownSlotNames.Contains(token)) return true;
+            return float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+        }
+
+        private static string NormalizeSlotName(string slot)
+        {
+            if (string.IsNullOrEmpty(slot)) return slot;
+            if (slot.Equals("ll", StringComparison.OrdinalIgnoreCase)) return "farleft";
+            if (slot.Equals("rr", StringComparison.OrdinalIgnoreCase)) return "farright";
+            return slot;
+        }
+
+        private static bool TryParseChoiceOpener(string line, out bool hasHighlight, out int highlightIndex)
+        {
+            hasHighlight = false;
+            highlightIndex = 0;
+
+            if (string.IsNullOrEmpty(line)) return false;
+            if (!line.StartsWith("choice", StringComparison.OrdinalIgnoreCase)) return false;
+
+            if (line.Length == 6)
+            {
+                return true;
+            }
+
+            var next = line[6];
+            if (next != ':' && next != '(' && !char.IsWhiteSpace(next))
+            {
+                return false;
+            }
+
+            var rest = line.Substring(6).Trim();
+            if (rest.EndsWith(":", StringComparison.Ordinal))
+            {
+                rest = rest.Substring(0, rest.Length - 1).Trim();
+            }
+
+            if (rest.Length == 0)
+            {
+                return true;
+            }
+
+            if (rest.StartsWith("(", StringComparison.Ordinal) && rest.EndsWith(")", StringComparison.Ordinal))
+            {
+                rest = rest.Substring(1, rest.Length - 2).Trim();
+            }
+
+            if (TryParseKeyValue(rest, "highlight", out var hlVal))
+            {
+                rest = hlVal.Trim();
+            }
+
+            if (int.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            {
+                hasHighlight = true;
+                highlightIndex = parsed;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsEndChoiceLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            if (line.Equals("endchoice", StringComparison.OrdinalIgnoreCase)) return true;
+
+            if (!StartsWithKeyword(line, "end")) return false;
+            var rest = line.Substring(3).Trim();
+            return rest.Equals("choice", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsChoiceOptionHeader(string line)
+        {
+            if (string.IsNullOrEmpty(line) || line.Length < 2) return false;
+            return line[0] == '-' && char.IsWhiteSpace(line[1]);
+        }
+
+        private static string ParseChoiceOptionLabel(string line, int sourceLine, List<string> diagnostics)
+        {
+            var afterDash = line.Substring(1).Trim();
+            if (afterDash.Length == 0) return string.Empty;
+
+            if (afterDash[0] == '"' || afterDash[0] == '`')
+            {
+                TryTokenizeRespectingQuotes(afterDash, out var tokens, out var hasUnclosedQuote);
+                if (hasUnclosedQuote)
+                {
+                    diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'choice' option.");
+                }
+                return tokens.Count > 0 ? tokens[0].Value : string.Empty;
+            }
+
+            if (afterDash.EndsWith(":", StringComparison.Ordinal))
+            {
+                afterDash = afterDash.Substring(0, afterDash.Length - 1).TrimEnd();
+            }
+
+            return NormalizeUnquotedLineBreaks(afterDash);
+        }
+
+        private static void CompileChoiceBlock(PreprocessContext ctx, ChoiceBlockState block)
+        {
+            if (block.Options.Count == 0)
+            {
+                ctx.AddDiagnostic(block.OpenSourceLine, "Warning", "Empty 'choice' block has no options.");
+                return;
+            }
+
+            if (block.Options.Count > 3)
+            {
+                ctx.AddDiagnostic(
+                    block.OpenSourceLine,
+                    "Warning",
+                    "'choice' has " + block.Options.Count + " options (UI supports up to 3 buttons).");
+            }
+
+            int blockId;
+            string endTarget;
+            do
+            {
+                ctx.ChoiceCounter++;
+                blockId = ctx.ChoiceCounter;
+                endTarget = "__choice_" + blockId + "_end";
+            } while (!ctx.KnownTargetNames.Add(endTarget));
+
+            var optTargets = new string[block.Options.Count];
+            var optHasBody = new bool[block.Options.Count];
+
+            for (var i = 0; i < block.Options.Count; i++)
+            {
+                var opt = block.Options[i];
+                if (HasExecutableBodyLines(opt.BodyLines))
+                {
+                    optHasBody[i] = true;
+                    var optTarget = "__choice_" + blockId + "_opt_" + (i + 1);
+                    while (!ctx.KnownTargetNames.Add(optTarget))
+                    {
+                        optTarget += "_";
+                    }
+                    optTargets[i] = optTarget;
+                }
+                else
+                {
+                    optHasBody[i] = false;
+                    optTargets[i] = endTarget;
+                }
+            }
+
+            var btnSb = new StringBuilder();
+            if (block.HasHighlight)
+            {
+                btnSb.Append("buttonS ").Append(block.HighlightIndex);
+            }
+            else
+            {
+                btnSb.Append("button");
+            }
+
+            for (var i = 0; i < block.Options.Count; i++)
+            {
+                btnSb.Append(" `")
+                    .Append(SanitizeBackticks(block.Options[i].Label))
+                    .Append("` `")
+                    .Append(SanitizeBackticks(optTargets[i]))
+                    .Append('`');
+            }
+
+            ctx.EmitLine(btnSb.ToString(), block.OpenSourceLine);
+
+            for (var i = 0; i < block.Options.Count; i++)
+            {
+                if (!optHasBody[i]) continue;
+
+                ctx.EmitLine("target " + optTargets[i], 0);
+                var startIdx = ctx.Result.ExpandedLines.Count;
+                ProcessLineSequence(ctx, block.Options[i].BodyLines);
+
+                var lastCmd = FindLastNonEmptyCommand(ctx.Result.ExpandedLines, startIdx);
+                if (!StartsWithKeyword(lastCmd, "jump") && !StartsWithKeyword(lastCmd, "end"))
+                {
+                    ctx.EmitLine("jump " + endTarget, 0);
+                }
+            }
+
+            ctx.EmitLine("target " + endTarget, 0);
+        }
+
+        private static bool HasExecutableBodyLines(List<SourceLineEntry> bodyLines)
+        {
+            for (var i = 0; i < bodyLines.Count; i++)
+            {
+                var text = bodyLines[i].Text;
+                if (text.Length > 0 && !text.StartsWith("//", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string FindLastNonEmptyCommand(List<string> lines, int startIndex)
+        {
+            for (var i = lines.Count - 1; i >= startIndex; i--)
+            {
+                var line = lines[i];
+                if (!string.IsNullOrEmpty(line) && !line.StartsWith("//", StringComparison.Ordinal))
+                {
+                    return line;
+                }
+            }
+            return string.Empty;
+        }
+
+        private static bool TryParseColonDialogue(string line, out string speakerSpec, out string rest)
+        {
+            speakerSpec = string.Empty;
+            rest = string.Empty;
+            if (string.IsNullOrEmpty(line)) return false;
+
+            var first = line[0];
+            if (first == '"' || first == '`' || first == '=') return false;
+            if (first == '-' && line.Length > 1 && char.IsWhiteSpace(line[1])) return false;
+
+            var i = 0;
+            var len = line.Length;
+            while (i < len && !char.IsWhiteSpace(line[i]) && line[i] != '(' && line[i] != ':' && line[i] != '"' && line[i] != '`')
+            {
+                i++;
+            }
+
+            if (i == 0 || i >= len) return false;
+
+            var id = line.Substring(0, i);
+            if (ReservedColonKeywords.Contains(id)) return false;
+
+            if (line[i] == '(')
+            {
+                i++;
+                var quote = '\0';
+                var foundClose = false;
+                while (i < len)
+                {
+                    var c = line[i];
+                    if (quote != '\0')
+                    {
+                        if (quote == '"' && c == '\\' && i + 1 < len && (line[i + 1] == '"' || line[i + 1] == '\\'))
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        if (c == quote)
+                        {
+                            quote = '\0';
+                        }
+                        i++;
+                        continue;
+                    }
+
+                    if (c == '"' || c == '`')
+                    {
+                        quote = c;
+                        i++;
+                        continue;
+                    }
+
+                    if (c == ')')
+                    {
+                        foundClose = true;
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+
+                if (!foundClose) return false;
+            }
+
+            var specEnd = i;
+            while (i < len && char.IsWhiteSpace(line[i])) i++;
+            if (i >= len || line[i] != ':') return false;
+
+            // Avoid matching URL schemes such as http://
+            if (i + 2 < len && line[i + 1] == '/' && line[i + 2] == '/') return false;
+
+            speakerSpec = line.Substring(0, specEnd).Trim();
+            rest = line.Substring(i + 1).Trim();
+            return speakerSpec.Length > 0;
+        }
+
+        private static string ProcessCommandLine(PreprocessContext ctx, string line, int sourceLine)
         {
             if (string.IsNullOrEmpty(line)) return line;
 
-            // Handle delayed cue wrapper: `at <sec> <inner>` / `delay <sec> <inner>`
-            if (depth < 4 && (StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay")))
-            {
-                if (TrySplitDelayedCommand(line, out var secStr, out var inner))
-                {
-                    var rewrittenInner = ProcessCommandLine(ctx, inner, depth + 1);
-                    if (!string.Equals(rewrittenInner, inner, StringComparison.Ordinal))
-                    {
-                        return "at " + secStr + " " + rewrittenInner;
-                    }
-                    return line;
-                }
-                return line;
-            }
-
             var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length < 2) return line;
+            if (tokens.Length == 0) return line;
 
             var cmd = tokens[0].ToLowerInvariant();
             switch (cmd)
             {
+                case "label":
+                    return NormalizeSingleArgBacktickCommand(line, "label", sourceLine, ctx.Result.Diagnostics);
+                case "banner":
+                    return NormalizeSingleArgBacktickCommand(line, "banner", sourceLine, ctx.Result.Diagnostics);
+                case "banner2":
+                    return NormalizeBanner2Command(line, sourceLine, ctx.Result.Diagnostics);
+                case "end":
+                    return NormalizeEndCommand(line, sourceLine, ctx.Result.Diagnostics);
+                case "button":
+                    return NormalizeButtonCommand(line, false, sourceLine, ctx.Result.Diagnostics);
+                case "buttons":
+                    return NormalizeButtonCommand(line, true, sourceLine, ctx.Result.Diagnostics);
+                case "st":
+                case "stm":
+                    return NormalizeSubtitleCommandLine(line, sourceLine, ctx.Result.Diagnostics);
                 case "spr":
-                    return ProcessSprCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessSprCommand(ctx, line, tokens) : line;
                 case "s":
-                    return ProcessSCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessSCommand(ctx, line, tokens) : line;
                 case "bg":
-                    return ProcessBgCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessBgCommand(ctx, line, tokens) : line;
                 case "spinebg":
-                    return ProcessSpineBgTokens(ctx, line, tokens, 1);
+                    return tokens.Length >= 2 ? ProcessSpineBgTokens(ctx, line, tokens, 1) : line;
                 case "cover":
-                    return ProcessCoverCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens) : line;
                 case "bgm":
-                    return ProcessBgmCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens) : line;
                 case "se":
-                    return ProcessSeCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessSeCommand(ctx, line, tokens) : line;
                 case "voice":
-                    return ProcessVoiceCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessVoiceCommand(ctx, line, tokens) : line;
                 case "l2d":
                 case "bgs":
-                    return ProcessL2dCommand(ctx, line, tokens);
+                    return tokens.Length >= 2 ? ProcessL2dCommand(ctx, line, tokens) : line;
                 default:
-                    if (!BuiltInCommandKeywords.Contains(tokens[0]) &&
-                        ctx.KnownSprIds.TryGetValue(tokens[0], out var canonicalSprId) &&
-                        !string.Equals(tokens[0], canonicalSprId, StringComparison.Ordinal))
+                    if (tokens.Length >= 2 &&
+                        !BuiltInCommandKeywords.Contains(tokens[0]) &&
+                        KnownSprVerbs.Contains(tokens[1]))
                     {
-                        return ReplaceTokenIfChanged(line, tokens, 0, canonicalSprId);
+                        var hasCanonical = ctx.KnownSprIds.TryGetValue(tokens[0], out var canonicalSprId);
+                        var targetId = hasCanonical ? canonicalSprId : tokens[0];
+                        TrackSpriteVisibility(ctx, tokens[1], targetId);
+                        if (hasCanonical && !string.Equals(tokens[0], canonicalSprId, StringComparison.Ordinal))
+                        {
+                            return ReplaceTokenIfChanged(line, tokens, 0, canonicalSprId);
+                        }
                     }
                     return line;
             }
+        }
+
+        private static string NormalizeSingleArgBacktickCommand(string line, string keyword, int sourceLine, List<string> diagnostics)
+        {
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in '" + keyword + "' command.");
+            }
+
+            if (tokens.Count < 2) return line;
+
+            string text;
+            if (tokens.Count == 2)
+            {
+                text = tokens[1].Value;
+            }
+            else
+            {
+                var sb = new StringBuilder(tokens[1].Value);
+                for (var i = 2; i < tokens.Count; i++)
+                {
+                    sb.Append(' ').Append(tokens[i].Value);
+                }
+                text = sb.ToString();
+            }
+
+            return keyword + " `" + SanitizeBackticks(text) + "`";
+        }
+
+        private static string NormalizeBanner2Command(string line, int sourceLine, List<string> diagnostics)
+        {
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'banner2' command.");
+            }
+
+            if (tokens.Count < 2) return line;
+            if (tokens.Count == 2)
+            {
+                return "banner2 `" + SanitizeBackticks(tokens[1].Value) + "`";
+            }
+
+            return "banner2 `" + SanitizeBackticks(tokens[1].Value) + "` `" + SanitizeBackticks(tokens[2].Value) + "`";
+        }
+
+        private static string NormalizeEndCommand(string line, int sourceLine, List<string> diagnostics)
+        {
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'end' command.");
+            }
+
+            if (tokens.Count < 3 || !tokens[1].Value.Equals("finish", StringComparison.OrdinalIgnoreCase))
+            {
+                return line;
+            }
+
+            var sb = new StringBuilder("end finish `");
+            sb.Append(SanitizeBackticks(tokens[2].Value)).Append('`');
+            for (var i = 3; i < tokens.Count; i++)
+            {
+                sb.Append(' ').Append(tokens[i].Value);
+            }
+
+            return sb.ToString();
+        }
+
+        private static string NormalizeButtonCommand(string line, bool isTimedButtonS, int sourceLine, List<string> diagnostics)
+        {
+            var cmdName = isTimedButtonS ? "buttonS" : "button";
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in '" + cmdName + "' command.");
+            }
+
+            var pairStart = isTimedButtonS ? 2 : 1;
+            if (isTimedButtonS)
+            {
+                if (tokens.Count < 2 || !int.TryParse(tokens[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                {
+                    diagnostics.Add("[Script L" + sourceLine + "] Warning: Malformed 'buttonS' command (expected auto-select index).");
+                    return line;
+                }
+            }
+
+            var argCount = tokens.Count - pairStart;
+            if (argCount <= 0 || argCount % 2 != 0)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Malformed '" + cmdName + "' command (expected pairs of option and target).");
+                return line;
+            }
+
+            var sb = new StringBuilder(cmdName);
+            if (isTimedButtonS)
+            {
+                sb.Append(' ').Append(tokens[1].Value);
+            }
+
+            for (var i = pairStart; i < tokens.Count; i += 2)
+            {
+                sb.Append(" `")
+                    .Append(SanitizeBackticks(tokens[i].Value))
+                    .Append("` `")
+                    .Append(SanitizeBackticks(tokens[i + 1].Value))
+                    .Append('`');
+            }
+
+            return sb.ToString();
+        }
+
+        private static string NormalizeSubtitleCommandLine(string line, int sourceLine, List<string> diagnostics)
+        {
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in subtitle command.");
+            }
+
+            if (tokens.Count < 2) return line;
+            if (tokens.Count >= 2 && tokens[1].Value.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            {
+                return line;
+            }
+
+            var quotedIdx = -1;
+            for (var i = 1; i < tokens.Count; i++)
+            {
+                if (tokens[i].IsFullyQuoted)
+                {
+                    quotedIdx = i;
+                    break;
+                }
+            }
+
+            if (quotedIdx < 0)
+            {
+                return line;
+            }
+
+            var sb = new StringBuilder(tokens[0].Value);
+            for (var i = 1; i < quotedIdx; i++)
+            {
+                sb.Append(' ').Append(tokens[i].Value);
+            }
+
+            sb.Append(" `").Append(SanitizeBackticks(tokens[quotedIdx].Value)).Append('`');
+
+            for (var i = quotedIdx + 1; i < tokens.Count; i++)
+            {
+                sb.Append(' ').Append(tokens[i].Value);
+            }
+
+            return sb.ToString();
         }
 
         private static string ProcessSprCommand(PreprocessContext ctx, string line, string[] tokens)
@@ -570,14 +1916,23 @@ namespace ArisStudio
             {
                 if (ctx.KnownSprIds.TryGetValue(tokens[2], out var allCanonicalId))
                 {
+                    ctx.ShownSprIds.Remove(allCanonicalId);
                     return ReplaceTokenIfChanged(line, tokens, 2, allCanonicalId);
                 }
+
+                ctx.ShownSprIds.Clear();
                 return line;
             }
 
-            if (ctx.KnownSprIds.TryGetValue(tokens[2], out var canonicalId))
+            if (KnownSprVerbs.Contains(action))
             {
-                return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                var hasCanonical = ctx.KnownSprIds.TryGetValue(tokens[2], out var canonicalId);
+                var targetId = hasCanonical ? canonicalId : tokens[2];
+                TrackSpriteVisibility(ctx, action, targetId);
+                if (hasCanonical)
+                {
+                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                }
             }
 
             return line;
@@ -600,17 +1955,55 @@ namespace ArisStudio
             {
                 if (ctx.KnownSprIds.TryGetValue(tokens[2], out var allCanonicalId))
                 {
+                    ctx.ShownSprIds.Remove(allCanonicalId);
                     return ReplaceTokenIfChanged(line, tokens, 2, allCanonicalId);
                 }
+
+                ctx.ShownSprIds.Clear();
                 return line;
             }
 
-            if (ctx.KnownSprIds.TryGetValue(second, out var canonicalId))
+            if (KnownSprVerbs.Contains(tokens[2]))
             {
-                return ReplaceTokenIfChanged(line, tokens, 1, canonicalId);
+                var hasCanonical = ctx.KnownSprIds.TryGetValue(second, out var canonicalId);
+                var targetId = hasCanonical ? canonicalId : second;
+                TrackSpriteVisibility(ctx, tokens[2], targetId);
+                if (hasCanonical)
+                {
+                    return ReplaceTokenIfChanged(line, tokens, 1, canonicalId);
+                }
             }
 
             return line;
+        }
+
+        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id)
+        {
+            if (string.IsNullOrEmpty(verb) || string.IsNullOrEmpty(id)) return;
+
+            if (verb.Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                verb.Equals("showD", StringComparison.OrdinalIgnoreCase) ||
+                verb.Equals("al", StringComparison.OrdinalIgnoreCase) ||
+                verb.Equals("ar", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.ShownSprIds.Add(id);
+            }
+            else if (verb.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                     verb.Equals("hideD", StringComparison.OrdinalIgnoreCase) ||
+                     verb.Equals("dl", StringComparison.OrdinalIgnoreCase) ||
+                     verb.Equals("dr", StringComparison.OrdinalIgnoreCase) ||
+                     verb.Equals("falldownl", StringComparison.OrdinalIgnoreCase) ||
+                     verb.Equals("falldownr", StringComparison.OrdinalIgnoreCase))
+            {
+                if (id.Equals("all", StringComparison.OrdinalIgnoreCase) && !ctx.KnownSprIds.ContainsKey("all"))
+                {
+                    ctx.ShownSprIds.Clear();
+                }
+                else
+                {
+                    ctx.ShownSprIds.Remove(id);
+                }
+            }
         }
 
         private static string ReplaceTokenIfChanged(string line, string[] tokens, int index, string canonicalId)
@@ -719,6 +2112,11 @@ namespace ArisStudio
         private static string ProcessBgmCommand(PreprocessContext ctx, string line, string[] tokens)
         {
             var action = tokens[1];
+            if (action.Equals("stop", StringComparison.OrdinalIgnoreCase))
+            {
+                return line;
+            }
+
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 3)
@@ -854,7 +2252,7 @@ namespace ArisStudio
             return line;
         }
 
-        private static string EnsureImplicitSpr(PreprocessContext ctx, string id, string sprAsset)
+        private static string EnsureImplicitSpr(PreprocessContext ctx, string id, string sprAsset, bool isComm)
         {
             if (string.IsNullOrEmpty(id)) return string.Empty;
             if (ctx.KnownSprIds.TryGetValue(id, out var canonicalId))
@@ -865,7 +2263,7 @@ namespace ArisStudio
 
             ctx.KnownSprIds[id] = id;
             ctx.ImplicitSprIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load spr " + id + " " + sprAsset);
+            ctx.Result.ImplicitPreloadCommands.Add((isComm ? "load sprC " : "load spr ") + id + " " + sprAsset);
             return id;
         }
 
@@ -880,7 +2278,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, Path.Combine("Image", "Background"), id, BgExtensions);
             ctx.KnownBgIds[id] = id;
             ctx.ImplicitBgIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load bg " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load bg " + id + " " + resolved);
             return id;
         }
 
@@ -895,7 +2293,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, Path.Combine("Image", "Cover"), id, CoverExtensions);
             ctx.KnownCoverIds[id] = id;
             ctx.ImplicitCoverIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load cover " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load cover " + id + " " + resolved);
             return id;
         }
 
@@ -910,7 +2308,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, "Bgm", id, BgmExtensions);
             ctx.KnownBgmIds[id] = id;
             ctx.ImplicitBgmIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load bgm " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load bgm " + id + " " + resolved);
             return id;
         }
 
@@ -925,7 +2323,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, "SoundEffect", id, SeExtensions);
             ctx.KnownSeIds[id] = id;
             ctx.ImplicitSeIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load se " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load se " + id + " " + resolved);
             return id;
         }
 
@@ -942,7 +2340,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, "Voice", voiceSpec, VoiceExtensions);
             ctx.KnownVoiceIds[voiceId] = voiceId;
             ctx.ImplicitVoiceIds.Add(voiceId);
-            ctx.ImplicitPreloadCommands.Add("load voice " + voiceId + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load voice " + voiceId + " " + resolved);
             return voiceId;
         }
 
@@ -956,7 +2354,7 @@ namespace ArisStudio
 
             ctx.KnownL2dIds[id] = id;
             ctx.ImplicitL2dIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load l2d " + id + " " + id);
+            ctx.Result.ImplicitPreloadCommands.Add("load l2d " + id + " " + id);
             return id;
         }
 
@@ -970,8 +2368,87 @@ namespace ArisStudio
 
             ctx.KnownSpineBgIds[id] = id;
             ctx.ImplicitSpineBgIds.Add(id);
-            ctx.ImplicitPreloadCommands.Add("load spinebg " + id + " " + id);
+            ctx.Result.ImplicitPreloadCommands.Add("load spinebg " + id + " " + id);
             return id;
+        }
+
+        private static void RunStaticDiagnostics(PreprocessContext ctx)
+        {
+            var definedTargets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var lines = ctx.Result.ExpandedLines;
+            var sourceMap = ctx.Result.ExpandedToSourceLine;
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = UnwrapDelayedCommand(lines[i]);
+                if (!StartsWithKeyword(line, "target")) continue;
+
+                var targetName = line.Length > 6 ? line.Substring(6).Trim() : string.Empty;
+                if (string.IsNullOrEmpty(targetName)) continue;
+
+                var srcLine = sourceMap[i];
+                if (definedTargets.ContainsKey(targetName))
+                {
+                    ctx.AddDiagnostic(srcLine, "Warning", "Duplicate target '" + targetName + "'.");
+                }
+                else
+                {
+                    definedTargets[targetName] = srcLine;
+                }
+            }
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = UnwrapDelayedCommand(lines[i]);
+                var srcLine = sourceMap[i];
+
+                if (StartsWithKeyword(line, "jump"))
+                {
+                    var rest = line.Length > 4 ? line.Substring(4).Trim() : string.Empty;
+                    if (rest.Length == 0) continue;
+
+                    var spaceIdx = rest.IndexOfAny(WhitespaceSeparators);
+                    var targetName = spaceIdx >= 0 ? rest.Substring(0, spaceIdx) : rest;
+                    if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
+                    {
+                        ctx.AddDiagnostic(srcLine, "Warning", "Target '" + targetName + "' is not defined in this script.");
+                    }
+                    continue;
+                }
+
+                if (StartsWithKeyword(line, "button") || StartsWithKeyword(line, "buttonS"))
+                {
+                    var parts = line.Split('`');
+                    for (var p = 3; p < parts.Length; p += 4)
+                    {
+                        var targetName = parts[p];
+                        if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
+                        {
+                            ctx.AddDiagnostic(srcLine, "Warning", "Target '" + targetName + "' is not defined in this script.");
+                        }
+                    }
+                }
+            }
+        }
+
+        private static string UnwrapDelayedCommand(string line)
+        {
+            var current = line;
+            for (var depth = 0; depth < 4; depth++)
+            {
+                if (!StartsWithKeyword(current, "at") && !StartsWithKeyword(current, "delay"))
+                {
+                    break;
+                }
+
+                if (!TrySplitDelayedCommand(current, out _, out _, out var inner))
+                {
+                    break;
+                }
+
+                current = inner;
+            }
+            return current;
         }
 
         private static string ResolveLocalFile(string localDataRoot, string subDir, string name, string[] extensions)
@@ -1006,7 +2483,6 @@ namespace ArisStudio
                                 }
                             }
 
-                            // Case-insensitive directory scan for case-sensitive filesystems or mixed-case extensions
                             var matched = FindFileCaseInsensitive(baseDir, name, extensions);
                             if (!string.IsNullOrEmpty(matched))
                             {
@@ -1138,6 +2614,36 @@ namespace ArisStudio
             return text.IndexOf('`') >= 0 ? text.Replace('`', '\'') : text;
         }
 
+        private static string NormalizeUnquotedLineBreaks(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('\\') < 0)
+            {
+                return text ?? string.Empty;
+            }
+
+            var sb = new StringBuilder(text.Length);
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\\' && i + 2 < text.Length && text[i + 1] == '\\' && text[i + 2] == 'n')
+                {
+                    sb.Append("\\n");
+                    i += 2;
+                    continue;
+                }
+
+                if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] == 'n')
+                {
+                    sb.Append("<br>");
+                    i++;
+                    continue;
+                }
+
+                sb.Append(text[i]);
+            }
+
+            return sb.ToString();
+        }
+
         private static void ParseSpeakerToken(string speakerToken, out string charId, out string state)
         {
             charId = string.Empty;
@@ -1167,13 +2673,123 @@ namespace ArisStudio
             return true;
         }
 
-        private static bool TrySplitDelayedCommand(string line, out string secStr, out string inner)
+        private static bool TryParseKeyValueParts(string tokenValue, out string key, out string value)
         {
+            key = string.Empty;
+            value = string.Empty;
+            if (string.IsNullOrEmpty(tokenValue)) return false;
+
+            var eqIdx = tokenValue.IndexOf('=');
+            if (eqIdx <= 0) return false;
+
+            for (var i = 0; i < eqIdx; i++)
+            {
+                var c = tokenValue[i];
+                if (char.IsWhiteSpace(c) || c == '"' || c == '`') return false;
+            }
+
+            key = tokenValue.Substring(0, eqIdx).Trim();
+            var rawVal = tokenValue.Substring(eqIdx + 1).Trim();
+            value = UnquoteSingleSegment(rawVal, out _);
+            return true;
+        }
+
+        private static string UnquoteSingleSegment(string segment, out bool hasUnclosedQuote)
+        {
+            hasUnclosedQuote = false;
+            if (string.IsNullOrEmpty(segment)) return string.Empty;
+
+            if (segment[0] == '"' || segment[0] == '`')
+            {
+                var quote = segment[0];
+                var sb = new StringBuilder(segment.Length);
+                var closed = false;
+                for (var i = 1; i < segment.Length; i++)
+                {
+                    if (quote == '"' && segment[i] == '\\' && i + 1 < segment.Length)
+                    {
+                        var next = segment[i + 1];
+                        if (next == '"' || next == '\\')
+                        {
+                            sb.Append(next);
+                            i++;
+                            continue;
+                        }
+                        if (next == 'n')
+                        {
+                            sb.Append("<br>");
+                            i++;
+                            continue;
+                        }
+                    }
+
+                    if (segment[i] == quote)
+                    {
+                        closed = true;
+                        break;
+                    }
+
+                    sb.Append(segment[i]);
+                }
+
+                if (!closed) hasUnclosedQuote = true;
+                return sb.ToString();
+            }
+
+            return NormalizeUnquotedLineBreaks(segment);
+        }
+
+        private static List<string> SplitUnquoted(string text, char separator)
+        {
+            var parts = new List<string>();
+            if (string.IsNullOrEmpty(text)) return parts;
+
+            var start = 0;
+            var quote = '\0';
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (quote != '\0')
+                {
+                    if (quote == '"' && c == '\\' && i + 1 < text.Length && (text[i + 1] == '"' || text[i + 1] == '\\'))
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (c == quote)
+                    {
+                        quote = '\0';
+                    }
+                    continue;
+                }
+
+                if (c == '"' || c == '`')
+                {
+                    quote = c;
+                    continue;
+                }
+
+                if (c == separator)
+                {
+                    parts.Add(text.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+
+            parts.Add(text.Substring(start));
+            return parts;
+        }
+
+        private static bool TrySplitDelayedCommand(string line, out string keyword, out string secStr, out string inner)
+        {
+            keyword = string.Empty;
             secStr = string.Empty;
             inner = string.Empty;
 
             var i = 0;
             while (i < line.Length && !char.IsWhiteSpace(line[i])) i++;
+            keyword = line.Substring(0, i);
             while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
             if (i >= line.Length) return false;
 
@@ -1190,8 +2806,15 @@ namespace ArisStudio
 
         private static List<Token> TokenizeRespectingQuotes(string line)
         {
-            var tokens = new List<Token>();
-            if (string.IsNullOrEmpty(line)) return tokens;
+            TryTokenizeRespectingQuotes(line, out var tokens, out _);
+            return tokens;
+        }
+
+        private static bool TryTokenizeRespectingQuotes(string line, out List<Token> tokens, out bool hasUnclosedQuote)
+        {
+            tokens = new List<Token>();
+            hasUnclosedQuote = false;
+            if (string.IsNullOrEmpty(line)) return false;
 
             var i = 0;
             var len = line.Length;
@@ -1207,28 +2830,14 @@ namespace ArisStudio
                 if (line[i] == '"' || line[i] == '`')
                 {
                     var quote = line[i++];
-                    while (i < len)
-                    {
-                        if (quote == '"' && line[i] == '\\' && i + 1 < len && (line[i + 1] == '"' || line[i + 1] == '\\'))
-                        {
-                            sb.Append(line[i + 1]);
-                            i += 2;
-                            continue;
-                        }
-
-                        if (line[i] == quote)
-                        {
-                            i++;
-                            break;
-                        }
-
-                        sb.Append(line[i++]);
-                    }
+                    var closed = ReadQuotedContent(line, ref i, quote, sb);
+                    if (!closed) hasUnclosedQuote = true;
 
                     tokens.Add(new Token
                     {
                         Value = sb.ToString(),
-                        IsFullyQuoted = true
+                        IsFullyQuoted = true,
+                        QuoteChar = quote
                     });
                 }
                 else
@@ -1238,23 +2847,8 @@ namespace ArisStudio
                         if (line[i] == '"' || line[i] == '`')
                         {
                             var quote = line[i++];
-                            while (i < len)
-                            {
-                                if (quote == '"' && line[i] == '\\' && i + 1 < len && (line[i + 1] == '"' || line[i + 1] == '\\'))
-                                {
-                                    sb.Append(line[i + 1]);
-                                    i += 2;
-                                    continue;
-                                }
-
-                                if (line[i] == quote)
-                                {
-                                    i++;
-                                    break;
-                                }
-
-                                sb.Append(line[i++]);
-                            }
+                            var closed = ReadQuotedContent(line, ref i, quote, sb);
+                            if (!closed) hasUnclosedQuote = true;
                         }
                         else
                         {
@@ -1265,12 +2859,48 @@ namespace ArisStudio
                     tokens.Add(new Token
                     {
                         Value = sb.ToString(),
-                        IsFullyQuoted = false
+                        IsFullyQuoted = false,
+                        QuoteChar = '\0'
                     });
                 }
             }
 
-            return tokens;
+            return tokens.Count > 0;
+        }
+
+        private static bool ReadQuotedContent(string line, ref int i, char quote, StringBuilder sb)
+        {
+            var len = line.Length;
+            while (i < len)
+            {
+                if (quote == '"' && line[i] == '\\' && i + 1 < len)
+                {
+                    var next = line[i + 1];
+                    if (next == '"' || next == '\\')
+                    {
+                        sb.Append(next);
+                        i += 2;
+                        continue;
+                    }
+
+                    if (next == 'n')
+                    {
+                        sb.Append("<br>");
+                        i += 2;
+                        continue;
+                    }
+                }
+
+                if (line[i] == quote)
+                {
+                    i++;
+                    return true;
+                }
+
+                sb.Append(line[i++]);
+            }
+
+            return false;
         }
     }
 }

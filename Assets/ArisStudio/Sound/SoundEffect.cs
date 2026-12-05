@@ -34,6 +34,8 @@ namespace ArisStudio.Sound
         private float ov;
         private bool isRestoring;
 
+        public float GlobalVolume => globalVolume;
+
         private void Awake()
         {
             EnsureInitialized();
@@ -76,10 +78,12 @@ namespace ArisStudio.Sound
             {
                 globalVolume = Mathf.Clamp01(vSlider.value / 10f);
                 if (vText != null) vText.text = $"{globalVolume:F1} v";
+                ApplyVolumes();
             }
             else
             {
                 globalVolume = primary.volume;
+                ApplyVolumes();
             }
         }
 
@@ -156,7 +160,7 @@ namespace ArisStudio.Sound
             target.source.clip = ac;
             target.source.loop = loop;
             target.source.pitch = 1f;
-            target.source.volume = globalVolume * target.channelVolume;
+            target.source.volume = ComputeChannelSourceVolume(target.channelVolume);
             target.isPaused = false;
             target.startOrder = ++nextStartOrder;
             target.source.Play();
@@ -176,7 +180,7 @@ namespace ArisStudio.Sound
             target.source.clip = clip;
             target.source.loop = false;
             target.source.pitch = Mathf.Clamp(pitch, 0.25f, 3f);
-            target.source.volume = globalVolume * target.channelVolume;
+            target.source.volume = ComputeChannelSourceVolume(target.channelVolume);
             target.isPaused = false;
             target.startOrder = ++nextStartOrder;
             target.source.Play();
@@ -244,12 +248,17 @@ namespace ArisStudio.Sound
             return !string.IsNullOrEmpty(id) && idVolumes.TryGetValue(id, out var vol) ? vol : 1f;
         }
 
-        private void ApplyVolumes()
+        private float ComputeChannelSourceVolume(float channelVolume)
+        {
+            return SoundFactory.ComputeEffectiveSeGain(globalVolume * channelVolume);
+        }
+
+        public void ApplyVolumes()
         {
             for (var i = 0; i < channels.Count; i++)
             {
                 var ch = channels[i];
-                ch.source.volume = globalVolume * ch.channelVolume;
+                ch.source.volume = ComputeChannelSourceVolume(ch.channelVolume);
             }
         }
 
@@ -393,7 +402,7 @@ namespace ArisStudio.Sound
                 if (ch.activeId == id)
                 {
                     ch.channelVolume = clamped;
-                    ch.source.volume = globalVolume * ch.channelVolume;
+                    ch.source.volume = ComputeChannelSourceVolume(ch.channelVolume);
                 }
             }
         }

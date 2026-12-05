@@ -1,21 +1,30 @@
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace ArisStudio.Sound
 {
     public class Voice : MonoBehaviour
     {
+        private const string VoiceVolumePrefKey = "ArisStudio.VoiceVolume";
+
+        public Slider vSlider;
+        public Text vText;
+
         private AudioSource voice;
         private float volume = 1f;
         private bool loopEnabled;
         private bool isPaused;
+        private bool isRestoring;
 
         public bool IsPlaying => voice != null && voice.isPlaying;
         public bool IsPaused => isPaused;
         public bool IsLooping => loopEnabled || (voice != null && voice.loop);
+        public float CurrentVolume => volume;
 
         private void Awake()
         {
             EnsureSource();
+            RestoreSavedVolume();
         }
 
         private void EnsureSource()
@@ -29,7 +38,7 @@ namespace ArisStudio.Sound
 
             voice.playOnAwake = false;
             voice.loop = loopEnabled;
-            voice.volume = volume;
+            voice.volume = SoundFactory.ComputeEffectiveVoiceGain(volume);
         }
 
         public void ResetState()
@@ -40,8 +49,7 @@ namespace ArisStudio.Sound
             loopEnabled = false;
             isPaused = false;
             voice.loop = false;
-            volume = 1f;
-            voice.volume = volume;
+            RefreshVolumeFromSlider();
         }
 
         public void SetVoice(AudioClip ac)
@@ -51,7 +59,7 @@ namespace ArisStudio.Sound
             voice.Stop();
             voice.clip = ac;
             voice.loop = loopEnabled;
-            voice.volume = volume;
+            ApplyEffectiveVolume();
             isPaused = false;
             voice.Play();
         }
@@ -101,7 +109,91 @@ namespace ArisStudio.Sound
         {
             volume = Mathf.Clamp01(v);
             EnsureSource();
-            voice.volume = volume;
+            ApplyVolumeUI(volume);
+            ApplyEffectiveVolume();
+        }
+
+        public void BindUI(Slider slider, Text text)
+        {
+            vSlider = slider;
+            vText = text;
+            isRestoring = true;
+            try
+            {
+                ApplyVolumeUI(volume);
+                ApplyEffectiveVolume();
+            }
+            finally
+            {
+                isRestoring = false;
+            }
+        }
+
+        public void ChangeVolume()
+        {
+            ApplySliderVolume(saveToPrefs: !isRestoring);
+        }
+
+        public void RefreshVolumeFromSlider()
+        {
+            ApplySliderVolume(saveToPrefs: false);
+        }
+
+        public void ApplyEffectiveVolume()
+        {
+            EnsureSource();
+            if (voice == null) return;
+            voice.volume = SoundFactory.ComputeEffectiveVoiceGain(volume);
+        }
+
+        private void ApplySliderVolume(bool saveToPrefs)
+        {
+            EnsureSource();
+            if (vSlider != null)
+            {
+                volume = Mathf.Clamp01(vSlider.value / 10f);
+            }
+            if (vText != null) vText.text = $"{volume:F1} v";
+            ApplyEffectiveVolume();
+
+            if (saveToPrefs)
+            {
+                PlayerPrefs.SetFloat(VoiceVolumePrefKey, volume);
+                PlayerPrefs.Save();
+            }
+        }
+
+        private void RestoreSavedVolume()
+        {
+            isRestoring = true;
+            try
+            {
+                if (PlayerPrefs.HasKey(VoiceVolumePrefKey))
+                {
+                    volume = Mathf.Clamp01(PlayerPrefs.GetFloat(VoiceVolumePrefKey));
+                }
+                else if (vSlider != null)
+                {
+                    volume = Mathf.Clamp01(vSlider.value / 10f);
+                }
+                else
+                {
+                    volume = 1f;
+                }
+
+                ApplyVolumeUI(volume);
+                ApplyEffectiveVolume();
+            }
+            finally
+            {
+                isRestoring = false;
+            }
+        }
+
+        private void ApplyVolumeUI(float v)
+        {
+            if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(v * 10f));
+            if (vText != null) vText.text = $"{v:F1} v";
         }
     }
 }

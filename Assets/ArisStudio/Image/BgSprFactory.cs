@@ -1362,6 +1362,20 @@ namespace ArisStudio.Image
             }
         }
 
+        public bool HasActiveL2d()
+        {
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry != null && !entry.isSpineBg && IsL2dEntryActive(entry))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public bool IsAnyTimelinePlaying()
         {
             foreach (var kv in bgSprList)
@@ -1534,12 +1548,14 @@ namespace ArisStudio.Image
         {
             var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
             var restoreBgm = HasTokenIgnoreCase(tokens, 2, "restorebgm");
+            var stopBgm = HasTokenIgnoreCase(tokens, 2, "stopbgm");
             var keepVoice = HasTokenIgnoreCase(tokens, 2, "keepvoice");
             string targetId = null;
             for (var i = 2; i < tokens.Length; i++)
             {
                 if (!tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase) &&
                     !tokens[i].Equals("restorebgm", StringComparison.OrdinalIgnoreCase) &&
+                    !tokens[i].Equals("stopbgm", StringComparison.OrdinalIgnoreCase) &&
                     !tokens[i].Equals("keepvoice", StringComparison.OrdinalIgnoreCase))
                 {
                     targetId = tokens[i];
@@ -1576,14 +1592,7 @@ namespace ArisStudio.Image
             if (!HasActiveBgSpr())
             {
                 onL2dHideUiChanged?.Invoke(false);
-                if (!keepBgm)
-                {
-                    soundFactory?.ExitL2dBgm(restorePrevious: restoreBgm);
-                }
-                if (!keepVoice)
-                {
-                    soundFactory?.StopL2dVoice();
-                }
+                HandleL2dExitAudio(keepBgm, restoreBgm, stopBgm, keepVoice);
             }
         }
 
@@ -2178,6 +2187,7 @@ namespace ArisStudio.Image
         {
             var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
             var restoreBgm = HasTokenIgnoreCase(tokens, 2, "restorebgm");
+            var stopBgm = HasTokenIgnoreCase(tokens, 2, "stopbgm");
             var keepVoice = HasTokenIgnoreCase(tokens, 2, "keepvoice");
 
             foreach (var kv in bgSprList)
@@ -2206,10 +2216,20 @@ namespace ArisStudio.Image
             activeL2dId = null;
 
             onL2dHideUiChanged?.Invoke(false);
-            if (!keepBgm)
+            HandleL2dExitAudio(keepBgm, restoreBgm, stopBgm, keepVoice);
+        }
+
+        private void HandleL2dExitAudio(bool keepBgm, bool restoreBgm, bool stopBgm, bool keepVoice)
+        {
+            if (!keepBgm && (restoreBgm || stopBgm))
             {
-                soundFactory?.ExitL2dBgm(restorePrevious: restoreBgm);
+                soundFactory?.ExitL2dBgm(restorePrevious: restoreBgm, fadeDuration: 0.6f);
             }
+            else
+            {
+                soundFactory?.KeepL2dBgm();
+            }
+
             if (!keepVoice)
             {
                 soundFactory?.StopL2dVoice();

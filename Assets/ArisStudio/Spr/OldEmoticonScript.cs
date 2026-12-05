@@ -86,6 +86,7 @@ namespace ArisStudio.Spr
                 { "TwinkleNew", new EmotionAlias("Twinkle", "SFX_Emoticon_Motion_Twinkle") },
                 { "Motion_Twinkle", new EmotionAlias("Twinkle", "SFX_Emoticon_Motion_Twinkle") },
                 { "SFX_Emoticon_Motion_Twinkle", new EmotionAlias("Twinkle", "SFX_Emoticon_Motion_Twinkle") },
+                { "Sparkle", new EmotionAlias("Twinkle", "SFX_Emoticon_Motion_Twinkle") },
             };
 
         private static readonly Dictionary<string, Vector2> EmotionTargetLocalPos =
@@ -144,6 +145,20 @@ namespace ArisStudio.Spr
             }
 
             var targetTf = transform.Find(targetChildName);
+            if (targetTf == null)
+            {
+                for (int i = 0; i < transform.childCount; i++)
+                {
+                    var child = transform.GetChild(i);
+                    if (child.name.Equals(targetChildName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetTf = child;
+                        targetChildName = child.name;
+                        break;
+                    }
+                }
+            }
+
             if (targetTf == null)
             {
                 Debug.LogWarning($"[OldEmoticonScript] Emoticon not found: {emoticon}");

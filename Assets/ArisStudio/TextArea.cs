@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using ArisStudio.Sound;
 using RichText;
 using UnityEngine;
 using UnityEngine.UI;
@@ -25,15 +26,21 @@ namespace ArisStudio
         public Text s21, s22, s31, s32, s33;
 
         private string tmpContent;
+        private string rawContent;
 
         private int currentPos;
         private float timer;
         private bool typing;
-        private float typingInterval = 0.04f;
+        private float typingInterval = DefaultTypingInterval;
 
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
         private const string TypingIntervalPrefKey = "ArisStudio.TypingInterval";
         private const string FontNamePrefKey = "ArisStudio.FontName";
+        private const string AutoSecondsPrefKey = "ArisStudio.AutoSeconds";
+        private const float DefaultTypingInterval = 0.04f;
+        private const float DefaultAutoSeconds = 2.3f;
+        private const float MinAutoSeconds = 0.5f;
+        private const float MaxAutoSeconds = 5.0f;
 
         private Font activeFont;
         private Font builtinRoundedFont;
@@ -41,12 +48,28 @@ namespace ArisStudio
         private string loadedDataFontPath;
         private bool isRestoring;
         private bool hasSavedUserFont;
+        private Slider autoSecondsSlider;
+        private Text autoSecondsValueText;
+        private Button resetTextDefaultsButton;
         private SelectButton cachedSelectButton;
         private Banner cachedBanner;
         private Label cachedLabel;
         private End cachedEnd;
+        private bool isFramelessMode;
+        private int boxBaseFontSize = 40;
+        private UnityEngine.UI.Image textAreaBgImage;
+        private UnityEngine.UI.Image textTopBgImage;
+        private UnityEngine.UI.Image textLineImage;
+        private Outline tContentOutline;
+        private Shadow tContentShadow;
 
         public Font ActiveFont => activeFont;
+        public float TypingInterval => typingInterval;
+        public float AutoSeconds { get; private set; } = DefaultAutoSeconds;
+
+        public event Action<float> OnAutoSecondsChanged;
+        public event Action<string, string, string> OnDialogueDisplayed;
+        public event Action<Font> OnFontChanged;
 
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         private const uint FR_PRIVATE = 0x10;
@@ -66,6 +89,11 @@ namespace ArisStudio
                 if (PlayerPrefs.HasKey(TypingIntervalPrefKey))
                 {
                     typingInterval = Mathf.Clamp(PlayerPrefs.GetFloat(TypingIntervalPrefKey), 0f, 0.1f);
+                }
+
+                if (PlayerPrefs.HasKey(AutoSecondsPrefKey))
+                {
+                    AutoSeconds = Mathf.Clamp(PlayerPrefs.GetFloat(AutoSecondsPrefKey), MinAutoSeconds, MaxAutoSeconds);
                 }
 
                 EnsureBuiltinRoundedFont();
@@ -109,17 +137,22 @@ namespace ArisStudio
         {
             var dialogueBgColor = new Color(19f / 255f, 32f / 255f, 45f / 255f, 0.90f);
 
-            var bgImage = GetComponent<UnityEngine.UI.Image>();
-            if (bgImage != null)
+            textAreaBgImage = GetComponent<UnityEngine.UI.Image>();
+            if (textAreaBgImage != null)
             {
-                bgImage.color = dialogueBgColor;
+                textAreaBgImage.color = dialogueBgColor;
             }
 
             var textTopTransform = transform.Find("TextTop");
-            var topImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
-            if (topImage != null)
+            var textTopRect = textTopTransform != null ? textTopTransform.GetComponent<RectTransform>() : null;
+            if (textTopRect != null)
             {
-                topImage.color = dialogueBgColor;
+                textTopRect.sizeDelta = new Vector2(textTopRect.sizeDelta.x, 170f);
+            }
+            textTopBgImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
+            if (textTopBgImage != null)
+            {
+                textTopBgImage.color = dialogueBgColor;
             }
 
             if (tName != null) tName.fontSize = 56;
@@ -131,8 +164,32 @@ namespace ArisStudio
             }
             if (tContent != null)
             {
-                tContent.fontSize = 40;
-                tContent.lineSpacing = 1.2f;
+                tContent.fontSize = boxBaseFontSize;
+                tContent.resizeTextForBestFit = true;
+                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
+                tContent.resizeTextMaxSize = boxBaseFontSize;
+                tContent.lineSpacing = 1.22f;
+                var contentRect = tContent.rectTransform;
+                if (contentRect != null)
+                {
+                    contentRect.anchoredPosition = new Vector2(4f, -6f);
+                    contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, 236f);
+                }
+
+                tContentOutline = tContent.GetComponent<Outline>() ?? tContent.gameObject.AddComponent<Outline>();
+                tContentShadow = FindNonOutlineShadow(tContent.gameObject) ?? tContent.gameObject.AddComponent<Shadow>();
+                tContentShadow.enabled = false;
+                tContentShadow.useGraphicAlpha = true;
+            }
+
+            if (br != null)
+            {
+                br.transform.localScale = new Vector3(0.72f, 0.72f, 1f);
+                var brAnimator = br.GetComponent<Animator>();
+                if (brAnimator != null)
+                {
+                    brAnimator.speed = 1.5f;
+                }
             }
 
             var dividerTransform = transform.Find("TextTop/TextLine");
@@ -142,7 +199,7 @@ namespace ArisStudio
                 var childImages = GetComponentsInChildren<UnityEngine.UI.Image>(true);
                 foreach (var img in childImages)
                 {
-                    if (img == null || img == bgImage || img == topImage || img.sprite != null) continue;
+                    if (img == null || img == textAreaBgImage || img == textTopBgImage || img.sprite != null) continue;
                     var rt = img.rectTransform;
                     if (rt != null && rt.sizeDelta.y > 0f && rt.sizeDelta.y <= 6f && img.color.a < 0.5f)
                     {
@@ -152,11 +209,12 @@ namespace ArisStudio
                 }
             }
 
-            if (dividerImage != null)
+            textLineImage = dividerImage;
+            if (textLineImage != null)
             {
-                var dividerColor = dividerImage.color;
+                var dividerColor = textLineImage.color;
                 dividerColor.a = 0.67f;
-                dividerImage.color = dividerColor;
+                textLineImage.color = dividerColor;
             }
 
             if (sSlider != null)
@@ -167,6 +225,152 @@ namespace ArisStudio
             if (tSlider != null)
             {
                 tSlider.text = $"{typingInterval:F2} s";
+            }
+        }
+
+        private static Shadow FindNonOutlineShadow(GameObject target)
+        {
+            if (target == null) return null;
+            var shadows = target.GetComponents<Shadow>();
+            for (var i = 0; i < shadows.Length; i++)
+            {
+                if (shadows[i] != null && !(shadows[i] is Outline))
+                {
+                    return shadows[i];
+                }
+            }
+
+            return null;
+        }
+
+        private void EnsureDialogueVisualRefs()
+        {
+            if (textAreaBgImage == null)
+            {
+                textAreaBgImage = GetComponent<UnityEngine.UI.Image>();
+            }
+
+            if (textTopBgImage == null)
+            {
+                var textTopTransform = transform.Find("TextTop");
+                textTopBgImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
+            }
+
+            if (textLineImage == null)
+            {
+                var dividerTransform = transform.Find("TextTop/TextLine");
+                textLineImage = dividerTransform != null ? dividerTransform.GetComponent<UnityEngine.UI.Image>() : null;
+            }
+
+            if (tContent != null)
+            {
+                if (tContentOutline == null)
+                {
+                    tContentOutline = tContent.GetComponent<Outline>() ?? tContent.gameObject.AddComponent<Outline>();
+                }
+
+                if (tContentShadow == null)
+                {
+                    tContentShadow = FindNonOutlineShadow(tContent.gameObject) ?? tContent.gameObject.AddComponent<Shadow>();
+                    tContentShadow.enabled = false;
+                    tContentShadow.useGraphicAlpha = true;
+                }
+            }
+        }
+
+        public void SetFramelessMode(bool frameless)
+        {
+            EnsureDialogueVisualRefs();
+            var modeChanged = isFramelessMode != frameless;
+            isFramelessMode = frameless;
+
+            if (textAreaBgImage != null) textAreaBgImage.enabled = !frameless;
+            if (textTopBgImage != null) textTopBgImage.enabled = !frameless;
+            if (textLineImage != null) textLineImage.enabled = !frameless;
+            if (tName != null) tName.gameObject.SetActive(!frameless);
+            if (frameless && br != null) br.SetActive(false);
+
+            if (tContent == null) return;
+
+            var contentRect = tContent.rectTransform;
+            if (frameless)
+            {
+                tContent.alignment = TextAnchor.UpperLeft;
+                if (contentRect != null)
+                {
+                    contentRect.anchoredPosition = new Vector2(6f, -29f);
+                    contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, 185f);
+                }
+
+                tContent.fontSize = 38;
+                tContent.resizeTextForBestFit = true;
+                tContent.resizeTextMinSize = 26;
+                tContent.resizeTextMaxSize = 38;
+                tContent.lineSpacing = 1.32f;
+
+                if (tContentOutline != null)
+                {
+                    tContentOutline.effectColor = new Color(0f, 0f, 0f, 0.90f);
+                    tContentOutline.effectDistance = new Vector2(1.15f, -1.15f);
+                    tContentOutline.useGraphicAlpha = true;
+                }
+
+                if (tContentShadow != null)
+                {
+                    tContentShadow.enabled = false;
+                }
+            }
+            else
+            {
+                tContent.alignment = TextAnchor.UpperLeft;
+                if (contentRect != null)
+                {
+                    contentRect.anchoredPosition = new Vector2(4f, -6f);
+                    contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, 236f);
+                }
+
+                tContent.fontSize = boxBaseFontSize;
+                tContent.resizeTextForBestFit = true;
+                tContent.resizeTextMaxSize = boxBaseFontSize;
+                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
+                tContent.lineSpacing = 1.22f;
+
+                if (tContentOutline != null)
+                {
+                    tContentOutline.effectColor = new Color(46f / 255f, 64f / 255f, 88f / 255f, 1f);
+                    tContentOutline.effectDistance = new Vector2(1f, -1f);
+                    tContentOutline.useGraphicAlpha = true;
+                }
+
+                if (tContentShadow != null)
+                {
+                    tContentShadow.enabled = false;
+                }
+            }
+
+            if (modeChanged && rawContent != null)
+            {
+                var displayContent = BuildDisplayContent(rawContent, isFramelessMode);
+                tmpContent = displayContent == string.Empty ? " " : displayContent;
+                if (typing)
+                {
+                    if (currentPos >= tmpContent.RichTextLength())
+                    {
+                        PlayAllText();
+                    }
+                    else
+                    {
+                        tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
+                    }
+                }
+                else
+                {
+                    tContent.text = tmpContent;
+                    if (br != null && gameObject.activeSelf)
+                    {
+                        br.SetActive(!frameless);
+                    }
+                }
             }
         }
 
@@ -214,6 +418,171 @@ namespace ArisStudio
                     }
                 }
             }
+
+            SetupAutoSecondsSlider();
+            SetupResetTextDefaultsButton();
+        }
+
+        private void SetupAutoSecondsSlider()
+        {
+            if (sSlider == null || sSlider.transform.parent == null || autoSecondsSlider != null)
+            {
+                return;
+            }
+
+            var cloneGo = Instantiate(sSlider.gameObject, sSlider.transform.parent);
+            cloneGo.name = "AutoDelaySlider";
+
+            var cloneRect = cloneGo.GetComponent<RectTransform>();
+            if (cloneRect != null)
+            {
+                cloneRect.anchoredPosition = new Vector2(cloneRect.anchoredPosition.x, -150f);
+            }
+
+            var labelTransform = cloneGo.transform.Find("TypeIntervalText");
+            if (labelTransform != null)
+            {
+                labelTransform.name = "AutoDelayText";
+                var labelText = labelTransform.GetComponent<Text>();
+                if (labelText != null)
+                {
+                    labelText.text = "Auto Delay";
+                }
+            }
+
+            var valueTransform = cloneGo.transform.Find("TypeIntervalValue");
+            if (valueTransform != null)
+            {
+                valueTransform.name = "AutoDelayValue";
+                autoSecondsValueText = valueTransform.GetComponent<Text>();
+            }
+            else if (tSlider != null)
+            {
+                var fallbackTransform = cloneGo.transform.Find(tSlider.name);
+                if (fallbackTransform != null)
+                {
+                    autoSecondsValueText = fallbackTransform.GetComponent<Text>();
+                }
+            }
+
+            autoSecondsSlider = cloneGo.GetComponent<Slider>();
+            if (autoSecondsSlider == null)
+            {
+                return;
+            }
+
+            // Clear persistent scene-serialized listeners copied from TypeIntervalSlider.
+            autoSecondsSlider.onValueChanged = new Slider.SliderEvent();
+            autoSecondsSlider.minValue = 5f;
+            autoSecondsSlider.maxValue = 50f;
+            autoSecondsSlider.wholeNumbers = true;
+
+            var initialSteps = Mathf.Clamp(Mathf.Round(AutoSeconds * 10f), 5f, 50f);
+            AutoSeconds = initialSteps / 10f;
+            autoSecondsSlider.SetValueWithoutNotify(initialSteps);
+            if (autoSecondsValueText != null)
+            {
+                autoSecondsValueText.text = $"{AutoSeconds:F1} s";
+            }
+
+            autoSecondsSlider.onValueChanged.AddListener(HandleAutoSecondsSliderChanged);
+        }
+
+        private void HandleAutoSecondsSliderChanged(float rawValue)
+        {
+            AutoSeconds = Mathf.Clamp(Mathf.Round(rawValue) / 10f, MinAutoSeconds, MaxAutoSeconds);
+            if (autoSecondsValueText != null)
+            {
+                autoSecondsValueText.text = $"{AutoSeconds:F1} s";
+            }
+
+            if (!isRestoring)
+            {
+                PlayerPrefs.SetFloat(AutoSecondsPrefKey, AutoSeconds);
+                PlayerPrefs.Save();
+            }
+
+            OnAutoSecondsChanged?.Invoke(AutoSeconds);
+        }
+
+        private void SetupResetTextDefaultsButton()
+        {
+            if (sSlider == null || sSlider.transform.parent == null || resetTextDefaultsButton != null)
+            {
+                return;
+            }
+
+            var defaultFontTransform = sSlider.transform.parent.Find("SetDefaultFont");
+            if (defaultFontTransform == null)
+            {
+                return;
+            }
+
+            var cloneGo = Instantiate(defaultFontTransform.gameObject, sSlider.transform.parent);
+            cloneGo.name = "ResetTextDefaultsButton";
+
+            var cloneRect = cloneGo.GetComponent<RectTransform>();
+            if (cloneRect != null)
+            {
+                cloneRect.anchoredPosition = new Vector2(0f, -265f);
+                cloneRect.sizeDelta = new Vector2(460f, 56f);
+            }
+
+            var labelText = cloneGo.GetComponentInChildren<Text>(true);
+            if (labelText != null)
+            {
+                labelText.text = "Reset Text Defaults";
+            }
+
+            resetTextDefaultsButton = cloneGo.GetComponent<Button>();
+            if (resetTextDefaultsButton == null)
+            {
+                return;
+            }
+
+            // Clear persistent scene-serialized listeners copied from SetDefaultFont.
+            resetTextDefaultsButton.onClick = new Button.ButtonClickedEvent();
+            resetTextDefaultsButton.onClick.AddListener(ResetTextDefaults);
+        }
+
+        public void ResetTextDefaults()
+        {
+            PlayerPrefs.DeleteKey(TypingIntervalPrefKey);
+            PlayerPrefs.DeleteKey(AutoSecondsPrefKey);
+            PlayerPrefs.DeleteKey(FontNamePrefKey);
+            PlayerPrefs.Save();
+
+            typingInterval = DefaultTypingInterval;
+            if (sSlider != null)
+            {
+                sSlider.SetValueWithoutNotify(4f);
+            }
+
+            if (tSlider != null)
+            {
+                tSlider.text = $"{typingInterval:F2} s";
+            }
+
+            AutoSeconds = DefaultAutoSeconds;
+            if (autoSecondsSlider != null)
+            {
+                autoSecondsSlider.SetValueWithoutNotify(23f);
+            }
+
+            if (autoSecondsValueText != null)
+            {
+                autoSecondsValueText.text = $"{AutoSeconds:F1} s";
+            }
+
+            OnAutoSecondsChanged?.Invoke(AutoSeconds);
+
+            SetDefaultFont();
+            if (dDropdown != null)
+            {
+                dDropdown.SetValueWithoutNotify(0);
+            }
+
+            FindObjectOfType<SoundFactory>(true)?.PlayUiClickSfx();
         }
 
         private static int FindDropdownOptionIndex(Dropdown dropdown, string fontName)
@@ -243,7 +612,7 @@ namespace ArisStudio
 
             timer = 0;
             currentPos++;
-            tContent.text = tmpContent.RichTextSubString(currentPos);
+            tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
 
             if (currentPos >= tmpContent.RichTextLength())
             {
@@ -295,6 +664,8 @@ namespace ArisStudio
                     if (continueText != null) continueText.font = f;
                 }
             }
+
+            OnFontChanged?.Invoke(f);
         }
 
         private void EnsureStoryUiReferences()
@@ -730,32 +1101,145 @@ namespace ArisStudio
             tName.text = sName == string.Empty ? " " : sName;
             tGroup.text = sGroup == string.Empty ? " " : sGroup;
             tContent.text = string.Empty;
-            tmpContent = sContent == string.Empty ? " " : sContent.Replace("<br>", "\n");
+            rawContent = string.IsNullOrEmpty(sContent) ? string.Empty : sContent.Replace("<br>", "\n");
+            var displayContent = BuildDisplayContent(rawContent, isFramelessMode);
+            tmpContent = displayContent == string.Empty ? " " : displayContent;
             typing = true;
             br.SetActive(false);
+
+            OnDialogueDisplayed?.Invoke(sName ?? string.Empty, sGroup ?? string.Empty, rawContent);
+        }
+
+        public static string NormalizeConnectedDashes(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text) || font == null || text.IndexOf('\u2014') < 0)
+            {
+                return text;
+            }
+
+            var result = text;
+            if (font.HasCharacter('\u2E3B'))
+            {
+                result = result.Replace("\u2014\u2014\u2014", "\u2E3B");
+            }
+
+            if (font.HasCharacter('\u2E3A'))
+            {
+                result = result.Replace("\u2014\u2014", "\u2E3A");
+            }
+
+            return result;
+        }
+
+        private string BuildDisplayContent(string raw, bool frameless)
+        {
+            var formatted = frameless ? FormatFramelessDialogueLines(raw) : raw;
+            var targetFont = activeFont != null ? activeFont : (tContent != null ? tContent.font : null);
+            return NormalizeConnectedDashes(formatted, targetFont);
+        }
+
+        private static string FormatFramelessDialogueLines(string rawContent)
+        {
+            if (string.IsNullOrEmpty(rawContent))
+            {
+                return rawContent;
+            }
+
+            var normalized = rawContent.Replace("\r\n", "\n");
+            var lines = normalized.Split('\n');
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                var visibleIdx = 0;
+                while (visibleIdx < line.Length)
+                {
+                    while (visibleIdx < line.Length && char.IsWhiteSpace(line[visibleIdx]))
+                    {
+                        visibleIdx++;
+                    }
+
+                    if (visibleIdx < line.Length && line[visibleIdx] == '<')
+                    {
+                        var closeIdx = line.IndexOf('>', visibleIdx + 1);
+                        if (closeIdx > visibleIdx)
+                        {
+                            visibleIdx = closeIdx + 1;
+                            continue;
+                        }
+                    }
+
+                    break;
+                }
+
+                if (visibleIdx >= line.Length)
+                {
+                    continue;
+                }
+
+                var firstVisible = line[visibleIdx];
+                if (firstVisible == '\u2015'
+                    || ((firstVisible == '\u2014' || firstVisible == '-')
+                        && visibleIdx + 1 < line.Length
+                        && char.IsWhiteSpace(line[visibleIdx + 1])))
+                {
+                    continue;
+                }
+
+                var prefix = IsFullWidthOpeningPunctuation(firstVisible) ? "\u2015" : "\u2015 ";
+                lines[i] = prefix + line;
+            }
+
+            return string.Join("\n", lines);
+        }
+
+        private static bool IsFullWidthOpeningPunctuation(char c)
+        {
+            return c == '\uFF08'
+                || c == '\u300C'
+                || c == '\u300E'
+                || c == '\u3010'
+                || c == '\u300A'
+                || c == '\u3008'
+                || c == '\u3014'
+                || c == '\u201C'
+                || c == '\u2018';
         }
 
         private void SetTextSize(string size)
         {
             tContent.text = string.Empty;
+            var targetSize = boxBaseFontSize;
             switch (size)
             {
                 case "big":
-                    tContent.fontSize = 60;
+                    targetSize = 60;
                     break;
                 case "small":
-                    tContent.fontSize = 32;
+                    targetSize = 32;
                     break;
                 case "medium":
-                    tContent.fontSize = 40;
+                    targetSize = 40;
                     break;
+            }
+
+            boxBaseFontSize = targetSize;
+            if (!isFramelessMode && tContent != null)
+            {
+                tContent.fontSize = boxBaseFontSize;
+                tContent.resizeTextMaxSize = boxBaseFontSize;
+                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
             }
         }
 
         public void PlayAllText()
         {
             typing = false;
-            br.SetActive(true);
+            if (br != null) br.SetActive(!isFramelessMode);
             currentPos = 0;
             tContent.text = tmpContent;
             mainControl.SetTyping(false);

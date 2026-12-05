@@ -24,6 +24,7 @@ namespace ArisStudio.Spr
 
 
         Dictionary<string, GameObject> ssList = new Dictionary<string, GameObject>();
+        private readonly Dictionary<string, string> idToAssetName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         // Dictionary<string, GameObject> charList = new Dictionary<string, GameObject>();
 
         List<string> showList = new List<string>();
@@ -61,18 +62,42 @@ namespace ArisStudio.Spr
             }
 
             ssList.Clear();
+            idToAssetName.Clear();
             showList.Clear();
             autoLayoutEnabled = false;
             autoLayoutSpeed = 0f;
         }
 
+        public bool TryGetCharacterAssetName(string id, out string assetName)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                assetName = null;
+                return false;
+            }
+
+            return idToAssetName.TryGetValue(id.Trim(), out assetName);
+        }
+
+        private void RegisterCharacterAssetName(string nameId, string assetName)
+        {
+            if (string.IsNullOrWhiteSpace(nameId) || string.IsNullOrWhiteSpace(assetName))
+            {
+                return;
+            }
+
+            idToAssetName[nameId.Trim()] = assetName.Trim();
+        }
+
         public void CreateSprGameObjectWithDef(string nameId, string sprName)
         {
+            RegisterCharacterAssetName(nameId, sprName);
             StartCoroutine(LoadAndCreateSprGameObject(nameId, sprName, defMaterial));
         }
 
         public void CreateSprGameObjectWithComm(string nameId, string sprName)
         {
+            RegisterCharacterAssetName(nameId, sprName);
             StartCoroutine(LoadAndCreateSprGameObject(nameId, sprName, commMaterial));
         }
 
@@ -123,11 +148,13 @@ namespace ArisStudio.Spr
 
         public void CreateCustomGameObjectWithDef(string nameId, float scale, string idle, string customName, string[] imgList)
         {
+            RegisterCharacterAssetName(nameId, customName);
             StartCoroutine(LoadAndCreateCustomGameObject(nameId, scale, idle, customName, imgList, defMaterial));
         }
 
         public void CreateCustomGameObjectWithComm(string nameId, float scale, string idle, string customName, string[] imgList)
         {
+            RegisterCharacterAssetName(nameId, customName);
             StartCoroutine(LoadAndCreateCustomGameObject(nameId, scale, idle, customName, imgList, commMaterial));
         }
 
@@ -413,11 +440,13 @@ namespace ArisStudio.Spr
 
         public void CreateCharGameObjectWithDef(string nameId, float scale, string charFolder, string[] charImgList)
         {
+            RegisterCharacterAssetName(nameId, charFolder);
             StartCoroutine(LoadAndCreateCharacterGameObject(nameId, scale, charFolder, charImgList, defMaterial));
         }
 
         public void CreateCharGameObjectWithComm(string nameId, float scale, string charFolder, string[] charImgList)
         {
+            RegisterCharacterAssetName(nameId, charFolder);
             StartCoroutine(LoadAndCreateCharacterGameObject(nameId, scale, charFolder, charImgList, commMaterial));
         }
 
@@ -638,16 +667,62 @@ namespace ArisStudio.Spr
             return posTransform != null ? posTransform.localPosition.z : 0f;
         }
 
+        private static void ApplyDefaultZIfUnset(GameObject sprGo, SprMove sprMove, bool hasDefaultZ, float defaultZ)
+        {
+            if (hasDefaultZ && Mathf.Approximately(GetSpriteLocalZ(sprGo, sprMove), 0f))
+            {
+                sprMove.SetZ(defaultZ);
+            }
+        }
+
         private static void ApplySlotPosition(GameObject sprGo, float targetX, bool hasDefaultZ, float defaultZ)
         {
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove == null) return;
 
             sprMove.SetX(targetX);
-            if (hasDefaultZ && Mathf.Approximately(GetSpriteLocalZ(sprGo, sprMove), 0f))
+            ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+        }
+
+        private void SlideSpriteIn(string id, GameObject sprGo, bool fromRight, string[] l)
+        {
+            var sprMove = sprGo.GetComponent<SprMove>();
+            if (sprMove == null) return;
+
+            var targetX = sprMove.GetX();
+            if (l.Length >= 4 && TryParseTargetX(l[3], true, out var parsedX, out var hasDefaultZ, out var defaultZ))
             {
-                sprMove.SetZ(defaultZ);
+                targetX = parsedX;
+                ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
             }
+
+            AddToShowList(id);
+            SetSpriteVisibilityDirect(sprGo, true);
+            sprMove.SlideInFromSide(fromRight, targetX);
+        }
+
+        private void SlideSpriteOut(string id, GameObject sprGo, bool toRight)
+        {
+            var sprMove = sprGo.GetComponent<SprMove>();
+            if (sprMove == null) return;
+
+            sprMove.SlideOutToSide(toRight, () =>
+            {
+                SetSpriteVisibilityDirect(sprGo, false);
+                showList.Remove(id);
+            });
+        }
+
+        private void FallDownSprite(string id, GameObject sprGo, bool toRight)
+        {
+            var sprAnim = sprGo.GetComponent<SprAnimation>();
+            if (sprAnim == null) return;
+
+            sprAnim.FallDown(toRight, () =>
+            {
+                SetSpriteVisibilityDirect(sprGo, false);
+                showList.Remove(id);
+            });
         }
 
         private void AddToShowList(string id)
@@ -730,13 +805,16 @@ namespace ArisStudio.Spr
         {
             if (string.IsNullOrWhiteSpace(sprCommand)) return;
 
-            if (sprCommand.StartsWith("spr"))
+            var trimmed = sprCommand.TrimStart();
+            if (trimmed.StartsWith("//", StringComparison.Ordinal)) return;
+
+            if (trimmed.StartsWith("spr", StringComparison.OrdinalIgnoreCase))
             {
-                OldSprCommand(sprCommand);
+                OldSprCommand(trimmed);
             }
-            else if (sprCommand.StartsWith("s"))
+            else if (trimmed.StartsWith("s", StringComparison.OrdinalIgnoreCase))
             {
-                SCommand(sprCommand);
+                SCommand(trimmed);
             }
         }
 
@@ -819,7 +897,14 @@ namespace ArisStudio.Spr
                 return;
             }
 
-            if (l.Length < 3) return;
+            if (l.Length < 3)
+            {
+                if (!l[1].StartsWith("//", StringComparison.Ordinal))
+                {
+                    LogUnknownSprOrCommand(l[1], sCommand);
+                }
+                return;
+            }
 
             if ((l[1] == "hide" || l[1] == "hideD") && l[2].Equals("all", StringComparison.OrdinalIgnoreCase))
             {
@@ -846,7 +931,7 @@ namespace ArisStudio.Spr
                 return;
             }
 
-            ExecuteSpriteCommand(l[1], l[2], l);
+            ExecuteSpriteCommand(l[1], l[2], l, sCommand);
         }
 
         // ReSharper disable Unity.PerformanceAnalysis
@@ -860,28 +945,53 @@ namespace ArisStudio.Spr
                 return;
             }
 
-            if (l.Length < 3) return;
-
-            ExecuteSpriteCommand(l[2], l[1], l);
-        }
-
-        private void ExecuteSpriteCommand(string id, string verb, string[] l)
-        {
-            if ((verb == "hide" || verb == "hideD") &&
-                id.Equals("all", StringComparison.OrdinalIgnoreCase) &&
-                !ssList.ContainsKey(id))
+            if (l.Length < 3)
             {
-                HideAllSprites(verb == "hideD");
+                if (!l[1].StartsWith("//", StringComparison.Ordinal))
+                {
+                    LogUnknownSprOrCommand(l[1], sprCommand);
+                }
                 return;
             }
 
-            if (!ssList.TryGetValue(id, out var sprGo) || sprGo == null) return;
+            ExecuteSpriteCommand(l[2], l[1], l, sprCommand);
+        }
 
-            switch (verb)
+        private void LogUnknownSprOrCommand(string id, string sprCommand)
+        {
+            var msg = $"[ArisStudio] Unknown command or unloaded character '{id}': {sprCommand}";
+            Debug.LogWarning(msg);
+            if (debugConsole != null)
+            {
+                debugConsole.PrintLog($"<color=yellow>{msg}</color>");
+            }
+        }
+
+        private void ExecuteSpriteCommand(string id, string verb, string[] l, string sprCommand)
+        {
+            var normalizedVerb = (verb ?? string.Empty).Trim().ToLowerInvariant();
+            if ((normalizedVerb == "hide" || normalizedVerb == "hided") &&
+                id.Equals("all", StringComparison.OrdinalIgnoreCase) &&
+                !ssList.ContainsKey(id))
+            {
+                HideAllSprites(normalizedVerb == "hided");
+                return;
+            }
+
+            if (!ssList.TryGetValue(id, out var sprGo) || sprGo == null)
+            {
+                if (!string.IsNullOrWhiteSpace(id) && !id.StartsWith("//", StringComparison.Ordinal))
+                {
+                    LogUnknownSprOrCommand(id, sprCommand);
+                }
+                return;
+            }
+
+            switch (normalizedVerb)
             {
                 // SprState
                 case "show":
-                case "showD":
+                case "showd":
                 {
                     var hasExplicitPos = false;
                     if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
@@ -890,7 +1000,7 @@ namespace ArisStudio.Spr
                         hasExplicitPos = true;
                     }
 
-                    if (verb == "showD")
+                    if (normalizedVerb == "showd")
                     {
                         SetSpriteVisibilityDirect(sprGo, true);
                     }
@@ -914,7 +1024,7 @@ namespace ArisStudio.Spr
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
-                case "hideD":
+                case "hided":
                 {
                     SetSpriteVisibilityDirect(sprGo, false);
                     showList.Remove(id);
@@ -946,7 +1056,7 @@ namespace ArisStudio.Spr
                     if (l.Length >= 4) sprGo.GetComponent<OldSprEmotion>().PlayEmoticon(l[3]);
                     break;
                 }
-                case "emoInit":
+                case "emoinit":
                 {
                     sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
                     break;
@@ -1019,7 +1129,7 @@ namespace ArisStudio.Spr
                     break;
                 }
                 case "move":
-                case "moveX":
+                case "movex":
                 {
                     if (l.Length >= 5 &&
                         TryParseTargetX(l[3], false, out var targetX, out _, out _) &&
@@ -1029,7 +1139,7 @@ namespace ArisStudio.Spr
                     }
                     break;
                 }
-                case "moveY":
+                case "movey":
                 {
                     if (l.Length >= 5 &&
                         TryParseFloat(l[3], out var yVal) &&
@@ -1049,7 +1159,7 @@ namespace ArisStudio.Spr
                     sprGo.GetComponent<SprMove>().Back();
                     break;
                 }
-                case "shakeX":
+                case "shakex":
                 {
                     if (l.Length >= 6 &&
                         TryParseFloat(l[3], out var xa) &&
@@ -1060,7 +1170,7 @@ namespace ArisStudio.Spr
                     }
                     break;
                 }
-                case "shakeY":
+                case "shakey":
                 {
                     if (l.Length >= 6 &&
                         TryParseFloat(l[3], out var ya) &&
@@ -1068,6 +1178,34 @@ namespace ArisStudio.Spr
                         TryParseFloat(l[5], out var yt))
                     {
                         sprGo.GetComponent<SprMove>().ShakeY(ya, yh, yt);
+                    }
+                    break;
+                }
+                default:
+                {
+                    switch (normalizedVerb)
+                    {
+                        case "al":
+                            SlideSpriteIn(id, sprGo, true, l);
+                            break;
+                        case "ar":
+                            SlideSpriteIn(id, sprGo, false, l);
+                            break;
+                        case "dl":
+                            SlideSpriteOut(id, sprGo, false);
+                            break;
+                        case "dr":
+                            SlideSpriteOut(id, sprGo, true);
+                            break;
+                        case "falldownl":
+                            FallDownSprite(id, sprGo, false);
+                            break;
+                        case "falldownr":
+                            FallDownSprite(id, sprGo, true);
+                            break;
+                        case "stiff":
+                            sprGo.GetComponent<SprAnimation>()?.Stiff();
+                            break;
                     }
                     break;
                 }

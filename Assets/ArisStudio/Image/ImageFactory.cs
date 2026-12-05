@@ -148,7 +148,7 @@ namespace ArisStudio.Image
                 }
             }
 
-            debugConsole.PrintLog($"Loaded {imageType}: <color=lime>{imageName}</color>");
+            debugConsole?.PrintLog($"Loaded {imageType}: <color=lime>{imageName}</color>");
         }
 
         #endregion
@@ -164,14 +164,16 @@ namespace ArisStudio.Image
                     switch (l[1])
                     {
                         case "set":
+                            if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
+
                             if (l.Length >= 4 && float.TryParse(l[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var setDuration))
                             {
                                 StartBgCrossfade(l[2], setDuration);
                                 break;
                             }
 
+                            if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgSetTmp)) break;
                             StopBgCrossfade(clearOverlay: true);
-                            var bgSetTmp = backgroundList[l[2]];
                             backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgSetTmp.width, bgSetTmp.height);
                             backgroundImage.texture = bgSetTmp;
                             backgroundImage.color = new Color(1, 1, 1, 0);
@@ -182,6 +184,7 @@ namespace ArisStudio.Image
 
                         case "crossfade":
                         case "fade":
+                            if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
                             var fadeDuration = BgChangeShowTime;
                             if (l.Length >= 4 && float.TryParse(l[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDuration))
                             {
@@ -191,10 +194,11 @@ namespace ArisStudio.Image
                             break;
 
                         case "change":
+                            if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
+                            if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgChangeTmp)) break;
                             StopBgCrossfade(clearOverlay: true);
                             bgShowing = false;
                             bgHiding = false;
-                            var bgChangeTmp = backgroundList[l[2]];
                             backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgChangeTmp.width, bgChangeTmp.height);
                             backgroundImage.texture = bgChangeTmp;
                             break;
@@ -240,8 +244,9 @@ namespace ArisStudio.Image
                     switch (l[1])
                     {
                         case "set":
+                            if (!HasRequiredArg(l, 3, "cover id", imageCommand)) break;
                             CaptureCoverDefaults();
-                            var coverTmp = coverList[l[2]];
+                            if (!TryGetLoadedTexture(coverList, "Cover", l[2], out var coverTmp)) break;
                             coverImage.rectTransform.sizeDelta = new Vector2(coverTmp.width, coverTmp.height) / 1.5f;
                             coverImage.rectTransform.anchoredPosition = defaultCoverAnchoredPos;
                             coverImage.rectTransform.localScale = defaultCoverScale;
@@ -324,11 +329,31 @@ namespace ArisStudio.Image
             }
         }
 
+        private bool HasRequiredArg(string[] tokens, int minLength, string missingLabel, string rawCommand)
+        {
+            if (tokens != null && tokens.Length >= minLength) return true;
+            Debug.LogWarning($"[ImageFactory] Missing {missingLabel} in command: {rawCommand}");
+            debugConsole?.PrintLog($"<color=yellow>Missing {missingLabel} in command: {rawCommand}</color>");
+            return false;
+        }
+
+        private bool TryGetLoadedTexture(Dictionary<string, Texture2D> dict, string assetLabel, string id, out Texture2D texture)
+        {
+            if (!string.IsNullOrEmpty(id) && dict.TryGetValue(id, out texture) && texture != null)
+            {
+                return true;
+            }
+
+            texture = null;
+            Debug.LogWarning($"[ImageFactory] {assetLabel} not loaded: {id}");
+            debugConsole?.PrintLog($"<color=yellow>{assetLabel} not loaded: {id}</color>");
+            return false;
+        }
+
         private void StartBgCrossfade(string bgId, float duration)
         {
-            if (!backgroundList.TryGetValue(bgId, out var nextTex))
+            if (!TryGetLoadedTexture(backgroundList, "Background", bgId, out var nextTex))
             {
-                debugConsole?.PrintLog($"<color=red>Background not loaded: {bgId}</color>");
                 return;
             }
 
@@ -417,10 +442,13 @@ namespace ArisStudio.Image
         private void ShowAdditionalCover(string[] tokens)
         {
             CaptureCoverDefaults();
-            var coverId = tokens[2];
-            if (!coverList.TryGetValue(coverId, out var coverTex))
+            if (!HasRequiredArg(tokens, 3, "cover id", string.Empty))
             {
-                debugConsole?.PrintLog($"<color=red>Cover not loaded: {coverId}</color>");
+                return;
+            }
+            var coverId = tokens[2];
+            if (!TryGetLoadedTexture(coverList, "Cover", coverId, out var coverTex))
+            {
                 return;
             }
 

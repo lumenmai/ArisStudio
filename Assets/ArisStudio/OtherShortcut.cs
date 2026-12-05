@@ -7,6 +7,8 @@ namespace ArisStudio
     public class OtherShortcut : MonoBehaviour
     {
         private const float PlayAdvanceCooldown = 0.15f;
+        private const float CtrlFastForwardInterval = 0.06f;
+        private const float LogOpenScrollCooldown = 0.2f;
 
         public GameObject settingArea, autoButtonDefault, autoButtonSelect;
         public DebugConsole debugConsole;
@@ -41,6 +43,17 @@ namespace ArisStudio
 
             if (IsInputFieldFocused())
             {
+                ctrlSkipTimer = 0f;
+                return;
+            }
+
+            if (mainControl != null && mainControl.IsDialogueLogOpen)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.L))
+                {
+                    mainControl.CloseDialogueLog();
+                }
+
                 ctrlSkipTimer = 0f;
                 return;
             }
@@ -92,6 +105,19 @@ namespace ArisStudio
             var isStoryPlaybackMode = settingArea == null || !settingArea.activeSelf;
             if (isStoryPlaybackMode)
             {
+                if (Input.GetKeyDown(KeyCode.L) && mainControl != null)
+                {
+                    mainControl.ToggleDialogueLog();
+                    return;
+                }
+
+                if (Input.mouseScrollDelta.y > 0.05f && scrollCooldownTimer <= 0f && mainControl != null)
+                {
+                    mainControl.OpenDialogueLog();
+                    scrollCooldownTimer = LogOpenScrollCooldown;
+                    return;
+                }
+
                 if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
                 {
                     mainControl.SetPlay();
@@ -107,10 +133,10 @@ namespace ArisStudio
                 if (isCtrlHeld && !Input.GetKey(KeyCode.D) && !IsSelectChoiceActive())
                 {
                     ctrlSkipTimer += Time.unscaledDeltaTime;
-                    if (ctrlSkipTimer >= PlayAdvanceCooldown)
+                    if (ctrlSkipTimer >= CtrlFastForwardInterval)
                     {
                         ctrlSkipTimer = 0f;
-                        mainControl.SetPlay();
+                        if (mainControl != null) mainControl.FastForwardStep();
                     }
                 }
                 else

@@ -1,10 +1,14 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 
 namespace RichText
 {
     public static class StringExt
     {
+        private static readonly char[] TagBrackets = new char[2] { '<', '>' };
+
         public static string RichTextSubString(this string text, int length)
         {
             var m = new RichTextSubStringMaker(text);
@@ -14,6 +18,92 @@ namespace RichText
             }
 
             return m.GetRichText();
+        }
+
+        public static string RichTextRevealWithHiddenTail(this string richText, int visibleCount)
+        {
+            if (string.IsNullOrEmpty(richText))
+            {
+                return richText;
+            }
+
+            if (visibleCount >= richText.RichTextLength())
+            {
+                return richText;
+            }
+
+            var maker = new RichTextSubStringMaker(richText);
+            for (var i = 0; i < visibleCount; i++)
+            {
+                if (!maker.IsConsumable())
+                {
+                    break;
+                }
+
+                maker.Consume();
+            }
+
+            var prefix = maker.GetRichText();
+            var rawTail = richText.Substring(maker.ConsumedLength);
+            var cleanTail = StripColorTags(rawTail);
+            var reopenTags = maker.GetOpenNonColorTags();
+
+            var sb = new StringBuilder(prefix.Length + reopenTags.Length + cleanTail.Length + 26);
+            sb.Append(prefix);
+            sb.Append("<color=#00000000>");
+            sb.Append(reopenTags);
+            sb.Append(cleanTail);
+            sb.Append("</color>");
+            return sb.ToString();
+        }
+
+        private static string StripColorTags(string tail)
+        {
+            if (string.IsNullOrEmpty(tail) || tail.IndexOf('<') < 0)
+            {
+                return tail;
+            }
+
+            var sb = new StringBuilder(tail.Length);
+            for (var i = 0; i < tail.Length; i++)
+            {
+                if (tail[i] == '<')
+                {
+                    var bracketIndex = tail.IndexOfAny(TagBrackets, i + 1);
+                    if (bracketIndex != -1 && tail[bracketIndex] == '>' &&
+                        IsColorTagContent(tail, i + 1, bracketIndex - i - 1))
+                    {
+                        i = bracketIndex;
+                        continue;
+                    }
+                }
+
+                sb.Append(tail[i]);
+            }
+
+            return sb.ToString();
+        }
+
+        private static bool IsColorTagContent(string text, int start, int length)
+        {
+            if (length <= 0)
+            {
+                return false;
+            }
+
+            var inner = text.Substring(start, length).Trim();
+            if (inner.StartsWith("/"))
+            {
+                var closeName = inner.Substring(1).Trim();
+                return string.Equals(closeName, "color", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!inner.StartsWith("color", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return inner.Length == 5 || inner[5] == '=' || char.IsWhiteSpace(inner[5]);
         }
 
         public static int RichTextLength(this string text)
@@ -35,6 +125,7 @@ namespace RichText
     class RichTextTag
     {
         public string tagName;
+        public string rawOpenTag;
 
         public string endTag
         {
@@ -50,6 +141,8 @@ namespace RichText
         private int consumedLength;
 
         private static readonly char[] tagBrackets = new char[2] { '<', '>' };
+
+        public int ConsumedLength => consumedLength;
 
         public RichTextSubStringMaker(string original)
         {
@@ -76,6 +169,26 @@ namespace RichText
             }
 
             return ret;
+        }
+
+        public string GetOpenNonColorTags()
+        {
+            if (tagStack.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var tags = tagStack.ToArray();
+            var sb = new StringBuilder();
+            for (var i = tags.Length - 1; i >= 0; i--)
+            {
+                if (!string.Equals(tags[i].tagName, "color", StringComparison.OrdinalIgnoreCase))
+                {
+                    sb.Append(tags[i].rawOpenTag);
+                }
+            }
+
+            return sb.ToString();
         }
 
         public bool IsConsumable()
@@ -146,6 +259,7 @@ namespace RichText
         private void ConsumeStartTag()
         {
             Debug.Assert(PeekNextOriginChar() == '<');
+            var startOffset = consumedLength;
             var tagName = "";
             bool tagNameComplete = false;
 
@@ -169,7 +283,8 @@ namespace RichText
 
                     tagStack.Push(new RichTextTag
                     {
-                        tagName = tagName
+                        tagName = tagName,
+                        rawOpenTag = originalText.Substring(startOffset, consumedLength - startOffset)
                     });
                     return;
                 }

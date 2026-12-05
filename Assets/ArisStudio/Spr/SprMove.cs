@@ -1,4 +1,6 @@
-﻿using UnityEngine;
+﻿using System;
+using System.Collections;
+using UnityEngine;
 
 namespace ArisStudio.Spr
 {
@@ -24,6 +26,29 @@ namespace ArisStudio.Spr
         private float characterWorldHeight = 30.12f;
         private bool isCloseUp;
         private float appliedCloseDeltaY;
+
+        //Slide
+        private Coroutine slideCoroutine;
+
+        private void OnDisable()
+        {
+            StopSlideCoroutine();
+            xMoving = false;
+        }
+
+        private Transform GetTargetTransform()
+        {
+            return sprBase != null ? sprBase.transform : transform;
+        }
+
+        private void StopSlideCoroutine()
+        {
+            if (slideCoroutine != null)
+            {
+                StopCoroutine(slideCoroutine);
+                slideCoroutine = null;
+            }
+        }
 
         private void Update()
         {
@@ -105,11 +130,19 @@ namespace ArisStudio.Spr
             }
         }
 
+        public float GetX()
+        {
+            return GetTargetTransform().localPosition.x;
+        }
+
         public void SetX(float x)
         {
-            var sbLp = sprBase.transform.localPosition;
+            StopSlideCoroutine();
+            xMoving = false;
+            var tf = GetTargetTransform();
+            var sbLp = tf.localPosition;
             sbLp = new Vector3(x, sbLp.y, sbLp.z);
-            sprBase.transform.localPosition = sbLp;
+            tf.localPosition = sbLp;
         }
 
         public void SetY(float y)
@@ -128,10 +161,73 @@ namespace ArisStudio.Spr
 
         public void Move2X(float x, float speed)
         {
+            StopSlideCoroutine();
             moveX = x;
-            distanceX = Mathf.Abs(moveX - sprBase.transform.localPosition.x);
+            distanceX = Mathf.Abs(moveX - GetTargetTransform().localPosition.x);
             moveXSpeed = speed;
             xMoving = true;
+        }
+
+        public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f)
+        {
+            StopSlideCoroutine();
+            xMoving = false;
+
+            var startX = fromRight ? 22f : -22f;
+            var tf = GetTargetTransform();
+            var pos = tf.localPosition;
+            tf.localPosition = new Vector3(startX, pos.y, pos.z);
+
+            if (!gameObject.activeInHierarchy)
+            {
+                tf.localPosition = new Vector3(targetX, pos.y, pos.z);
+                return;
+            }
+
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(targetX, speed, null));
+        }
+
+        public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f)
+        {
+            StopSlideCoroutine();
+            xMoving = false;
+
+            var endX = toRight ? 22f : -22f;
+            var tf = GetTargetTransform();
+
+            if (!gameObject.activeInHierarchy)
+            {
+                var pos = tf.localPosition;
+                tf.localPosition = new Vector3(endX, pos.y, pos.z);
+                onComplete?.Invoke();
+                return;
+            }
+
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(endX, speed, onComplete));
+        }
+
+        private IEnumerator SlideHorizontalCoroutine(float targetX, float speed, Action onComplete)
+        {
+            var tf = GetTargetTransform();
+            if (speed > 0f && !Mathf.Approximately(tf.localPosition.x, targetX))
+            {
+                while (true)
+                {
+                    yield return null;
+                    var pos = tf.localPosition;
+                    var nextX = Mathf.MoveTowards(pos.x, targetX, speed * Time.deltaTime);
+                    tf.localPosition = new Vector3(nextX, pos.y, pos.z);
+                    if (Mathf.Approximately(nextX, targetX))
+                    {
+                        break;
+                    }
+                }
+            }
+
+            var finalPos = tf.localPosition;
+            tf.localPosition = new Vector3(targetX, finalPos.y, finalPos.z);
+            slideCoroutine = null;
+            onComplete?.Invoke();
         }
 
         public void Move2Y(float y, float speed)
