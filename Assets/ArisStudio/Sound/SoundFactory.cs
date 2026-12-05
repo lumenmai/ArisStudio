@@ -17,6 +17,7 @@ namespace ArisStudio.Sound
         public Voice voice;
 
         private string bgmDataPath, soundEffectDataPath, voiceDataPath;
+        public string VoiceDataPath => voiceDataPath;
 
         private struct BgmLoopRange
         {
@@ -42,6 +43,8 @@ namespace ArisStudio.Sound
         private float savedL2dBgmVolume = 1f;
         private int l2dBgmRequestVersion;
         private Coroutine l2dBgmCoroutine;
+        private int l2dVoiceRequestVersion;
+        private Coroutine l2dVoiceCoroutine;
 
         private void Awake()
         {
@@ -75,6 +78,7 @@ namespace ArisStudio.Sound
         {
             EnsureVoice();
             CancelL2dBgmState();
+            CancelL2dVoiceState();
 
             bgmList.Clear();
             bgmLoopPoints.Clear();
@@ -470,6 +474,7 @@ namespace ArisStudio.Sound
                         break;
                     }
 
+                    CancelL2dVoiceState();
                     if (l.Length >= 4)
                     {
                         if (l[3].Equals("loop", StringComparison.OrdinalIgnoreCase)) voice.Loop();
@@ -492,6 +497,7 @@ namespace ArisStudio.Sound
                         break;
                     }
 
+                    CancelL2dVoiceState();
                     if (l.Length >= 4)
                     {
                         if (l[3].Equals("loop", StringComparison.OrdinalIgnoreCase)) voice.Loop();
@@ -502,6 +508,7 @@ namespace ArisStudio.Sound
                     break;
 
                 case "stop":
+                    CancelL2dVoiceState();
                     voice.Stop();
                     break;
 
@@ -771,6 +778,181 @@ namespace ArisStudio.Sound
                 return Uri.TryCreate(path, UriKind.Absolute, out var uri) ? uri.LocalPath : path.Substring(7);
             }
             return path;
+        }
+
+        private static string ToRequestUrl(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path;
+            if (path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                return path;
+            }
+
+            return new Uri(Path.GetFullPath(path)).AbsoluteUri;
+        }
+
+        #endregion
+
+        #region L2D Voice Linkage
+
+        public void PlayL2dVoiceSequence(IList<string> voiceSpecs, float gapSeconds = 0.15f)
+        {
+            CancelL2dVoiceState();
+            if (voiceSpecs == null || voiceSpecs.Count == 0) return;
+
+            var specs = new List<string>(voiceSpecs.Count);
+            for (var i = 0; i < voiceSpecs.Count; i++)
+            {
+                var trimmed = voiceSpecs[i]?.Trim();
+                if (!string.IsNullOrEmpty(trimmed))
+                {
+                    specs.Add(trimmed);
+                }
+            }
+
+            if (specs.Count == 0) return;
+
+            l2dVoiceCoroutine = StartCoroutine(PlayL2dVoiceSequenceCoroutine(specs, gapSeconds, l2dVoiceRequestVersion));
+        }
+
+        public void StopL2dVoice()
+        {
+            CancelL2dVoiceState();
+            voice?.Stop();
+        }
+
+        private void CancelL2dVoiceState()
+        {
+            l2dVoiceRequestVersion++;
+            if (l2dVoiceCoroutine != null)
+            {
+                StopCoroutine(l2dVoiceCoroutine);
+                l2dVoiceCoroutine = null;
+            }
+        }
+
+        private IEnumerator PlayL2dVoiceSequenceCoroutine(List<string> specs, float gapSeconds, int version)
+        {
+            for (var i = 0; i < specs.Count; i++)
+            {
+                if (version != l2dVoiceRequestVersion) yield break;
+
+                var spec = specs[i];
+                if (!TryGetCachedVoice(spec, out var clip))
+                {
+                    var resolvedName = ResolveL2dVoiceFileName(spec);
+                    var fullPath = BuildSoundPath(voiceDataPath, resolvedName);
+                    using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+                    {
+                        yield return www.SendWebRequest();
+                        if (version != l2dVoiceRequestVersion) yield break;
+
+                        if (www.result != UnityWebRequest.Result.Success)
+                        {
+                            debugConsole?.PrintLog($"<color=red>Failed to load L2D Voice: {resolvedName} ({www.error})</color>");
+                            continue;
+                        }
+
+                        clip = DownloadHandlerAudioClip.GetContent(www);
+                        if (clip == null)
+                        {
+                            debugConsole?.PrintLog($"<color=red>Failed to decode L2D Voice: {resolvedName}</color>");
+                            continue;
+                        }
+
+                        voiceList[spec] = clip;
+                    }
+                }
+
+                if (version != l2dVoiceRequestVersion) yield break;
+                if (clip == null) continue;
+
+                EnsureVoice();
+                voice.Once();
+                voice.SetVoice(clip);
+                debugConsole?.PrintLog($"L2D Voice: <color=lime>{spec}</color>");
+
+                yield return null;
+                while (version == l2dVoiceRequestVersion && voice != null && (voice.IsPlaying || voice.IsPaused))
+                {
+                    yield return null;
+                }
+
+                if (version != l2dVoiceRequestVersion) yield break;
+
+                if (i < specs.Count - 1 && gapSeconds > 0f)
+                {
+                    var elapsed = 0f;
+                    while (elapsed < gapSeconds)
+                    {
+                        if (version != l2dVoiceRequestVersion) yield break;
+                        elapsed += Time.deltaTime;
+                        yield return null;
+                    }
+                }
+            }
+
+            if (version == l2dVoiceRequestVersion)
+            {
+                l2dVoiceCoroutine = null;
+            }
+        }
+
+        private bool TryGetCachedVoice(string voiceIdOrFile, out AudioClip clip)
+        {
+            if (voiceList.TryGetValue(voiceIdOrFile, out clip) && clip != null) return true;
+
+            var stem = Path.GetFileNameWithoutExtension(voiceIdOrFile);
+            foreach (var kv in voiceList)
+            {
+                if (kv.Value == null) continue;
+                if (string.Equals(kv.Key, voiceIdOrFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(stem) && string.Equals(kv.Key, stem, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+            }
+
+            clip = null;
+            return false;
+        }
+
+        private string ResolveL2dVoiceFileName(string voiceIdOrFile)
+        {
+            if (SelectAudioType(voiceIdOrFile) != AudioType.UNKNOWN)
+            {
+                return voiceIdOrFile;
+            }
+
+            if (!string.IsNullOrEmpty(voiceDataPath) &&
+                !voiceDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !voiceDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                string[] candidates =
+                {
+                    $"{voiceIdOrFile}.ogg",
+                    $"{voiceIdOrFile}.wav",
+                    $"{voiceIdOrFile}.mp3",
+                    voiceIdOrFile
+                };
+                for (var i = 0; i < candidates.Length; i++)
+                {
+                    var localPath = ToLocalFilePath(BuildSoundPath(voiceDataPath, candidates[i]));
+                    if (File.Exists(localPath))
+                    {
+                        return candidates[i];
+                    }
+                }
+            }
+
+            return $"{voiceIdOrFile}.ogg";
         }
 
         #endregion

@@ -24,6 +24,7 @@ namespace ArisStudio.Image
         private Action<bool> onL2dHideUiChanged;
         private int sessionVersion;
         private bool autoBgmEnabled = true;
+        private bool autoVoiceEnabled = true;
 
         private const float DefaultMoveDuration = 0.5f;
         private const float DefaultScaleDuration = 0.5f;
@@ -47,6 +48,7 @@ namespace ArisStudio.Image
             public bool hasExplicitLoadAnim;
             public string assetKey;
             public string boundBgm;
+            public readonly Dictionary<string, List<string>> boundVoices = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             public Coroutine moveCoroutine;
             public Coroutine scaleCoroutine;
         }
@@ -78,6 +80,7 @@ namespace ArisStudio.Image
         {
             sessionVersion++;
             autoBgmEnabled = true;
+            autoVoiceEnabled = true;
             StopAllCoroutines();
 
             foreach (var kv in bgSprList)
@@ -327,6 +330,15 @@ namespace ArisStudio.Image
                 case "autobgm":
                     HandleAutoBgm(tokens);
                     break;
+                case "autovoice":
+                    HandleAutoVoice(tokens);
+                    break;
+                case "bindvoice":
+                    HandleBindVoice(tokens);
+                    break;
+                case "unbindvoice":
+                    HandleUnbindVoice(tokens);
+                    break;
                 case "clear":
                     HandleClear(tokens);
                     break;
@@ -355,6 +367,9 @@ namespace ArisStudio.Image
             var forceBgm = false;
             var skipBgm = false;
             string inlineBgm = null;
+            var forceVoice = false;
+            var skipVoice = false;
+            List<string> inlineVoices = null;
             var numericArgs = new List<float>(3);
             for (var i = 3; i < tokens.Length; i++)
             {
@@ -388,6 +403,20 @@ namespace ArisStudio.Image
                 else if (tok.StartsWith("bgm=", StringComparison.OrdinalIgnoreCase))
                 {
                     inlineBgm = tok.Substring(4);
+                }
+                else if (tok.Equals("withvoice", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceVoice = true;
+                    skipVoice = false;
+                }
+                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase))
+                {
+                    skipVoice = true;
+                    forceVoice = false;
+                }
+                else if (tok.StartsWith("voice=", StringComparison.OrdinalIgnoreCase))
+                {
+                    inlineVoices = ParseVoiceSpecList(tok.Substring(6));
                 }
                 else if (TryParseFloat(tok, out var val))
                 {
@@ -435,12 +464,39 @@ namespace ArisStudio.Image
                     soundFactory?.PlayL2dBgm(resolvedBgm);
                 }
             }
+
+            if (!skipVoice && (shouldPlayIntro || forceVoice || (inlineVoices != null && inlineVoices.Count > 0)))
+            {
+                PlayStartVoiceForEntry(entry, inlineVoices, forceVoice);
+            }
         }
 
         private void HandleStart(string[] tokens)
         {
             if (tokens.Length < 3) return;
             if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            var forceVoice = false;
+            var skipVoice = false;
+            List<string> inlineVoices = null;
+            for (var i = 3; i < tokens.Length; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Equals("withvoice", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceVoice = true;
+                    skipVoice = false;
+                }
+                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase))
+                {
+                    skipVoice = true;
+                    forceVoice = false;
+                }
+                else if (tok.StartsWith("voice=", StringComparison.OrdinalIgnoreCase))
+                {
+                    inlineVoices = ParseVoiceSpecList(tok.Substring(6));
+                }
+            }
 
             var state = entry.skeletonAnimation.AnimationState;
             state.ClearTracks();
@@ -468,15 +524,22 @@ namespace ArisStudio.Image
             }
 
             entry.skeletonAnimation.Update(0f);
+
+            if (!skipVoice)
+            {
+                PlayStartVoiceForEntry(entry, inlineVoices, forceVoice);
+            }
         }
 
         private void HandleHide(string[] tokens)
         {
             var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
+            var keepVoice = HasTokenIgnoreCase(tokens, 2, "keepvoice");
             string targetId = null;
             for (var i = 2; i < tokens.Length; i++)
             {
-                if (!tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase))
+                if (!tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase) &&
+                    !tokens[i].Equals("keepvoice", StringComparison.OrdinalIgnoreCase))
                 {
                     targetId = tokens[i];
                     break;
@@ -496,6 +559,10 @@ namespace ArisStudio.Image
                     {
                         soundFactory?.RestorePreL2dBgm();
                     }
+                    if (!keepVoice)
+                    {
+                        soundFactory?.StopL2dVoice();
+                    }
                 }
                 return;
             }
@@ -512,6 +579,10 @@ namespace ArisStudio.Image
             if (!keepBgm)
             {
                 soundFactory?.RestorePreL2dBgm();
+            }
+            if (!keepVoice)
+            {
+                soundFactory?.StopL2dVoice();
             }
         }
 
@@ -613,26 +684,44 @@ namespace ArisStudio.Image
             }
 
             var loop = baseName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
-            if (tokens.Length >= 5)
+            var forceVoice = false;
+            var skipVoice = false;
+            List<string> inlineVoices = null;
+            for (var i = 4; i < tokens.Length; i++)
             {
-                var flag = tokens[4];
-                if (flag.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                    flag.Equals("loop", StringComparison.OrdinalIgnoreCase) ||
-                    flag == "1")
+                var tok = tokens[i];
+                if (tok.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                    tok == "1")
                 {
                     loop = true;
                 }
-                else if (flag.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-                         flag.Equals("once", StringComparison.OrdinalIgnoreCase) ||
-                         flag == "0")
+                else if (tok.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("once", StringComparison.OrdinalIgnoreCase) ||
+                         tok == "0")
                 {
                     loop = false;
+                }
+                else if (tok.Equals("withvoice", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceVoice = true;
+                    skipVoice = false;
+                }
+                else if (tok.Equals("novoice", StringComparison.OrdinalIgnoreCase))
+                {
+                    skipVoice = true;
+                    forceVoice = false;
+                }
+                else if (tok.StartsWith("voice=", StringComparison.OrdinalIgnoreCase))
+                {
+                    inlineVoices = ParseVoiceSpecList(tok.Substring(6));
                 }
             }
 
             var bodyAnim = FindAnimationWithSuffix(skeletonData, baseName, "_M");
             var faceAnim = FindAnimationWithSuffix(skeletonData, baseName, "_A");
             var state = entry.skeletonAnimation.AnimationState;
+            var playedAnim = false;
 
             if (bodyAnim != null || faceAnim != null)
             {
@@ -654,21 +743,32 @@ namespace ArisStudio.Image
                     }
                 }
 
-                return;
+                playedAnim = true;
             }
-
-            var exactAnim = FindAnimationExactIgnoreCase(skeletonData, rawName);
-            if (exactAnim != null)
+            else
             {
-                state.SetAnimation(0, exactAnim, loop);
-                if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                var exactAnim = FindAnimationExactIgnoreCase(skeletonData, rawName);
+                if (exactAnim != null)
                 {
-                    state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    state.SetAnimation(0, exactAnim, loop);
+                    if (!loop && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                    {
+                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    }
+                    playedAnim = true;
                 }
+            }
+
+            if (!playedAnim)
+            {
+                debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {rawName}</color>");
                 return;
             }
 
-            debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {rawName}</color>");
+            if (!skipVoice)
+            {
+                PlayTalkVoiceForEntry(entry, rawName, baseName, verb, inlineVoices, forceVoice);
+            }
         }
 
         private void HandleTrackClear(string[] tokens)
@@ -823,9 +923,86 @@ namespace ArisStudio.Image
             debugConsole?.PrintLog($"L2D AutoBGM: <color=lime>{(autoBgmEnabled ? "On" : "Off")}</color>");
         }
 
+        private void HandleAutoVoice(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            var flag = tokens[2].ToLowerInvariant();
+            if (flag == "on" || flag == "true" || flag == "1")
+            {
+                autoVoiceEnabled = true;
+            }
+            else if (flag == "off" || flag == "false" || flag == "0")
+            {
+                autoVoiceEnabled = false;
+            }
+            else
+            {
+                return;
+            }
+
+            debugConsole?.PrintLog($"L2D AutoVoice: <color=lime>{(autoVoiceEnabled ? "On" : "Off")}</color>");
+        }
+
+        private void HandleBindVoice(string[] tokens)
+        {
+            if (tokens.Length < 5) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            var rawSlot = tokens[3].Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(rawSlot)) return;
+
+            var voiceSpec = string.Join(" ", tokens, 4, tokens.Length - 4);
+            var voices = ParseVoiceSpecList(voiceSpec);
+            if (voices == null || voices.Count == 0) return;
+
+            entry.boundVoices[rawSlot] = new List<string>(voices);
+            if (TryNormalizeVoiceSlotKey(rawSlot, out var normalizedSlot) && !string.IsNullOrEmpty(normalizedSlot))
+            {
+                entry.boundVoices[normalizedSlot] = new List<string>(voices);
+            }
+
+            debugConsole?.PrintLog($"Bind L2D Voice: <color=lime>{tokens[2]} [{rawSlot}] -> {string.Join("+", voices)}</color>");
+        }
+
+        private void HandleUnbindVoice(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            if (tokens.Length < 4)
+            {
+                entry.boundVoices.Clear();
+                debugConsole?.PrintLog($"Unbind L2D Voice: <color=lime>{tokens[2]} (all)</color>");
+                return;
+            }
+
+            var rawSlot = tokens[3].Trim().ToLowerInvariant();
+            entry.boundVoices.Remove(rawSlot);
+            if (TryNormalizeVoiceSlotKey(rawSlot, out var targetNormalized) && !string.IsNullOrEmpty(targetNormalized))
+            {
+                entry.boundVoices.Remove(targetNormalized);
+                var keysToRemove = new List<string>();
+                foreach (var key in entry.boundVoices.Keys)
+                {
+                    if (TryNormalizeVoiceSlotKey(key, out var keyNormalized) &&
+                        string.Equals(keyNormalized, targetNormalized, StringComparison.OrdinalIgnoreCase))
+                    {
+                        keysToRemove.Add(key);
+                    }
+                }
+                for (var i = 0; i < keysToRemove.Count; i++)
+                {
+                    entry.boundVoices.Remove(keysToRemove[i]);
+                }
+            }
+
+            debugConsole?.PrintLog($"Unbind L2D Voice: <color=lime>{tokens[2]} [{rawSlot}]</color>");
+        }
+
         private void HandleClear(string[] tokens)
         {
             var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
+            var keepVoice = HasTokenIgnoreCase(tokens, 2, "keepvoice");
 
             foreach (var kv in bgSprList)
             {
@@ -845,6 +1022,335 @@ namespace ArisStudio.Image
             {
                 soundFactory?.RestorePreL2dBgm();
             }
+            if (!keepVoice)
+            {
+                soundFactory?.StopL2dVoice();
+            }
+        }
+
+        private void PlayStartVoiceForEntry(BgSprEntry entry, List<string> inlineVoices, bool forceVoice)
+        {
+            if (entry == null || soundFactory == null) return;
+
+            List<string> voices = null;
+            if (inlineVoices != null && inlineVoices.Count > 0)
+            {
+                voices = inlineVoices;
+            }
+            else if (TryGetBoundVoice(entry, new[] { "0", "start", "start_idle_01" }, out var bound))
+            {
+                voices = bound;
+            }
+            else if (autoVoiceEnabled || forceVoice)
+            {
+                voices = ResolveAutoVoiceSequence(entry, 0);
+            }
+
+            if (voices != null && voices.Count > 0)
+            {
+                soundFactory.PlayL2dVoiceSequence(voices);
+            }
+        }
+
+        private void PlayTalkVoiceForEntry(
+            BgSprEntry entry,
+            string rawName,
+            string baseName,
+            string verb,
+            List<string> inlineVoices,
+            bool forceVoice)
+        {
+            if (entry == null || soundFactory == null) return;
+
+            var isPat = string.Equals(verb, "pat", StringComparison.OrdinalIgnoreCase) ||
+                        baseName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
+
+            List<string> voices = null;
+            if (inlineVoices != null && inlineVoices.Count > 0)
+            {
+                voices = inlineVoices;
+            }
+            else if (isPat)
+            {
+                var candidates = new List<string>(4) { baseName };
+                if (!IsDigitsOnly(rawName))
+                {
+                    candidates.Add(rawName);
+                }
+                if (TryExtractSlotIndexAfterPrefix(baseName, "Pat_", out var patSlot))
+                {
+                    candidates.Add($"pat_{patSlot.ToString(CultureInfo.InvariantCulture)}");
+                    candidates.Add($"pat_{patSlot.ToString("D2", CultureInfo.InvariantCulture)}");
+                }
+                if (TryGetBoundVoice(entry, candidates, out var boundPat))
+                {
+                    voices = boundPat;
+                }
+            }
+            else
+            {
+                var hasTalkSlot = TryExtractSlotIndexAfterPrefix(baseName, "Talk_", out var talkSlot);
+                var candidates = new List<string>(4) { rawName, baseName };
+                if (hasTalkSlot)
+                {
+                    candidates.Add(talkSlot.ToString(CultureInfo.InvariantCulture));
+                    candidates.Add(talkSlot.ToString("D2", CultureInfo.InvariantCulture));
+                }
+
+                if (TryGetBoundVoice(entry, candidates, out var boundTalk))
+                {
+                    voices = boundTalk;
+                }
+                else if (hasTalkSlot && (autoVoiceEnabled || forceVoice))
+                {
+                    voices = ResolveAutoVoiceSequence(entry, talkSlot);
+                }
+            }
+
+            if (voices != null && voices.Count > 0)
+            {
+                soundFactory.PlayL2dVoiceSequence(voices);
+            }
+        }
+
+        private static bool TryGetBoundVoice(BgSprEntry entry, IList<string> keys, out List<string> voices)
+        {
+            if (entry != null && keys != null)
+            {
+                for (var i = 0; i < keys.Count; i++)
+                {
+                    var key = keys[i];
+                    if (string.IsNullOrEmpty(key)) continue;
+                    if (entry.boundVoices.TryGetValue(key, out voices) && voices != null && voices.Count > 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            voices = null;
+            return false;
+        }
+
+        private static List<string> ParseVoiceSpecList(string specText)
+        {
+            if (string.IsNullOrEmpty(specText)) return null;
+            var parts = specText.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return null;
+
+            var list = new List<string>(parts.Length);
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var trimmed = parts[i].Trim();
+                if (!string.IsNullOrEmpty(trimmed))
+                {
+                    list.Add(trimmed);
+                }
+            }
+
+            return list.Count > 0 ? list : null;
+        }
+
+        private static bool TryExtractSlotIndexAfterPrefix(string value, string prefix, out int slotIndex)
+        {
+            slotIndex = -1;
+            if (string.IsNullOrEmpty(value) || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var i = prefix.Length;
+            var start = i;
+            while (i < value.Length && value[i] >= '0' && value[i] <= '9')
+            {
+                i++;
+            }
+
+            if (i == start) return false;
+            var digits = value.Substring(start, i - start);
+            return int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out slotIndex) && slotIndex >= 0;
+        }
+
+        private static bool TryNormalizeVoiceSlotKey(string slot, out string normalizedSlot)
+        {
+            normalizedSlot = null;
+            if (string.IsNullOrEmpty(slot)) return false;
+
+            var lower = slot.Trim().ToLowerInvariant();
+            if (lower.Length == 0) return false;
+
+            if (lower.Length > 2 &&
+                (lower.EndsWith("_m", StringComparison.Ordinal) || lower.EndsWith("_a", StringComparison.Ordinal)))
+            {
+                lower = lower.Substring(0, lower.Length - 2);
+            }
+
+            if (lower == "start" || lower == "start_idle_01" || lower == "0" || lower == "00")
+            {
+                normalizedSlot = "0";
+                return true;
+            }
+
+            if (IsDigitsOnly(lower) && int.TryParse(lower, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numSlot))
+            {
+                normalizedSlot = numSlot.ToString(CultureInfo.InvariantCulture);
+                return true;
+            }
+
+            if (TryExtractSlotIndexAfterPrefix(lower, "talk_", out var talkSlot))
+            {
+                normalizedSlot = talkSlot.ToString(CultureInfo.InvariantCulture);
+                return true;
+            }
+
+            if (TryExtractSlotIndexAfterPrefix(lower, "pat_", out var patSlot))
+            {
+                normalizedSlot = $"pat_{patSlot.ToString(CultureInfo.InvariantCulture)}";
+                return true;
+            }
+
+            normalizedSlot = lower;
+            return false;
+        }
+
+        private List<string> ResolveAutoVoiceSequence(BgSprEntry entry, int slotIndex)
+        {
+            if (soundFactory == null || entry == null || string.IsNullOrEmpty(entry.assetKey) || slotIndex < 0)
+            {
+                return null;
+            }
+
+            var rawVoicePath = soundFactory.VoiceDataPath;
+            if (string.IsNullOrEmpty(rawVoicePath) || IsHttpUrl(rawVoicePath))
+            {
+                return null;
+            }
+
+            var voiceRoot = ToLocalFilePath(rawVoicePath);
+            if (string.IsNullOrEmpty(voiceRoot) || !Directory.Exists(voiceRoot))
+            {
+                return null;
+            }
+
+            var charStem = entry.assetKey;
+            if (charStem.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && charStem.Length > 5)
+            {
+                charStem = charStem.Substring(0, charStem.Length - 5);
+            }
+
+            var vocJpDir = FindSubdirectoryIgnoreCase(voiceRoot, "VOC_JP");
+            string[] candidateDirs =
+            {
+                FindSubdirectoryIgnoreCase(voiceRoot, $"JP_{charStem}"),
+                FindSubdirectoryIgnoreCase(voiceRoot, charStem),
+                FindSubdirectoryIgnoreCase(vocJpDir, $"JP_{charStem}"),
+                voiceRoot
+            };
+
+            var targetPrefix = $"{charStem}_MemorialLobby_{slotIndex.ToString(CultureInfo.InvariantCulture)}";
+            for (var d = 0; d < candidateDirs.Length; d++)
+            {
+                var dir = candidateDirs[d];
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+
+                var files = Directory.GetFiles(dir);
+                string singleFile = null;
+                var singleRank = int.MaxValue;
+                var multiParts = new SortedDictionary<int, string>();
+                var multiPartRanks = new Dictionary<int, int>();
+
+                for (var f = 0; f < files.Length; f++)
+                {
+                    var filePath = files[f];
+                    var extRank = GetAudioExtensionRank(Path.GetExtension(filePath));
+                    if (extRank < 0) continue;
+
+                    var fileStem = Path.GetFileNameWithoutExtension(filePath);
+                    if (string.Equals(fileStem, targetPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (extRank < singleRank)
+                        {
+                            singleRank = extRank;
+                            singleFile = filePath;
+                        }
+                        continue;
+                    }
+
+                    if (fileStem.Length > targetPrefix.Length + 1 &&
+                        fileStem.StartsWith(targetPrefix + "_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var partStr = fileStem.Substring(targetPrefix.Length + 1);
+                        if (IsDigitsOnly(partStr) &&
+                            int.TryParse(partStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var partNum) &&
+                            partNum > 0)
+                        {
+                            if (!multiPartRanks.TryGetValue(partNum, out var prevRank) || extRank < prevRank)
+                            {
+                                multiPartRanks[partNum] = extRank;
+                                multiParts[partNum] = filePath;
+                            }
+                        }
+                    }
+                }
+
+                if (multiParts.Count > 0)
+                {
+                    var result = new List<string>(multiParts.Count);
+                    foreach (var kv in multiParts)
+                    {
+                        result.Add(MakeRelativeUnixPath(voiceRoot, kv.Value));
+                    }
+                    return result;
+                }
+
+                if (!string.IsNullOrEmpty(singleFile))
+                {
+                    return new List<string> { MakeRelativeUnixPath(voiceRoot, singleFile) };
+                }
+            }
+
+            return null;
+        }
+
+        private static string FindSubdirectoryIgnoreCase(string parentDir, string targetName)
+        {
+            if (string.IsNullOrEmpty(parentDir) || string.IsNullOrEmpty(targetName) || !Directory.Exists(parentDir))
+            {
+                return null;
+            }
+
+            var dirs = Directory.GetDirectories(parentDir);
+            for (var i = 0; i < dirs.Length; i++)
+            {
+                if (string.Equals(Path.GetFileName(dirs[i]), targetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return dirs[i];
+                }
+            }
+
+            return null;
+        }
+
+        private static int GetAudioExtensionRank(string ext)
+        {
+            if (string.IsNullOrEmpty(ext)) return -1;
+            if (ext.Equals(".ogg", StringComparison.OrdinalIgnoreCase)) return 0;
+            if (ext.Equals(".wav", StringComparison.OrdinalIgnoreCase)) return 1;
+            if (ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase)) return 2;
+            return -1;
+        }
+
+        private static string MakeRelativeUnixPath(string rootDir, string fullFilePath)
+        {
+            var normalizedRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var normalizedFile = Path.GetFullPath(fullFilePath);
+            if (normalizedFile.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                normalizedFile.StartsWith(normalizedRoot + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return normalizedFile.Substring(normalizedRoot.Length + 1).Replace('\\', '/');
+            }
+
+            return Path.GetFileName(fullFilePath);
         }
 
         private string ResolveBgmForEntry(BgSprEntry entry, string inlineBgm, bool forceBgm)

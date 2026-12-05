@@ -7,6 +7,10 @@ namespace ArisStudio.Sound
         private AudioSource voice;
         private float volume = 1f;
         private bool loopEnabled;
+        private bool isPaused;
+
+        public bool IsPlaying => voice != null && voice.isPlaying;
+        public bool IsPaused => isPaused;
 
         private void Awake()
         {
@@ -33,6 +37,7 @@ namespace ArisStudio.Sound
             voice.Stop();
             voice.clip = null;
             loopEnabled = false;
+            isPaused = false;
             voice.loop = false;
             volume = 1f;
             voice.volume = volume;
@@ -46,12 +51,14 @@ namespace ArisStudio.Sound
             voice.clip = ac;
             voice.loop = loopEnabled;
             voice.volume = volume;
+            isPaused = false;
             voice.Play();
         }
 
         public void Play()
         {
             EnsureSource();
+            isPaused = false;
             if (voice.clip != null && !voice.isPlaying)
             {
                 voice.Play();
@@ -61,12 +68,17 @@ namespace ArisStudio.Sound
         public void Pause()
         {
             EnsureSource();
-            voice.Pause();
+            if (voice.isPlaying)
+            {
+                voice.Pause();
+                isPaused = true;
+            }
         }
 
         public void Stop()
         {
             EnsureSource();
+            isPaused = false;
             voice.Stop();
         }
 
