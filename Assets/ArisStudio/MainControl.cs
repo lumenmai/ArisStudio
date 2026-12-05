@@ -36,6 +36,8 @@ namespace ArisStudio
         private CameraController cameraController;
         private ScreenFilterEffect screenFilterEffect;
         private VideoFactory videoFactory;
+        private BgFxFactory bgFxFactory;
+        private TransitionController transitionController;
         private End end;
         private GameObject menuGo;
 
@@ -88,6 +90,12 @@ namespace ArisStudio
 
             videoFactory = GetComponent<VideoFactory>() ?? gameObject.AddComponent<VideoFactory>();
             videoFactory.Configure(debugConsole);
+
+            bgFxFactory = GetComponent<BgFxFactory>() ?? gameObject.AddComponent<BgFxFactory>();
+            bgFxFactory.Configure(debugConsole);
+
+            transitionController = GetComponent<TransitionController>() ?? gameObject.AddComponent<TransitionController>();
+            transitionController.Configure(debugConsole);
 
             end = GetComponent<End>();
             menuGo = GameObject.Find("FrontSide/Menu") ?? GameObject.Find("Menu");
@@ -166,6 +174,7 @@ namespace ArisStudio
             soundFactory.SetSoundDataPath(localDataPath);
             bgSprFactory?.SetDataPath(localDataPath);
             videoFactory?.SetVideoDataPath(localDataPath);
+            bgFxFactory?.SetDataPath(localDataPath);
             textDataPath = Path.Combine(rootPath, "0Txt");
 
             debugConsole.PrintLog("Set Local Data Path");
@@ -179,6 +188,7 @@ namespace ArisStudio
             soundFactory.SetSoundDataPath(url);
             bgSprFactory?.SetDataPath(url);
             videoFactory?.SetVideoDataPath(url);
+            bgFxFactory?.SetDataPath(url);
 
             debugConsole.PrintLog($"Set Web Path: <color=lime>{url}</color>");
         }
@@ -271,6 +281,8 @@ namespace ArisStudio
             cameraController?.Initialize();
             screenFilterEffect?.Initialize();
             videoFactory?.Initialize();
+            bgFxFactory?.Initialize();
+            transitionController?.Initialize();
             end.Clear();
             selectButton.Initialize();
 
@@ -587,6 +599,18 @@ namespace ArisStudio
                     // ScreenFilter
                     case "filter":
                         screenFilterEffect?.FilterCommand(text);
+                        break;
+
+                    // BgFx
+                    case "fx":
+                    case "bgfx":
+                        bgFxFactory?.FxCommand(text);
+                        break;
+
+                    // Transition
+                    case "transition":
+                    case "trans":
+                        transitionController?.TransitionCommand(text);
                         break;
 
                     // Video
