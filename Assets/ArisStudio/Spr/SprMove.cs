@@ -1,5 +1,4 @@
-﻿using Unity.Mathematics;
-using UnityEngine;
+﻿using UnityEngine;
 
 namespace ArisStudio.Spr
 {
@@ -25,7 +24,7 @@ namespace ArisStudio.Spr
         {
             if (xMoving)
             {
-                if (math.abs(moveX - sprBase.transform.localPosition.x) <= 0.1f)
+                if (Mathf.Abs(moveX - sprBase.transform.localPosition.x) <= 0.1f)
                 {
                     var sbLp = sprBase.transform.localPosition;
                     sbLp = new Vector3(moveX, sbLp.y, sbLp.z);
@@ -36,14 +35,14 @@ namespace ArisStudio.Spr
                 {
                     var sbLp = sprBase.transform.localPosition;
                     sbLp = Vector3.MoveTowards(sbLp, new Vector3(moveX, sbLp.y, sbLp.z),
-                        moveXSpeed * Mathf.Sin(Time.deltaTime * Mathf.PI * math.abs(moveX - sbLp.x) / distanceX));
+                        moveXSpeed * Mathf.Sin(Time.deltaTime * Mathf.PI * Mathf.Abs(moveX - sbLp.x) / distanceX));
                     sprBase.transform.localPosition = sbLp;
                 }
             }
 
             if (yMoving)
             {
-                if (math.abs(moveY - sprBase.transform.localPosition.y) <= 0.1f)
+                if (Mathf.Abs(moveY - sprBase.transform.localPosition.y) <= 0.1f)
                 {
                     var sbLp = sprBase.transform.localPosition;
                     sbLp = new Vector3(sbLp.x, moveY, sbLp.z);
@@ -125,7 +124,7 @@ namespace ArisStudio.Spr
         public void Move2X(float x, float speed)
         {
             moveX = x;
-            distanceX = math.abs(moveX - sprBase.transform.localPosition.x);
+            distanceX = Mathf.Abs(moveX - sprBase.transform.localPosition.x);
             moveXSpeed = speed;
             xMoving = true;
         }

@@ -1,11 +1,9 @@
-﻿using System;
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using System.IO;
-using Spine;
+using ArisStudio.Spr;
 using Spine.Unity;
 using UnityEngine;
-using UnityEngine.Networking;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -100,57 +98,21 @@ namespace StatePreview
         // ReSharper disable Unity.PerformanceAnalysis
         private IEnumerator LoadAndCreateSprGameObject(string sprName, Material stateMaterial)
         {
+            var sprPath = Path.Combine(sprDataPath, sprName);
+            SkeletonDataAsset sprSkeletonDataAsset = null;
+            yield return SprFactory.LoadRuntimeSkeletonDataAsset(
+                sprPath,
+                sprName,
+                stateMaterial,
+                SprScale,
+                asset => sprSkeletonDataAsset = asset);
+
+            if (sprSkeletonDataAsset == null) yield break;
+
             sprGoName = sprName;
 
             var sprBaseClone = Instantiate(sprBaseGo);
             sprBaseClone.name = sprName;
-
-            # region LoadSpr
-
-            var sprPath = Path.Combine(sprDataPath, sprName);
-            var atlasPath = $"{sprPath}.atlas";
-            var skelPath = $"{sprPath}.skel";
-
-            string atlasTxt;
-            using (var uwr = UnityWebRequest.Get(atlasPath))
-            {
-                yield return uwr.SendWebRequest();
-                atlasTxt = uwr.downloadHandler.text;
-            }
-
-            var atlasTextAsset = new TextAsset(atlasTxt);
-
-            byte[] imageData;
-            using (var uwr = UnityWebRequest.Get($"{sprPath}.png"))
-            {
-                yield return uwr.SendWebRequest();
-                imageData = uwr.downloadHandler.data;
-            }
-
-            var texture = new Texture2D(1, 1);
-            texture.LoadImage(imageData);
-            texture.name = Path.GetFileNameWithoutExtension($"{sprPath}.png");
-            var textures = new Texture2D[1];
-            textures[0] = texture;
-
-            var sprAtlasAsset = SpineAtlasAsset.CreateRuntimeInstance(atlasTextAsset, textures, stateMaterial, true);
-
-            var attachmentLoader = new AtlasAttachmentLoader(sprAtlasAsset.GetAtlas());
-            var binary = new SkeletonBinary(attachmentLoader);
-            binary.Scale *= SprScale;
-
-            byte[] skelData;
-            using (var uwr = UnityWebRequest.Get(skelPath))
-            {
-                yield return uwr.SendWebRequest();
-                skelData = uwr.downloadHandler.data;
-            }
-
-            var skeletonData = binary.ReadSkeletonData(sprName, skelData);
-            var stateData = new AnimationStateData(skeletonData);
-            var sprSkeletonDataAsset = SkeletonDataAsset.CreateSkeletonDataAsset(skeletonData, stateData);
-
-            # endregion
 
             skeletonAnimation = SkeletonAnimation.AddToGameObject(sprBaseClone, sprSkeletonDataAsset);
 

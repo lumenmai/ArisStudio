@@ -1,7 +1,9 @@
 .vs/
 obj/
-Packages/
+Packages/*
+!Packages/manifest.json
 Logs/
+UserSettings/
 Data/
 Temp/
 0E/

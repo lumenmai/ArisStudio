@@ -189,6 +189,8 @@ namespace ArisStudio.Spr
             {
                 if (stateName.EndsWith("01"))
                 {
+                    isEyeClose = false;
+                    closeTimer = 0;
                     foreach (var a in sa.skeleton.Data.Animations.Where(a => a.Name.EndsWith("lose_" + stateName)))
                     {
                         eyeCloseName = a.Name;

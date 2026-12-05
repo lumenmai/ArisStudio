@@ -48,11 +48,12 @@ namespace ArisStudio.Sound
 
         private AudioType SelectAudioType(string soundName)
         {
-            if (soundName.EndsWith(".ogg"))
+            var lowerName = soundName.ToLowerInvariant();
+            if (lowerName.EndsWith(".ogg"))
             {
                 return AudioType.OGGVORBIS;
             }
-            else if (soundName.EndsWith(".wav"))
+            else if (lowerName.EndsWith(".wav"))
             {
                 return AudioType.WAV;
             }
