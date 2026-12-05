@@ -37,8 +37,17 @@ namespace ArisStudio
         private ScreenFilterEffect screenFilterEffect;
         private VideoFactory videoFactory;
         private End end;
+        private GameObject menuGo;
 
         private bool isPlaying, isTyping, isSelecting, isBanner;
+
+        private bool uiMenuHidden;
+        private bool uiTextHidden;
+        private bool uiHotkeyHidden;
+        private bool uiTextWasActiveBeforeHide;
+        private bool uiTextWasActiveBeforeHotkey;
+        private bool uiLabelWasActiveBeforeHotkey;
+        private bool l2dAutoHidUi;
 
         private bool isAuto;
         private float autoTimer;
@@ -65,6 +74,7 @@ namespace ArisStudio
 
             bgSprFactory = GetComponent<BgSprFactory>() ?? gameObject.AddComponent<BgSprFactory>();
             bgSprFactory.Configure(debugConsole, sprFactory);
+            bgSprFactory.SetUiHideCallback(SetL2dAutoHideUi);
 
             cameraController = GetComponent<CameraController>() ?? gameObject.AddComponent<CameraController>();
             cameraController.Configure(debugConsole, imageFactory);
@@ -80,6 +90,7 @@ namespace ArisStudio
             videoFactory.Configure(debugConsole);
 
             end = GetComponent<End>();
+            menuGo = GameObject.Find("FrontSide/Menu") ?? GameObject.Find("Menu");
 
             SetLocalDataPath();
         }
@@ -267,6 +278,7 @@ namespace ArisStudio
 
             label.gameObject.SetActive(false);
             banner.CloseBanner();
+            ResetUiVisibility();
 
             autoTimer = 0;
             runLineNumber = 0;
@@ -582,11 +594,160 @@ namespace ArisStudio
                         videoFactory.VideoCommand(text);
                         break;
 
+                    // UI Visibility
+                    case "ui":
+                        UiCommand(text);
+                        break;
+
                     default:
                         sprFactory.SprCommand($"s {text}");
                         break;
                 }
             }
         }
+
+        #region UI Visibility
+
+        private void ResetUiVisibility()
+        {
+            uiMenuHidden = false;
+            uiTextHidden = false;
+            uiHotkeyHidden = false;
+            uiTextWasActiveBeforeHide = false;
+            uiTextWasActiveBeforeHotkey = false;
+            uiLabelWasActiveBeforeHotkey = false;
+            l2dAutoHidUi = false;
+
+            if (menuGo != null)
+            {
+                menuGo.SetActive(true);
+            }
+        }
+
+        public void UiCommand(string text)
+        {
+            var tokens = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2) return;
+
+            var action = tokens[1].ToLowerInvariant();
+            var scope = tokens.Length >= 3 ? tokens[2].ToLowerInvariant() : "all";
+
+            switch (action)
+            {
+                case "hide":
+                    l2dAutoHidUi = false;
+                    ApplyUiHide(scope);
+                    break;
+                case "show":
+                    l2dAutoHidUi = false;
+                    ApplyUiShow(scope);
+                    break;
+                case "toggle":
+                    ToggleUiVisibility();
+                    break;
+            }
+        }
+
+        public void SetL2dAutoHideUi(bool hide)
+        {
+            if (hide)
+            {
+                l2dAutoHidUi = true;
+                ApplyUiHide("all");
+            }
+            else if (l2dAutoHidUi)
+            {
+                l2dAutoHidUi = false;
+                ApplyUiShow("all");
+            }
+        }
+
+        public void ToggleUiVisibility()
+        {
+            if (!uiHotkeyHidden)
+            {
+                uiHotkeyHidden = true;
+                uiTextWasActiveBeforeHotkey = textArea != null && textArea.gameObject.activeSelf;
+                uiLabelWasActiveBeforeHotkey = label != null && label.gameObject.activeSelf;
+
+                if (menuGo != null) menuGo.SetActive(false);
+                if (textArea != null) textArea.gameObject.SetActive(false);
+                if (label != null) label.gameObject.SetActive(false);
+
+                debugConsole?.PrintLog("UI Hidden (Press H to restore)");
+            }
+            else
+            {
+                uiHotkeyHidden = false;
+
+                if (menuGo != null && !uiMenuHidden)
+                {
+                    menuGo.SetActive(true);
+                }
+                if (textArea != null && uiTextWasActiveBeforeHotkey)
+                {
+                    textArea.gameObject.SetActive(true);
+                }
+                if (label != null && uiLabelWasActiveBeforeHotkey)
+                {
+                    label.gameObject.SetActive(true);
+                }
+
+                debugConsole?.PrintLog("UI Restored");
+            }
+        }
+
+        private void ApplyUiHide(string scope)
+        {
+            if (scope == "all" || scope == "menu")
+            {
+                uiMenuHidden = true;
+                if (menuGo != null) menuGo.SetActive(false);
+            }
+
+            if (scope == "all" || scope == "text")
+            {
+                if (textArea != null && textArea.gameObject.activeSelf)
+                {
+                    uiTextWasActiveBeforeHide = true;
+                    textArea.gameObject.SetActive(false);
+                }
+                uiTextHidden = true;
+            }
+
+            if (scope == "all" && label != null)
+            {
+                label.gameObject.SetActive(false);
+            }
+        }
+
+        private void ApplyUiShow(string scope)
+        {
+            if (scope == "all")
+            {
+                uiHotkeyHidden = false;
+            }
+
+            if (scope == "all" || scope == "menu")
+            {
+                uiMenuHidden = false;
+                if (menuGo != null && !uiHotkeyHidden)
+                {
+                    menuGo.SetActive(true);
+                }
+            }
+
+            if (scope == "all" || scope == "text")
+            {
+                uiTextHidden = false;
+                if (textArea != null && uiTextWasActiveBeforeHide && !uiHotkeyHidden)
+                {
+                    textArea.gameObject.SetActive(true);
+                    uiTextWasActiveBeforeHide = false;
+                }
+            }
+        }
+
+        #endregion
     }
 }

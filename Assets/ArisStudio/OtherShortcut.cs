@@ -68,6 +68,11 @@ namespace ArisStudio
             {
                 Screen.fullScreen = !Screen.fullScreen;
             }
+
+            if (Input.GetKeyDown(KeyCode.H) && (settingArea == null || !settingArea.activeSelf))
+            {
+                mainControl.ToggleUiVisibility();
+            }
         }
     }
 }

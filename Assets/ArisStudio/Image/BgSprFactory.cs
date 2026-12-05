@@ -19,6 +19,7 @@ namespace ArisStudio.Image
 
         private GameObject bgSprBase;
         private Material bgSprTemplateMaterial;
+        private Action<bool> onL2dHideUiChanged;
         private int sessionVersion;
 
         private const float DefaultMoveDuration = 0.5f;
@@ -49,6 +50,11 @@ namespace ArisStudio.Image
             debugConsole = console;
             sprFactory = spr;
             EnsureBgSprBase();
+        }
+
+        public void SetUiHideCallback(Action<bool> callback)
+        {
+            onL2dHideUiChanged = callback;
         }
 
         public void SetDataPath(string rootPath)
@@ -293,13 +299,29 @@ namespace ArisStudio.Image
 
             StopEntryCoroutines(entry);
 
-            var x = tokens.Length >= 4 && TryParseFloat(tokens[3], out var px) ? px : 0f;
-            var y = tokens.Length >= 5 && TryParseFloat(tokens[4], out var py) ? py : 0f;
-            var scale = tokens.Length >= 6 && TryParseFloat(tokens[5], out var ps) ? ps : 1f;
+            var hideUi = false;
+            var numericArgs = new List<float>(3);
+            for (var i = 3; i < tokens.Length; i++)
+            {
+                if (tokens[i].Equals("hideui", StringComparison.OrdinalIgnoreCase))
+                {
+                    hideUi = true;
+                }
+                else if (TryParseFloat(tokens[i], out var val))
+                {
+                    numericArgs.Add(val);
+                }
+            }
+
+            var x = numericArgs.Count >= 1 ? numericArgs[0] : 0f;
+            var y = numericArgs.Count >= 2 ? numericArgs[1] : 0f;
+            var scale = numericArgs.Count >= 3 ? numericArgs[2] : 1f;
 
             entry.gameObject.transform.localPosition = entry.baseLocalPosition + new Vector3(x, y, 0f);
             entry.gameObject.transform.localScale = entry.baseLocalScale * scale;
             entry.gameObject.SetActive(true);
+
+            onL2dHideUiChanged?.Invoke(hideUi);
         }
 
         private void HandleHide(string[] tokens)
@@ -309,6 +331,10 @@ namespace ArisStudio.Image
                 if (TryGetEntry(tokens[2], out var entry))
                 {
                     entry.gameObject.SetActive(false);
+                }
+                if (!HasActiveBgSpr())
+                {
+                    onL2dHideUiChanged?.Invoke(false);
                 }
                 return;
             }
@@ -320,6 +346,8 @@ namespace ArisStudio.Image
                     kv.Value.gameObject.SetActive(false);
                 }
             }
+
+            onL2dHideUiChanged?.Invoke(false);
         }
 
         private void HandleState(string[] tokens)
@@ -428,6 +456,21 @@ namespace ArisStudio.Image
                     entry.gameObject.SetActive(false);
                 }
             }
+
+            onL2dHideUiChanged?.Invoke(false);
+        }
+
+        private bool HasActiveBgSpr()
+        {
+            foreach (var kv in bgSprList)
+            {
+                if (kv.Value != null && kv.Value.gameObject != null && kv.Value.gameObject.activeSelf)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private IEnumerator MoveEntryCoroutine(BgSprEntry entry, Vector3 targetPos, float duration)
