@@ -18,6 +18,7 @@ namespace ArisStudio.Sound
 
         private string bgmDataPath, soundEffectDataPath, voiceDataPath;
         public string VoiceDataPath => voiceDataPath;
+        public bool IsVoiceBusy => l2dVoiceCoroutine != null || (voice != null && voice.IsPlaying && !voice.IsLooping);
 
         private struct BgmLoopRange
         {

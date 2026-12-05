@@ -54,6 +54,7 @@ namespace ArisStudio
         private bool isAuto;
         private float autoTimer;
         private float autoSeconds = 2.3f;
+        private bool autoWaitVoice = true;
 
         private bool isWaiting;
         private float waitTimer;
@@ -149,11 +150,21 @@ namespace ArisStudio
 
             if (isAuto)
             {
-                autoTimer += Time.deltaTime;
-                if (autoTimer > autoSeconds)
+                var voiceBlocking = autoWaitVoice &&
+                    ((soundFactory != null && soundFactory.IsVoiceBusy) ||
+                     (bgSprFactory != null && bgSprFactory.IsAnyTalkVoicePending()));
+                if (voiceBlocking)
                 {
-                    autoTimer = 0;
-                    isPlaying = true;
+                    autoTimer = 0f;
+                }
+                else
+                {
+                    autoTimer += Time.deltaTime;
+                    if (autoTimer > autoSeconds)
+                    {
+                        autoTimer = 0;
+                        isPlaying = true;
+                    }
                 }
             }
 
@@ -316,6 +327,7 @@ namespace ArisStudio
             ResetUiVisibility();
 
             autoTimer = 0;
+            autoWaitVoice = true;
             runLineNumber = 0;
             isPlaying = false;
             isTyping = false;
@@ -439,6 +451,29 @@ namespace ArisStudio
                         bgSprFactory.LoadBgSpr(textSplit[2], textSplit[3], bgScale, bgAnim, boundBgm);
                         break;
                     }
+                    case "spinebg":
+                    {
+                        var sbScale = 0f;
+                        string sbAnim = null;
+                        if (textSplit.Length >= 5)
+                        {
+                            if (float.TryParse(textSplit[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedScale))
+                            {
+                                sbScale = parsedScale;
+                                if (textSplit.Length >= 6)
+                                {
+                                    sbAnim = textSplit[5];
+                                }
+                            }
+                            else
+                            {
+                                sbAnim = textSplit[4];
+                            }
+                        }
+
+                        bgSprFactory.LoadSpineBg(textSplit[2], textSplit[3], sbScale, sbAnim);
+                        break;
+                    }
                     case "video":
                     {
                         var videoRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
@@ -514,9 +549,30 @@ namespace ArisStudio
                         break;
 
                     case "auto":
-                        autoSeconds = float.Parse(l[1]);
-                        debugConsole.PrintLog($"Auto Seconds: <color=lime>{autoSeconds} s</color>");
+                    {
+                        var autoTokens = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (autoTokens.Length >= 3 && autoTokens[1].Equals("waitvoice", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var flag = autoTokens[2].ToLowerInvariant();
+                            if (flag == "on" || flag == "true")
+                            {
+                                autoWaitVoice = true;
+                                debugConsole.PrintLog("Auto WaitVoice: <color=lime>ON</color>");
+                            }
+                            else if (flag == "off" || flag == "false")
+                            {
+                                autoWaitVoice = false;
+                                debugConsole.PrintLog("Auto WaitVoice: <color=lime>OFF</color>");
+                            }
+                        }
+                        else if (autoTokens.Length >= 2 &&
+                            float.TryParse(autoTokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedAuto))
+                        {
+                            autoSeconds = parsedAuto;
+                            debugConsole.PrintLog($"Auto Seconds: <color=lime>{autoSeconds} s</color>");
+                        }
                         break;
+                    }
 
                     case "jump":
                         runLineNumber = targetList[l[1]];
@@ -614,7 +670,35 @@ namespace ArisStudio
 
                     // Image
                     case "bg":
+                    {
+                        var bgTokens = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (bgTokens.Length >= 2)
+                        {
+                            var bgAction = bgTokens[1];
+                            if (bgAction.Equals("spine", StringComparison.OrdinalIgnoreCase))
+                            {
+                                bgSprFactory?.SpineBgCommand(text);
+                                break;
+                            }
+
+                            if (bgAction.Equals("set", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("change", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("crossfade", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("fade", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("showD", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("hideD", StringComparison.OrdinalIgnoreCase))
+                            {
+                                bgSprFactory?.HideActiveSpineBgs();
+                            }
+                        }
+
                         imageFactory.ImageCommand(text);
+                        break;
+                    }
+                    case "spinebg":
+                        bgSprFactory?.SpineBgCommand(text);
                         break;
                     case "cover":
                         imageFactory.ImageCommand(text);

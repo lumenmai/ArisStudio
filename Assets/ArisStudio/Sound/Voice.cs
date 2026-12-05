@@ -11,6 +11,7 @@ namespace ArisStudio.Sound
 
         public bool IsPlaying => voice != null && voice.isPlaying;
         public bool IsPaused => isPaused;
+        public bool IsLooping => loopEnabled || (voice != null && voice.loop);
 
         private void Awake()
         {

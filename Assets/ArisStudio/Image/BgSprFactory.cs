@@ -46,6 +46,7 @@ namespace ArisStudio.Image
         public Spr.SprFactory sprFactory;
 
         private string l2dDataPath;
+        private string spineBgDataPath;
         private string sprDataPath;
 
         private GameObject bgSprBase;
@@ -66,6 +67,7 @@ namespace ArisStudio.Image
         private static readonly int FillPhaseProp = Shader.PropertyToID("_FillPhase");
         private static readonly Vector3 BgSprBasePosition = new Vector3(0f, 10.8f, 5.0f);
         private static readonly string[] DefaultIdleCandidates = { "Idle_01", "Start_Idle_01", "Idle", "00" };
+        private static readonly string[] DefaultSpineBgIdleCandidates = { "Idle_01", "Idle_00", "Idle", "00" };
 
         private sealed class BgSprEntry
         {
@@ -79,6 +81,7 @@ namespace ArisStudio.Image
             public string defaultIdleAnim;
             public string entryAnim;
             public bool hasExplicitLoadAnim;
+            public bool isSpineBg;
             public string assetKey;
             public string boundBgm;
             public L2dTimelineData timelineData;
@@ -89,6 +92,7 @@ namespace ArisStudio.Image
             public string lastSpineVoiceToken;
             public float lastSpineVoiceTime = -10f;
             public readonly Dictionary<string, List<string>> boundVoices = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, bool> voiceEventTokenCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             public Coroutine moveCoroutine;
             public Coroutine scaleCoroutine;
             public Coroutine introCoroutine;
@@ -114,6 +118,7 @@ namespace ArisStudio.Image
         public void SetDataPath(string rootPath)
         {
             l2dDataPath = BuildPath(rootPath, "L2D");
+            spineBgDataPath = BuildPath(l2dDataPath, "SpineBG");
             sprDataPath = BuildPath(rootPath, "Spr");
             LoadBgmMap();
         }
@@ -130,6 +135,9 @@ namespace ArisStudio.Image
                 if (kv.Value != null)
                 {
                     kv.Value.animVersion++;
+                    kv.Value.allowSpineVoiceEvents = false;
+                    kv.Value.activeVoicePartFilter = null;
+                    kv.Value.timelinePlaying = false;
                     if (kv.Value.gameObject != null)
                     {
                         Destroy(kv.Value.gameObject);
@@ -148,6 +156,12 @@ namespace ArisStudio.Image
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
             StartCoroutine(LoadAndCreateBgSprCoroutine(id, name, scale, anim, boundBgm, sessionVersion));
+        }
+
+        public void LoadSpineBg(string id, string name, float scale = 0f, string anim = null)
+        {
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
+            StartCoroutine(LoadAndCreateSpineBgCoroutine(id, name, scale, anim, sessionVersion));
         }
 
         private void OnDestroy()
@@ -398,6 +412,443 @@ namespace ArisStudio.Image
             go.SetActive(false);
 
             debugConsole?.PrintLog($"Load BgSpr: <color=lime>{id}</color>");
+        }
+
+        private IEnumerator LoadAndCreateSpineBgCoroutine(string id, string name, float requestedScale, string requestedAnim, int loadVersion)
+        {
+            if (sprFactory == null)
+            {
+                debugConsole?.PrintLog("<color=red>BgSprFactory missing SprFactory reference</color>");
+                yield break;
+            }
+
+            var autoFrame = requestedScale <= 0f;
+            var loadScale = autoFrame ? AutoFrameRefScale : requestedScale;
+            var skeletonName = Path.GetFileName(name);
+            var bgMaterial = GetBgSprMaterial();
+
+            SkeletonDataAsset skeletonDataAsset = null;
+            var resolvedPath = ResolveSpineBgAssetPath(name);
+
+            yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
+                resolvedPath,
+                skeletonName,
+                bgMaterial,
+                loadScale,
+                asset => skeletonDataAsset = asset,
+                IsHttpUrl(spineBgDataPath) ? null : debugConsole);
+
+            if (skeletonDataAsset == null && IsHttpUrl(spineBgDataPath))
+            {
+                var l2dFallbackPath = ResolveAssetPath(name);
+                yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
+                    l2dFallbackPath,
+                    skeletonName,
+                    bgMaterial,
+                    loadScale,
+                    asset => skeletonDataAsset = asset,
+                    IsHttpUrl(l2dDataPath) ? null : debugConsole);
+
+                if (skeletonDataAsset == null && IsHttpUrl(l2dDataPath))
+                {
+                    var sprFallbackPath = BuildPath(sprDataPath, name);
+                    yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
+                        sprFallbackPath,
+                        skeletonName,
+                        bgMaterial,
+                        loadScale,
+                        asset => skeletonDataAsset = asset,
+                        debugConsole);
+                }
+            }
+
+            if (loadVersion != sessionVersion || skeletonDataAsset == null) yield break;
+
+            var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
+            var assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem;
+
+            EnsureBgSprBase();
+
+            if (bgSprList.TryGetValue(id, out var existing) && existing != null)
+            {
+                existing.animVersion++;
+                existing.allowSpineVoiceEvents = false;
+                existing.activeVoicePartFilter = null;
+                StopEntryCoroutines(existing);
+                if (existing.gameObject != null)
+                {
+                    Destroy(existing.gameObject);
+                }
+                if (existing.introSceneGo != null)
+                {
+                    Destroy(existing.introSceneGo);
+                }
+                bgSprList.Remove(id);
+            }
+
+            var go = new GameObject(id);
+            go.transform.SetParent(bgSprBase.transform, false);
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localScale = Vector3.one;
+
+            var skeletonAnimation = SkeletonAnimation.AddToGameObject(go, skeletonDataAsset);
+            skeletonAnimation.Initialize(false);
+            if (skeletonAnimation.AnimationState?.Data != null)
+            {
+                skeletonAnimation.AnimationState.Data.DefaultMix = 0.2f;
+            }
+            skeletonAnimation.Skeleton.SetSlotsToSetupPose();
+
+            var skeletonData = skeletonAnimation.Skeleton.Data;
+            var hasExplicitLoadAnim = !string.IsNullOrEmpty(requestedAnim);
+            var defaultIdleAnim = SelectDefaultSpineBgAnim(skeletonData, requestedAnim);
+            var entryAnim = FindAnimationExactIgnoreCase(skeletonData, "Start_Idle_01")
+                ?? FindAnimationExactIgnoreCase(skeletonData, "Start01_Idle_01");
+            if (!string.IsNullOrEmpty(defaultIdleAnim))
+            {
+                skeletonAnimation.AnimationState.SetAnimation(0, defaultIdleAnim, true);
+            }
+
+            skeletonAnimation.Update(0f);
+            skeletonAnimation.LateUpdate();
+
+            var meshRenderer = go.GetComponent<MeshRenderer>();
+            if (meshRenderer != null)
+            {
+                meshRenderer.sortingOrder = 0;
+            }
+
+            Vector2 boundsSize;
+            Vector3 boundsCenterWorld;
+
+            if (meshRenderer != null && meshRenderer.bounds.size.x > 0.001f && meshRenderer.bounds.size.y > 0.001f)
+            {
+                boundsSize = new Vector2(meshRenderer.bounds.size.x, meshRenderer.bounds.size.y);
+                boundsCenterWorld = meshRenderer.bounds.center;
+            }
+            else
+            {
+                boundsSize = new Vector2(
+                    Mathf.Abs(skeletonData.Width) * loadScale,
+                    Mathf.Abs(skeletonData.Height) * loadScale);
+                if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
+                {
+                    boundsCenterWorld = bgSprBase.transform.position + new Vector3(
+                        (skeletonData.X + skeletonData.Width * 0.5f) * loadScale,
+                        (skeletonData.Y + skeletonData.Height * 0.5f) * loadScale,
+                        0f);
+                }
+                else
+                {
+                    boundsCenterWorld = bgSprBase.transform.position;
+                }
+            }
+
+            var localCenterOffset = boundsCenterWorld - bgSprBase.transform.position;
+
+            if (autoFrame)
+            {
+                var fitScale = 1f;
+                if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
+                {
+                    fitScale = Mathf.Clamp(Mathf.Max(CamViewWidth / boundsSize.x, CamViewHeight / boundsSize.y) * AutoFrameOverscan, 0.05f, 10f);
+                }
+
+                go.transform.localScale = new Vector3(fitScale, fitScale, 1f);
+                go.transform.localPosition = new Vector3(-localCenterOffset.x * fitScale, -localCenterOffset.y * fitScale, 0f);
+            }
+            else
+            {
+                go.transform.localScale = Vector3.one;
+                go.transform.localPosition = new Vector3(-localCenterOffset.x, -localCenterOffset.y, 0f);
+            }
+
+            var entry = new BgSprEntry
+            {
+                gameObject = go,
+                skeletonAnimation = skeletonAnimation,
+                baseLocalPosition = go.transform.localPosition,
+                baseLocalScale = go.transform.localScale,
+                defaultIdleAnim = defaultIdleAnim,
+                entryAnim = entryAnim,
+                hasExplicitLoadAnim = hasExplicitLoadAnim,
+                isSpineBg = true,
+                assetKey = assetKey,
+                boundBgm = null,
+                timelineData = null,
+                allowSpineVoiceEvents = false
+            };
+
+            bgSprList[id] = entry;
+            go.SetActive(false);
+
+            debugConsole?.PrintLog($"Load SpineBG: <color=lime>{id}</color>");
+        }
+
+        public void SpineBgCommand(string command)
+        {
+            if (string.IsNullOrEmpty(command)) return;
+            var tokens = command.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0) return;
+
+            var startIndex = 0;
+            if (tokens.Length >= 2 &&
+                tokens[0].Equals("bg", StringComparison.OrdinalIgnoreCase) &&
+                tokens[1].Equals("spine", StringComparison.OrdinalIgnoreCase))
+            {
+                startIndex = 2;
+            }
+            else if (tokens[0].Equals("spinebg", StringComparison.OrdinalIgnoreCase))
+            {
+                startIndex = 1;
+            }
+
+            if (startIndex >= tokens.Length) return;
+
+            var sub = tokens[startIndex].ToLowerInvariant();
+            switch (sub)
+            {
+                case "hide":
+                    if (tokens.Length > startIndex + 1)
+                    {
+                        var targetId = tokens[startIndex + 1];
+                        if (TryGetEntry(targetId, out var hideEntry))
+                        {
+                            hideEntry.animVersion++;
+                            hideEntry.allowSpineVoiceEvents = false;
+                            hideEntry.activeVoicePartFilter = null;
+                            StopEntryCoroutines(hideEntry);
+                            hideEntry.gameObject.SetActive(false);
+                        }
+                    }
+                    else
+                    {
+                        HideActiveSpineBgs();
+                    }
+                    break;
+
+                case "anim":
+                    if (tokens.Length >= startIndex + 3)
+                    {
+                        HandleSpineBgAnim(tokens[startIndex + 1], tokens[startIndex + 2], tokens, startIndex + 3);
+                    }
+                    break;
+
+                case "anims":
+                    if (tokens.Length >= startIndex + 2)
+                    {
+                        HandleSpineBgAnims(tokens[startIndex + 1]);
+                    }
+                    break;
+
+                case "show":
+                    if (tokens.Length >= startIndex + 2)
+                    {
+                        HandleSpineBgShow(tokens[startIndex + 1], tokens, startIndex + 2);
+                    }
+                    break;
+
+                default:
+                    HandleSpineBgShow(tokens[startIndex], tokens, startIndex + 1);
+                    break;
+            }
+        }
+
+        public void HideActiveSpineBgs()
+        {
+            HideActiveSpineBgsExcept(null);
+        }
+
+        private void HideActiveSpineBgsExcept(string exceptId)
+        {
+            foreach (var kv in bgSprList)
+            {
+                if (!string.IsNullOrEmpty(exceptId) && kv.Key == exceptId) continue;
+                var entry = kv.Value;
+                if (entry != null && entry.isSpineBg && entry.gameObject != null && entry.gameObject.activeSelf)
+                {
+                    entry.animVersion++;
+                    StopEntryCoroutines(entry);
+                    entry.gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private void HandleSpineBgShow(string id, string[] tokens, int argStartIndex)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (!TryGetEntry(id, out var entry)) return;
+
+            var playIntro = false;
+            string requestedAnim = null;
+            var loop = true;
+            for (var i = argStartIndex; i < tokens.Length; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("true", StringComparison.OrdinalIgnoreCase))
+                {
+                    loop = true;
+                }
+                else if (tok.Equals("once", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    loop = false;
+                }
+                else if (tok.Equals("intro", StringComparison.OrdinalIgnoreCase))
+                {
+                    playIntro = true;
+                }
+                else if (string.IsNullOrEmpty(requestedAnim))
+                {
+                    requestedAnim = tok;
+                }
+            }
+
+            HideActiveSpineBgsExcept(id);
+
+            StopEntryCoroutines(entry);
+            entry.animVersion++;
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
+            entry.timelinePlaying = false;
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
+
+            entry.gameObject.transform.localPosition = entry.baseLocalPosition;
+            entry.gameObject.transform.localScale = entry.baseLocalScale;
+
+            var skeletonData = GetSkeletonData(entry);
+            var state = entry.skeletonAnimation != null ? entry.skeletonAnimation.AnimationState : null;
+            if (state != null)
+            {
+                state.ClearTracks();
+                entry.skeletonAnimation.Skeleton?.SetToSetupPose();
+
+                if (playIntro && !string.IsNullOrEmpty(entry.entryAnim))
+                {
+                    state.SetAnimation(0, entry.entryAnim, false);
+                    if (!string.IsNullOrEmpty(entry.defaultIdleAnim) &&
+                        !string.Equals(entry.entryAnim, entry.defaultIdleAnim, StringComparison.OrdinalIgnoreCase))
+                    {
+                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                    }
+                }
+                else
+                {
+                    var matchedAnim = !string.IsNullOrEmpty(requestedAnim)
+                        ? FindAnimationExactIgnoreCase(skeletonData, requestedAnim)
+                        : null;
+
+                    if (!string.IsNullOrEmpty(matchedAnim))
+                    {
+                        state.SetAnimation(0, matchedAnim, loop);
+                    }
+                    else
+                    {
+                        if (!string.IsNullOrEmpty(requestedAnim))
+                        {
+                            debugConsole?.PrintLog($"<color=yellow>SpineBG animation not found: {id} -> {requestedAnim}</color>");
+                        }
+                        if (!string.IsNullOrEmpty(entry.defaultIdleAnim))
+                        {
+                            state.SetAnimation(0, entry.defaultIdleAnim, true);
+                        }
+                    }
+                }
+
+                entry.skeletonAnimation.Update(0f);
+                entry.skeletonAnimation.LateUpdate();
+            }
+
+            entry.gameObject.SetActive(true);
+        }
+
+        private void HandleSpineBgAnim(string id, string animName, string[] tokens, int flagStartIndex)
+        {
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(animName)) return;
+            if (!TryGetEntry(id, out var entry)) return;
+
+            var loop = true;
+            for (var i = flagStartIndex; i < tokens.Length; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Equals("once", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    loop = false;
+                }
+                else if (tok.Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("true", StringComparison.OrdinalIgnoreCase))
+                {
+                    loop = true;
+                }
+            }
+
+            var skeletonData = GetSkeletonData(entry);
+            var matchedAnim = FindAnimationExactIgnoreCase(skeletonData, animName);
+            if (string.IsNullOrEmpty(matchedAnim))
+            {
+                debugConsole?.PrintLog($"<color=yellow>SpineBG animation not found: {id} -> {animName}</color>");
+                return;
+            }
+
+            HideActiveSpineBgsExcept(id);
+
+            var wasActive = entry.gameObject.activeSelf;
+            StopEntryCoroutines(entry);
+            entry.animVersion++;
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
+            entry.timelinePlaying = false;
+            if (entry.introSceneGo != null)
+            {
+                entry.introSceneGo.SetActive(false);
+            }
+
+            var state = entry.skeletonAnimation != null ? entry.skeletonAnimation.AnimationState : null;
+            if (state != null)
+            {
+                if (!wasActive)
+                {
+                    state.ClearTracks();
+                    entry.skeletonAnimation.Skeleton?.SetToSetupPose();
+                }
+                state.SetAnimation(0, matchedAnim, loop);
+                entry.skeletonAnimation.Update(0f);
+                entry.skeletonAnimation.LateUpdate();
+            }
+
+            if (!wasActive)
+            {
+                entry.gameObject.SetActive(true);
+            }
+        }
+
+        private void HandleSpineBgAnims(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (!TryGetEntry(id, out var entry)) return;
+
+            var skeletonData = GetSkeletonData(entry);
+            if (skeletonData == null)
+            {
+                debugConsole?.PrintLog($"<color=yellow>BgSpr has no SkeletonData: {id}</color>");
+                return;
+            }
+
+            var animNames = new List<string>(skeletonData.Animations.Count);
+            for (var i = 0; i < skeletonData.Animations.Count; i++)
+            {
+                var anim = skeletonData.Animations.Items[i];
+                if (anim != null) animNames.Add(anim.Name);
+            }
+
+            var joined = animNames.Count > 0 ? string.Join(", ", animNames) : "(none)";
+            debugConsole?.PrintLog($"BgSpr anims [{id}] ({animNames.Count}): <color=cyan>{joined}</color>");
+            Debug.Log($"BgSpr anims [{id}] ({animNames.Count}): {joined}");
         }
 
         public void BgSprCommand(string commandText)
@@ -828,6 +1279,104 @@ namespace ArisStudio.Image
             }
 
             return false;
+        }
+
+        public bool IsAnyTalkVoicePending()
+        {
+            foreach (var entry in bgSprList.Values)
+            {
+                if (entry == null ||
+                    entry.isSpineBg ||
+                    entry.gameObject == null ||
+                    !entry.gameObject.activeInHierarchy ||
+                    !entry.allowSpineVoiceEvents ||
+                    entry.skeletonAnimation == null ||
+                    entry.skeletonAnimation.AnimationState == null)
+                {
+                    continue;
+                }
+
+                var state = entry.skeletonAnimation.AnimationState;
+                if (HasPendingVoiceEventOnTrack(entry, state.GetCurrent(0)) ||
+                    HasPendingVoiceEventOnTrack(entry, state.GetCurrent(1)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool HasPendingVoiceEventOnTrack(BgSprEntry entry, TrackEntry track)
+        {
+            if (track == null || track.Loop || track.Animation == null) return false;
+            if (track.TrackTime >= track.AnimationEnd) return false;
+
+            var animName = track.Animation.Name;
+            if (string.IsNullOrEmpty(animName) ||
+                (!animName.StartsWith("Talk_", StringComparison.OrdinalIgnoreCase) &&
+                 !animName.StartsWith("Start_Idle_", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            var timelines = track.Animation.Timelines;
+            if (timelines == null) return false;
+
+            var threshold = track.TrackTime + 0.01f;
+            var timelineItems = timelines.Items;
+            for (var i = 0; i < timelines.Count; i++)
+            {
+                var eventTimeline = timelineItems[i] as EventTimeline;
+                if (eventTimeline == null || eventTimeline.Events == null) continue;
+
+                var events = eventTimeline.Events;
+                for (var j = 0; j < events.Length; j++)
+                {
+                    var evt = events[j];
+                    if (evt == null || evt.Data == null) continue;
+                    if (evt.Time <= threshold || evt.Time > track.AnimationEnd + 0.001f) continue;
+
+                    var token = ExtractSpineEventToken(evt);
+                    if (!IsSpineVoiceEventToken(entry, token)) continue;
+
+                    if (entry.activeVoicePartFilter.HasValue &&
+                        TryExtractMemorialLobbyPart(token, out var partNum) &&
+                        partNum != entry.activeVoicePartFilter.Value)
+                    {
+                        continue;
+                    }
+
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool IsSpineVoiceEventToken(BgSprEntry entry, string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            if (token.StartsWith("SE_", StringComparison.OrdinalIgnoreCase) ||
+                token.StartsWith("SFX_", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (token.IndexOf("MemorialLobby", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            if (entry == null || soundFactory == null) return false;
+            if (entry.voiceEventTokenCache.TryGetValue(token, out var cached))
+            {
+                return cached;
+            }
+
+            var resolved = !string.IsNullOrEmpty(ResolveVoiceClipPathByName(entry, token));
+            entry.voiceEventTokenCache[token] = resolved;
+            return resolved;
         }
 
         public void SkipActiveTimeline()
@@ -2769,6 +3318,9 @@ namespace ArisStudio.Image
             if (entry.animVersion != expectedVersion) return;
             if (entry.skeletonAnimation == null) return;
 
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
+
             var state = entry.skeletonAnimation.AnimationState;
             if (state == null) return;
 
@@ -2783,6 +3335,8 @@ namespace ArisStudio.Image
         {
             if (entry == null) return;
             entry.animVersion++;
+            entry.allowSpineVoiceEvents = false;
+            entry.activeVoicePartFilter = null;
             entry.timelinePlaying = false;
             if (entry.introCoroutine != null)
             {
@@ -2902,6 +3456,31 @@ namespace ArisStudio.Image
             bgSprBase.transform.localScale = Vector3.one;
         }
 
+        private string ResolveSpineBgAssetPath(string name)
+        {
+            if (!string.IsNullOrEmpty(spineBgDataPath))
+            {
+                var spineBgCandidate = BuildPath(spineBgDataPath, name);
+                if (IsHttpUrl(spineBgDataPath)) return spineBgCandidate;
+
+                if (File.Exists(ToLocalFilePath(spineBgCandidate) + ".skel"))
+                {
+                    return spineBgCandidate;
+                }
+
+                if (!name.Contains("/") && !name.Contains("\\"))
+                {
+                    var spineBgNested = BuildPath(spineBgDataPath, $"{name}/{name}");
+                    if (File.Exists(ToLocalFilePath(spineBgNested) + ".skel"))
+                    {
+                        return spineBgNested;
+                    }
+                }
+            }
+
+            return ResolveAssetPath(name);
+        }
+
         private string ResolveAssetPath(string name)
         {
             var l2dCandidate = BuildPath(l2dDataPath, name);
@@ -2998,6 +3577,42 @@ namespace ArisStudio.Image
                 if (value[i] < '0' || value[i] > '9') return false;
             }
             return true;
+        }
+
+        private static string SelectDefaultSpineBgAnim(SkeletonData skeletonData, string requestedAnim = null)
+        {
+            if (skeletonData == null) return null;
+
+            if (!string.IsNullOrEmpty(requestedAnim))
+            {
+                var matchedRequested = FindAnimationExactIgnoreCase(skeletonData, requestedAnim);
+                if (!string.IsNullOrEmpty(matchedRequested))
+                {
+                    return matchedRequested;
+                }
+            }
+
+            for (var i = 0; i < DefaultSpineBgIdleCandidates.Length; i++)
+            {
+                var matched = FindAnimationExactIgnoreCase(skeletonData, DefaultSpineBgIdleCandidates[i]);
+                if (!string.IsNullOrEmpty(matched))
+                {
+                    return matched;
+                }
+            }
+
+            for (var i = 0; i < skeletonData.Animations.Count; i++)
+            {
+                var anim = skeletonData.Animations.Items[i];
+                if (anim == null || string.IsNullOrEmpty(anim.Name)) continue;
+                if (anim.Name.Equals("Dummy", StringComparison.OrdinalIgnoreCase)) continue;
+                if (anim.Name.StartsWith("DEV", StringComparison.OrdinalIgnoreCase)) continue;
+                return anim.Name;
+            }
+
+            return skeletonData.Animations.Count > 0 && skeletonData.Animations.Items[0] != null
+                ? skeletonData.Animations.Items[0].Name
+                : null;
         }
 
         private static string SelectAnimationName(SkeletonData skeletonData, string requestedAnim)
