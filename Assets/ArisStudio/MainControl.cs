@@ -75,7 +75,7 @@ namespace ArisStudio
             screenEffectFactory = GetComponent<ScreenEffectFactory>();
 
             bgSprFactory = GetComponent<BgSprFactory>() ?? gameObject.AddComponent<BgSprFactory>();
-            bgSprFactory.Configure(debugConsole, sprFactory);
+            bgSprFactory.Configure(debugConsole, sprFactory, soundFactory);
             bgSprFactory.SetUiHideCallback(SetL2dAutoHideUi);
 
             cameraController = GetComponent<CameraController>() ?? gameObject.AddComponent<CameraController>();
@@ -374,22 +374,38 @@ namespace ArisStudio
                     {
                         var bgScale = 0f;
                         string bgAnim = null;
-                        if (textSplit.Length >= 5)
+                        string boundBgm = null;
+                        var positional = new List<string>(2);
+                        for (var i = 4; i < textSplit.Length; i++)
                         {
-                            if (float.TryParse(textSplit[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedScale))
+                            var tok = textSplit[i];
+                            if (tok.StartsWith("bgm=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                boundBgm = tok.Substring(4);
+                            }
+                            else
+                            {
+                                positional.Add(tok);
+                            }
+                        }
+
+                        if (positional.Count >= 1)
+                        {
+                            if (float.TryParse(positional[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedScale))
                             {
                                 bgScale = parsedScale;
-                                if (textSplit.Length >= 6)
+                                if (positional.Count >= 2)
                                 {
-                                    bgAnim = textSplit[5];
+                                    bgAnim = positional[1];
                                 }
                             }
                             else
                             {
-                                bgAnim = textSplit[4];
+                                bgAnim = positional[0];
                             }
                         }
-                        bgSprFactory.LoadBgSpr(textSplit[2], textSplit[3], bgScale, bgAnim);
+
+                        bgSprFactory.LoadBgSpr(textSplit[2], textSplit[3], bgScale, bgAnim, boundBgm);
                         break;
                     }
                     case "video":

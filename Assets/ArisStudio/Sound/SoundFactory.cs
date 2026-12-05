@@ -35,6 +35,14 @@ namespace ArisStudio.Sound
         readonly Dictionary<string, AudioClip> voiceList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, BgmLoopRange> bgmLoopPoints = new Dictionary<string, BgmLoopRange>();
 
+        private bool hasSavedL2dBgm;
+        private AudioClip savedL2dBgmClip;
+        private bool savedL2dBgmWasPlaying;
+        private float savedL2dBgmTime;
+        private float savedL2dBgmVolume = 1f;
+        private int l2dBgmRequestVersion;
+        private Coroutine l2dBgmCoroutine;
+
         private void Awake()
         {
             EnsureVoice();
@@ -66,6 +74,7 @@ namespace ArisStudio.Sound
         public void Initialize()
         {
             EnsureVoice();
+            CancelL2dBgmState();
 
             bgmList.Clear();
             bgmLoopPoints.Clear();
@@ -218,6 +227,7 @@ namespace ArisStudio.Sound
                         break;
                     }
 
+                    CancelL2dBgmState();
                     bgm.SetBgm(bgmClip);
                     if (bgmLoopPoints.TryGetValue(l[2], out var presetLoop))
                     {
@@ -231,6 +241,7 @@ namespace ArisStudio.Sound
                     break;
 
                 case "stop":
+                    CancelL2dBgmState();
                     bgm.Stop();
                     break;
 
@@ -515,5 +526,253 @@ namespace ArisStudio.Sound
                     break;
             }
         }
+
+        #region L2D BGM Linkage
+
+        public void PlayL2dBgm(string bgmIdOrFile, float fadeDuration = 0.6f)
+        {
+            if (string.IsNullOrEmpty(bgmIdOrFile) || bgm == null) return;
+
+            if (!hasSavedL2dBgm)
+            {
+                savedL2dBgmClip = bgm.CurrentClip;
+                savedL2dBgmWasPlaying = bgm.IsPlaying;
+                savedL2dBgmTime = bgm.CurrentTime;
+                var currentVol = bgm.CurrentVolume;
+                savedL2dBgmVolume = currentVol > 0.01f ? currentVol : 0.8f;
+                hasSavedL2dBgm = true;
+            }
+
+            l2dBgmRequestVersion++;
+            if (l2dBgmCoroutine != null)
+            {
+                StopCoroutine(l2dBgmCoroutine);
+                l2dBgmCoroutine = null;
+            }
+
+            l2dBgmCoroutine = StartCoroutine(PlayL2dBgmCoroutine(bgmIdOrFile, fadeDuration, l2dBgmRequestVersion));
+        }
+
+        public void RestorePreL2dBgm(float fadeDuration = 0.6f)
+        {
+            l2dBgmRequestVersion++;
+            if (l2dBgmCoroutine != null)
+            {
+                StopCoroutine(l2dBgmCoroutine);
+                l2dBgmCoroutine = null;
+            }
+
+            if (!hasSavedL2dBgm || bgm == null) return;
+
+            var savedClip = savedL2dBgmClip;
+            var savedWasPlaying = savedL2dBgmWasPlaying;
+            var savedTime = savedL2dBgmTime;
+            var savedVolume = savedL2dBgmVolume;
+
+            hasSavedL2dBgm = false;
+            savedL2dBgmClip = null;
+            savedL2dBgmWasPlaying = false;
+            savedL2dBgmTime = 0f;
+            savedL2dBgmVolume = 1f;
+
+            l2dBgmCoroutine = StartCoroutine(RestorePreL2dBgmCoroutine(
+                savedClip, savedWasPlaying, savedTime, savedVolume, fadeDuration, l2dBgmRequestVersion));
+        }
+
+        private void CancelL2dBgmState()
+        {
+            l2dBgmRequestVersion++;
+            if (l2dBgmCoroutine != null)
+            {
+                StopCoroutine(l2dBgmCoroutine);
+                l2dBgmCoroutine = null;
+            }
+
+            hasSavedL2dBgm = false;
+            savedL2dBgmClip = null;
+            savedL2dBgmWasPlaying = false;
+            savedL2dBgmTime = 0f;
+            savedL2dBgmVolume = 1f;
+        }
+
+        private IEnumerator PlayL2dBgmCoroutine(string bgmIdOrFile, float fadeDuration, int version)
+        {
+            if (!TryGetCachedBgm(bgmIdOrFile, out var clip))
+            {
+                var fileName = ResolveL2dBgmFileName(bgmIdOrFile);
+                var fullPath = BuildSoundPath(bgmDataPath, fileName);
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(fullPath, SelectAudioType(fileName)))
+                {
+                    yield return www.SendWebRequest();
+                    if (version != l2dBgmRequestVersion) yield break;
+
+                    if (www.result != UnityWebRequest.Result.Success)
+                    {
+                        debugConsole?.PrintLog($"<color=red>Failed to load L2D BGM: {fileName} ({www.error})</color>");
+                        l2dBgmCoroutine = null;
+                        yield break;
+                    }
+
+                    clip = DownloadHandlerAudioClip.GetContent(www);
+                    if (clip == null)
+                    {
+                        debugConsole?.PrintLog($"<color=red>Failed to decode L2D BGM: {fileName}</color>");
+                        l2dBgmCoroutine = null;
+                        yield break;
+                    }
+
+                    bgmList[bgmIdOrFile] = clip;
+                }
+            }
+
+            if (version != l2dBgmRequestVersion) yield break;
+
+            if (bgm.CurrentClip == clip && bgm.IsPlaying)
+            {
+                l2dBgmCoroutine = null;
+                yield break;
+            }
+
+            if (bgm.IsPlaying)
+            {
+                yield return FadeBgmVolumeCoroutine(bgm.CurrentVolume, 0f, fadeDuration * 0.45f, version);
+                if (version != l2dBgmRequestVersion) yield break;
+            }
+
+            bgm.ClearLoopInterval();
+            bgm.SetBgm(clip);
+            if (bgmLoopPoints.TryGetValue(bgmIdOrFile, out var presetLoop))
+            {
+                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+            }
+            bgm.SetVolume(0f);
+
+            var targetVolume = savedL2dBgmVolume > 0.05f ? savedL2dBgmVolume : 0.8f;
+            yield return FadeBgmVolumeCoroutine(0f, targetVolume, fadeDuration * 0.55f, version);
+            if (version != l2dBgmRequestVersion) yield break;
+
+            debugConsole?.PrintLog($"L2D BGM: <color=lime>{bgmIdOrFile}</color>");
+            l2dBgmCoroutine = null;
+        }
+
+        private IEnumerator RestorePreL2dBgmCoroutine(
+            AudioClip savedClip,
+            bool savedWasPlaying,
+            float savedTime,
+            float savedVolume,
+            float fadeDuration,
+            int version)
+        {
+            if (bgm.IsPlaying)
+            {
+                yield return FadeBgmVolumeCoroutine(bgm.CurrentVolume, 0f, fadeDuration * 0.5f, version);
+                if (version != l2dBgmRequestVersion) yield break;
+            }
+
+            if (savedClip != null && savedWasPlaying)
+            {
+                bgm.PlayClipAtTime(savedClip, savedTime, 0f);
+                yield return FadeBgmVolumeCoroutine(0f, savedVolume, fadeDuration * 0.5f, version);
+                if (version != l2dBgmRequestVersion) yield break;
+            }
+            else
+            {
+                bgm.Stop();
+                bgm.SetVolume(savedVolume);
+            }
+
+            l2dBgmCoroutine = null;
+        }
+
+        private IEnumerator FadeBgmVolumeCoroutine(float startVol, float targetVol, float duration, int version)
+        {
+            if (duration <= 0.01f)
+            {
+                bgm.SetVolume(targetVol);
+                yield break;
+            }
+
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (version != l2dBgmRequestVersion) yield break;
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                bgm.SetVolume(Mathf.Lerp(startVol, targetVol, t));
+                yield return null;
+            }
+
+            if (version == l2dBgmRequestVersion)
+            {
+                bgm.SetVolume(targetVol);
+            }
+        }
+
+        private bool TryGetCachedBgm(string bgmIdOrFile, out AudioClip clip)
+        {
+            if (bgmList.TryGetValue(bgmIdOrFile, out clip) && clip != null) return true;
+
+            var stem = Path.GetFileNameWithoutExtension(bgmIdOrFile);
+            foreach (var kv in bgmList)
+            {
+                if (kv.Value == null) continue;
+                if (string.Equals(kv.Key, bgmIdOrFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(stem) && string.Equals(kv.Key, stem, StringComparison.OrdinalIgnoreCase))
+                {
+                    clip = kv.Value;
+                    return true;
+                }
+            }
+
+            clip = null;
+            return false;
+        }
+
+        private string ResolveL2dBgmFileName(string bgmIdOrFile)
+        {
+            if (SelectAudioType(bgmIdOrFile) != AudioType.UNKNOWN)
+            {
+                return bgmIdOrFile;
+            }
+
+            if (!string.IsNullOrEmpty(bgmDataPath) &&
+                !bgmDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !bgmDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                string[] candidates =
+                {
+                    $"{bgmIdOrFile}.ogg",
+                    $"{bgmIdOrFile}.wav",
+                    $"{bgmIdOrFile}.mp3",
+                    bgmIdOrFile
+                };
+                for (var i = 0; i < candidates.Length; i++)
+                {
+                    var localPath = ToLocalFilePath(BuildSoundPath(bgmDataPath, candidates[i]));
+                    if (File.Exists(localPath))
+                    {
+                        return candidates[i];
+                    }
+                }
+            }
+
+            return $"{bgmIdOrFile}.ogg";
+        }
+
+        private static string ToLocalFilePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path;
+            if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                return Uri.TryCreate(path, UriKind.Absolute, out var uri) ? uri.LocalPath : path.Substring(7);
+            }
+            return path;
+        }
+
+        #endregion
     }
 }

@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using Spine;
 using Spine.Unity;
 using UnityEngine;
@@ -19,8 +20,10 @@ namespace ArisStudio.Image
 
         private GameObject bgSprBase;
         private Material bgSprTemplateMaterial;
+        private Sound.SoundFactory soundFactory;
         private Action<bool> onL2dHideUiChanged;
         private int sessionVersion;
+        private bool autoBgmEnabled = true;
 
         private const float DefaultMoveDuration = 0.5f;
         private const float DefaultScaleDuration = 0.5f;
@@ -42,16 +45,20 @@ namespace ArisStudio.Image
             public string defaultIdleAnim;
             public string entryAnim;
             public bool hasExplicitLoadAnim;
+            public string assetKey;
+            public string boundBgm;
             public Coroutine moveCoroutine;
             public Coroutine scaleCoroutine;
         }
 
         private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>();
+        private readonly Dictionary<string, string> bgmMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        public void Configure(DebugConsole console, Spr.SprFactory spr)
+        public void Configure(DebugConsole console, Spr.SprFactory spr, Sound.SoundFactory sound = null)
         {
             debugConsole = console;
             sprFactory = spr;
+            soundFactory = sound;
             EnsureBgSprBase();
         }
 
@@ -64,11 +71,13 @@ namespace ArisStudio.Image
         {
             l2dDataPath = BuildPath(rootPath, "L2D");
             sprDataPath = BuildPath(rootPath, "Spr");
+            LoadBgmMap();
         }
 
         public void Initialize()
         {
             sessionVersion++;
+            autoBgmEnabled = true;
             StopAllCoroutines();
 
             foreach (var kv in bgSprList)
@@ -82,10 +91,10 @@ namespace ArisStudio.Image
             bgSprList.Clear();
         }
 
-        public void LoadBgSpr(string id, string name, float scale = 0f, string anim = null)
+        public void LoadBgSpr(string id, string name, float scale = 0f, string anim = null, string boundBgm = null)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
-            StartCoroutine(LoadAndCreateBgSprCoroutine(id, name, scale, anim, sessionVersion));
+            StartCoroutine(LoadAndCreateBgSprCoroutine(id, name, scale, anim, boundBgm, sessionVersion));
         }
 
         private void OnDestroy()
@@ -118,7 +127,7 @@ namespace ArisStudio.Image
             return bgSprTemplateMaterial != null ? bgSprTemplateMaterial : sprFactory.defMaterial;
         }
 
-        private IEnumerator LoadAndCreateBgSprCoroutine(string id, string name, float requestedScale, string requestedAnim, int loadVersion)
+        private IEnumerator LoadAndCreateBgSprCoroutine(string id, string name, float requestedScale, string requestedAnim, string boundBgm, int loadVersion)
         {
             if (sprFactory == null)
             {
@@ -246,6 +255,7 @@ namespace ArisStudio.Image
                 go.transform.localPosition = new Vector3(-localCenterOffset.x, -localCenterOffset.y, 0f);
             }
 
+            var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
             var entry = new BgSprEntry
             {
                 gameObject = go,
@@ -254,7 +264,9 @@ namespace ArisStudio.Image
                 baseLocalScale = go.transform.localScale,
                 defaultIdleAnim = defaultIdleAnim,
                 entryAnim = entryAnim,
-                hasExplicitLoadAnim = hasExplicitLoadAnim
+                hasExplicitLoadAnim = hasExplicitLoadAnim,
+                assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem,
+                boundBgm = boundBgm
             };
 
             bgSprList[id] = entry;
@@ -306,8 +318,17 @@ namespace ArisStudio.Image
                 case "scale":
                     HandleScale(tokens);
                     break;
+                case "bind":
+                    HandleBind(tokens);
+                    break;
+                case "unbind":
+                    HandleUnbind(tokens);
+                    break;
+                case "autobgm":
+                    HandleAutoBgm(tokens);
+                    break;
                 case "clear":
-                    HandleClear();
+                    HandleClear(tokens);
                     break;
             }
         }
@@ -331,6 +352,9 @@ namespace ArisStudio.Image
             var hideUi = false;
             var skipIntro = false;
             var forceIntro = false;
+            var forceBgm = false;
+            var skipBgm = false;
+            string inlineBgm = null;
             var numericArgs = new List<float>(3);
             for (var i = 3; i < tokens.Length; i++)
             {
@@ -350,6 +374,20 @@ namespace ArisStudio.Image
                 {
                     forceIntro = true;
                     skipIntro = false;
+                }
+                else if (tok.Equals("withbgm", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceBgm = true;
+                    skipBgm = false;
+                }
+                else if (tok.Equals("nobgm", StringComparison.OrdinalIgnoreCase))
+                {
+                    skipBgm = true;
+                    forceBgm = false;
+                }
+                else if (tok.StartsWith("bgm=", StringComparison.OrdinalIgnoreCase))
+                {
+                    inlineBgm = tok.Substring(4);
                 }
                 else if (TryParseFloat(tok, out var val))
                 {
@@ -388,6 +426,15 @@ namespace ArisStudio.Image
             entry.gameObject.SetActive(true);
 
             onL2dHideUiChanged?.Invoke(hideUi);
+
+            if (!skipBgm)
+            {
+                var resolvedBgm = ResolveBgmForEntry(entry, inlineBgm, forceBgm);
+                if (!string.IsNullOrEmpty(resolvedBgm))
+                {
+                    soundFactory?.PlayL2dBgm(resolvedBgm);
+                }
+            }
         }
 
         private void HandleStart(string[] tokens)
@@ -425,15 +472,30 @@ namespace ArisStudio.Image
 
         private void HandleHide(string[] tokens)
         {
-            if (tokens.Length >= 3)
+            var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
+            string targetId = null;
+            for (var i = 2; i < tokens.Length; i++)
             {
-                if (TryGetEntry(tokens[2], out var entry))
+                if (!tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetId = tokens[i];
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(targetId))
+            {
+                if (TryGetEntry(targetId, out var entry))
                 {
                     entry.gameObject.SetActive(false);
                 }
                 if (!HasActiveBgSpr())
                 {
                     onL2dHideUiChanged?.Invoke(false);
+                    if (!keepBgm)
+                    {
+                        soundFactory?.RestorePreL2dBgm();
+                    }
                 }
                 return;
             }
@@ -447,6 +509,10 @@ namespace ArisStudio.Image
             }
 
             onL2dHideUiChanged?.Invoke(false);
+            if (!keepBgm)
+            {
+                soundFactory?.RestorePreL2dBgm();
+            }
         }
 
         private void HandleState(string[] tokens)
@@ -714,8 +780,53 @@ namespace ArisStudio.Image
             entry.scaleCoroutine = StartCoroutine(ScaleEntryCoroutine(entry, targetScale, dur));
         }
 
-        private void HandleClear()
+        private void HandleBind(string[] tokens)
         {
+            if (tokens.Length < 4) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            entry.boundBgm = tokens[3];
+            debugConsole?.PrintLog($"Bind L2D BGM: <color=lime>{tokens[2]} -> {entry.boundBgm}</color>");
+
+            if (entry.gameObject != null && entry.gameObject.activeSelf && !string.IsNullOrEmpty(entry.boundBgm))
+            {
+                soundFactory?.PlayL2dBgm(entry.boundBgm);
+            }
+        }
+
+        private void HandleUnbind(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            entry.boundBgm = null;
+            debugConsole?.PrintLog($"Unbind L2D BGM: <color=lime>{tokens[2]}</color>");
+        }
+
+        private void HandleAutoBgm(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            var flag = tokens[2].ToLowerInvariant();
+            if (flag == "on" || flag == "true" || flag == "1")
+            {
+                autoBgmEnabled = true;
+            }
+            else if (flag == "off" || flag == "false" || flag == "0")
+            {
+                autoBgmEnabled = false;
+            }
+            else
+            {
+                return;
+            }
+
+            debugConsole?.PrintLog($"L2D AutoBGM: <color=lime>{(autoBgmEnabled ? "On" : "Off")}</color>");
+        }
+
+        private void HandleClear(string[] tokens)
+        {
+            var keepBgm = HasTokenIgnoreCase(tokens, 2, "keepbgm");
+
             foreach (var kv in bgSprList)
             {
                 var entry = kv.Value;
@@ -730,6 +841,174 @@ namespace ArisStudio.Image
             }
 
             onL2dHideUiChanged?.Invoke(false);
+            if (!keepBgm)
+            {
+                soundFactory?.RestorePreL2dBgm();
+            }
+        }
+
+        private string ResolveBgmForEntry(BgSprEntry entry, string inlineBgm, bool forceBgm)
+        {
+            if (!string.IsNullOrEmpty(inlineBgm)) return inlineBgm;
+            if (!string.IsNullOrEmpty(entry.boundBgm)) return entry.boundBgm;
+            if (!forceBgm && !autoBgmEnabled) return null;
+            if (string.IsNullOrEmpty(entry.assetKey)) return null;
+
+            if (bgmMap.TryGetValue(entry.assetKey, out var mapped) && !string.IsNullOrEmpty(mapped))
+            {
+                return mapped;
+            }
+
+            var stem = Path.GetFileNameWithoutExtension(entry.assetKey);
+            if (!string.IsNullOrEmpty(stem) && bgmMap.TryGetValue(stem, out mapped) && !string.IsNullOrEmpty(mapped))
+            {
+                return mapped;
+            }
+
+            return null;
+        }
+
+        private void LoadBgmMap()
+        {
+            bgmMap.Clear();
+            if (string.IsNullOrEmpty(l2dDataPath) || IsHttpUrl(l2dDataPath)) return;
+
+            var mapPath = Path.Combine(ToLocalFilePath(l2dDataPath), "l2d_bgm_map.json");
+            if (!File.Exists(mapPath)) return;
+
+            try
+            {
+                var jsonText = File.ReadAllText(mapPath, Encoding.UTF8);
+                ParseFlatJsonStringMap(jsonText, bgmMap);
+                if (bgmMap.Count > 0)
+                {
+                    debugConsole?.PrintLog($"Loaded L2D BGM Map: <color=lime>{bgmMap.Count}</color>");
+                }
+            }
+            catch (Exception ex)
+            {
+                debugConsole?.PrintLog($"<color=yellow>Failed to load l2d_bgm_map.json: {ex.Message}</color>");
+            }
+        }
+
+        private static bool HasTokenIgnoreCase(string[] tokens, int startIndex, string target)
+        {
+            if (tokens == null) return false;
+            for (var i = startIndex; i < tokens.Length; i++)
+            {
+                if (tokens[i].Equals(target, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void ParseFlatJsonStringMap(string json, Dictionary<string, string> target)
+        {
+            if (string.IsNullOrEmpty(json)) return;
+
+            var i = 0;
+            var len = json.Length;
+            if (len > 0 && json[0] == '\uFEFF') i = 1;
+
+            SkipJsonWhitespace(json, ref i);
+            if (i >= len || json[i] != '{') return;
+            i++;
+
+            while (i < len)
+            {
+                SkipJsonWhitespace(json, ref i);
+                if (i >= len) break;
+                if (json[i] == '}') break;
+                if (json[i] == ',')
+                {
+                    i++;
+                    continue;
+                }
+
+                if (json[i] != '"') break;
+                var key = ReadJsonString(json, ref i);
+
+                SkipJsonWhitespace(json, ref i);
+                if (i >= len || json[i] != ':') break;
+                i++;
+
+                SkipJsonWhitespace(json, ref i);
+                if (i < len && json[i] == '"')
+                {
+                    var val = ReadJsonString(json, ref i);
+                    if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(val))
+                    {
+                        target[key] = val;
+                    }
+                }
+                else
+                {
+                    // Skip non-string primitive token cleanly up to next ',' or '}'.
+                    while (i < len && json[i] != ',' && json[i] != '}')
+                    {
+                        i++;
+                    }
+                }
+            }
+        }
+
+        private static void SkipJsonWhitespace(string s, ref int index)
+        {
+            while (index < s.Length && char.IsWhiteSpace(s[index]))
+            {
+                index++;
+            }
+        }
+
+        private static string ReadJsonString(string s, ref int index)
+        {
+            if (index >= s.Length || s[index] != '"') return string.Empty;
+            index++;
+
+            var sb = new StringBuilder();
+            while (index < s.Length)
+            {
+                var c = s[index++];
+                if (c == '"')
+                {
+                    return sb.ToString();
+                }
+
+                if (c == '\\' && index < s.Length)
+                {
+                    var esc = s[index++];
+                    switch (esc)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (index + 4 <= s.Length &&
+                                int.TryParse(s.Substring(index, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var code))
+                            {
+                                sb.Append((char)code);
+                                index += 4;
+                            }
+                            break;
+                        default:
+                            sb.Append(esc);
+                            break;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+
+            return sb.ToString();
         }
 
         private bool HasActiveBgSpr()

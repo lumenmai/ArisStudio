@@ -31,6 +31,33 @@ namespace ArisStudio.Sound
             }
         }
 
+        public bool IsPlaying
+        {
+            get
+            {
+                EnsureSource();
+                return bgm != null && bgm.isPlaying;
+            }
+        }
+
+        public float CurrentTime
+        {
+            get
+            {
+                EnsureSource();
+                return bgm != null ? bgm.time : 0f;
+            }
+        }
+
+        public float CurrentVolume
+        {
+            get
+            {
+                EnsureSource();
+                return bgm != null ? bgm.volume : 0f;
+            }
+        }
+
         private void Awake()
         {
             EnsureSource();
@@ -85,6 +112,24 @@ namespace ArisStudio.Sound
             bgm.clip = ac;
             bgm.loop = true;
             lastPlaybackTime = 0f;
+            bgm.Play();
+        }
+
+        public void PlayClipAtTime(AudioClip clip, float startTime, float volume)
+        {
+            EnsureSource();
+            if (bgm == null || clip == null) return;
+            StopFade();
+            down = false;
+            ClearLoopInterval();
+            bgm.clip = clip;
+            bgm.loop = true;
+            var clampedTime = Mathf.Clamp(startTime, 0f, Mathf.Max(0f, clip.length - 0.05f));
+            bgm.time = clampedTime;
+            lastPlaybackTime = clampedTime;
+            var clampedVol = Mathf.Clamp01(volume);
+            bgm.volume = clampedVol;
+            ApplyVolumeUI(clampedVol);
             bgm.Play();
         }
 
