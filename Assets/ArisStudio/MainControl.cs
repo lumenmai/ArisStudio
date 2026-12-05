@@ -250,7 +250,8 @@ namespace ArisStudio
         {
             try
             {
-                var textSplit = text.Split(' ');
+                var textSplit = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (textSplit.Length < 4) return;
                 switch (textSplit[1])
                 {
                     case "spr":
@@ -307,6 +308,12 @@ namespace ArisStudio
                     case "se":
                     {
                         soundFactory.LoadSoundEffect(textSplit[2], textSplit[3]);
+                        break;
+                    }
+                    case "voice":
+                    {
+                        var voiceRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
+                        soundFactory.LoadVoice(textSplit[2], voiceRelPath);
                         break;
                     }
                 }
@@ -489,6 +496,9 @@ namespace ArisStudio
                         soundFactory.SoundCommand(text);
                         break;
                     case "se":
+                        soundFactory.SoundCommand(text);
+                        break;
+                    case "voice":
                         soundFactory.SoundCommand(text);
                         break;
 

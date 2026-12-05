@@ -1,4 +1,5 @@
-﻿using UnityEngine;
+﻿using System.Collections;
+using UnityEngine;
 using UnityEngine.UI;
 
 namespace ArisStudio.Sound
@@ -15,13 +16,51 @@ namespace ArisStudio.Sound
         private const float ChangeDownTime = 1;
         private float ov;
 
-        private void Start()
+        private bool hasLoopInterval;
+        private float loopStartSec;
+        private float loopEndSec;
+        private float lastPlaybackTime;
+        private Coroutine fadeCoroutine;
+
+        public AudioClip CurrentClip
         {
-            bgm = GetComponent<AudioSource>();
+            get
+            {
+                EnsureSource();
+                return bgm != null ? bgm.clip : null;
+            }
+        }
+
+        private void Awake()
+        {
+            EnsureSource();
+        }
+
+        private void EnsureSource()
+        {
+            if (bgm == null)
+            {
+                bgm = GetComponent<AudioSource>();
+            }
         }
 
         private void Update()
         {
+            if (bgm != null && hasLoopInterval && bgm.isPlaying && bgm.clip != null)
+            {
+                var currentTime = bgm.time;
+                // Handle both crossing endSec and wrap-around at clip end when endSec is near clip.length.
+                if (currentTime >= loopEndSec || (lastPlaybackTime > currentTime && lastPlaybackTime >= loopStartSec))
+                {
+                    bgm.time = loopStartSec;
+                    lastPlaybackTime = loopStartSec;
+                }
+                else
+                {
+                    lastPlaybackTime = currentTime;
+                }
+            }
+
             if (!down) return;
             downTime += Time.deltaTime;
 
@@ -39,52 +78,156 @@ namespace ArisStudio.Sound
 
         public void SetBgm(AudioClip ac)
         {
+            EnsureSource();
+            StopFade();
+            down = false;
+            ClearLoopInterval();
             bgm.clip = ac;
             bgm.loop = true;
+            lastPlaybackTime = 0f;
             bgm.Play();
         }
 
         public void Play()
         {
+            EnsureSource();
             bgm.Play();
         }
 
         public void Pause()
         {
+            EnsureSource();
             bgm.Pause();
         }
 
         public void Stop()
         {
+            EnsureSource();
+            StopFade();
+            down = false;
+            lastPlaybackTime = 0f;
             bgm.Stop();
         }
 
         public void Loop()
         {
+            EnsureSource();
             bgm.loop = true;
         }
 
         public void Once()
         {
+            EnsureSource();
+            ClearLoopInterval();
             bgm.loop = false;
+        }
+
+        public bool SetLoopInterval(float startSec, float endSec)
+        {
+            EnsureSource();
+            if (bgm.clip == null) return false;
+            if (startSec < 0f || startSec >= endSec || endSec > bgm.clip.length) return false;
+
+            hasLoopInterval = true;
+            loopStartSec = startSec;
+            loopEndSec = endSec;
+            bgm.loop = true;
+
+            if (bgm.isPlaying && bgm.time >= loopEndSec)
+            {
+                bgm.time = loopStartSec;
+                lastPlaybackTime = loopStartSec;
+            }
+            else
+            {
+                lastPlaybackTime = bgm.time;
+            }
+
+            return true;
+        }
+
+        public void ClearLoopInterval()
+        {
+            hasLoopInterval = false;
+            loopStartSec = 0f;
+            loopEndSec = 0f;
+            lastPlaybackTime = 0f;
         }
 
         public void SetVolume(float v)
         {
-            vSlider.value = v * 10;
-            vText.text = $"{v:F1} v";
+            EnsureSource();
+            StopFade();
+            down = false;
+            v = Mathf.Clamp01(v);
+            ApplyVolumeUI(v);
             bgm.volume = v;
         }
 
         public void ChangeVolume()
         {
-            var vTmp = vSlider.value / 10;
-            vText.text = $"{vTmp:F1} v";
+            EnsureSource();
+            StopFade();
+            down = false;
+            var vTmp = vSlider != null ? Mathf.Clamp01(vSlider.value / 10f) : bgm.volume;
+            if (vText != null) vText.text = $"{vTmp:F1} v";
             bgm.volume = vTmp;
+        }
+
+        public void Fade(float targetVol, float duration)
+        {
+            EnsureSource();
+            StopFade();
+            down = false;
+            targetVol = Mathf.Clamp01(targetVol);
+
+            if (duration <= 0f)
+            {
+                SetVolume(targetVol);
+                return;
+            }
+
+            fadeCoroutine = StartCoroutine(FadeRoutine(targetVol, duration));
+        }
+
+        private IEnumerator FadeRoutine(float targetVol, float duration)
+        {
+            var startVol = bgm.volume;
+            var elapsed = 0f;
+
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                var vol = Mathf.Lerp(startVol, targetVol, t);
+                bgm.volume = vol;
+                ApplyVolumeUI(vol);
+                yield return null;
+            }
+
+            bgm.volume = targetVol;
+            ApplyVolumeUI(targetVol);
+            fadeCoroutine = null;
+        }
+
+        private void StopFade()
+        {
+            if (fadeCoroutine == null) return;
+            StopCoroutine(fadeCoroutine);
+            fadeCoroutine = null;
+        }
+
+        private void ApplyVolumeUI(float v)
+        {
+            // BgmSetting slider uses WholeNumbers=1 (0..10); avoid OnValueChanged overwriting exact volume.
+            if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(v * 10f));
+            if (vText != null) vText.text = $"{v:F1} v";
         }
 
         public void Down()
         {
+            EnsureSource();
+            StopFade();
             ov = bgm.volume;
             down = true;
         }

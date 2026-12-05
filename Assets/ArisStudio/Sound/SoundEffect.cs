@@ -1,91 +1,380 @@
-﻿using UnityEngine;
+﻿using System.Collections.Generic;
+using UnityEngine;
 using UnityEngine.UI;
 
 namespace ArisStudio.Sound
 {
     public class SoundEffect : MonoBehaviour
     {
+        private const int MaxChannels = 16;
+
         public Slider vSlider;
         public Text vText;
 
-        private AudioSource se;
+        private class SeChannel
+        {
+            public AudioSource source;
+            public string activeId;
+            public float channelVolume = 1f;
+            public bool isPaused;
+            public int startOrder;
+        }
+
+        private readonly List<SeChannel> channels = new List<SeChannel>();
+        private readonly Dictionary<string, float> idVolumes = new Dictionary<string, float>();
+        private SeChannel lastUsedChannel;
+        private int nextStartOrder;
+        private float globalVolume = 1f;
+        private bool initialized;
 
         private bool down;
         private float downTime;
         private const float ChangeDownTime = 1;
         private float ov;
 
-        private void Start()
+        private void Awake()
         {
-            se = GetComponent<AudioSource>();
+            EnsureInitialized();
+        }
+
+        private void EnsureInitialized()
+        {
+            if (initialized) return;
+            initialized = true;
+
+            var primary = GetComponent<AudioSource>();
+            if (primary == null)
+            {
+                primary = gameObject.AddComponent<AudioSource>();
+            }
+            primary.playOnAwake = false;
+
+            channels.Add(new SeChannel
+            {
+                source = primary,
+                channelVolume = 1f
+            });
+
+            if (vSlider != null)
+            {
+                globalVolume = Mathf.Clamp01(vSlider.value / 10f);
+                if (vText != null) vText.text = $"{globalVolume:F1} v";
+            }
+            else
+            {
+                globalVolume = primary.volume;
+            }
         }
 
         private void Update()
         {
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (!ch.source.isPlaying && !ch.isPaused && ch.activeId != null)
+                {
+                    ch.activeId = null;
+                }
+            }
+
             if (!down) return;
             downTime += Time.deltaTime;
 
             if (downTime >= ChangeDownTime || downTime / ChangeDownTime >= 0.95f)
             {
                 downTime = 0;
-                se.volume = 0;
+                globalVolume = 0f;
+                ApplyVolumes();
                 down = false;
             }
             else
             {
-                se.volume = downTime / ChangeDownTime * ov;
+                globalVolume = downTime / ChangeDownTime * ov;
+                ApplyVolumes();
             }
+        }
+
+        public void ResetState()
+        {
+            EnsureInitialized();
+            Stop();
+            idVolumes.Clear();
+            lastUsedChannel = null;
+            ChangeVolume();
         }
 
         public void SetSoundEffect(AudioClip ac)
         {
-            se.clip = ac;
-            se.loop = false;
-            se.Play();
+            PlaySoundEffect(ac != null ? ac.name : string.Empty, ac, false);
+        }
+
+        public void PlaySoundEffect(string id, AudioClip ac, bool loop = false)
+        {
+            if (ac == null) return;
+            EnsureInitialized();
+            down = false;
+
+            SeChannel target = null;
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.activeId == id && ch.source.loop && (ch.source.isPlaying || ch.isPaused))
+                {
+                    target = ch;
+                    break;
+                }
+            }
+
+            if (target == null)
+            {
+                target = AcquireChannel();
+            }
+            else
+            {
+                target.source.Stop();
+            }
+
+            target.activeId = id;
+            target.channelVolume = GetIdVolume(id);
+            target.source.clip = ac;
+            target.source.loop = loop;
+            target.source.volume = globalVolume * target.channelVolume;
+            target.isPaused = false;
+            target.startOrder = ++nextStartOrder;
+            target.source.Play();
+
+            lastUsedChannel = target;
+        }
+
+        private SeChannel AcquireChannel()
+        {
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (!ch.source.isPlaying && !ch.isPaused)
+                {
+                    return ch;
+                }
+            }
+
+            if (channels.Count < MaxChannels)
+            {
+                var child = new GameObject($"SE_Channel_{channels.Count}");
+                child.transform.SetParent(transform, false);
+                var src = child.AddComponent<AudioSource>();
+                src.playOnAwake = false;
+
+                var created = new SeChannel
+                {
+                    source = src,
+                    channelVolume = 1f
+                };
+                channels.Add(created);
+                return created;
+            }
+
+            SeChannel evict = null;
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (!ch.source.loop && (evict == null || ch.startOrder < evict.startOrder))
+                {
+                    evict = ch;
+                }
+            }
+
+            if (evict == null)
+            {
+                for (var i = 0; i < channels.Count; i++)
+                {
+                    var ch = channels[i];
+                    if (evict == null || ch.startOrder < evict.startOrder)
+                    {
+                        evict = ch;
+                    }
+                }
+            }
+
+            evict.source.Stop();
+            evict.isPaused = false;
+            evict.activeId = null;
+            return evict;
+        }
+
+        private float GetIdVolume(string id)
+        {
+            return !string.IsNullOrEmpty(id) && idVolumes.TryGetValue(id, out var vol) ? vol : 1f;
+        }
+
+        private void ApplyVolumes()
+        {
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                ch.source.volume = globalVolume * ch.channelVolume;
+            }
         }
 
         public void Play()
         {
-            se.Play();
+            EnsureInitialized();
+            var resumedAny = false;
+
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.isPaused && ch.source.clip != null)
+                {
+                    ch.isPaused = false;
+                    ch.source.Play();
+                    resumedAny = true;
+                }
+            }
+
+            if (!resumedAny && lastUsedChannel != null && lastUsedChannel.source.clip != null && !lastUsedChannel.source.isPlaying)
+            {
+                lastUsedChannel.source.Play();
+            }
         }
 
         public void Pause()
         {
-            se.Pause();
+            EnsureInitialized();
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.source.isPlaying)
+                {
+                    ch.source.Pause();
+                    ch.isPaused = true;
+                }
+            }
+        }
+
+        public void Pause(string id)
+        {
+            EnsureInitialized();
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.activeId == id && ch.source.isPlaying)
+                {
+                    ch.source.Pause();
+                    ch.isPaused = true;
+                }
+            }
         }
 
         public void Stop()
         {
-            se.Stop();
+            EnsureInitialized();
+            down = false;
+            for (var i = 0; i < channels.Count; i++)
+            {
+                StopChannel(channels[i]);
+            }
+            lastUsedChannel = null;
+        }
+
+        public void Stop(string id)
+        {
+            EnsureInitialized();
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.activeId == id)
+                {
+                    StopChannel(ch);
+                    if (lastUsedChannel == ch)
+                    {
+                        lastUsedChannel = null;
+                    }
+                }
+            }
+        }
+
+        private static void StopChannel(SeChannel ch)
+        {
+            ch.source.Stop();
+            ch.source.loop = false;
+            ch.activeId = null;
+            ch.isPaused = false;
         }
 
         public void Loop()
         {
-            se.loop = true;
+            EnsureInitialized();
+            if (lastUsedChannel != null)
+            {
+                lastUsedChannel.source.loop = true;
+            }
         }
 
         public void Once()
         {
-            se.loop = false;
+            EnsureInitialized();
+            if (lastUsedChannel != null)
+            {
+                lastUsedChannel.source.loop = false;
+            }
+        }
+
+        public void Once(string id)
+        {
+            EnsureInitialized();
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.activeId == id)
+                {
+                    ch.source.loop = false;
+                }
+            }
         }
 
         public void SetVolume(float v)
         {
-            vSlider.value = v * 10;
-            vText.text = $"{v:F1} v";
-            se.volume = v;
+            EnsureInitialized();
+            down = false;
+            globalVolume = Mathf.Clamp01(v);
+            if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(globalVolume * 10f));
+            if (vText != null) vText.text = $"{globalVolume:F1} v";
+            ApplyVolumes();
+        }
+
+        public void SetChannelVolume(string id, float v)
+        {
+            EnsureInitialized();
+            var clamped = Mathf.Clamp01(v);
+            idVolumes[id] = clamped;
+
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch.activeId == id)
+                {
+                    ch.channelVolume = clamped;
+                    ch.source.volume = globalVolume * ch.channelVolume;
+                }
+            }
         }
 
         public void ChangeVolume()
         {
-            var vTmp = vSlider.value / 10;
-            vText.text = $"{vTmp:F1} v";
-            se.volume = vTmp;
+            EnsureInitialized();
+            down = false;
+            if (vSlider != null)
+            {
+                globalVolume = Mathf.Clamp01(vSlider.value / 10f);
+            }
+            if (vText != null) vText.text = $"{globalVolume:F1} v";
+            ApplyVolumes();
         }
 
         public void Down()
         {
-            ov = se.volume;
+            EnsureInitialized();
+            ov = globalVolume;
             down = true;
         }
     }
