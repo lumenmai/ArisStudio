@@ -6,21 +6,37 @@ namespace ArisStudio.Spr
     {
         private GameObject emo;
 
+        private void EnsureEmotionObject()
+        {
+            if (emo == null)
+            {
+                var emoTf = transform.Find("Emotion");
+                if (emoTf != null)
+                {
+                    emo = emoTf.gameObject;
+                }
+            }
+        }
+
         public void InitEmoticon()
         {
-            emo = transform.Find("Emotion").gameObject;
+            EnsureEmotionObject();
+            if (emo == null) return;
             emo.transform.position = new Vector3(-3.5f, 16, -1);
         }
 
         public void InitEmoticon(float scale)
         {
-            emo = transform.Find("Emotion").gameObject;
+            EnsureEmotionObject();
+            if (emo == null) return;
             emo.transform.position = new Vector3(-3.5f, 16, -1);
             emo.transform.localScale = new Vector3(emo.transform.localScale.x / scale, emo.transform.localScale.y / scale, scale);
         }
 
         public void PlayEmoticon(string emoticon)
         {
+            EnsureEmotionObject();
+            if (emo == null) return;
             emo.GetComponent<OldEmoticonScript>().EmoPlay(emoticon);
         }
     }
