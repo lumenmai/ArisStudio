@@ -1055,10 +1055,19 @@ namespace ArisStudio
 
             if (!string.IsNullOrEmpty(mods.Talk))
             {
-                outLines.Add("l2d talk " + mods.Talk);
+                if (!string.IsNullOrEmpty(mods.Voice))
+                {
+                    var inlineVoiceSpec = FormatInlineL2dVoiceSpec(mods.Voice);
+                    outLines.Add(string.IsNullOrEmpty(inlineVoiceSpec)
+                        ? "l2d talk " + mods.Talk
+                        : "l2d talk " + mods.Talk + " voice=" + inlineVoiceSpec);
+                }
+                else
+                {
+                    outLines.Add("l2d talk " + mods.Talk);
+                }
             }
-
-            if (!string.IsNullOrEmpty(mods.Voice))
+            else if (!string.IsNullOrEmpty(mods.Voice))
             {
                 var voiceId = RegisterImplicitVoice(ctx, mods.Voice);
                 outLines.Add("voice play " + voiceId);
@@ -2606,6 +2615,24 @@ namespace ArisStudio
                 sb.Append(char.IsWhiteSpace(raw[i]) ? '_' : raw[i]);
             }
             return sb.ToString();
+        }
+
+        private static string FormatInlineL2dVoiceSpec(string voiceSpec)
+        {
+            if (string.IsNullOrEmpty(voiceSpec)) return string.Empty;
+
+            var parts = voiceSpec.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return string.Empty;
+
+            var normalized = new List<string>(parts.Length);
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var trimmed = parts[i].Trim();
+                if (trimmed.Length == 0) continue;
+                normalized.Add(SanitizeTokenId(trimmed));
+            }
+
+            return normalized.Count > 0 ? string.Join("+", normalized) : string.Empty;
         }
 
         private static string SanitizeBackticks(string text)

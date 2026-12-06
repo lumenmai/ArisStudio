@@ -644,6 +644,21 @@ namespace ArisStudio.Sound
 
         #region Load Sound
 
+        public bool HasLoadedBgm(string id)
+        {
+            return !string.IsNullOrEmpty(id) && bgmList.TryGetValue(id, out var clip) && clip != null;
+        }
+
+        public bool HasLoadedSe(string id)
+        {
+            return !string.IsNullOrEmpty(id) && soundEffectList.TryGetValue(id, out var clip) && clip != null;
+        }
+
+        public bool HasLoadedVoice(string id)
+        {
+            return !string.IsNullOrEmpty(id) && voiceList.TryGetValue(id, out var clip) && clip != null;
+        }
+
         public void LoadBgm(string nameId, string bgmName)
         {
             StartCoroutine(LoadSound(nameId, bgmName, "Bgm"));
@@ -720,7 +735,7 @@ namespace ArisStudio.Sound
             }
 
             var fullPath = BuildSoundPath(basePath, soundName);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(fullPath, SelectAudioType(soundName)))
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(soundName)))
             {
                 yield return www.SendWebRequest();
                 if (www.result != UnityWebRequest.Result.Success)
@@ -1451,7 +1466,7 @@ namespace ArisStudio.Sound
             {
                 var fileName = ResolveL2dBgmFileName(bgmIdOrFile);
                 var fullPath = BuildSoundPath(bgmDataPath, fileName);
-                using (var www = UnityWebRequestMultimedia.GetAudioClip(fullPath, SelectAudioType(fileName)))
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(fileName)))
                 {
                     yield return www.SendWebRequest();
                     if (version != l2dBgmRequestVersion) yield break;

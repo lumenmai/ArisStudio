@@ -155,6 +155,45 @@ namespace ArisStudio.Image
             bgSprList.Clear();
         }
 
+        public bool HasLoadedBgSpr(string id)
+        {
+            return !string.IsNullOrEmpty(id) && bgSprList.TryGetValue(id, out var entry) && entry != null && entry.gameObject != null;
+        }
+
+        public void HideAllForHotPreview()
+        {
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry == null) continue;
+
+                entry.animVersion++;
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                entry.timelinePlaying = false;
+                StopEntryCoroutines(entry);
+
+                if (entry.gameObject != null)
+                {
+                    entry.gameObject.transform.localPosition = entry.baseLocalPosition;
+                    entry.gameObject.transform.localScale = entry.baseLocalScale;
+                    entry.gameObject.SetActive(false);
+                }
+
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition;
+                    entry.introSceneGo.transform.localScale = entry.baseLocalScale;
+                    entry.introSceneGo.SetActive(false);
+                }
+            }
+
+            activeL2dId = null;
+            onL2dHideUiChanged?.Invoke(false);
+            soundFactory?.KeepL2dBgm();
+            soundFactory?.StopL2dVoice();
+        }
+
         public void LoadBgSpr(string id, string name, float scale = 0f, string anim = null, string boundBgm = null)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;

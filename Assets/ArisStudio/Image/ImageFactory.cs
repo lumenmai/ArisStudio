@@ -98,6 +98,16 @@ namespace ArisStudio.Image
 
         #region Load Image
 
+        public bool HasLoadedBg(string id)
+        {
+            return !string.IsNullOrEmpty(id) && backgroundList.TryGetValue(id, out var tex) && tex != null;
+        }
+
+        public bool HasLoadedCover(string id)
+        {
+            return !string.IsNullOrEmpty(id) && coverList.TryGetValue(id, out var tex) && tex != null;
+        }
+
         public void LoadBackground(string nameId, string bgName)
         {
             StartCoroutine(LoadImage(nameId, bgName, "Background"));

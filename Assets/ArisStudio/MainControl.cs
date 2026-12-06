@@ -81,11 +81,18 @@ namespace ArisStudio
         private int cliStartLinePending;
         private string cliStartTargetPending;
         private Coroutine cliAutoStartCoroutine;
+        private Coroutine hotPreviewCoroutine;
         private string lastCliScriptUri;
         private string lastCliScriptDisplayName;
         private string lastExternalScriptUri;
         private string lastExternalScriptPath;
         private ScriptPickerUI scriptPickerUI;
+        private volatile string currentScriptName = string.Empty;
+        private volatile int currentSourceLineNumber;
+        private readonly Dictionary<string, string> loadedAssetSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        public string CurrentScriptName => currentScriptName ?? string.Empty;
+        public int CurrentSourceLineNumber => currentSourceLineNumber;
 
         private string localDataRootPath;
         private string textDataPath;
@@ -523,6 +530,12 @@ namespace ArisStudio
             return FormatSourceLinePrefix(runLineNumber);
         }
 
+        private void UpdateCurrentSourceLineNumber(int expandedIndex, int fallbackLine = 0)
+        {
+            var src = GetSourceLineNumber(expandedIndex);
+            currentSourceLineNumber = src > 0 ? src : (fallbackLine > 0 ? fallbackLine : 0);
+        }
+
         public void SetSelect(string tName)
         {
             if (string.IsNullOrEmpty(tName) || !targetList.TryGetValue(tName, out var targetLine))
@@ -536,6 +549,7 @@ namespace ArisStudio
             }
 
             runLineNumber = targetLine;
+            UpdateCurrentSourceLineNumber(targetLine, currentSourceLineNumber);
             isSelecting = false;
             isPlaying = true;
             debugConsole?.PrintLog($"Select: <color=lime>{tName}</color>");
@@ -546,6 +560,7 @@ namespace ArisStudio
         // ReSharper disable Unity.PerformanceAnalysis
         public void RunText(string text)
         {
+            UpdateCurrentSourceLineNumber(runLineNumber, currentSourceLineNumber);
             try
             {
                 ParseTextIntoCommand(text);
@@ -579,6 +594,7 @@ namespace ArisStudio
             if (!string.IsNullOrEmpty(lastCliScriptUri) &&
                 string.Equals(trimmed, lastCliScriptDisplayName, StringComparison.Ordinal))
             {
+                currentScriptName = lastCliScriptDisplayName ?? string.Empty;
                 StartCoroutine(SetTextData(lastCliScriptUri));
                 return;
             }
@@ -590,6 +606,7 @@ namespace ArisStudio
             {
                 lastExternalScriptUri = null;
                 lastExternalScriptPath = null;
+                currentScriptName = string.Empty;
                 StartCoroutine(SetTextData(Path.Combine(textDataPath ?? string.Empty, ".txt")));
                 return;
             }
@@ -598,6 +615,7 @@ namespace ArisStudio
                 !string.IsNullOrEmpty(lastExternalScriptPath) &&
                 string.Equals(trimmed, lastExternalScriptPath, StringComparison.OrdinalIgnoreCase))
             {
+                currentScriptName = Path.GetFileNameWithoutExtension(lastExternalScriptPath) ?? string.Empty;
                 StartCoroutine(SetTextData(lastExternalScriptUri, true, lastExternalScriptPath));
                 return;
             }
@@ -610,12 +628,14 @@ namespace ArisStudio
                     var uri = new Uri(fullPath).AbsoluteUri;
                     lastExternalScriptPath = fullPath;
                     lastExternalScriptUri = uri;
+                    currentScriptName = Path.GetFileNameWithoutExtension(fullPath) ?? string.Empty;
                     StartCoroutine(SetTextData(uri, true, fullPath));
                 }
                 else
                 {
                     lastExternalScriptUri = null;
                     lastExternalScriptPath = null;
+                    currentScriptName = Path.GetFileNameWithoutExtension(trimmed) ?? string.Empty;
                     StartCoroutine(SetTextData(trimmed));
                 }
 
@@ -634,12 +654,14 @@ namespace ArisStudio
                 var uri = new Uri(fullPath).AbsoluteUri;
                 lastExternalScriptPath = fullPath;
                 lastExternalScriptUri = uri;
+                currentScriptName = Path.GetFileNameWithoutExtension(fullPath) ?? string.Empty;
                 StartCoroutine(SetTextData(uri, true, fullPath));
                 return;
             }
 
             lastExternalScriptUri = null;
             lastExternalScriptPath = null;
+            currentScriptName = relativeName ?? string.Empty;
             StartCoroutine(SetTextData(txtRootCandidate, true, relativeName));
         }
 
@@ -650,6 +672,7 @@ namespace ArisStudio
             lastExternalScriptUri = null;
             lastExternalScriptPath = null;
             var relativeName = NormalizeRelativeScriptName(txtName);
+            currentScriptName = relativeName ?? string.Empty;
             var relativeFsPath = relativeName.Replace('/', Path.DirectorySeparatorChar);
             StartCoroutine(SetTextData(Path.Combine(textDataPath, $"{relativeFsPath}.txt")));
         }
@@ -722,6 +745,7 @@ namespace ArisStudio
             string scriptArg = null;
             var lineArg = 0;
             string targetArg = null;
+            var previewPort = 0;
 
             for (var i = 1; i < args.Length; i++)
             {
@@ -775,6 +799,26 @@ namespace ArisStudio
                 {
                     targetArg = arg.Substring("--target=".Length);
                 }
+                else if ((arg.Equals("-preview-port", StringComparison.OrdinalIgnoreCase) ||
+                          arg.Equals("--preview-port", StringComparison.OrdinalIgnoreCase)) &&
+                         i + 1 < args.Length)
+                {
+                    int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out previewPort);
+                }
+                else if (arg.StartsWith("-preview-port=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int.TryParse(arg.Substring("-preview-port=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out previewPort);
+                }
+                else if (arg.StartsWith("--preview-port=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int.TryParse(arg.Substring("--preview-port=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out previewPort);
+                }
+            }
+
+            if (previewPort >= 1024 && previewPort <= 65535)
+            {
+                var bridge = GetComponent<PreviewBridge>() ?? gameObject.AddComponent<PreviewBridge>();
+                bridge.StartListening(this, previewPort);
             }
 
             if (enableAuto)
@@ -816,6 +860,7 @@ namespace ArisStudio
                 var displayName = Path.GetFileNameWithoutExtension(fullPath);
                 lastCliScriptUri = uri;
                 lastCliScriptDisplayName = displayName;
+                currentScriptName = displayName ?? string.Empty;
                 if (loadTxtInputField != null)
                 {
                     loadTxtInputField.text = displayName;
@@ -833,6 +878,7 @@ namespace ArisStudio
                     var uri = new Uri(fullPath).AbsoluteUri;
                     lastCliScriptUri = uri;
                     lastCliScriptDisplayName = scriptName;
+                    currentScriptName = scriptName ?? string.Empty;
                     if (loadTxtInputField != null)
                     {
                         loadTxtInputField.text = scriptName;
@@ -852,9 +898,14 @@ namespace ArisStudio
 
         private IEnumerator SetTextData(string textPath, bool saveLastScript = false, string scriptMemoryValue = null)
         {
+            var expectedSession = scheduleSessionVersion;
             using (var www = UnityWebRequest.Get(textPath))
             {
                 yield return www.SendWebRequest();
+                if (expectedSession != scheduleSessionVersion)
+                {
+                    yield break;
+                }
                 if (www.result != UnityWebRequest.Result.Success)
                 {
                     cliAutoStartPending = false;
@@ -942,37 +993,28 @@ namespace ArisStudio
                     var enableAuto = cliAutoEnablePending;
                     cliAutoStartPending = false;
                     cliAutoEnablePending = false;
+                    UpdateCurrentSourceLineNumber(runLineNumber, pendingCliLine);
                     cliAutoStartCoroutine = StartCoroutine(
                         StartCliPlaybackRoutine(enableAuto, scheduleSessionVersion, runLineNumber, hasCliJumpTarget));
+                }
+                else
+                {
+                    UpdateCurrentSourceLineNumber(runLineNumber, pendingCliLine);
                 }
             }
         }
 
-        private IEnumerator StartCliPlaybackRoutine(
-            bool enableAuto,
-            int expectedSessionVersion,
-            int expectedStartLine,
-            bool replayPreTargetState = false)
+        private void CloseTransientPanels()
         {
-            // Close DebugConsole and Settings panel so CLI-launched stories start directly in player view.
             if (debugConsole != null && debugConsole.gameObject.activeSelf)
             {
                 debugConsole.gameObject.SetActive(false);
             }
 
             var shortcut = FindObjectOfType<OtherShortcut>();
-            if (shortcut != null)
+            if (shortcut != null && shortcut.settingArea != null && shortcut.settingArea.activeSelf)
             {
-                if (shortcut.settingArea != null && shortcut.settingArea.activeSelf)
-                {
-                    shortcut.settingArea.SetActive(false);
-                }
-
-                if (enableAuto)
-                {
-                    if (shortcut.autoButtonDefault != null) shortcut.autoButtonDefault.SetActive(false);
-                    if (shortcut.autoButtonSelect != null) shortcut.autoButtonSelect.SetActive(true);
-                }
+                shortcut.settingArea.SetActive(false);
             }
             else
             {
@@ -986,6 +1028,20 @@ namespace ArisStudio
             if (settingAreaGo != null && settingAreaGo.activeSelf)
             {
                 settingAreaGo.SetActive(false);
+            }
+        }
+
+        private IEnumerator StartCliPlaybackRoutine(
+            bool enableAuto,
+            int expectedSessionVersion,
+            int expectedStartLine,
+            bool replayPreTargetState = false)
+        {
+            // Close DebugConsole and Settings panel so CLI-launched stories start directly in player view.
+            CloseTransientPanels();
+            if (enableAuto)
+            {
+                SyncAutoButtonUi(true);
             }
 
             // Allow local async UnityWebRequest preloads (BG/Cover/BGM/SE/Voice) to settle before line 0 runs.
@@ -1018,6 +1074,178 @@ namespace ArisStudio
 
                 isPlaying = true;
             }
+        }
+
+        public void ApplyHotPreview(string scriptName, string rawContent, int targetLine)
+        {
+            if (cliAutoStartCoroutine != null)
+            {
+                StopCoroutine(cliAutoStartCoroutine);
+                cliAutoStartCoroutine = null;
+            }
+
+            if (hotPreviewCoroutine != null)
+            {
+                StopCoroutine(hotPreviewCoroutine);
+                hotPreviewCoroutine = null;
+            }
+
+            cliAutoStartPending = false;
+            cliAutoEnablePending = false;
+            cliStartLinePending = 0;
+            cliStartTargetPending = null;
+            scheduleSessionVersion++;
+
+            isPlaying = false;
+            isWaiting = false;
+            waitTimer = 0f;
+            waitSeconds = 0f;
+            isWaitingL2dTimeline = false;
+            isSelecting = false;
+            isBanner = false;
+            autoTimer = 0f;
+            autoWaitVoice = true;
+            dialogueDisplayMode = DialogueDisplayMode.Auto;
+            pendingSpeakerId = string.Empty;
+
+            if (isAuto)
+            {
+                isAuto = false;
+            }
+            SyncAutoButtonUi(false);
+
+            if (textArea != null)
+            {
+                if (isTyping)
+                {
+                    textArea.PlayAllText();
+                }
+                textArea.gameObject.SetActive(false);
+            }
+            isTyping = false;
+
+            selectButton?.Initialize();
+            if (label != null) label.gameObject.SetActive(false);
+            if (banner != null)
+            {
+                if (banner.blur != null) banner.blur.SetActive(false);
+                if (banner.b1 != null) banner.b1.SetActive(false);
+                if (banner.b2 != null) banner.b2.SetActive(false);
+                banner.CloseBanner();
+            }
+            end?.Clear();
+            subtitleOverlay?.Clear();
+            dialogueLog?.Clear();
+            if (IsDialogueLogOpen)
+            {
+                dialogueLog?.Close();
+            }
+            CloseTransientPanels();
+            ResetUiVisibility();
+
+            sprFactory?.SprCommand("s hideD all");
+            sprFactory?.SprCommand("spr autolayout off");
+            imageFactory?.ImageCommand("bg hideD");
+            imageFactory?.ImageCommand("cover clear");
+            bgSprFactory?.HideAllForHotPreview();
+            screenEffectFactory?.Initialize();
+            cameraController?.Initialize();
+            screenFilterEffect?.Initialize();
+            bgFxFactory?.Initialize();
+            transitionController?.Initialize();
+            videoFactory?.VideoCommand("video stop");
+            soundFactory?.StopVoice();
+            soundFactory?.SoundCommand("se stop");
+
+            currentScriptName = scriptName ?? string.Empty;
+
+            var normalizedContent = (rawContent ?? string.Empty).Replace("\r\n", "\n").Replace("\r", "\n");
+            var rawLines = normalizedContent.Split('\n');
+            var processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
+            textsData = processed.ExpandedLines ?? Array.Empty<string>();
+            textsLength = textsData.Length;
+            expandedToSourceLine = processed.ExpandedToSourceLine ?? Array.Empty<int>();
+
+            if (processed.Diagnostics != null && processed.Diagnostics.Count > 0)
+            {
+                foreach (var diagnostic in processed.Diagnostics)
+                {
+                    if (string.IsNullOrEmpty(diagnostic)) continue;
+                    Debug.LogWarning(diagnostic);
+                }
+            }
+
+            var newLoadsStarted = PreLoadIncremental(textsData, processed.ImplicitPreloadCommands);
+
+            if (textsLength == 0)
+            {
+                runLineNumber = 0;
+                currentSourceLineNumber = targetLine > 0 ? targetLine : 0;
+                return;
+            }
+
+            var clampedTargetLine = targetLine > 0 ? targetLine : 1;
+            var jumpIdx = -1;
+            for (var i = 0; i < textsLength; i++)
+            {
+                var srcLine = GetSourceLineNumber(i);
+                if (srcLine >= clampedTargetLine)
+                {
+                    jumpIdx = i;
+                    break;
+                }
+            }
+
+            if (jumpIdx < 0)
+            {
+                jumpIdx = textsLength - 1;
+            }
+
+            jumpIdx = Mathf.Clamp(jumpIdx, 0, textsLength - 1);
+            runLineNumber = jumpIdx;
+            UpdateCurrentSourceLineNumber(jumpIdx, clampedTargetLine);
+
+            hotPreviewCoroutine = StartCoroutine(
+                ApplyHotPreviewCoroutine(scheduleSessionVersion, jumpIdx, clampedTargetLine, newLoadsStarted));
+        }
+
+        private IEnumerator ApplyHotPreviewCoroutine(
+            int expectedSessionVersion,
+            int jumpIdx,
+            int fallbackLine,
+            int newLoadsStarted)
+        {
+            if (newLoadsStarted > 0)
+            {
+                yield return new WaitForSeconds(0.6f);
+            }
+            else
+            {
+                yield return null;
+            }
+
+            if (expectedSessionVersion != scheduleSessionVersion)
+            {
+                yield break;
+            }
+
+            hotPreviewCoroutine = null;
+
+            if (textsData == null || textsLength == 0 || jumpIdx < 0 || jumpIdx >= textsLength)
+            {
+                yield break;
+            }
+
+            if (jumpIdx > 0)
+            {
+                ReplayStageStateBeforeLine(jumpIdx);
+            }
+
+            runLineNumber = jumpIdx;
+            UpdateCurrentSourceLineNumber(jumpIdx, fallbackLine);
+            ApplyDialogueDisplayMode();
+            isPlaying = true;
+            RunText(textsData[runLineNumber].Trim());
         }
 
         private void ReplayStageStateBeforeLine(int exclusiveEndIndex)
@@ -1467,7 +1695,9 @@ namespace ArisStudio
             selectButton.Initialize();
 
             targetList.Clear();
+            loadedAssetSignatures.Clear();
             expandedToSourceLine = Array.Empty<int>();
+            currentSourceLineNumber = 0;
 
             label.gameObject.SetActive(false);
             banner.CloseBanner();
@@ -1488,6 +1718,11 @@ namespace ArisStudio
                 StopCoroutine(cliAutoStartCoroutine);
                 cliAutoStartCoroutine = null;
             }
+            if (hotPreviewCoroutine != null)
+            {
+                StopCoroutine(hotPreviewCoroutine);
+                hotPreviewCoroutine = null;
+            }
 
             scheduleSessionVersion++;
 
@@ -1497,77 +1732,167 @@ namespace ArisStudio
         // ReSharper disable Unity.PerformanceAnalysis
         public void PreLoad(string text)
         {
-            PreLoad(text, -1);
+            PreLoad(text, -1, false);
         }
 
-        private void PreLoad(string text, int expandedLineIndex)
+        private static string BuildPreloadSignatureKey(string loadType, string assetId)
+        {
+            if (string.IsNullOrEmpty(loadType) || string.IsNullOrEmpty(assetId)) return null;
+            switch (loadType)
+            {
+                case "spr":
+                case "sprc":
+                case "custom":
+                case "customc":
+                case "char":
+                case "charc":
+                    return $"spr:{assetId}";
+                case "bg":
+                    return $"bg:{assetId}";
+                case "cover":
+                    return $"cover:{assetId}";
+                case "bgm":
+                    return $"bgm:{assetId}";
+                case "se":
+                    return $"se:{assetId}";
+                case "voice":
+                    return $"voice:{assetId}";
+                case "bgs":
+                case "l2d":
+                case "spinebg":
+                    return $"bgspr:{assetId}";
+                case "video":
+                    return $"video:{assetId}";
+                default:
+                    return null;
+            }
+        }
+
+        private bool IsPreloadAssetAlreadyLoaded(string loadType, string assetId)
+        {
+            switch (loadType)
+            {
+                case "spr":
+                case "sprc":
+                case "custom":
+                case "customc":
+                case "char":
+                case "charc":
+                    return sprFactory != null && sprFactory.HasLoadedSpr(assetId);
+                case "bg":
+                    return imageFactory != null && imageFactory.HasLoadedBg(assetId);
+                case "cover":
+                    return imageFactory != null && imageFactory.HasLoadedCover(assetId);
+                case "bgm":
+                    return soundFactory != null && soundFactory.HasLoadedBgm(assetId);
+                case "se":
+                    return soundFactory != null && soundFactory.HasLoadedSe(assetId);
+                case "voice":
+                    return soundFactory != null && soundFactory.HasLoadedVoice(assetId);
+                case "bgs":
+                case "l2d":
+                case "spinebg":
+                    return bgSprFactory != null && bgSprFactory.HasLoadedBgSpr(assetId);
+                default:
+                    return false;
+            }
+        }
+
+        private bool PreLoad(string text, int expandedLineIndex, bool skipIfLoaded)
         {
             try
             {
-                var textSplit = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (textSplit.Length < 4) return;
-                switch (textSplit[1].ToLowerInvariant())
+                var textSplit = (text ?? string.Empty).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (textSplit.Length < 4) return false;
+
+                var loadType = textSplit[1].ToLowerInvariant();
+                var assetId = textSplit[2];
+                var normalizedSignature = string.Join(" ", textSplit);
+                var sigKey = BuildPreloadSignatureKey(loadType, assetId);
+
+                if (skipIfLoaded &&
+                    !string.IsNullOrEmpty(sigKey) &&
+                    IsPreloadAssetAlreadyLoaded(loadType, assetId) &&
+                    loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
+                    string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                var startedAsyncLoad = false;
+                switch (loadType)
                 {
                     case "spr":
                     {
-                        sprFactory.CreateSprGameObjectWithDef(textSplit[2], textSplit[3]);
+                        sprFactory.CreateSprGameObjectWithDef(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "sprc":
                     {
-                        sprFactory.CreateSprGameObjectWithComm(textSplit[2], textSplit[3]);
+                        sprFactory.CreateSprGameObjectWithComm(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "custom":
                     {
                         var customImgList = text.Split('[')[1].Split(']')[0].Split(',');
-                        sprFactory.CreateCustomGameObjectWithDef(textSplit[2], float.Parse(textSplit[3]), textSplit[4], textSplit[5],
+                        sprFactory.CreateCustomGameObjectWithDef(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], textSplit[5],
                             customImgList);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "customc":
                     {
                         var customImgList = text.Split('[')[1].Split(']')[0].Split(',');
-                        sprFactory.CreateCustomGameObjectWithComm(textSplit[2], float.Parse(textSplit[3]), textSplit[4], textSplit[5],
+                        sprFactory.CreateCustomGameObjectWithComm(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], textSplit[5],
                             customImgList);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "char":
                     {
                         var charImgList = text.Split('[')[1].Split(']')[0].Split(',');
-                        sprFactory.CreateCharGameObjectWithDef(textSplit[2], float.Parse(textSplit[3]), textSplit[4], charImgList);
+                        sprFactory.CreateCharGameObjectWithDef(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], charImgList);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "charc":
                     {
                         var charImgList = text.Split('[')[1].Split(']')[0].Split(',');
-                        sprFactory.CreateCharGameObjectWithComm(textSplit[2], float.Parse(textSplit[3]), textSplit[4], charImgList);
+                        sprFactory.CreateCharGameObjectWithComm(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], charImgList);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "bg":
                     {
-                        imageFactory.LoadBackground(textSplit[2], textSplit[3]);
+                        imageFactory.LoadBackground(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "cover":
                     {
-                        imageFactory.LoadCover(textSplit[2], textSplit[3]);
+                        imageFactory.LoadCover(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "bgm":
                     {
-                        soundFactory.LoadBgm(textSplit[2], textSplit[3]);
+                        soundFactory.LoadBgm(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "se":
                     {
-                        soundFactory.LoadSoundEffect(textSplit[2], textSplit[3]);
+                        soundFactory.LoadSoundEffect(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "voice":
                     {
                         var voiceRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
-                        soundFactory.LoadVoice(textSplit[2], voiceRelPath);
+                        soundFactory.LoadVoice(assetId, voiceRelPath);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "bgs":
@@ -1606,7 +1931,8 @@ namespace ArisStudio
                             }
                         }
 
-                        bgSprFactory.LoadBgSpr(textSplit[2], textSplit[3], bgScale, bgAnim, boundBgm);
+                        bgSprFactory.LoadBgSpr(assetId, textSplit[3], bgScale, bgAnim, boundBgm);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "spinebg":
@@ -1629,16 +1955,24 @@ namespace ArisStudio
                             }
                         }
 
-                        bgSprFactory.LoadSpineBg(textSplit[2], textSplit[3], sbScale, sbAnim);
+                        bgSprFactory.LoadSpineBg(assetId, textSplit[3], sbScale, sbAnim);
+                        startedAsyncLoad = true;
                         break;
                     }
                     case "video":
                     {
                         var videoRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
-                        videoFactory.LoadVideo(textSplit[2], videoRelPath);
+                        videoFactory.LoadVideo(assetId, videoRelPath);
                         break;
                     }
                 }
+
+                if (!string.IsNullOrEmpty(sigKey))
+                {
+                    loadedAssetSignatures[sigKey] = normalizedSignature;
+                }
+
+                return startedAsyncLoad;
             }
             catch (Exception e)
             {
@@ -1652,13 +1986,30 @@ namespace ArisStudio
                 {
                     Debug.LogException(e);
                 }
+                return false;
             }
+        }
+
+        private int PreLoadIncremental(string[] texts, List<string> implicitPreloadCommands)
+        {
+            targetList.Clear();
+            return ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: false);
         }
 
         private void PreLoad(string[] texts, List<string> implicitPreloadCommands = null, int[] sourceLineMap = null)
         {
             Initialize();
             expandedToSourceLine = sourceLineMap ?? Array.Empty<int>();
+            ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: true);
+        }
+
+        private int ScanTargetsAndPreload(
+            string[] texts,
+            List<string> implicitPreloadCommands,
+            bool skipIfLoaded,
+            bool handleLoadEnd)
+        {
+            var newLoadsStarted = 0;
 
             if (implicitPreloadCommands != null)
             {
@@ -1666,55 +2017,67 @@ namespace ArisStudio
                 {
                     if (!string.IsNullOrWhiteSpace(cmd))
                     {
-                        PreLoad(cmd.Trim(), -1);
+                        if (PreLoad(cmd.Trim(), -1, skipIfLoaded))
+                        {
+                            newLoadsStarted++;
+                        }
                     }
                 }
             }
 
-            for (var lineIndex = 0; lineIndex < texts.Length; lineIndex++)
+            if (texts != null)
             {
-                var text = texts[lineIndex].Trim();
-                if (text.StartsWith("target ", StringComparison.OrdinalIgnoreCase) ||
-                    text.StartsWith("target\t", StringComparison.OrdinalIgnoreCase))
+                for (var lineIndex = 0; lineIndex < texts.Length; lineIndex++)
                 {
-                    var targetName = text.Substring(7).Trim();
-                    if (string.IsNullOrEmpty(targetName))
+                    var text = texts[lineIndex].Trim();
+                    if (text.StartsWith("target ", StringComparison.OrdinalIgnoreCase) ||
+                        text.StartsWith("target\t", StringComparison.OrdinalIgnoreCase))
                     {
-                        var emptyMsg = $"{FormatSourceLinePrefix(lineIndex)}Empty target name.";
-                        Debug.LogWarning(emptyMsg);
-                        debugConsole?.PrintLog($"<color=yellow>{emptyMsg}</color>");
-                    }
-                    else
-                    {
-                        if (targetList.TryGetValue(targetName, out var existingLine))
+                        var targetName = text.Substring(7).Trim();
+                        if (string.IsNullOrEmpty(targetName))
                         {
-                            var dupMsg = $"{FormatSourceLinePrefix(lineIndex)}Duplicate target '{targetName}' (overwriting line {existingLine} with {lineIndex}).";
-                            Debug.LogWarning(dupMsg);
-                            debugConsole?.PrintLog($"<color=yellow>{dupMsg}</color>");
+                            var emptyMsg = $"{FormatSourceLinePrefix(lineIndex)}Empty target name.";
+                            Debug.LogWarning(emptyMsg);
+                            debugConsole?.PrintLog($"<color=yellow>{emptyMsg}</color>");
                         }
+                        else
+                        {
+                            if (targetList.TryGetValue(targetName, out var existingLine))
+                            {
+                                var dupMsg = $"{FormatSourceLinePrefix(lineIndex)}Duplicate target '{targetName}' (overwriting line {existingLine} with {lineIndex}).";
+                                Debug.LogWarning(dupMsg);
+                                debugConsole?.PrintLog($"<color=yellow>{dupMsg}</color>");
+                            }
 
-                        targetList[targetName] = lineIndex;
+                            targetList[targetName] = lineIndex;
+                        }
                     }
-                }
-                else if (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
-                         text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
-                         text.StartsWith("load end\t", StringComparison.OrdinalIgnoreCase))
-                {
-                    runLineNumber = lineIndex;
-                    isPlaying = false;
-                    debugConsole.PrintLog($"PreLoad End at {runLineNumber}");
-                }
-                else if (text.StartsWith("load ", StringComparison.OrdinalIgnoreCase) ||
-                         text.StartsWith("load\t", StringComparison.OrdinalIgnoreCase))
-                {
-                    PreLoad(text, lineIndex);
+                    else if (handleLoadEnd &&
+                             (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
+                              text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
+                              text.StartsWith("load end\t", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        runLineNumber = lineIndex;
+                        isPlaying = false;
+                        debugConsole.PrintLog($"PreLoad End at {runLineNumber}");
+                    }
+                    else if (text.StartsWith("load ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("load\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (PreLoad(text, lineIndex, skipIfLoaded))
+                        {
+                            newLoadsStarted++;
+                        }
+                    }
                 }
             }
 
             foreach (var t in targetList)
             {
-                debugConsole.PrintLog($"Target: <color=lime>{t.Key}</color> Line: <color=lime>{t.Value}</color>");
+                debugConsole?.PrintLog($"Target: <color=lime>{t.Key}</color> Line: <color=lime>{t.Value}</color>");
             }
+
+            return newLoadsStarted;
         }
 
         private bool TrySplitDialogueTokens(string text, out string[] tokens)
@@ -1842,6 +2205,7 @@ namespace ArisStudio
                         if (targetList.TryGetValue(targetName, out var targetLine))
                         {
                             runLineNumber = targetLine;
+                            UpdateCurrentSourceLineNumber(targetLine, currentSourceLineNumber);
                             debugConsole.PrintLog($"Jump: <color=lime>{targetName}</color>");
                         }
                         else

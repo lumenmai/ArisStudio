@@ -68,6 +68,23 @@ namespace ArisStudio.Spr
             autoLayoutSpeed = 0f;
         }
 
+        public bool HasLoadedSpr(string id)
+        {
+            return !string.IsNullOrEmpty(id) && ssList.TryGetValue(id, out var go) && go != null;
+        }
+
+        private void RegisterLoadedSpr(string nameId, GameObject sprGo)
+        {
+            if (ssList.TryGetValue(nameId, out var existingGo) && existingGo != null && existingGo != sprGo)
+            {
+                var oldRoot = existingGo.transform.parent != null ? existingGo.transform.parent.gameObject : existingGo;
+                showList.Remove(nameId);
+                Destroy(oldRoot);
+            }
+
+            ssList[nameId] = sprGo;
+        }
+
         public bool TryGetCharacterAssetName(string id, out string assetName)
         {
             if (string.IsNullOrWhiteSpace(id))
@@ -139,7 +156,7 @@ namespace ArisStudio.Spr
             sprGo.GetComponent<SprState>().SprInit();
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
-            ssList.Add(nameId, sprGo);
+            RegisterLoadedSpr(nameId, sprGo);
 
             debugConsole.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
 
@@ -225,7 +242,7 @@ namespace ArisStudio.Spr
             sprGo.GetComponent<SprState>().SprInit();
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
-            ssList.Add(nameId, sprGo);
+            RegisterLoadedSpr(nameId, sprGo);
 
             debugConsole.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
 
@@ -492,7 +509,7 @@ namespace ArisStudio.Spr
             charGo.GetComponent<SprState>().CharInit(charSpriteDic);
             charGo.GetComponent<OldSprEmotion>().InitEmoticon(scale);
 
-            ssList.Add(nameId, charGo);
+            RegisterLoadedSpr(nameId, charGo);
             charGo.SetActive(false);
         }
 
