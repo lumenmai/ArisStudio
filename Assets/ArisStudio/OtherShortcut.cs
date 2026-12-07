@@ -21,6 +21,11 @@ namespace ArisStudio
 
         private void Update()
         {
+            if (VideoExportController.IsActive)
+            {
+                return;
+            }
+
             if (scrollCooldownTimer > 0f)
             {
                 scrollCooldownTimer -= Time.unscaledDeltaTime;

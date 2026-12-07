@@ -388,6 +388,11 @@ namespace ArisStudio
                 var keepVisible = !Screen.fullScreen ||
                                   owner.isActiveAndEnabled ||
                                   (KeepCursorVisiblePredicate != null && KeepCursorVisiblePredicate());
+                if (VideoExportController.IsActive)
+                {
+                    if (Cursor.visible) Cursor.visible = false;
+                    return;
+                }
                 if (keepVisible)
                 {
                     ResetIdle();

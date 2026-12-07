@@ -240,7 +240,8 @@ namespace ArisStudio
                     yield break;
                 }
 
-                // Re-enforce menu visibility if script toggled anything unintentionally.
+                // Re-enforce clean export frame (never allow Log / DebugConsole / Menu overlay to leak in).
+                mainControl.EnsureExportCleanOverlays();
                 if (config.hideUiMenu)
                 {
                     mainControl.EnsureExportMenuHidden();

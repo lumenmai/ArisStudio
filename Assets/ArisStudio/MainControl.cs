@@ -292,9 +292,17 @@ namespace ArisStudio
         }
 
         public bool IsDialogueLogOpen => dialogueLog != null && dialogueLog.IsOpen;
-        public void OpenDialogueLog() => dialogueLog?.Open();
+        public void OpenDialogueLog()
+        {
+            if (VideoExportController.IsActive) return;
+            dialogueLog?.Open();
+        }
         public void CloseDialogueLog() => dialogueLog?.Close();
-        public void ToggleDialogueLog() => dialogueLog?.Toggle();
+        public void ToggleDialogueLog()
+        {
+            if (VideoExportController.IsActive) return;
+            dialogueLog?.Toggle();
+        }
 
         private void Update()
         {
@@ -1064,8 +1072,31 @@ namespace ArisStudio
             }
         }
 
+        public void EnsureExportCleanOverlays()
+        {
+            if (IsDialogueLogOpen)
+            {
+                dialogueLog?.Close();
+            }
+
+            if (debugConsole != null && debugConsole.gameObject.activeSelf)
+            {
+                debugConsole.gameObject.SetActive(false);
+            }
+
+            if (settingAreaGo != null && settingAreaGo.activeSelf)
+            {
+                settingAreaGo.SetActive(false);
+            }
+        }
+
         private void CloseTransientPanels()
         {
+            if (IsDialogueLogOpen)
+            {
+                dialogueLog?.Close();
+            }
+
             if (debugConsole != null && debugConsole.gameObject.activeSelf)
             {
                 debugConsole.gameObject.SetActive(false);
