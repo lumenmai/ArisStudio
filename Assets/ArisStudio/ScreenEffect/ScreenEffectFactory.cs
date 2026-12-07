@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
@@ -131,10 +132,26 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "show":
-                            curtain.Show();
+                            if (l.Length >= 3 &&
+                                float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var showSec))
+                            {
+                                curtain.Show(showSec);
+                            }
+                            else
+                            {
+                                curtain.Show();
+                            }
                             break;
                         case "hide":
-                            curtain.Hide();
+                            if (l.Length >= 3 &&
+                                float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var hideSec))
+                            {
+                                curtain.Hide(hideSec);
+                            }
+                            else
+                            {
+                                curtain.Hide();
+                            }
                             break;
                         case "showD":
                             curtain.ShowD();

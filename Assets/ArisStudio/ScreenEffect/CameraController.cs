@@ -31,7 +31,7 @@ namespace ArisStudio.ScreenEffect
 
         private const float MinZoom = 0.25f;
         private const float MaxZoom = 5f;
-        private const float DefaultDuration = 0.5f;
+        private const float DefaultDuration = 1.0f;
 
         public void Configure(DebugConsole console, ImageFactory imgFactory)
         {
@@ -83,14 +83,14 @@ namespace ArisStudio.ScreenEffect
             {
                 case "zoom":
                     if (tokens.Length < 3 || !TryParseFloat(tokens[2], out var targetZoom)) return;
-                    var zoomDur = tokens.Length >= 4 && TryParseFloat(tokens[3], out var zd) ? zd : DefaultDuration;
-                    ZoomTo(Mathf.Clamp(targetZoom, MinZoom, MaxZoom), zoomDur);
+                    ParseDurationAndEasing(tokens, 3, out var zoomDur, out var zoomSmooth);
+                    ZoomTo(Mathf.Clamp(targetZoom, MinZoom, MaxZoom), zoomDur, zoomSmooth);
                     break;
 
                 case "move":
                     if (tokens.Length < 4 || !TryParseFloat(tokens[2], out var x) || !TryParseFloat(tokens[3], out var y)) return;
-                    var moveDur = tokens.Length >= 5 && TryParseFloat(tokens[4], out var md) ? md : DefaultDuration;
-                    MoveTo(new Vector2(x, y), moveDur);
+                    ParseDurationAndEasing(tokens, 4, out var moveDur, out var moveSmooth);
+                    MoveTo(new Vector2(x, y), moveDur, moveSmooth);
                     break;
 
                 case "shake":
@@ -100,13 +100,42 @@ namespace ArisStudio.ScreenEffect
                     break;
 
                 case "reset":
-                    var resetDur = tokens.Length >= 3 && TryParseFloat(tokens[2], out var rd) ? rd : DefaultDuration;
-                    ResetCamera(resetDur);
+                    ParseDurationAndEasing(tokens, 2, out var resetDur, out var resetSmooth);
+                    ResetCamera(resetDur, resetSmooth);
                     break;
             }
         }
 
-        private void ZoomTo(float targetZoom, float duration)
+        private static void ParseDurationAndEasing(string[] tokens, int startIndex, out float duration, out bool smooth)
+        {
+            duration = DefaultDuration;
+            smooth = false;
+            for (var i = startIndex; i < tokens.Length; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Equals("smooth", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("smoothstep", StringComparison.OrdinalIgnoreCase))
+                {
+                    smooth = true;
+                }
+                else if (tok.Equals("linear", StringComparison.OrdinalIgnoreCase))
+                {
+                    smooth = false;
+                }
+                else if (TryParseFloat(tok, out var parsedDur))
+                {
+                    duration = parsedDur;
+                }
+            }
+        }
+
+        private static float EvaluateEase(float progress, bool smooth)
+        {
+            var clamped = Mathf.Clamp01(progress);
+            return smooth ? Mathf.SmoothStep(0f, 1f, clamped) : clamped;
+        }
+
+        private void ZoomTo(float targetZoom, float duration, bool smooth = false)
         {
             StopCoroutineSafe(ref resetCoroutine);
             StopCoroutineSafe(ref zoomCoroutine);
@@ -119,10 +148,10 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
-            zoomCoroutine = StartCoroutine(ZoomCoroutine(targetZoom, duration));
+            zoomCoroutine = StartCoroutine(ZoomCoroutine(targetZoom, duration, smooth));
         }
 
-        private void MoveTo(Vector2 targetOffset, float duration)
+        private void MoveTo(Vector2 targetOffset, float duration, bool smooth = false)
         {
             StopCoroutineSafe(ref resetCoroutine);
             StopCoroutineSafe(ref moveCoroutine);
@@ -135,7 +164,7 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
-            moveCoroutine = StartCoroutine(MoveCoroutine(targetOffset, duration));
+            moveCoroutine = StartCoroutine(MoveCoroutine(targetOffset, duration, smooth));
         }
 
         private void StartShake(float intensity, float duration)
@@ -154,7 +183,7 @@ namespace ArisStudio.ScreenEffect
             shakeCoroutine = StartCoroutine(ShakeCoroutine(intensity, duration));
         }
 
-        private void ResetCamera(float duration)
+        private void ResetCamera(float duration, bool smooth = false)
         {
             StopAllCameraCoroutines();
             shakeOffset = Vector2.zero;
@@ -168,10 +197,10 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
-            resetCoroutine = StartCoroutine(ResetCoroutine(duration));
+            resetCoroutine = StartCoroutine(ResetCoroutine(duration, smooth));
         }
 
-        private IEnumerator ZoomCoroutine(float targetZoom, float duration)
+        private IEnumerator ZoomCoroutine(float targetZoom, float duration, bool smooth)
         {
             var startZoom = currentZoom;
             var elapsed = 0f;
@@ -179,7 +208,7 @@ namespace ArisStudio.ScreenEffect
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                var t = EvaluateEase(elapsed / duration, smooth);
                 currentZoom = Mathf.LerpUnclamped(startZoom, targetZoom, t);
                 needsIdentitySync = true;
                 yield return null;
@@ -190,7 +219,7 @@ namespace ArisStudio.ScreenEffect
             zoomCoroutine = null;
         }
 
-        private IEnumerator MoveCoroutine(Vector2 targetOffset, float duration)
+        private IEnumerator MoveCoroutine(Vector2 targetOffset, float duration, bool smooth)
         {
             var startOffset = currentOffset;
             var elapsed = 0f;
@@ -198,7 +227,7 @@ namespace ArisStudio.ScreenEffect
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                var t = EvaluateEase(elapsed / duration, smooth);
                 currentOffset = Vector2.LerpUnclamped(startOffset, targetOffset, t);
                 needsIdentitySync = true;
                 yield return null;
@@ -233,7 +262,7 @@ namespace ArisStudio.ScreenEffect
             shakeCoroutine = null;
         }
 
-        private IEnumerator ResetCoroutine(float duration)
+        private IEnumerator ResetCoroutine(float duration, bool smooth)
         {
             var startZoom = currentZoom;
             var startOffset = currentOffset;
@@ -242,7 +271,7 @@ namespace ArisStudio.ScreenEffect
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                var t = EvaluateEase(elapsed / duration, smooth);
                 currentZoom = Mathf.LerpUnclamped(startZoom, 1f, t);
                 currentOffset = Vector2.LerpUnclamped(startOffset, Vector2.zero, t);
                 needsIdentitySync = true;

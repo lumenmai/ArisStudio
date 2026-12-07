@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Globalization;
+using ArisStudio.Image;
 using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
@@ -8,6 +9,8 @@ namespace ArisStudio.ScreenEffect
     public class ScreenFilterEffect : MonoBehaviour
     {
         public DebugConsole debugConsole;
+        public ImageFactory imageFactory;
+        public BgFxFactory bgFxFactory;
 
         private Material filterMaterial;
 
@@ -17,6 +20,21 @@ namespace ArisStudio.ScreenEffect
         private float vignette;
         private float invert;
         private Color flashColor = new Color(1f, 1f, 1f, 0f);
+        private Color tintColor = new Color(1f, 0f, 0f, 0f);
+        private float wave;
+        private float tvNoise;
+
+        // Tracks official bundle FX delegated from `filter wave / waveshort / tvnoise`.
+        private bool delegatedWaveFx;
+        private bool delegatedWaveShortFx;
+        private bool delegatedTvNoiseFx;
+        private bool isDelegatingToFx;
+
+        // Background-only layered filter state (applied via ImageFactory ArisStudioBgFilter shader).
+        private float bgGray;
+        private float bgSepia;
+        private float bgBlur;
+        private Color bgTintColor = new Color(1f, 0f, 0f, 0f);
 
         private Coroutine grayCoroutine;
         private Coroutine sepiaCoroutine;
@@ -24,9 +42,21 @@ namespace ArisStudio.ScreenEffect
         private Coroutine vignetteCoroutine;
         private Coroutine invertCoroutine;
         private Coroutine flashCoroutine;
+        private Coroutine tintCoroutine;
+        private Coroutine waveCoroutine;
+        private Coroutine tvNoiseCoroutine;
 
-        private const float DefaultFilterDuration = 0.3f;
+        private Coroutine bgGrayCoroutine;
+        private Coroutine bgSepiaCoroutine;
+        private Coroutine bgBlurCoroutine;
+        private Coroutine bgTintCoroutine;
+
+        private const float DefaultFilterDuration = 0f;
         private const float DefaultFlashDuration = 0.4f;
+        private const float DefaultWaveShortDuration = 0.85f;
+        private const float DefaultGrayFilterIntensity = 0.9f;
+        private const float DefaultRedFilterIntensity = 226f / 255f;
+        private static readonly Color DefaultRedFilterColor = Color.red;
 
         private static readonly int GrayProp = Shader.PropertyToID("_Gray");
         private static readonly int SepiaProp = Shader.PropertyToID("_Sepia");
@@ -34,10 +64,27 @@ namespace ArisStudio.ScreenEffect
         private static readonly int VignetteProp = Shader.PropertyToID("_Vignette");
         private static readonly int InvertProp = Shader.PropertyToID("_Invert");
         private static readonly int FlashColorProp = Shader.PropertyToID("_FlashColor");
+        private static readonly int TintColorProp = Shader.PropertyToID("_TintColor");
+        private static readonly int WaveProp = Shader.PropertyToID("_Wave");
+        private static readonly int TvNoiseProp = Shader.PropertyToID("_TvNoise");
+        private static readonly int BlurOffsetProp = Shader.PropertyToID("_BlurOffset");
+        private static readonly int BlurTexProp = Shader.PropertyToID("_BlurTex");
+        private static readonly int BlurMixProp = Shader.PropertyToID("_BlurMix");
 
-        public void Configure(DebugConsole console)
+        // ArisStudioScreenFilter.shader pass indices.
+        private const int CompositePass = 0;
+        private const int DownSamplePass = 1;
+        private const int UpSamplePass = 2;
+        private const int MaxBlurIterations = 4;
+        private readonly RenderTexture[] kawasePyramid = new RenderTexture[MaxBlurIterations];
+
+        public void Configure(DebugConsole console, ImageFactory imgFactory = null)
         {
             debugConsole = console;
+            if (imgFactory != null)
+            {
+                imageFactory = imgFactory;
+            }
             EnsureMaterial();
         }
 
@@ -58,12 +105,22 @@ namespace ArisStudio.ScreenEffect
         public void Initialize()
         {
             StopAllFilterCoroutines();
+            ClearDelegatedFx();
             gray = 0f;
             sepia = 0f;
             blur = 0f;
             vignette = 0f;
             invert = 0f;
             flashColor = new Color(1f, 1f, 1f, 0f);
+            tintColor = new Color(DefaultRedFilterColor.r, DefaultRedFilterColor.g, DefaultRedFilterColor.b, 0f);
+            wave = 0f;
+            tvNoise = 0f;
+
+            bgGray = 0f;
+            bgSepia = 0f;
+            bgBlur = 0f;
+            bgTintColor = new Color(DefaultRedFilterColor.r, DefaultRedFilterColor.g, DefaultRedFilterColor.b, 0f);
+            SyncBgFilter();
         }
 
         private void OnRenderImage(RenderTexture src, RenderTexture dest)
@@ -75,7 +132,10 @@ namespace ArisStudio.ScreenEffect
                              blur <= 0.0001f &&
                              vignette <= 0.0001f &&
                              invert <= 0.0001f &&
-                             flashColor.a <= 0.0001f;
+                             flashColor.a <= 0.0001f &&
+                             tintColor.a <= 0.0001f &&
+                             wave <= 0.0001f &&
+                             tvNoise <= 0.0001f;
 
             if (isInactive || filterMaterial == null)
             {
@@ -83,14 +143,99 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
+            // Full-screen blur: official "Hidden/MX UITexture Blur" Dual Kawase (DownSample / UpSample passes).
+            RenderTexture blurred = null;
+            var blurMix = 0f;
+            if (blur > 0.0001f)
+            {
+                blurred = RenderDualKawase(src, blur, out blurMix);
+            }
+
+            filterMaterial.SetTexture(BlurTexProp, blurred);
+            filterMaterial.SetFloat(BlurMixProp, blurred != null ? blurMix : 0f);
             filterMaterial.SetFloat(GrayProp, gray);
             filterMaterial.SetFloat(SepiaProp, sepia);
             filterMaterial.SetFloat(BlurProp, blur);
             filterMaterial.SetFloat(VignetteProp, vignette);
             filterMaterial.SetFloat(InvertProp, invert);
             filterMaterial.SetColor(FlashColorProp, flashColor);
+            filterMaterial.SetColor(TintColorProp, tintColor);
+            filterMaterial.SetFloat(WaveProp, wave);
+            filterMaterial.SetFloat(TvNoiseProp, tvNoise);
 
-            Graphics.Blit(src, dest, filterMaterial);
+            // Explicit pass index: pass -1 would run DownSample/UpSample too.
+            Graphics.Blit(src, dest, filterMaterial, CompositePass);
+
+            if (blurred != null)
+            {
+                filterMaterial.SetTexture(BlurTexProp, null);
+                RenderTexture.ReleaseTemporary(blurred);
+            }
+        }
+
+        /// <summary>
+        /// Dual Kawase blur (official MX UITexture Blur, ComputeBlur.iteration = 4). <paramref name="amount"/> 0..1 is mapped
+        /// continuously onto (iterations, _BlurOffset): t = amount * (MaxBlurIterations + 1); t &lt; 1 cross-fades the
+        /// 1-iteration result in, then t in [1, 5] uses iterations = min(floor(t), 4) with _BlurOffset = t - iterations.
+        /// Because (N iterations, offset 1) ~ (N + 1 iterations, offset 0), the radius grows without visible pops.
+        /// Returns a full-resolution temporary RT that the caller must release.
+        /// </summary>
+        private RenderTexture RenderDualKawase(RenderTexture src, float amount, out float mix)
+        {
+            var t = Mathf.Clamp01(amount) * (MaxBlurIterations + 1);
+            int iterations;
+            float offset;
+            if (t < 1f)
+            {
+                iterations = 1;
+                offset = 0f;
+                mix = t;
+            }
+            else
+            {
+                iterations = Mathf.Min((int)t, MaxBlurIterations);
+                offset = Mathf.Clamp01(t - iterations);
+                mix = 1f;
+            }
+
+            filterMaterial.SetFloat(BlurOffsetProp, offset);
+
+            var format = src.format;
+            var width = src.width;
+            var height = src.height;
+            var current = src;
+
+            for (var i = 0; i < iterations; i++)
+            {
+                width = Mathf.Max(1, width / 2);
+                height = Mathf.Max(1, height / 2);
+                var rt = RenderTexture.GetTemporary(width, height, 0, format);
+                rt.filterMode = FilterMode.Bilinear;
+                rt.wrapMode = TextureWrapMode.Clamp;
+                Graphics.Blit(current, rt, filterMaterial, DownSamplePass);
+                kawasePyramid[i] = rt;
+                current = rt;
+            }
+
+            // Up-sample back through the pyramid (each level is overwritten only after it is no longer a source).
+            for (var i = iterations - 2; i >= 0; i--)
+            {
+                Graphics.Blit(current, kawasePyramid[i], filterMaterial, UpSamplePass);
+                current = kawasePyramid[i];
+            }
+
+            var result = RenderTexture.GetTemporary(src.width, src.height, 0, format);
+            result.filterMode = FilterMode.Bilinear;
+            result.wrapMode = TextureWrapMode.Clamp;
+            Graphics.Blit(current, result, filterMaterial, UpSamplePass);
+
+            for (var i = 0; i < iterations; i++)
+            {
+                RenderTexture.ReleaseTemporary(kawasePyramid[i]);
+                kawasePyramid[i] = null;
+            }
+
+            return result;
         }
 
         public void FilterCommand(string commandText)
@@ -99,31 +244,87 @@ namespace ArisStudio.ScreenEffect
             var tokens = commandText.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length < 2) return;
 
-            switch (tokens[1])
+            var sub = tokens[1].ToLowerInvariant();
+            if (sub == "bg" || sub == "back")
+            {
+                HandleBgFilterCommand(tokens);
+                return;
+            }
+
+            switch (sub)
             {
                 case "gray":
-                    ParseIntensityAndDuration(tokens, out var grayVal, out var grayDur);
+                    ParseIntensityAndDuration(tokens, 2, out var grayVal, out var grayDur, defaultIntensity: DefaultGrayFilterIntensity);
                     TweenScalar(ref grayCoroutine, () => gray, v => gray = v, grayVal, grayDur);
                     break;
 
                 case "sepia":
-                    ParseIntensityAndDuration(tokens, out var sepiaVal, out var sepiaDur);
+                    ParseIntensityAndDuration(tokens, 2, out var sepiaVal, out var sepiaDur);
                     TweenScalar(ref sepiaCoroutine, () => sepia, v => sepia = v, sepiaVal, sepiaDur);
                     break;
 
                 case "blur":
-                    ParseIntensityAndDuration(tokens, out var blurVal, out var blurDur);
+                    ParseIntensityAndDuration(tokens, 2, out var blurVal, out var blurDur);
                     TweenScalar(ref blurCoroutine, () => blur, v => blur = v, blurVal, blurDur);
                     break;
 
                 case "vignette":
-                    ParseIntensityAndDuration(tokens, out var vigVal, out var vigDur);
+                    ParseIntensityAndDuration(tokens, 2, out var vigVal, out var vigDur);
                     TweenScalar(ref vignetteCoroutine, () => vignette, v => vignette = v, vigVal, vigDur);
                     break;
 
                 case "invert":
-                    ParseIntensityAndDuration(tokens, out var invVal, out var invDur);
+                    ParseIntensityAndDuration(tokens, 2, out var invVal, out var invDur);
                     TweenScalar(ref invertCoroutine, () => invert, v => invert = v, invVal, invDur);
+                    break;
+
+                case "red":
+                    ParseIntensityAndDuration(tokens, 2, out var redVal, out var redDur, defaultIntensity: DefaultRedFilterIntensity);
+                    SetTint(DefaultRedFilterColor, redVal, redDur);
+                    break;
+
+                case "tint":
+                    HandleTint(tokens, 2, isBg: false);
+                    break;
+
+                case "wave":
+                    if (TryDelegateToOfficialFx(tokens, 2, "UI_FX_BG_Wave_F", ref delegatedWaveFx, () =>
+                    {
+                        StopCoroutineSafe(ref waveCoroutine);
+                        wave = 0f;
+                    }))
+                    {
+                        break;
+                    }
+                    ParseIntensityAndDuration(tokens, 2, out var waveVal, out var waveDur, defaultIntensity: 0.7f);
+                    SetWave(waveVal, waveDur);
+                    break;
+
+                case "waveshort":
+                    if (TryDelegateToOfficialFx(tokens, 2, "UI_FX_BG_WaveShort_F", ref delegatedWaveShortFx, () =>
+                    {
+                        StopCoroutineSafe(ref waveCoroutine);
+                        wave = 0f;
+                    }))
+                    {
+                        break;
+                    }
+                    ParseIntensityAndDuration(tokens, 2, out var wsVal, out var wsDur, defaultIntensity: 0.85f, defaultDuration: DefaultWaveShortDuration);
+                    PlayWaveShort(wsVal, wsDur);
+                    break;
+
+                case "tvnoise":
+                case "tv":
+                    if (TryDelegateToOfficialFx(tokens, 2, "UI_FX_BG_TvNoise", ref delegatedTvNoiseFx, () =>
+                    {
+                        StopCoroutineSafe(ref tvNoiseCoroutine);
+                        tvNoise = 0f;
+                    }))
+                    {
+                        break;
+                    }
+                    ParseIntensityAndDuration(tokens, 2, out var tvVal, out var tvDur, defaultIntensity: 0.75f);
+                    SetTvNoise(tvVal, tvDur);
                     break;
 
                 case "flash":
@@ -136,6 +337,224 @@ namespace ArisStudio.ScreenEffect
                     ClearFilters(clearDur);
                     break;
             }
+        }
+
+        private void HandleBgFilterCommand(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            var sub = tokens[2].ToLowerInvariant();
+            switch (sub)
+            {
+                case "gray":
+                    ParseIntensityAndDuration(tokens, 3, out var grayVal, out var grayDur, defaultIntensity: DefaultGrayFilterIntensity);
+                    SetBgGray(grayVal, grayDur);
+                    break;
+
+                case "sepia":
+                    ParseIntensityAndDuration(tokens, 3, out var sepiaVal, out var sepiaDur);
+                    SetBgSepia(sepiaVal, sepiaDur);
+                    break;
+
+                case "blur":
+                    ParseIntensityAndDuration(tokens, 3, out var blurVal, out var blurDur);
+                    SetBgBlur(blurVal, blurDur);
+                    break;
+
+                case "red":
+                    ParseIntensityAndDuration(tokens, 3, out var redVal, out var redDur, defaultIntensity: DefaultRedFilterIntensity);
+                    SetBgTint(DefaultRedFilterColor, redVal, redDur);
+                    break;
+
+                case "tint":
+                    HandleTint(tokens, 3, isBg: true);
+                    break;
+
+                case "clear":
+                case "reset":
+                    var clearDur = tokens.Length >= 4 && TryParseFloat(tokens[3], out var cd) ? cd : DefaultFilterDuration;
+                    ClearBgFilters(clearDur);
+                    break;
+            }
+        }
+
+        private void HandleTint(string[] tokens, int startIndex, bool isBg)
+        {
+            var color = DefaultRedFilterColor;
+            var intensity = 0.7f;
+            var dur = DefaultFilterDuration;
+
+            if (tokens.Length > startIndex)
+            {
+                if (TryParseColor(tokens[startIndex], out var parsedColor))
+                {
+                    color = parsedColor;
+                    if (tokens.Length > startIndex + 1 && TryParseFloat(tokens[startIndex + 1], out var pi))
+                    {
+                        intensity = Mathf.Clamp01(pi);
+                    }
+                    if (tokens.Length > startIndex + 2 && TryParseFloat(tokens[startIndex + 2], out var pd))
+                    {
+                        dur = pd;
+                    }
+                }
+                else if (TryParseFloat(tokens[startIndex], out var piOnly))
+                {
+                    intensity = Mathf.Clamp01(piOnly);
+                    if (tokens.Length > startIndex + 1 && TryParseFloat(tokens[startIndex + 1], out var pd))
+                    {
+                        dur = pd;
+                    }
+                }
+            }
+
+            if (isBg) SetBgTint(color, intensity, dur);
+            else SetTint(color, intensity, dur);
+        }
+
+        public void SetTint(Color color, float intensity, float duration = DefaultFilterDuration)
+        {
+            tintColor = new Color(color.r, color.g, color.b, tintColor.a);
+            TweenScalar(ref tintCoroutine, () => tintColor.a, v => tintColor = new Color(tintColor.r, tintColor.g, tintColor.b, v), intensity, duration);
+        }
+
+        public void SetWave(float intensity, float duration = DefaultFilterDuration)
+        {
+            TweenScalar(ref waveCoroutine, () => wave, v => wave = v, intensity, duration);
+        }
+
+        public void PlayWaveShort(float intensity = 0.85f, float duration = DefaultWaveShortDuration)
+        {
+            StopCoroutineSafe(ref waveCoroutine);
+            intensity = Mathf.Clamp01(intensity);
+            if (duration <= 0f || intensity <= 0f)
+            {
+                wave = 0f;
+                return;
+            }
+
+            waveCoroutine = StartCoroutine(WaveShortCoroutine(intensity, duration));
+        }
+
+        public void SetTvNoise(float intensity, float duration = DefaultFilterDuration)
+        {
+            TweenScalar(ref tvNoiseCoroutine, () => tvNoise, v => tvNoise = v, intensity, duration);
+        }
+
+        public void SetBgGray(float intensity, float duration = DefaultFilterDuration)
+        {
+            TweenScalar(ref bgGrayCoroutine, () => bgGray, v => { bgGray = v; SyncBgFilter(); }, intensity, duration);
+        }
+
+        public void SetBgSepia(float intensity, float duration = DefaultFilterDuration)
+        {
+            TweenScalar(ref bgSepiaCoroutine, () => bgSepia, v => { bgSepia = v; SyncBgFilter(); }, intensity, duration);
+        }
+
+        public void SetBgBlur(float intensity, float duration = DefaultFilterDuration)
+        {
+            var scaled = Mathf.Clamp(intensity, 0f, 3f);
+            StopCoroutineSafe(ref bgBlurCoroutine);
+            if (duration <= 0f)
+            {
+                bgBlur = scaled;
+                SyncBgFilter();
+                return;
+            }
+            bgBlurCoroutine = StartCoroutine(TweenScalarCoroutine(() => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, scaled, duration));
+        }
+
+        public void SetBgTint(Color color, float intensity, float duration = DefaultFilterDuration)
+        {
+            bgTintColor = new Color(color.r, color.g, color.b, bgTintColor.a);
+            TweenScalar(ref bgTintCoroutine, () => bgTintColor.a, v => { bgTintColor = new Color(bgTintColor.r, bgTintColor.g, bgTintColor.b, v); SyncBgFilter(); }, intensity, duration);
+        }
+
+        private void SyncBgFilter()
+        {
+            imageFactory?.SetBgFilterState(bgGray, bgSepia, bgBlur, bgTintColor);
+        }
+
+        private BgFxFactory ResolveBgFxFactory()
+        {
+            if (bgFxFactory == null)
+            {
+                bgFxFactory = FindObjectOfType<BgFxFactory>();
+            }
+            return bgFxFactory;
+        }
+
+        private bool TryDelegateToOfficialFx(
+            string[] tokens,
+            int valueIndex,
+            string officialFxName,
+            ref bool delegatedFlag,
+            Action resetShaderChannel)
+        {
+            if (isDelegatingToFx) return false;
+            var fx = ResolveBgFxFactory();
+            if (fx == null || !fx.HasOfficialBundles) return false;
+
+            var value = 1f;
+            if (tokens.Length > valueIndex)
+            {
+                var arg = tokens[valueIndex];
+                if (arg.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    value = 0f;
+                }
+                else if (TryParseFloat(arg, out var parsed))
+                {
+                    value = Mathf.Max(0f, parsed);
+                }
+            }
+
+            resetShaderChannel?.Invoke();
+            isDelegatingToFx = true;
+            try
+            {
+                if (value <= 0f)
+                {
+                    fx.FxCommand($"fx hide {officialFxName}");
+                    delegatedFlag = false;
+                }
+                else
+                {
+                    fx.FxCommand($"fx show {officialFxName} {value.ToString("0.####", CultureInfo.InvariantCulture)}");
+                    delegatedFlag = true;
+                }
+            }
+            finally
+            {
+                isDelegatingToFx = false;
+            }
+
+            return true;
+        }
+
+        private void ClearDelegatedFx()
+        {
+            if (!delegatedWaveFx && !delegatedWaveShortFx && !delegatedTvNoiseFx) return;
+
+            var fx = ResolveBgFxFactory();
+            if (fx != null)
+            {
+                isDelegatingToFx = true;
+                try
+                {
+                    if (delegatedWaveFx) fx.FxCommand("fx hide UI_FX_BG_Wave_F");
+                    if (delegatedWaveShortFx) fx.FxCommand("fx hide UI_FX_BG_WaveShort_F");
+                    if (delegatedTvNoiseFx) fx.FxCommand("fx hide UI_FX_BG_TvNoise");
+                }
+                finally
+                {
+                    isDelegatingToFx = false;
+                }
+            }
+
+            delegatedWaveFx = false;
+            delegatedWaveShortFx = false;
+            delegatedTvNoiseFx = false;
         }
 
         private void HandleFlash(string[] tokens)
@@ -172,6 +591,8 @@ namespace ArisStudio.ScreenEffect
 
         private void ClearFilters(float duration)
         {
+            ClearDelegatedFx();
+
             if (duration <= 0f)
             {
                 StopAllFilterCoroutines();
@@ -181,6 +602,14 @@ namespace ArisStudio.ScreenEffect
                 vignette = 0f;
                 invert = 0f;
                 flashColor.a = 0f;
+                tintColor.a = 0f;
+                wave = 0f;
+                tvNoise = 0f;
+                bgGray = 0f;
+                bgSepia = 0f;
+                bgBlur = 0f;
+                bgTintColor.a = 0f;
+                SyncBgFilter();
                 return;
             }
 
@@ -193,6 +622,61 @@ namespace ArisStudio.ScreenEffect
             TweenScalar(ref vignetteCoroutine, () => vignette, v => vignette = v, 0f, duration);
             TweenScalar(ref invertCoroutine, () => invert, v => invert = v, 0f, duration);
             TweenScalar(ref flashCoroutine, () => flashColor.a, v => flashColor.a = v, 0f, duration);
+            TweenScalar(ref tintCoroutine, () => tintColor.a, v => tintColor.a = v, 0f, duration);
+            TweenScalar(ref waveCoroutine, () => wave, v => wave = v, 0f, duration);
+            TweenScalar(ref tvNoiseCoroutine, () => tvNoise, v => tvNoise = v, 0f, duration);
+            ClearBgFilters(duration);
+        }
+
+        private void ClearBgFilters(float duration)
+        {
+            if (duration <= 0f)
+            {
+                StopCoroutineSafe(ref bgGrayCoroutine);
+                StopCoroutineSafe(ref bgSepiaCoroutine);
+                StopCoroutineSafe(ref bgBlurCoroutine);
+                StopCoroutineSafe(ref bgTintCoroutine);
+                bgGray = 0f;
+                bgSepia = 0f;
+                bgBlur = 0f;
+                bgTintColor.a = 0f;
+                SyncBgFilter();
+                return;
+            }
+
+            TweenScalar(ref bgGrayCoroutine, () => bgGray, v => { bgGray = v; SyncBgFilter(); }, 0f, duration);
+            TweenScalar(ref bgSepiaCoroutine, () => bgSepia, v => { bgSepia = v; SyncBgFilter(); }, 0f, duration);
+            StopCoroutineSafe(ref bgBlurCoroutine);
+            bgBlurCoroutine = StartCoroutine(TweenScalarCoroutine(() => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, 0f, duration));
+            TweenScalar(ref bgTintCoroutine, () => bgTintColor.a, v => { bgTintColor.a = v; SyncBgFilter(); }, 0f, duration);
+        }
+
+        private IEnumerator WaveShortCoroutine(float peakIntensity, float duration)
+        {
+            var rampTime = duration * 0.2f;
+            var fadeTime = duration * 0.8f;
+            var startVal = wave;
+            var elapsed = 0f;
+
+            while (elapsed < rampTime)
+            {
+                elapsed += Time.deltaTime;
+                var t = rampTime > 0f ? Mathf.Clamp01(elapsed / rampTime) : 1f;
+                wave = Mathf.Lerp(startVal, peakIntensity, t);
+                yield return null;
+            }
+
+            elapsed = 0f;
+            while (elapsed < fadeTime)
+            {
+                elapsed += Time.deltaTime;
+                var t = fadeTime > 0f ? Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / fadeTime)) : 1f;
+                wave = Mathf.Lerp(peakIntensity, 0f, t);
+                yield return null;
+            }
+
+            wave = 0f;
+            waveCoroutine = null;
         }
 
         private void TweenScalar(ref Coroutine slot, Func<float> getter, Action<float> setter, float target, float duration)
@@ -274,6 +758,13 @@ namespace ArisStudio.ScreenEffect
             StopCoroutineSafe(ref vignetteCoroutine);
             StopCoroutineSafe(ref invertCoroutine);
             StopCoroutineSafe(ref flashCoroutine);
+            StopCoroutineSafe(ref tintCoroutine);
+            StopCoroutineSafe(ref waveCoroutine);
+            StopCoroutineSafe(ref tvNoiseCoroutine);
+            StopCoroutineSafe(ref bgGrayCoroutine);
+            StopCoroutineSafe(ref bgSepiaCoroutine);
+            StopCoroutineSafe(ref bgBlurCoroutine);
+            StopCoroutineSafe(ref bgTintCoroutine);
         }
 
         private void StopCoroutineSafe(ref Coroutine routine)
@@ -285,10 +776,20 @@ namespace ArisStudio.ScreenEffect
             }
         }
 
-        private static void ParseIntensityAndDuration(string[] tokens, out float intensity, out float dur)
+        private static void ParseIntensityAndDuration(
+            string[] tokens,
+            int startIndex,
+            out float intensity,
+            out float dur,
+            float defaultIntensity = 1f,
+            float defaultDuration = DefaultFilterDuration)
         {
-            intensity = tokens.Length >= 3 && TryParseFloat(tokens[2], out var pi) ? Mathf.Clamp01(pi) : 1f;
-            dur = tokens.Length >= 4 && TryParseFloat(tokens[3], out var pd) ? pd : DefaultFilterDuration;
+            intensity = tokens.Length > startIndex && TryParseFloat(tokens[startIndex], out var pi)
+                ? Mathf.Clamp01(pi)
+                : defaultIntensity;
+            dur = tokens.Length > startIndex + 1 && TryParseFloat(tokens[startIndex + 1], out var pd)
+                ? pd
+                : defaultDuration;
         }
 
         private static bool TryParseColor(string token, out Color color)

@@ -11,9 +11,21 @@ namespace ArisStudio.ScreenEffect
     public class BgFxFactory : MonoBehaviour
     {
         public DebugConsole debugConsole;
+        public ScreenFilterEffect screenFilterEffect;
 
-        private const float FrontLayerZ = -2.0f;
-        private const float BackLayerZ = 2.5f;
+        // Band centres. Read from ArisStudio.unity: the main camera is orthographic at z=-10,
+        // BackSide's canvas plane sits at z=10 (planeDistance 20) and FrontSide's at z=-5
+        // (planeDistance 5). Both canvases are on sortingLayer 0 / sortingOrder 0, and so is the
+        // character (SprBase at z=0), so transparent renderers sort purely by camera distance:
+        //   BackSide 10  >  Back band 2.5  >  character 0  >  Front band -2.0  >  FrontSide -5
+        // Anything in the back band therefore draws over the background and behind the character,
+        // and anything in the front band draws over the character and behind the dialogue UI.
+        // No sortingOrder trickery is involved, so a prefab cannot escape its band.
+        internal const float FrontLayerZ = -2.0f;
+        internal const float BackLayerZ = 2.5f;
+
+        /// <summary>Half-height of the ordering window inside a band, in world units.</summary>
+        internal const float EffectZSlop = 0.5f;
         private static readonly Vector3 BgFxBasePosition = new Vector3(0f, 10.8f, 0f);
 
         private string effectDataPath;
@@ -23,24 +35,72 @@ namespace ArisStudio.ScreenEffect
         private Shader particleAddShader;
         private Texture2D fallbackTexture;
 
+        /// <summary>Runtime preprocessing applied to textures that ship without a usable alpha channel.</summary>
+        [Flags]
+        private enum TexturePrep
+        {
+            None = 0,
+            /// <summary>Derive alpha from luminance when the source alpha is fully opaque (RGB-only sheets).</summary>
+            LuminanceAlpha = 1 << 0,
+            /// <summary>Radial mask that feathers the square texture-quad boundary away.</summary>
+            RadialSoftEdge = 1 << 1,
+            /// <summary>Fade the left/right texture edges so streaks do not end on a hard vertical cut.</summary>
+            HorizontalFade = 1 << 2,
+            /// <summary>Fade the top/bottom texture edges (vertical scroll streaks).</summary>
+            VerticalFade = 1 << 3,
+            /// <summary>Fade only the left texture edge (streaks travelling right).</summary>
+            HorizontalFadeLeft = 1 << 4,
+            /// <summary>Fade only the right texture edge (streaks travelling left).</summary>
+            HorizontalFadeRight = 1 << 5,
+            /// <summary>Fade only the bottom texture edge (streaks travelling up).</summary>
+            VerticalFadeBottom = 1 << 6,
+            /// <summary>Fade only the top texture edge (streaks travelling down).</summary>
+            VerticalFadeTop = 1 << 7
+        }
+
         private sealed class ActiveFxEntry
         {
             public string preset;
             public GameObject root;
             public Coroutine coroutine;
+            public Action onDestroyCleanup;
+            public bool official;
+            public float transitionMode = -1f;
             public readonly List<Material> materials = new List<Material>();
+        }
+
+        private readonly OfficialFxBundleLoader bundleLoader = new OfficialFxBundleLoader();
+        private TransitionController transitionControllerCache;
+
+        private OfficialFxBundleLoader BundleLoader => bundleLoader;
+
+        public bool HasOfficialBundles
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(effectDataPath))
+                {
+                    bundleLoader.SetDataRoot(effectDataPath);
+                }
+                return bundleLoader.IsAvailable;
+            }
         }
 
         private readonly Dictionary<string, ActiveFxEntry> activeEntries = new Dictionary<string, ActiveFxEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Texture2D> textureCache = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<Material>> pendingTextureMaterials = new Dictionary<string, List<Material>>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TexturePrep> pendingTexturePrep = new Dictionary<string, TexturePrep>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> loadingWebTextures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<Coroutine> webLoadCoroutines = new List<Coroutine>();
         private int pathVersion;
 
-        public void Configure(DebugConsole console)
+        public void Configure(DebugConsole console, ScreenFilterEffect filterEffect = null)
         {
             debugConsole = console;
+            if (filterEffect != null)
+            {
+                screenFilterEffect = filterEffect;
+            }
             EnsureBgFxBase();
             EnsureShaders();
         }
@@ -60,8 +120,15 @@ namespace ArisStudio.ScreenEffect
             pathVersion++;
             StopWebLoadCoroutines();
             pendingTextureMaterials.Clear();
+            pendingTexturePrep.Clear();
             loadingWebTextures.Clear();
             ClearTextureCache();
+
+            // The official bundles live next to the effect data, in <data>/EffectBundles.
+            // The loader re-resolves manifest.json for the new root and drops bundles that
+            // belonged to the old one; instanced prefabs keep their own bundle references
+            // alive until they are destroyed, so a root change is safe mid-show as well.
+            bundleLoader.Configure(debugConsole, newPath);
         }
 
         public void Initialize()
@@ -79,8 +146,13 @@ namespace ArisStudio.ScreenEffect
             Initialize();
             StopWebLoadCoroutines();
             pendingTextureMaterials.Clear();
+            pendingTexturePrep.Clear();
             loadingWebTextures.Clear();
             ClearTextureCache();
+
+            // Every official instance is gone by now (Initialize destroyed them), so the cached
+            // bundles can be released without leaving a live renderer pointing at unloaded assets.
+            bundleLoader.UnloadAll();
 
             if (fallbackTexture != null)
             {
@@ -108,6 +180,10 @@ namespace ArisStudio.ScreenEffect
                 case "hide":
                     if (tokens.Length >= 3)
                     {
+                        if (OfficialFxCatalog.TryGet(tokens[2], out var hideOfficial) && hideOfficial != null)
+                        {
+                            DestroyEntry(KeyFor(hideOfficial.officialName));
+                        }
                         var target = NormalizePreset(tokens[2]);
                         if (!string.IsNullOrEmpty(target))
                         {
@@ -130,14 +206,11 @@ namespace ArisStudio.ScreenEffect
         private void HandleShow(string[] tokens)
         {
             if (tokens.Length < 3) return;
-            var preset = NormalizePreset(tokens[2]);
-            if (string.IsNullOrEmpty(preset))
-            {
-                debugConsole?.PrintLog($"<color=yellow>Unknown FX preset: {tokens[2]}</color>");
-                return;
-            }
 
-            var intensity = 1f;
+            var requested = tokens[2];
+            var preset = NormalizePreset(requested, out var impliedIntensity);
+
+            var intensity = impliedIntensity > 0f ? impliedIntensity : 1f;
             var isBgLayer = false;
 
             for (var i = 3; i < tokens.Length; i++)
@@ -158,6 +231,17 @@ namespace ArisStudio.ScreenEffect
                 }
             }
 
+            // Official first: every one of the 95 shipped effects has a route in the catalogue.
+            if (TryShowOfficial(requested, intensity, isBgLayer)) return;
+
+            if (string.IsNullOrEmpty(preset))
+            {
+                debugConsole?.PrintLog($"<color=yellow>Unknown FX preset: {tokens[2]}</color>");
+                return;
+            }
+
+            // Fallback: the hand-authored procedural generators, used when the official
+            // EffectBundles folder (or the specific bundle) is not available.
             DestroyEntry(preset);
 
             var root = new GameObject($"FX_{preset}");
@@ -181,6 +265,290 @@ namespace ArisStudio.ScreenEffect
             activeEntries[preset] = entry;
             debugConsole?.PrintLog($"FX Show: <color=lime>{preset}</color> (x{intensity.ToString("0.##", CultureInfo.InvariantCulture)}, {(isBgLayer ? "bg" : "front")})");
         }
+
+        /// <summary>
+        /// Resolves a name through <see cref="OfficialFxCatalog"/> and serves it by its route.
+        /// Returns false when the catalogue does not know the name, or when the bundle the
+        /// effect needs is not on disk, so the caller can fall back to the procedural builders.
+        /// </summary>
+        private bool TryShowOfficial(string requested, float intensity, bool isBgLayer)
+        {
+            if (!OfficialFxCatalog.TryGet(requested, out var official) || official == null)
+            {
+                return false;
+            }
+
+            switch (official.route)
+            {
+                case OfficialFxCatalog.Route.Transition:
+                    return ShowTransitionBridge(official, requested);
+
+                case OfficialFxCatalog.Route.Filter:
+                    return ShowFilterBridge(official, intensity, isBgLayer);
+
+                case OfficialFxCatalog.Route.Bundle:
+                default:
+                    if (ShowBundle(official, intensity, isBgLayer)) return true;
+                    // Official prefab unavailable (no EffectBundles folder / bundle missing):
+                    // entries that carry a ScreenFilterEffect verb (Wave_F, TvNoise, Filter_Red,
+                    // Filter_Flashback ...) keep working through the filter bridge.
+                    return !string.IsNullOrEmpty(official.filterVerb) &&
+                           ShowFilterBridge(official, intensity, isBgLayer);
+            }
+        }
+
+        private bool ShowBundle(OfficialFxCatalog.Entry official, float intensity, bool isBgLayer)
+        {
+            BundleLoader.SetDataRoot(effectDataPath);
+            if (!BundleLoader.IsAvailable) return false;
+
+            var layer = isBgLayer
+                ? OfficialFxBundleLoader.OfficialFxLayer.Background
+                : official.layer;
+
+            var key = KeyFor(official.officialName);
+            DestroyEntry(key);
+
+            // The holder stays at z=0: OfficialFxBundleLoader positions the instantiated root
+            // inside the band itself, and stacking a band offset on the holder as well would
+            // double it (2.5 + 2.5 = 5.0 lands in front of the character).
+            var holder = new GameObject($"FX_{key}");
+            holder.transform.SetParent(bgFxBase.transform, false);
+            holder.transform.localPosition = new Vector3(0f, 0f, 0f);
+            holder.transform.localScale = Vector3.one;
+
+            // An explicit `bg` keeps the whole prefab behind the character; otherwise the
+            // official UIScenarioEffectDepthControl split (AboveBg / AboveChar / AboveUI) is used.
+            var instance = BundleLoader.Instantiate(
+                official.officialName, holder.transform, Vector3.zero,
+                intensity, layer, out var ownedMaterials, applyOfficialDepthSplit: !isBgLayer);
+
+            if (instance == null)
+            {
+                if (ownedMaterials != null)
+                {
+                    foreach (var mat in ownedMaterials) DestroyOwnedMaterial(mat);
+                }
+                Destroy(holder);
+                return false;
+            }
+
+            var entry = new ActiveFxEntry
+            {
+                preset = key,
+                root = holder,
+                official = true
+            };
+            entry.materials.AddRange(ownedMaterials);
+
+            if (!string.IsNullOrEmpty(official.companionFilterVerb))
+            {
+                ApplyCompanionFilter(entry, official.companionFilterVerb, official.companionFilterIntensity, intensity, isBgLayer);
+            }
+
+            // One-shots (EyeClose, TvTurnOff, Binocular, Teleport) are left alive holding their
+            // final frame - BA's scripts keep the black eyelid or the scope up until the next
+            // `fx hide` / `fx clear` explicitly removes it. Removing them on a timer would cut
+            // a `tvturnoff` black screen away mid-scene.
+            activeEntries[key] = entry;
+            debugConsole?.PrintLog(
+                $"FX Show: <color=lime>{official.officialName}</color> (official bundle, " +
+                $"x{intensity.ToString("0.##", CultureInfo.InvariantCulture)}, " +
+                $"{(layer == OfficialFxBundleLoader.OfficialFxLayer.Background ? "bg" : "front")})");
+            return true;
+        }
+
+        private void ApplyCompanionFilter(ActiveFxEntry entry, string companionVerb, float baseIntensity, float fxIntensity, bool isBgLayer)
+        {
+            var filter = ResolveScreenFilterEffect();
+            if (filter == null) return;
+
+            var amount = Mathf.Clamp01(baseIntensity * fxIntensity);
+            var amountStr = amount.ToString("0.####", CultureInfo.InvariantCulture);
+
+            var verb = companionVerb;
+            if (isBgLayer && verb == "gray") verb = "bg gray";
+            else if (isBgLayer && verb == "sepia") verb = "bg sepia";
+
+            switch (verb)
+            {
+                case "gray":
+                    filter.FilterCommand($"filter gray {amountStr} 0");
+                    entry.onDestroyCleanup = () =>
+                    {
+                        var f = ResolveScreenFilterEffect();
+                        if (f != null) f.FilterCommand("filter gray 0 0");
+                    };
+                    break;
+                case "bg gray":
+                    filter.FilterCommand($"filter bg gray {amountStr} 0");
+                    entry.onDestroyCleanup = () =>
+                    {
+                        var f = ResolveScreenFilterEffect();
+                        if (f != null) f.FilterCommand("filter bg gray 0 0");
+                    };
+                    break;
+                case "sepia":
+                    filter.FilterCommand($"filter sepia {amountStr} 0");
+                    entry.onDestroyCleanup = () =>
+                    {
+                        var f = ResolveScreenFilterEffect();
+                        if (f != null) f.FilterCommand("filter sepia 0 0");
+                    };
+                    break;
+                case "bg sepia":
+                    filter.FilterCommand($"filter bg sepia {amountStr} 0");
+                    entry.onDestroyCleanup = () =>
+                    {
+                        var f = ResolveScreenFilterEffect();
+                        if (f != null) f.FilterCommand("filter bg sepia 0 0");
+                    };
+                    break;
+            }
+        }
+
+        private bool ShowFilterBridge(OfficialFxCatalog.Entry official, float intensity, bool isBgLayer)
+        {
+            var filter = ResolveScreenFilterEffect();
+            if (filter == null) return false;
+
+            var verb = official.filterVerb ?? "tint";
+            var key = KeyFor(official.officialName);
+            DestroyEntry(key);
+
+            if (isBgLayer && !official.filterOnBackground && (verb == "tint" || verb == "gray" || verb == "red"))
+            {
+                verb = "bg tint";
+            }
+
+            switch (verb)
+            {
+                case "gray":
+                    var grayAmount = Mathf.Clamp01(official.companionFilterIntensity * intensity);
+                    filter.FilterCommand(
+                        $"filter gray {grayAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case "red":
+                    filter.FilterCommand(
+                        $"filter red {Mathf.Clamp01(intensity).ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case "bg red":
+                    filter.FilterCommand(
+                        $"filter bg red {Mathf.Clamp01(intensity).ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case "wave":
+                    filter.SetWave(intensity);
+                    break;
+                case "waveshort":
+                    filter.PlayWaveShort(intensity);
+                    break;
+                case "tvnoise":
+                    filter.SetTvNoise(intensity);
+                    break;
+                case "sepia":
+                    // Bundle-missing fallback: official sepia matrix plus soft vignette approximating
+                    // Filter_Flashback's Invert_Glow vignette quad.
+                    filter.FilterCommand(
+                        $"filter sepia {Mathf.Clamp01(intensity).ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    filter.FilterCommand(
+                        $"filter vignette {(0.35f * Mathf.Clamp(intensity, 0.05f, 5f)).ToString("0.##", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case "bg sepia":
+                    filter.SetBgSepia(intensity);
+                    break;
+                case "bg tint":
+                    filter.SetBgTint(ParseFilterColor(official.filterColor), intensity);
+                    break;
+                case "flash":
+                    // "filter flash" is the effect's own one-shot white-out; it already clamps
+                    // its own intensity and restores the previous filter state afterwards.
+                    filter.FilterCommand(
+                        $"filter flash {Mathf.Clamp(intensity, 0.05f, 5f).ToString("0.##", CultureInfo.InvariantCulture)}");
+                    break;
+                default:
+                    filter.SetTint(ParseFilterColor(official.filterColor), intensity);
+                    break;
+            }
+
+            // Filters own no GameObject; a marker entry keeps `fx hide <name>` symmetric.
+            var entry = new ActiveFxEntry
+            {
+                preset = key,
+                root = null,
+                official = true
+            };
+            activeEntries[key] = entry;
+
+            debugConsole?.PrintLog(
+                $"FX Show: <color=lime>{official.officialName}</color> (filter bridge: {verb})");
+            return true;
+        }
+
+        private static Color ParseFilterColor(string hex)
+        {
+            if (!string.IsNullOrEmpty(hex) && ColorUtility.TryParseHtmlString(hex, out var color))
+            {
+                return color;
+            }
+            return Color.white;
+        }
+
+        private bool ShowTransitionBridge(OfficialFxCatalog.Entry official, string requested)
+        {
+            var controller = ResolveTransitionController();
+            if (controller == null) return false;
+
+            // The official prefab decides the half: *_In covers, *_Out reveals, and the plain
+            // prefabs (UI_FX_CircleTransition, UI_FX_HorSwipe_LtoR, UI_FX_NoiseTransition, ...)
+            // are the full 2.0 s in + out timeline.
+            var direction = "full";
+            if (official.officialName.EndsWith("_In", StringComparison.OrdinalIgnoreCase))
+            {
+                direction = "in";
+            }
+            else if (official.officialName.EndsWith("_Out", StringComparison.OrdinalIgnoreCase) ||
+                     requested.EndsWith("_out", StringComparison.OrdinalIgnoreCase))
+            {
+                direction = "out";
+            }
+
+            var key = KeyFor(official.officialName);
+
+            // Tear the previous bridge down first: DestroyEntry calls ClearBridge on it, which
+            // would otherwise reset the overlay we are about to populate.
+            DestroyEntry(key);
+
+            // BgFxFactory owns no shader material for transitions; the controller applies the
+            // mode to its own overlay, and the marker entry lets `fx hide` clean it up.
+            controller.ApplyMode(official.transitionMode, direction);
+
+            activeEntries[key] = new ActiveFxEntry
+            {
+                preset = key,
+                root = null,
+                official = true,
+                transitionMode = official.transitionMode
+            };
+
+            debugConsole?.PrintLog(
+                $"FX Show: <color=lime>{official.officialName}</color> (transition bridge: mode " +
+                $"{official.transitionMode.ToString("0", CultureInfo.InvariantCulture)} {direction})");
+            return true;
+        }
+
+        private static string KeyFor(string officialName)
+        {
+            if (officialName.StartsWith("UI_FX_BG_", StringComparison.OrdinalIgnoreCase))
+            {
+                return officialName.Substring("UI_FX_BG_".Length).ToLowerInvariant();
+            }
+            if (officialName.StartsWith("UI_FX_", StringComparison.OrdinalIgnoreCase))
+            {
+                return officialName.Substring("UI_FX_".Length).ToLowerInvariant();
+            }
+            return officialName.ToLowerInvariant();
+        }
+
 
         private bool BuildPreset(ActiveFxEntry entry, string preset, float intensity)
         {
@@ -216,6 +584,33 @@ namespace ArisStudio.ScreenEffect
                 case "sandstorm":
                     BuildSandstorm(entry, intensity);
                     return true;
+                case "snowstorm":
+                    BuildSnowstorm(entry, intensity);
+                    return true;
+                case "underfire":
+                    BuildUnderFire(entry, intensity, leftToRight: true);
+                    return true;
+                case "underfire_r":
+                    BuildUnderFire(entry, intensity, leftToRight: false);
+                    return true;
+                case "scrolll":
+                    BuildScrollLines(entry, intensity, Vector2.left);
+                    return true;
+                case "scrollr":
+                    BuildScrollLines(entry, intensity, Vector2.right);
+                    return true;
+                case "scrollt":
+                    BuildScrollLines(entry, intensity, Vector2.up);
+                    return true;
+                case "scrollb":
+                    BuildScrollLines(entry, intensity, Vector2.down);
+                    return true;
+                case "wave":
+                    return BuildFilterBridgeWave(entry, intensity, isShort: false);
+                case "waveshort":
+                    return BuildFilterBridgeWave(entry, intensity, isShort: true);
+                case "tvnoise":
+                    return BuildFilterBridgeTvNoise(entry, intensity);
                 default:
                     return false;
             }
@@ -584,21 +979,22 @@ namespace ArisStudio.ScreenEffect
 
         private void BuildLove(ActiveFxEntry entry, float intensity)
         {
+            // Extracted BA UI_FX_BG_Love_L palette: vivid rose-red (1.0, 0.316, 0.316) + soft pink (1.0, 0.75, 0.75)
             var ps = CreateParticleSystem(entry, "Hearts", "FX_TEX_Img_Heart_01.png", additive: false);
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
             var main = ps.main;
-            main.duration = 4.5f;
+            main.duration = 3.0f;
             main.loop = true;
             main.prewarm = true;
             main.simulationSpace = ParticleSystemSimulationSpace.Local;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(3.2f, 5.0f);
+            main.startLifetime = new ParticleSystem.MinMaxCurve(2.2f, 3.6f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0f);
-            main.startSize = new ParticleSystem.MinMaxCurve(0.7f, 1.4f);
-            main.startRotation = new ParticleSystem.MinMaxCurve(-0.18f, 0.18f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.85f, 1.55f);
+            main.startRotation = new ParticleSystem.MinMaxCurve(-0.20f, 0.20f);
             main.startColor = new ParticleSystem.MinMaxGradient(
-                new Color(1.0f, 0.435f, 0.647f, 0.90f),
-                new Color(1.0f, 0.722f, 0.839f, 0.90f));
+                new Color(1.0f, 0.316f, 0.316f, 0.90f),
+                new Color(1.0f, 0.75f, 0.75f, 0.90f));
             main.maxParticles = 400;
 
             var emission = ps.emission;
@@ -608,14 +1004,14 @@ namespace ArisStudio.ScreenEffect
             var shape = ps.shape;
             shape.enabled = true;
             shape.shapeType = ParticleSystemShapeType.Box;
-            shape.position = new Vector3(0f, -2f, 0f);
+            shape.position = new Vector3(0f, -2.5f, 0f);
             shape.scale = new Vector3(34f, 16f, 0.1f);
 
             var vel = ps.velocityOverLifetime;
             vel.enabled = true;
             vel.space = ParticleSystemSimulationSpace.Local;
             vel.x = new ParticleSystem.MinMaxCurve(-0.35f, 0.35f);
-            vel.y = new ParticleSystem.MinMaxCurve(1.4f, 2.8f);
+            vel.y = new ParticleSystem.MinMaxCurve(1.6f, 3.0f);
             vel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
 
             var noise = ps.noise;
@@ -627,30 +1023,68 @@ namespace ArisStudio.ScreenEffect
 
             ApplyFadeColorOverLifetime(ps, 0.18f, 0.72f);
             ps.Play();
+
+            // Official BA UI_FX_BG_Love_L expanding soft pink bokeh rings (FX_TEX_SCN_Ring_02.png, life 2..4s).
+            var rings = CreateParticleSystem(entry, "LoveRings", "FX_TEX_SCN_Ring_02.png", additive: true);
+            rings.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var rMain = rings.main;
+            rMain.duration = 2.0f;
+            rMain.loop = true;
+            rMain.prewarm = true;
+            rMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            rMain.startLifetime = new ParticleSystem.MinMaxCurve(2.0f, 4.0f);
+            rMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            rMain.startSize = new ParticleSystem.MinMaxCurve(3.6f, 6.2f);
+            rMain.startColor = new ParticleSystem.MinMaxGradient(
+                new Color(1.0f, 0.56f, 0.74f, 0.26f),
+                new Color(1.0f, 0.80f, 0.88f, 0.22f));
+            rMain.maxParticles = 60;
+
+            var rEmission = rings.emission;
+            rEmission.enabled = true;
+            rEmission.rateOverTime = new ParticleSystem.MinMaxCurve(3.5f * intensity);
+
+            var rShape = rings.shape;
+            rShape.enabled = true;
+            rShape.shapeType = ParticleSystemShapeType.Box;
+            rShape.position = new Vector3(0f, 1.5f, 0.1f);
+            rShape.scale = new Vector3(32f, 16f, 0.1f);
+
+            var rSize = rings.sizeOverLifetime;
+            rSize.enabled = true;
+            rSize.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                new Keyframe(0f, 0.55f),
+                new Keyframe(0.5f, 1.0f),
+                new Keyframe(1f, 1.25f)));
+
+            ApplyFadeColorOverLifetime(rings, 0.22f, 0.72f);
+            rings.Play();
         }
 
         private void BuildShining(ActiveFxEntry entry, float intensity)
         {
+            // Extracted BA UI_FX_BG_Shining_L dual palette: warm gold (1.0, 0.906, 0.7) + soft lavender (0.71, 0.6, 1.0)
             var ps = CreateParticleSystem(entry, "Stars", "FX_TEX_Flare_02_B.png", additive: true);
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
             var main = ps.main;
-            main.duration = 2.8f;
+            main.duration = 2.0f;
             main.loop = true;
             main.prewarm = true;
             main.simulationSpace = ParticleSystemSimulationSpace.Local;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(1.8f, 3.0f);
-            main.startSpeed = new ParticleSystem.MinMaxCurve(0.1f, 0.4f);
-            main.startSize = new ParticleSystem.MinMaxCurve(0.8f, 1.8f);
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.8f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.1f, 0.35f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.85f, 1.9f);
             main.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 0.5f);
             main.startColor = new ParticleSystem.MinMaxGradient(
-                new Color(1.0f, 0.965f, 0.82f, 1.0f),
-                Color.white);
+                new Color(1.0f, 0.906f, 0.70f, 1.0f),
+                new Color(0.710f, 0.60f, 1.0f, 1.0f));
             main.maxParticles = 400;
 
             var emission = ps.emission;
             emission.enabled = true;
-            emission.rateOverTime = new ParticleSystem.MinMaxCurve(16f * intensity);
+            emission.rateOverTime = new ParticleSystem.MinMaxCurve(18f * intensity);
 
             var shape = ps.shape;
             shape.enabled = true;
@@ -671,6 +1105,43 @@ namespace ArisStudio.ScreenEffect
 
             ApplyFadeColorOverLifetime(ps, 0.15f, 0.85f);
             ps.Play();
+
+            // Official BA UI_FX_BG_Shining_L side bokeh glow rings (Ring_L / Ring_R, life 2..3s).
+            var rings = CreateParticleSystem(entry, "ShineRings", "FX_TEX_SCN_Ring_02.png", additive: true);
+            rings.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var rMain = rings.main;
+            rMain.duration = 2.5f;
+            rMain.loop = true;
+            rMain.prewarm = true;
+            rMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            rMain.startLifetime = new ParticleSystem.MinMaxCurve(2.0f, 3.0f);
+            rMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            rMain.startSize = new ParticleSystem.MinMaxCurve(2.8f, 5.5f);
+            rMain.startColor = new ParticleSystem.MinMaxGradient(
+                new Color(1.0f, 0.95f, 0.80f, 0.25f),
+                new Color(0.80f, 0.85f, 1.0f, 0.22f));
+            rMain.maxParticles = 50;
+
+            var rEmission = rings.emission;
+            rEmission.enabled = true;
+            rEmission.rateOverTime = new ParticleSystem.MinMaxCurve(3.5f * intensity);
+
+            var rShape = rings.shape;
+            rShape.enabled = true;
+            rShape.shapeType = ParticleSystemShapeType.Box;
+            rShape.position = new Vector3(0f, 0f, 0.1f);
+            rShape.scale = new Vector3(34f, 18f, 0.1f);
+
+            var rSize = rings.sizeOverLifetime;
+            rSize.enabled = true;
+            rSize.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                new Keyframe(0f, 0.5f),
+                new Keyframe(0.5f, 1.0f),
+                new Keyframe(1f, 1.2f)));
+
+            ApplyFadeColorOverLifetime(rings, 0.20f, 0.75f);
+            rings.Play();
         }
 
         private void BuildBubble(ActiveFxEntry entry, float intensity)
@@ -828,7 +1299,672 @@ namespace ArisStudio.ScreenEffect
             grains.Play();
         }
 
+        private void BuildSnowstorm(ActiveFxEntry entry, float intensity)
+        {
+            // Official UI_FX_BG_SnowStorm_Sound uses FX_TEX_Snow_06 with a One/Zero (premultiplied) blend,
+            // i.e. the sheet is an opaque RGB cloud and black pixels simply add nothing. Loaded through the
+            // standard alpha blend that same sheet shows up as hard-edged grey paper strips, so here alpha is
+            // derived from luminance and a radial edge mask is applied before it is stretched into snow silk.
+            const TexturePrep snowPrep = TexturePrep.LuminanceAlpha | TexturePrep.RadialSoftEdge;
+
+            var snowBack = CreateParticleSystem(entry, "SnowBack", "FX_TEX_Snow_06.png", additive: false, prep: snowPrep);
+            snowBack.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var sbRenderer = snowBack.GetComponent<ParticleSystemRenderer>();
+            if (sbRenderer != null)
+            {
+                sbRenderer.renderMode = ParticleSystemRenderMode.Stretch;
+                sbRenderer.lengthScale = 2.2f;
+                sbRenderer.velocityScale = 0.03f;
+                sbRenderer.sortingOrder = -2;
+            }
+
+            var sbMain = snowBack.main;
+            sbMain.duration = 1.0f;
+            sbMain.loop = true;
+            sbMain.prewarm = true;
+            sbMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            sbMain.startLifetime = new ParticleSystem.MinMaxCurve(0.85f, 1.20f);
+            sbMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            sbMain.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.22f);
+            sbMain.startColor = new Color(0.80f, 0.88f, 0.96f, 0.22f);
+            sbMain.maxParticles = 900;
+
+            var sbEmission = snowBack.emission;
+            sbEmission.enabled = true;
+            sbEmission.rateOverTime = new ParticleSystem.MinMaxCurve(70f * intensity);
+
+            var sbShape = snowBack.shape;
+            sbShape.enabled = true;
+            sbShape.shapeType = ParticleSystemShapeType.Box;
+            sbShape.position = new Vector3(20f, 12f, 0f);
+            sbShape.scale = new Vector3(46f, 26f, 0.1f);
+
+            var sbVel = snowBack.velocityOverLifetime;
+            sbVel.enabled = true;
+            sbVel.space = ParticleSystemSimulationSpace.Local;
+            sbVel.x = new ParticleSystem.MinMaxCurve(-30f, -21f);
+            sbVel.y = new ParticleSystem.MinMaxCurve(-13f, -8f);
+            sbVel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(snowBack, 0.12f, 0.82f);
+            snowBack.Play();
+
+            var snowFront = CreateParticleSystem(entry, "SnowFront", "FX_TEX_Snow_06.png", additive: false, prep: snowPrep);
+            snowFront.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var sfRenderer = snowFront.GetComponent<ParticleSystemRenderer>();
+            if (sfRenderer != null)
+            {
+                sfRenderer.renderMode = ParticleSystemRenderMode.Stretch;
+                sfRenderer.lengthScale = 2.8f;
+                sfRenderer.velocityScale = 0.04f;
+                sfRenderer.sortingOrder = 2;
+            }
+
+            var sfMain = snowFront.main;
+            sfMain.duration = 1.0f;
+            sfMain.loop = true;
+            sfMain.prewarm = true;
+            sfMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            sfMain.startLifetime = new ParticleSystem.MinMaxCurve(0.62f, 0.92f);
+            sfMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            sfMain.startSize = new ParticleSystem.MinMaxCurve(0.20f, 0.40f);
+            sfMain.startColor = new Color(0.92f, 0.96f, 1.0f, 0.30f);
+            sfMain.maxParticles = 500;
+
+            var sfEmission = snowFront.emission;
+            sfEmission.enabled = true;
+            sfEmission.rateOverTime = new ParticleSystem.MinMaxCurve(34f * intensity);
+
+            var sfShape = snowFront.shape;
+            sfShape.enabled = true;
+            sfShape.shapeType = ParticleSystemShapeType.Box;
+            sfShape.position = new Vector3(22f, 13f, -0.1f);
+            sfShape.scale = new Vector3(42f, 24f, 0.1f);
+
+            var sfVel = snowFront.velocityOverLifetime;
+            sfVel.enabled = true;
+            sfVel.space = ParticleSystemSimulationSpace.Local;
+            sfVel.x = new ParticleSystem.MinMaxCurve(-44f, -33f);
+            sfVel.y = new ParticleSystem.MinMaxCurve(-19f, -12f);
+            sfVel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(snowFront, 0.08f, 0.85f);
+            snowFront.Play();
+
+            // Soft round flakes on top of the stretched silk so the storm keeps real snowflake sparkle.
+            var flakes = CreateParticleSystem(entry, "SnowFlakes", "FX_TEX_Circle_Glow_01_A.png", additive: true);
+            flakes.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var flRenderer = flakes.GetComponent<ParticleSystemRenderer>();
+            if (flRenderer != null)
+            {
+                flRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                flRenderer.sortingOrder = 3;
+            }
+
+            var fMain = flakes.main;
+            fMain.duration = 1.6f;
+            fMain.loop = true;
+            fMain.prewarm = true;
+            fMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            fMain.startLifetime = new ParticleSystem.MinMaxCurve(1.2f, 1.9f);
+            fMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            fMain.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.26f);
+            fMain.startColor = new Color(0.96f, 0.99f, 1.0f, 0.75f);
+            fMain.maxParticles = 400;
+
+            var fEmission = flakes.emission;
+            fEmission.enabled = true;
+            fEmission.rateOverTime = new ParticleSystem.MinMaxCurve(26f * intensity);
+
+            var fShape = flakes.shape;
+            fShape.enabled = true;
+            fShape.shapeType = ParticleSystemShapeType.Box;
+            fShape.position = new Vector3(20f, 12f, -0.2f);
+            fShape.scale = new Vector3(44f, 26f, 0.1f);
+
+            var fVel = flakes.velocityOverLifetime;
+            fVel.enabled = true;
+            fVel.space = ParticleSystemSimulationSpace.Local;
+            fVel.x = new ParticleSystem.MinMaxCurve(-26f, -18f);
+            fVel.y = new ParticleSystem.MinMaxCurve(-11f, -7f);
+            fVel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(flakes, 0.10f, 0.80f);
+            flakes.Play();
+
+            // FX_TEX_SCN_Mist_01 is a 265x256 RGB sheet (no alpha channel at all): used raw it paints a
+            // visible translucent rectangle over the scene, so luminance alpha + radial falloff is mandatory.
+            var wind = CreateParticleSystem(entry, "WindHaze", "FX_TEX_SCN_Mist_01.png", additive: true,
+                prep: TexturePrep.LuminanceAlpha | TexturePrep.RadialSoftEdge);
+            wind.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var wRenderer = wind.GetComponent<ParticleSystemRenderer>();
+            if (wRenderer != null)
+            {
+                wRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                wRenderer.sortingOrder = -3;
+            }
+
+            var wMain = wind.main;
+            wMain.duration = 2.5f;
+            wMain.loop = true;
+            wMain.prewarm = true;
+            wMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            wMain.startLifetime = new ParticleSystem.MinMaxCurve(2.2f, 3.4f);
+            wMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            wMain.startSize = new ParticleSystem.MinMaxCurve(9f, 15f);
+            wMain.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            wMain.startColor = new Color(0.72f, 0.80f, 0.90f, 0.10f);
+            wMain.maxParticles = 90;
+
+            var wEmission = wind.emission;
+            wEmission.enabled = true;
+            wEmission.rateOverTime = new ParticleSystem.MinMaxCurve(5f * intensity);
+
+            var wShape = wind.shape;
+            wShape.enabled = true;
+            wShape.shapeType = ParticleSystemShapeType.Box;
+            wShape.position = new Vector3(22f, 4f, 0.1f);
+            wShape.scale = new Vector3(16f, 22f, 0.1f);
+
+            var wVel = wind.velocityOverLifetime;
+            wVel.enabled = true;
+            wVel.space = ParticleSystemSimulationSpace.Local;
+            wVel.x = new ParticleSystem.MinMaxCurve(-24f, -16f);
+            wVel.y = new ParticleSystem.MinMaxCurve(-5f, -2f);
+            wVel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(wind, 0.30f, 0.70f);
+            wind.Play();
+        }
+
+        private void BuildUnderFire(ActiveFxEntry entry, float intensity, bool leftToRight)
+        {
+            // Official UI_FX_BG_UnderFire(_R): hit_ground flash (0.981, 0.797, 0.421), Back_smoke
+            // (0.434, 0.393, 0.325) and hit_ground_particle sparks (1.0, 0.558, 0.25).
+            // Camera is orthographic size 10 at y = 10.8, so local Y 0 is screen centre and the dialogue
+            // box covers roughly local -10 .. -3.9. The glow band therefore sits at local -4.2 (just above
+            // the box) and the smoke/sparks rise from there, otherwise the effect hides behind the textbox.
+            const float glowLocalY = -4.2f;
+
+            var isRed = !leftToRight;
+            var glowColor = isRed ? new Color(1.0f, 0.16f, 0.10f, 1f) : new Color(1.0f, 0.60f, 0.20f, 1f);
+            var glowCore = isRed ? new Color(1.0f, 0.42f, 0.30f, 1f) : new Color(1.0f, 0.85f, 0.55f, 1f);
+            var smokeColor = isRed ? new Color(0.36f, 0.07f, 0.05f, 1f) : new Color(0.55f, 0.40f, 0.24f, 1f);
+            var sparkHot = isRed ? new Color(1.0f, 0.35f, 0.22f, 1f) : new Color(1.0f, 0.72f, 0.28f, 1f);
+            var sparkCool = isRed ? new Color(0.85f, 0.10f, 0.06f, 1f) : new Color(1.0f, 0.94f, 0.68f, 1f);
+
+            // --- Layer 1: breathing under-lighting band (always on, pulses). ---
+            var glowWide = CreateParticleSystem(entry, "UnderGlowWide", "FX_TEX_Circle_Glow_01_A.png", additive: true);
+            glowWide.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var gwRenderer = glowWide.GetComponent<ParticleSystemRenderer>();
+            if (gwRenderer != null)
+            {
+                gwRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                gwRenderer.sortingOrder = -1;
+            }
+            ConfigurePersistentGlow(glowWide, glowLocalY, glowColor, 0.42f, new Vector2(9f, 1.9f));
+
+            var glowCorePs = CreateParticleSystem(entry, "UnderGlowCore", "FX_TEX_Circle_Glow_01_A.png", additive: true);
+            glowCorePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var gcRenderer = glowCorePs.GetComponent<ParticleSystemRenderer>();
+            if (gcRenderer != null)
+            {
+                gcRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                gcRenderer.sortingOrder = 0;
+            }
+            ConfigurePersistentGlow(glowCorePs, glowLocalY + 0.35f, glowCore, 0.30f, new Vector2(3.4f, 0.8f));
+
+            // --- Layer 2: rolling smoke bank, tinted warm (orange) or blood-red (red alert). ---
+            var smokeBank = CreateParticleSystem(entry, "UnderSmoke", "FX_TEX_Smoke_01.png", additive: false);
+            smokeBank.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var sbkRenderer = smokeBank.GetComponent<ParticleSystemRenderer>();
+            if (sbkRenderer != null)
+            {
+                sbkRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                sbkRenderer.sortingOrder = 1;
+            }
+
+            var sbMain = smokeBank.main;
+            sbMain.duration = 3.2f;
+            sbMain.loop = true;
+            sbMain.prewarm = true;
+            sbMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            sbMain.startLifetime = new ParticleSystem.MinMaxCurve(1.6f, 2.6f);
+            sbMain.startSpeed = new ParticleSystem.MinMaxCurve(0.3f, 0.9f);
+            sbMain.startSize = new ParticleSystem.MinMaxCurve(3.0f, 5.2f);
+            sbMain.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            sbMain.startColor = new Color(smokeColor.r, smokeColor.g, smokeColor.b, 0.55f);
+            sbMain.gravityModifier = new ParticleSystem.MinMaxCurve(-0.05f);
+            sbMain.maxParticles = 140;
+
+            var sbkEmission = smokeBank.emission;
+            sbkEmission.enabled = true;
+            sbkEmission.rateOverTime = new ParticleSystem.MinMaxCurve(13f * intensity);
+
+            var sbkShape = smokeBank.shape;
+            sbkShape.enabled = true;
+            sbkShape.shapeType = ParticleSystemShapeType.Box;
+            sbkShape.position = new Vector3(0f, glowLocalY + 0.6f, 0f);
+            sbkShape.scale = new Vector3(30f, 1.6f, 0.1f);
+
+            var sbkVel = smokeBank.velocityOverLifetime;
+            sbkVel.enabled = true;
+            sbkVel.space = ParticleSystemSimulationSpace.Local;
+            sbkVel.x = new ParticleSystem.MinMaxCurve(-1.6f, 1.6f);
+            sbkVel.y = new ParticleSystem.MinMaxCurve(0.6f, 1.8f);
+            sbkVel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(smokeBank, 0.20f, 0.65f);
+            smokeBank.Play();
+
+            // --- Layer 3: continuous ember drift ---
+            var embers = CreateParticleSystem(entry, "UnderEmbers", "FX_TEX_Spark_01.png", additive: true);
+            embers.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var emRenderer = embers.GetComponent<ParticleSystemRenderer>();
+            if (emRenderer != null)
+            {
+                emRenderer.renderMode = ParticleSystemRenderMode.Stretch;
+                emRenderer.lengthScale = 1.4f;
+                emRenderer.velocityScale = 0.06f;
+                emRenderer.sortingOrder = 2;
+            }
+
+            var emMain = embers.main;
+            emMain.duration = 2.0f;
+            emMain.loop = true;
+            emMain.prewarm = true;
+            emMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            emMain.startLifetime = new ParticleSystem.MinMaxCurve(0.9f, 1.8f);
+            emMain.startSpeed = new ParticleSystem.MinMaxCurve(2.2f, 4.6f);
+            emMain.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.26f);
+            emMain.startColor = new ParticleSystem.MinMaxGradient(sparkHot, sparkCool);
+            emMain.gravityModifier = new ParticleSystem.MinMaxCurve(-0.10f);
+            emMain.maxParticles = 260;
+
+            var emEmission = embers.emission;
+            emEmission.enabled = true;
+            emEmission.rateOverTime = new ParticleSystem.MinMaxCurve(24f * intensity);
+
+            var emShape = embers.shape;
+            emShape.enabled = true;
+            emShape.shapeType = ParticleSystemShapeType.Box;
+            emShape.position = new Vector3(0f, glowLocalY + 0.4f, 0f);
+            emShape.scale = new Vector3(26f, 1.0f, 0.1f);
+
+            var emVel = embers.velocityOverLifetime;
+            emVel.enabled = true;
+            emVel.space = ParticleSystemSimulationSpace.Local;
+            emVel.x = new ParticleSystem.MinMaxCurve(-1.2f, 1.2f);
+            emVel.y = new ParticleSystem.MinMaxCurve(0.4f, 1.6f);
+            emVel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(embers, 0.08f, 0.55f);
+            embers.Play();
+
+            // --- Layer 4: sweeping impact volleys (burst emissions, official hit_ground cadence) ---
+            var smokePs = CreateParticleSystem(entry, "ImpactSmoke", "FX_TEX_Smoke_01.png", additive: false);
+            smokePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var smRenderer = smokePs.GetComponent<ParticleSystemRenderer>();
+            if (smRenderer != null)
+            {
+                smRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                smRenderer.sortingOrder = 1;
+            }
+
+            var smMain = smokePs.main;
+            smMain.duration = 1.0f;
+            smMain.loop = false;
+            smMain.playOnAwake = false;
+            smMain.simulationSpace = ParticleSystemSimulationSpace.Custom;
+            smMain.customSimulationSpace = entry.root.transform;
+            smMain.startLifetime = new ParticleSystem.MinMaxCurve(0.5f, 0.8f);
+            smMain.startSpeed = new ParticleSystem.MinMaxCurve(1.6f, 3.6f);
+            smMain.startSize = new ParticleSystem.MinMaxCurve(3.0f, 5.0f);
+            smMain.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            smMain.startColor = new Color(smokeColor.r, smokeColor.g, smokeColor.b, 0.80f);
+            smMain.gravityModifier = new ParticleSystem.MinMaxCurve(-0.14f);
+            smMain.maxParticles = 260;
+
+            var smEmission = smokePs.emission;
+            smEmission.enabled = false;
+            var smShape = smokePs.shape;
+            smShape.enabled = true;
+            smShape.shapeType = ParticleSystemShapeType.Cone;
+            smShape.angle = 35f;
+            smShape.radius = 0.45f;
+            smShape.rotation = new Vector3(-90f, 0f, 0f);
+
+            var smSize = smokePs.sizeOverLifetime;
+            smSize.enabled = true;
+            smSize.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                new Keyframe(0f, 0.45f),
+                new Keyframe(0.4f, 1.0f),
+                new Keyframe(1f, 1.35f)));
+            ApplyFadeColorOverLifetime(smokePs, 0.08f, 0.60f);
+
+            var sparkPs = CreateParticleSystem(entry, "ImpactSparks", "FX_TEX_Spark_01.png", additive: true);
+            sparkPs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var spRenderer = sparkPs.GetComponent<ParticleSystemRenderer>();
+            if (spRenderer != null)
+            {
+                spRenderer.renderMode = ParticleSystemRenderMode.Stretch;
+                spRenderer.lengthScale = 2.2f;
+                spRenderer.velocityScale = 0.12f;
+                spRenderer.sortingOrder = 2;
+            }
+
+            var spMain = sparkPs.main;
+            spMain.duration = 1.0f;
+            spMain.loop = false;
+            spMain.playOnAwake = false;
+            spMain.simulationSpace = ParticleSystemSimulationSpace.Custom;
+            spMain.customSimulationSpace = entry.root.transform;
+            spMain.startLifetime = new ParticleSystem.MinMaxCurve(0.28f, 0.55f);
+            spMain.startSpeed = new ParticleSystem.MinMaxCurve(10f, 22f);
+            spMain.startSize = new ParticleSystem.MinMaxCurve(0.30f, 0.62f);
+            spMain.startColor = new ParticleSystem.MinMaxGradient(sparkHot, sparkCool);
+            spMain.gravityModifier = new ParticleSystem.MinMaxCurve(1.5f);
+            spMain.maxParticles = 400;
+
+            var spEmission = sparkPs.emission;
+            spEmission.enabled = false;
+            var spShape = sparkPs.shape;
+            spShape.enabled = true;
+            spShape.shapeType = ParticleSystemShapeType.Cone;
+            spShape.angle = 42f;
+            spShape.radius = 0.25f;
+            spShape.rotation = new Vector3(-90f, 0f, 0f);
+            ApplyFadeColorOverLifetime(sparkPs, 0.05f, 0.70f);
+
+            var flashPs = CreateParticleSystem(entry, "ImpactFlash", "FX_TEX_Circle_Glow_01_A.png", additive: true);
+            flashPs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var flRenderer = flashPs.GetComponent<ParticleSystemRenderer>();
+            if (flRenderer != null)
+            {
+                flRenderer.renderMode = ParticleSystemRenderMode.Billboard;
+                flRenderer.sortingOrder = 3;
+            }
+
+            var flMain = flashPs.main;
+            flMain.duration = 0.5f;
+            flMain.loop = false;
+            flMain.playOnAwake = false;
+            flMain.simulationSpace = ParticleSystemSimulationSpace.Custom;
+            flMain.customSimulationSpace = entry.root.transform;
+            flMain.startLifetime = new ParticleSystem.MinMaxCurve(0.14f, 0.22f);
+            flMain.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            flMain.startSize = new ParticleSystem.MinMaxCurve(3.2f, 5.0f);
+            flMain.startColor = new Color(glowCore.r, glowCore.g, glowCore.b, 0.85f);
+            flMain.maxParticles = 96;
+
+            var flEmission = flashPs.emission;
+            flEmission.enabled = false;
+            var flShape = flashPs.shape;
+            flShape.enabled = false;
+            ApplyFadeColorOverLifetime(flashPs, 0.05f, 0.45f);
+
+            entry.coroutine = StartCoroutine(UnderFireSweepCoroutine(entry, smokePs, sparkPs, flashPs, glowWide, glowCorePs, glowLocalY, intensity, leftToRight));
+        }
+
+        /// <summary>Always-on under-lighting glow: one persistent particle that breathes via size/colour.</summary>
+        /// <summary>
+        /// Builds one long-lived elliptical glow particle (a wide ground band). The caller drives the
+        /// breathing pulse by scaling the returned transform in the sweep coroutine.
+        /// </summary>
+        private IEnumerator UnderFireSweepCoroutine(
+            ActiveFxEntry entry,
+            ParticleSystem smokePs,
+            ParticleSystem sparkPs,
+            ParticleSystem flashPs,
+            ParticleSystem glowWide,
+            ParticleSystem glowCore,
+            float glowLocalY,
+            float intensity,
+            bool leftToRight)
+        {
+            const float sweepDuration = 1.05f;
+            const float pauseBetweenVolleys = 0.45f;
+            var hitInterval = Mathf.Clamp(0.085f / Mathf.Max(0.4f, intensity), 0.04f, 0.16f);
+            var sweepWidth = 30f;
+
+            // Breathing under-lighting: additive glow area drives the perceived brightness pulse.
+            var glowPhase = 0f;
+            var baseWide = new Vector3(9f, 1.9f, 1f);
+            var baseCore = new Vector3(3.4f, 0.8f, 1f);
+
+            while (entry.root != null && smokePs != null && sparkPs != null && flashPs != null)
+            {
+                var startX = leftToRight ? -sweepWidth * 0.5f : sweepWidth * 0.5f;
+                var endX = -startX;
+                var elapsed = 0f;
+                var nextHit = 0f;
+
+                while (elapsed < sweepDuration && entry.root != null)
+                {
+                    if (glowWide != null)
+                    {
+                        glowPhase += Time.deltaTime * 2.1f;
+                        var breath = 0.5f + 0.5f * Mathf.Sin(glowPhase);
+                        var wideScale = 0.92f + 0.16f * breath;
+                        var coreScale = 0.88f + 0.26f * breath;
+                        glowWide.transform.localScale = baseWide * wideScale;
+                        if (glowCore != null)
+                        {
+                            glowCore.transform.localScale = baseCore * coreScale;
+                        }
+                    }
+
+                    if (elapsed >= nextHit)
+                    {
+                        var t = Mathf.Clamp01(elapsed / sweepDuration);
+                        var x = Mathf.Lerp(startX, endX, t) + UnityEngine.Random.Range(-0.8f, 0.8f);
+                        var y = glowLocalY + UnityEngine.Random.Range(0.0f, 0.9f);
+                        var pos = new Vector3(x, y, 0f);
+
+                        smokePs.transform.localPosition = pos;
+                        sparkPs.transform.localPosition = pos;
+                        flashPs.transform.localPosition = pos;
+
+                        smokePs.Emit(UnityEngine.Random.Range(2, 4));
+                        sparkPs.Emit(UnityEngine.Random.Range(9, 16));
+                        flashPs.Emit(1);
+
+                        nextHit += hitInterval;
+                    }
+
+                    elapsed += Time.deltaTime;
+                    yield return null;
+                }
+
+                yield return new WaitForSeconds(pauseBetweenVolleys);
+            }
+        }
+
+        private static ParticleSystem ConfigurePersistentGlow(ParticleSystem ps, float localY, Color color, float intensity, Vector2 size)
+        {
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var main = ps.main;
+            main.duration = 600f;
+            main.loop = false;
+            main.prewarm = false;
+            main.playOnAwake = false;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(600f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            main.startSize3D = true;
+            main.startSizeX = new ParticleSystem.MinMaxCurve(size.x);
+            main.startSizeY = new ParticleSystem.MinMaxCurve(size.y);
+            main.startSizeZ = new ParticleSystem.MinMaxCurve(0.001f);
+            main.startColor = new Color(color.r, color.g, color.b, intensity);
+            main.maxParticles = 4;
+
+            var emission = ps.emission;
+            emission.enabled = false;
+
+            var shape = ps.shape;
+            shape.enabled = false;
+
+            ps.transform.localPosition = new Vector3(0f, localY, 0f);
+
+            ps.Emit(new ParticleSystem.EmitParams
+            {
+                position = Vector3.zero,
+                startColor = new Color(color.r, color.g, color.b, intensity),
+                startLifetime = 600f
+            }, 1);
+
+            var vel = ps.velocityOverLifetime;
+            vel.enabled = false;
+            var sizeOver = ps.sizeOverLifetime;
+            sizeOver.enabled = false;
+            var rot = ps.rotationOverLifetime;
+            rot.enabled = false;
+            var noise = ps.noise;
+            noise.enabled = false;
+
+            // Play() without an emitter only advances the single long-lived particle; without it the
+            // emitted particle would be simulated but never rendered.
+            ps.Play();
+            return ps;
+        }
+
+        private void BuildScrollLines(ActiveFxEntry entry, float intensity, Vector2 direction)
+        {
+            // Extracted BA UI_FX_BG_Scroll*: FX_TEX_Speed_line_13a.png high-speed directional streaks along borders.
+            // The sheet is opaque RGB stripes, and the stripe bands run right up to the texture border, so
+            // luminance alpha alone would leave a blunt vertical cut; the trailing edge gets a fade as well.
+            var speedMult = Mathf.Clamp(intensity, 0.35f, 3.0f);
+            var isHorizontal = Mathf.Abs(direction.x) >= Mathf.Abs(direction.y);
+            var sign = isHorizontal ? Mathf.Sign(direction.x) : Mathf.Sign(direction.y);
+
+            var streakPrep = TexturePrep.LuminanceAlpha;
+            if (isHorizontal)
+            {
+                // Streaks travel along X, so their tail is the edge they are leaving behind.
+                streakPrep |= sign > 0f ? TexturePrep.HorizontalFadeLeft : TexturePrep.HorizontalFadeRight;
+            }
+            else
+            {
+                streakPrep |= sign > 0f ? TexturePrep.VerticalFadeBottom : TexturePrep.VerticalFadeTop;
+            }
+
+            var ps = CreateParticleSystem(entry, "ScrollStreaks", "FX_TEX_Speed_line_13a.png", additive: true, prep: streakPrep);
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var psRenderer = ps.GetComponent<ParticleSystemRenderer>();
+            if (psRenderer != null)
+            {
+                psRenderer.renderMode = ParticleSystemRenderMode.Stretch;
+                psRenderer.lengthScale = 5.5f;
+                psRenderer.velocityScale = 0.08f;
+            }
+
+            var main = ps.main;
+            main.duration = 1.0f;
+            main.loop = true;
+            main.prewarm = true;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.42f / speedMult, 0.72f / speedMult);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.32f, 0.82f);
+            main.startColor = new ParticleSystem.MinMaxGradient(
+                new Color(0.934f, 0.934f, 0.934f, 0.55f),
+                new Color(1.0f, 1.0f, 1.0f, 0.85f));
+            main.maxParticles = 400;
+
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = new ParticleSystem.MinMaxCurve(48f * speedMult);
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Box;
+            if (isHorizontal)
+            {
+                shape.position = new Vector3(-sign * 19f, 0f, 0f);
+                shape.scale = new Vector3(4f, 22f, 0.1f);
+            }
+            else
+            {
+                shape.position = new Vector3(0f, -sign * 12f, 0f);
+                shape.scale = new Vector3(38f, 4f, 0.1f);
+            }
+
+            var vel = ps.velocityOverLifetime;
+            vel.enabled = true;
+            vel.space = ParticleSystemSimulationSpace.Local;
+            var baseSpeed = 48f * speedMult;
+            if (isHorizontal)
+            {
+                vel.x = new ParticleSystem.MinMaxCurve(sign * baseSpeed * 0.85f, sign * baseSpeed * 1.35f);
+                vel.y = new ParticleSystem.MinMaxCurve(0f, 0f);
+            }
+            else
+            {
+                vel.x = new ParticleSystem.MinMaxCurve(0f, 0f);
+                vel.y = new ParticleSystem.MinMaxCurve(sign * baseSpeed * 0.75f, sign * baseSpeed * 1.25f);
+            }
+            vel.z = new ParticleSystem.MinMaxCurve(0f, 0f);
+
+            ApplyFadeColorOverLifetime(ps, 0.12f, 0.82f);
+            ps.Play();
+        }
+
+        private bool BuildFilterBridgeWave(ActiveFxEntry entry, float intensity, bool isShort)
+        {
+            var filter = ResolveScreenFilterEffect();
+            if (filter == null) return false;
+
+            var clamped = Mathf.Clamp01(intensity * 0.75f);
+            if (isShort)
+            {
+                filter.PlayWaveShort(Mathf.Clamp01(intensity * 0.85f));
+            }
+            else
+            {
+                filter.SetWave(clamped, 0.25f);
+                entry.onDestroyCleanup = () =>
+                {
+                    if (screenFilterEffect != null) screenFilterEffect.SetWave(0f, 0.25f);
+                };
+            }
+
+            return true;
+        }
+
+        private bool BuildFilterBridgeTvNoise(ActiveFxEntry entry, float intensity)
+        {
+            var filter = ResolveScreenFilterEffect();
+            if (filter == null) return false;
+
+            filter.SetTvNoise(Mathf.Clamp01(intensity * 0.75f), 0.15f);
+            entry.onDestroyCleanup = () =>
+            {
+                if (screenFilterEffect != null) screenFilterEffect.SetTvNoise(0f, 0.15f);
+            };
+            return true;
+        }
+
+        private ScreenFilterEffect ResolveScreenFilterEffect()
+        {
+            if (screenFilterEffect == null)
+            {
+                var cam = Camera.main;
+                if (cam != null)
+                {
+                    screenFilterEffect = cam.GetComponent<ScreenFilterEffect>();
+                }
+            }
+            return screenFilterEffect;
+        }
+
         private ParticleSystem CreateParticleSystem(ActiveFxEntry entry, string childName, string textureFileName, bool additive)
+        {
+            return CreateParticleSystem(entry, childName, textureFileName, additive, TexturePrep.None);
+        }
+
+        private ParticleSystem CreateParticleSystem(ActiveFxEntry entry, string childName, string textureFileName, bool additive, TexturePrep prep)
         {
             var go = new GameObject(childName);
             go.transform.SetParent(entry.root.transform, false);
@@ -850,7 +1986,7 @@ namespace ArisStudio.ScreenEffect
                         name = $"BgFx_{entry.preset}_{childName}",
                         hideFlags = HideFlags.HideAndDontSave
                     };
-                    mat.mainTexture = GetOrLoadTexture(textureFileName, mat);
+                    mat.mainTexture = GetOrLoadTexture(textureFileName, mat, prep);
                     psRenderer.material = mat;
                     entry.materials.Add(mat);
                 }
@@ -882,12 +2018,18 @@ namespace ArisStudio.ScreenEffect
 
         private Texture2D GetOrLoadTexture(string fileName, Material targetMaterial)
         {
+            return GetOrLoadTexture(fileName, targetMaterial, TexturePrep.None);
+        }
+
+        private Texture2D GetOrLoadTexture(string fileName, Material targetMaterial, TexturePrep prep)
+        {
             if (string.IsNullOrEmpty(fileName))
             {
                 return GetFallbackTexture();
             }
 
-            if (textureCache.TryGetValue(fileName, out var cached) && cached != null)
+            var cacheKey = prep == TexturePrep.None ? fileName : fileName + "#" + prep;
+            if (textureCache.TryGetValue(cacheKey, out var cached) && cached != null)
             {
                 return cached;
             }
@@ -904,6 +2046,11 @@ namespace ArisStudio.ScreenEffect
                             pendingTextureMaterials[fileName] = list;
                         }
                         list.Add(targetMaterial);
+                    }
+
+                    if (prep != TexturePrep.None)
+                    {
+                        pendingTexturePrep[fileName] = prep;
                     }
 
                     if (!loadingWebTextures.Contains(fileName))
@@ -931,7 +2078,8 @@ namespace ArisStudio.ScreenEffect
                         };
                         if (tex.LoadImage(bytes))
                         {
-                            textureCache[fileName] = tex;
+                            ApplyTexturePrep(tex, prep);
+                            textureCache[cacheKey] = tex;
                             return tex;
                         }
                         Destroy(tex);
@@ -944,6 +2092,113 @@ namespace ArisStudio.ScreenEffect
             }
 
             return GetFallbackTexture();
+        }
+
+        /// <summary>
+        /// Official BA FX sheets routinely ship as opaque RGB (alpha = 255 everywhere) or RGB-only,
+        /// relying on the material's blend mode instead of the alpha channel. Loaded as plain RGBA
+        /// particles those become solid white blocks, so alpha is derived from luminance here and an
+        /// optional edge falloff removes the visible texture-quad boundaries.
+        /// </summary>
+        private static void ApplyTexturePrep(Texture2D tex, TexturePrep prep)
+        {
+            if (tex == null || prep == TexturePrep.None) return;
+
+            Color32[] pixels;
+            try
+            {
+                pixels = tex.GetPixels32();
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            if (pixels == null || pixels.Length == 0) return;
+
+            var deriveAlpha = false;
+            if ((prep & TexturePrep.LuminanceAlpha) != 0)
+            {
+                var opaque = true;
+                for (var i = 0; i < pixels.Length; i++)
+                {
+                    if (pixels[i].a < 245)
+                    {
+                        opaque = false;
+                        break;
+                    }
+                }
+                deriveAlpha = opaque;
+            }
+
+            var width = tex.width;
+            var height = tex.height;
+
+            for (var y = 0; y < height; y++)
+            {
+                var v = (y + 0.5f) / height;
+                for (var x = 0; x < width; x++)
+                {
+                    var idx = y * width + x;
+                    var c = pixels[idx];
+
+                    if (deriveAlpha)
+                    {
+                        // Perceptual luminance drives the mask; the black/empty regions become transparent.
+                        var luma = (0.299f * c.r + 0.587f * c.g + 0.114f * c.b) / 255f;
+                        var a = Mathf.Clamp01((luma - 0.04f) / 0.96f);
+                        c.a = (byte)Mathf.RoundToInt(Mathf.Clamp01(a * (c.a / 255f)) * 255f);
+                    }
+
+                    var u = (x + 0.5f) / width;
+
+                    if ((prep & TexturePrep.RadialSoftEdge) != 0)
+                    {
+                        var dx = (u - 0.5f) / 0.5f;
+                        var dy = (v - 0.5f) / 0.5f;
+                        var dist = Mathf.Sqrt(dx * dx + dy * dy);
+                        var falloff = Mathf.Clamp01(Mathf.Pow(Mathf.Clamp01(1f - dist), 1.6f));
+                        c.a = (byte)Mathf.RoundToInt(c.a * falloff);
+                    }
+
+                    if ((prep & TexturePrep.HorizontalFade) != 0)
+                    {
+                        var fade = Mathf.Clamp01(Mathf.Min(u / 0.22f, (1f - u) / 0.22f));
+                        c.a = (byte)Mathf.RoundToInt(c.a * Mathf.SmoothStep(0f, 1f, fade));
+                    }
+
+                    if ((prep & TexturePrep.VerticalFade) != 0)
+                    {
+                        var fade = Mathf.Clamp01(Mathf.Min(v / 0.22f, (1f - v) / 0.22f));
+                        c.a = (byte)Mathf.RoundToInt(c.a * Mathf.SmoothStep(0f, 1f, fade));
+                    }
+
+                    if ((prep & TexturePrep.HorizontalFadeLeft) != 0)
+                    {
+                        c.a = (byte)Mathf.RoundToInt(c.a * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(u / 0.30f)));
+                    }
+
+                    if ((prep & TexturePrep.HorizontalFadeRight) != 0)
+                    {
+                        c.a = (byte)Mathf.RoundToInt(c.a * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((1f - u) / 0.30f)));
+                    }
+
+                    if ((prep & TexturePrep.VerticalFadeBottom) != 0)
+                    {
+                        c.a = (byte)Mathf.RoundToInt(c.a * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(v / 0.30f)));
+                    }
+
+                    if ((prep & TexturePrep.VerticalFadeTop) != 0)
+                    {
+                        c.a = (byte)Mathf.RoundToInt(c.a * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((1f - v) / 0.30f)));
+                    }
+
+                    pixels[idx] = c;
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply(false, false);
         }
 
         private IEnumerator LoadWebTextureCoroutine(string fileName, int expectedPathVersion)
@@ -969,6 +2224,10 @@ namespace ArisStudio.ScreenEffect
                         tex.wrapMode = TextureWrapMode.Clamp;
                         tex.filterMode = FilterMode.Bilinear;
                         tex.hideFlags = HideFlags.HideAndDontSave;
+                        if (pendingTexturePrep.TryGetValue(fileName, out var webPrep))
+                        {
+                            ApplyTexturePrep(tex, webPrep);
+                        }
                         textureCache[fileName] = tex;
 
                         if (pendingTextureMaterials.TryGetValue(fileName, out var mats))
@@ -1034,6 +2293,21 @@ namespace ArisStudio.ScreenEffect
                 entry.coroutine = null;
             }
 
+            entry.onDestroyCleanup?.Invoke();
+            entry.onDestroyCleanup = null;
+
+            // Official bundle instances: the renderer still points at the cloned materials, so
+            // the root has to go first - destroying the material while a live renderer holds it
+            // leaves the renderer reading a freed object for one frame.
+            // Remember whether a GameObject existed: only root-less official entries are
+            // filter-bridge markers (a hidden bundle prefab must not clear the filters).
+            var ownedGameObject = entry.root != null;
+            if (entry.root != null)
+            {
+                Destroy(entry.root);
+                entry.root = null;
+            }
+
             foreach (var mat in entry.materials)
             {
                 if (mat != null)
@@ -1043,13 +2317,42 @@ namespace ArisStudio.ScreenEffect
             }
             entry.materials.Clear();
 
-            if (entry.root != null)
+            // Transition-bridge entries own no GameObject; hand the overlay back to the controller.
+            if (entry.transitionMode >= 0f)
             {
-                Destroy(entry.root);
-                entry.root = null;
+                ResolveTransitionController()?.ClearBridge();
+            }
+            else if (entry.official && !ownedGameObject)
+            {
+                // Filter-bridge marker: the effect lives inside ScreenFilterEffect, so clearing
+                // the filter state is what `fx hide gray` has to mean.
+                screenFilterEffect?.FilterCommand("filter clear 0");
+                screenFilterEffect?.FilterCommand("filter bg clear 0");
             }
 
             activeEntries.Remove(preset);
+        }
+
+        private static void DestroyOwnedMaterial(Material mat)
+        {
+            if (mat != null)
+            {
+                UnityEngine.Object.Destroy(mat);
+            }
+        }
+
+        private ActiveFxEntry GetEntry(string preset)
+        {
+            if (preset == null) return null;
+            return activeEntries.TryGetValue(preset, out var entry) ? entry : null;
+        }
+
+        private TransitionController ResolveTransitionController()
+        {
+            if (transitionControllerCache != null) return transitionControllerCache;
+            transitionControllerCache = GetComponent<TransitionController>() ??
+                                       GetComponentInParent<TransitionController>();
+            return transitionControllerCache;
         }
 
         private void ClearTextureCache()
@@ -1103,34 +2406,106 @@ namespace ArisStudio.ScreenEffect
 
         private static string NormalizePreset(string raw)
         {
+            return NormalizePreset(raw, out _);
+        }
+
+        private static string NormalizePreset(string raw, out float impliedIntensity)
+        {
+            impliedIntensity = 0f;
             if (string.IsNullOrEmpty(raw)) return null;
-            switch (raw.Trim().ToLowerInvariant())
+            var key = raw.Trim().ToLowerInvariant();
+            if (key.StartsWith("ui_fx_", StringComparison.Ordinal))
+            {
+                key = key.Substring(6);
+            }
+            if (key.StartsWith("bg_", StringComparison.Ordinal))
+            {
+                key = key.Substring(3);
+            }
+
+            // Support official BA speed-suffixed scroll names like BG_ScrollL_0.5 / BG_ScrollR_1.5
+            if (key.StartsWith("scrolll_", StringComparison.Ordinal) ||
+                key.StartsWith("scrollr_", StringComparison.Ordinal) ||
+                key.StartsWith("scrollt_", StringComparison.Ordinal) ||
+                key.StartsWith("scrollb_", StringComparison.Ordinal))
+            {
+                var sep = key.IndexOf('_');
+                if (sep > 0 && TryParseFloat(key.Substring(sep + 1), out var parsedSpeed))
+                {
+                    impliedIntensity = parsedSpeed;
+                }
+                return key.Substring(0, sep);
+            }
+
+            switch (key)
             {
                 case "cherry":
                 case "sakura":
+                case "cherryblossom":
+                case "cherryblossom_fly":
+                case "cherryblossom_fly_sound":
                     return "cherry";
                 case "ash":
                 case "ashblack":
+                case "ash_black":
                     return "ash";
                 case "ashred":
+                case "ash_red":
                 case "embers":
                     return "ashred";
                 case "fire":
                     return "fire";
                 case "fireworks":
+                case "fireworks_l_bgoff_01":
+                case "fireworks_l_bgoff_02":
                     return "fireworks";
                 case "love":
+                case "love_l":
+                case "love_l_bgoff":
                 case "heart":
                     return "love";
                 case "shining":
+                case "shining_l":
+                case "shining_l_bgoff":
                 case "star":
                     return "shining";
                 case "bubble":
                     return "bubble";
                 case "mist":
+                case "mist_l":
                     return "mist";
                 case "sandstorm":
+                case "sandstorm_l":
                     return "sandstorm";
+                case "snowstorm":
+                case "snowstorm_sound":
+                case "snowstorm2_sound":
+                    return "snowstorm";
+                case "underfire":
+                    return "underfire";
+                case "underfire_r":
+                    return "underfire_r";
+                case "scrolll":
+                case "scroll_l":
+                    return "scrolll";
+                case "scrollr":
+                case "scroll_r":
+                    return "scrollr";
+                case "scrollt":
+                case "scroll_t":
+                    return "scrollt";
+                case "scrollb":
+                case "scroll_b":
+                    return "scrollb";
+                case "wave":
+                case "wave_f":
+                    return "wave";
+                case "waveshort":
+                case "waveshort_f":
+                    return "waveshort";
+                case "tvnoise":
+                case "tvnoise_sound":
+                    return "tvnoise";
                 default:
                     return null;
             }
