@@ -868,14 +868,17 @@ namespace ArisStudio
 
             if (!string.IsNullOrWhiteSpace(exportConfigArg))
             {
+                CloseTransientPanels();
                 var cleanedConfig = exportConfigArg.Trim().Trim('"');
                 var exporter = GetComponent<VideoExportController>() ?? gameObject.AddComponent<VideoExportController>();
                 exporter.BeginExport(this, cleanedConfig);
                 return true;
             }
 
-            if (previewPort >= 1024 && previewPort <= 65535)
+            var hasManagedPreview = previewPort >= 1024 && previewPort <= 65535;
+            if (hasManagedPreview)
             {
+                CloseTransientPanels();
                 var bridge = GetComponent<PreviewBridge>() ?? gameObject.AddComponent<PreviewBridge>();
                 bridge.StartListening(this, previewPort);
             }
@@ -892,7 +895,7 @@ namespace ArisStudio
                 cliAutoEnablePending = false;
                 cliStartLinePending = 0;
                 cliStartTargetPending = null;
-                return false;
+                return hasManagedPreview;
             }
 
             var cleaned = scriptArg.Trim().Trim('"');
@@ -901,9 +904,11 @@ namespace ArisStudio
                 cliAutoEnablePending = false;
                 cliStartLinePending = 0;
                 cliStartTargetPending = null;
-                return false;
+                return hasManagedPreview;
             }
 
+            // Close the startup Run/Settings panel immediately on frame 0 when a script is explicitly provided.
+            CloseTransientPanels();
             cliAutoStartPending = true;
             cliStartLinePending = lineArg > 0 ? lineArg : 0;
             cliStartTargetPending = !string.IsNullOrWhiteSpace(targetArg) ? targetArg.Trim().Trim('"') : null;
