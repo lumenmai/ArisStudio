@@ -66,7 +66,7 @@ namespace ArisStudio
 
         private bool isAuto;
         private float autoTimer;
-        private float autoSeconds = 2.3f;
+        private float autoSeconds = 1.5f;
         private bool autoWaitVoice = true;
 
         private bool isWaiting;
@@ -89,10 +89,24 @@ namespace ArisStudio
         private ScriptPickerUI scriptPickerUI;
         private volatile string currentScriptName = string.Empty;
         private volatile int currentSourceLineNumber;
+        private int totalSourceLines;
+        private bool hasReachedEndCommand;
+        private bool videoExportLoadFailed;
         private readonly Dictionary<string, string> loadedAssetSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public string CurrentScriptName => currentScriptName ?? string.Empty;
         public int CurrentSourceLineNumber => currentSourceLineNumber;
+        public int TotalSourceLines => totalSourceLines;
+        public int RunLineNumber => runLineNumber;
+        public int TextsLength => textsLength;
+        public bool IsPlaying => isPlaying;
+        public bool IsTyping => isTyping || (subtitleOverlay != null && subtitleOverlay.IsTyping);
+        public bool IsWaiting => isWaiting;
+        public bool IsSelecting => isSelecting;
+        public bool IsBanner => isBanner;
+        public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
+        public bool HasReachedEndCommand => hasReachedEndCommand;
+        public bool VideoExportLoadFailed => videoExportLoadFailed;
 
         private string localDataRootPath;
         private string textDataPath;
@@ -122,14 +136,14 @@ namespace ArisStudio
             if (mainCam != null)
             {
                 screenFilterEffect = mainCam.GetComponent<ScreenFilterEffect>() ?? mainCam.gameObject.AddComponent<ScreenFilterEffect>();
-                screenFilterEffect.Configure(debugConsole);
+                screenFilterEffect.Configure(debugConsole, imageFactory);
             }
 
             videoFactory = GetComponent<VideoFactory>() ?? gameObject.AddComponent<VideoFactory>();
             videoFactory.Configure(debugConsole);
 
             bgFxFactory = GetComponent<BgFxFactory>() ?? gameObject.AddComponent<BgFxFactory>();
-            bgFxFactory.Configure(debugConsole);
+            bgFxFactory.Configure(debugConsole, screenFilterEffect);
 
             transitionController = GetComponent<TransitionController>() ?? gameObject.AddComponent<TransitionController>();
             transitionController.Configure(debugConsole);
@@ -324,6 +338,27 @@ namespace ArisStudio
                 return;
             }
 
+            if (isBanner)
+            {
+                autoTimer = 0f;
+                if (isPlaying)
+                {
+                    banner?.CloseBanner();
+                    isBanner = false;
+                    return;
+                }
+
+                if (isAuto && banner != null && banner.IsIntroFinished && !banner.IsAutoClosing)
+                {
+                    banner.CloseBanner();
+                    isBanner = false;
+                    isPlaying = true;
+                    return;
+                }
+
+                return;
+            }
+
             if (isAuto)
             {
                 var voiceBlocking = autoWaitVoice &&
@@ -345,13 +380,6 @@ namespace ArisStudio
             }
 
             if (!isPlaying) return;
-
-            if (isBanner)
-            {
-                banner.CloseBanner();
-                isBanner = false;
-                return;
-            }
 
             if (runLineNumber < textsLength)
             {
@@ -746,6 +774,7 @@ namespace ArisStudio
             var lineArg = 0;
             string targetArg = null;
             var previewPort = 0;
+            string exportConfigArg = null;
 
             for (var i = 1; i < args.Length; i++)
             {
@@ -813,6 +842,28 @@ namespace ArisStudio
                 {
                     int.TryParse(arg.Substring("--preview-port=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out previewPort);
                 }
+                else if ((arg.Equals("-export-config", StringComparison.OrdinalIgnoreCase) ||
+                          arg.Equals("--export-config", StringComparison.OrdinalIgnoreCase)) &&
+                         i + 1 < args.Length)
+                {
+                    exportConfigArg = args[++i];
+                }
+                else if (arg.StartsWith("-export-config=", StringComparison.OrdinalIgnoreCase))
+                {
+                    exportConfigArg = arg.Substring("-export-config=".Length);
+                }
+                else if (arg.StartsWith("--export-config=", StringComparison.OrdinalIgnoreCase))
+                {
+                    exportConfigArg = arg.Substring("--export-config=".Length);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(exportConfigArg))
+            {
+                var cleanedConfig = exportConfigArg.Trim().Trim('"');
+                var exporter = GetComponent<VideoExportController>() ?? gameObject.AddComponent<VideoExportController>();
+                exporter.BeginExport(this, cleanedConfig);
+                return true;
             }
 
             if (previewPort >= 1024 && previewPort <= 65535)
@@ -908,6 +959,7 @@ namespace ArisStudio
                 }
                 if (www.result != UnityWebRequest.Result.Success)
                 {
+                    videoExportLoadFailed = true;
                     cliAutoStartPending = false;
                     cliAutoEnablePending = false;
                     cliStartLinePending = 0;
@@ -921,6 +973,14 @@ namespace ArisStudio
                 textsData = processed.ExpandedLines;
                 textsLength = textsData.Length;
                 var sourceLineMap = processed.ExpandedToSourceLine ?? Array.Empty<int>();
+                var maxSrcLine = 0;
+                for (var idx = 0; idx < sourceLineMap.Length; idx++)
+                {
+                    if (sourceLineMap[idx] > maxSrcLine) maxSrcLine = sourceLineMap[idx];
+                }
+                totalSourceLines = maxSrcLine > 0 ? maxSrcLine : textsLength;
+                hasReachedEndCommand = false;
+                videoExportLoadFailed = false;
                 PreLoad(textsData, processed.ImplicitPreloadCommands, sourceLineMap);
 
                 if (saveLastScript && !string.IsNullOrEmpty(scriptMemoryValue))
@@ -1031,6 +1091,77 @@ namespace ArisStudio
             }
         }
 
+        public void BeginVideoExportLoad(string scriptPath, float targetAutoSeconds, bool waitVoice, bool hideUiMenu)
+        {
+            CloseTransientPanels();
+            if (hideUiMenu)
+            {
+                EnsureExportMenuHidden();
+            }
+
+            autoSeconds = Mathf.Clamp(targetAutoSeconds, 0.2f, 15f);
+            autoWaitVoice = waitVoice;
+            hasReachedEndCommand = false;
+            videoExportLoadFailed = false;
+            cliAutoStartPending = false;
+            cliAutoEnablePending = false;
+            cliStartLinePending = 0;
+            cliStartTargetPending = null;
+
+            var fullPath = Path.GetFullPath(scriptPath);
+            var uri = new Uri(fullPath).AbsoluteUri;
+            currentScriptName = Path.GetFileNameWithoutExtension(fullPath) ?? string.Empty;
+            StartCoroutine(SetTextData(uri));
+        }
+
+        public void BeginVideoExportPlayback(int startLine, bool hideUiMenu)
+        {
+            CloseTransientPanels();
+            if (hideUiMenu)
+            {
+                EnsureExportMenuHidden();
+            }
+
+            if (startLine > 1 && expandedToSourceLine != null)
+            {
+                var foundIndex = -1;
+                for (var i = 0; i < expandedToSourceLine.Length; i++)
+                {
+                    if (expandedToSourceLine[i] >= startLine)
+                    {
+                        foundIndex = i;
+                        break;
+                    }
+                }
+                if (foundIndex > 0)
+                {
+                    runLineNumber = foundIndex;
+                    ReplayStageStateBeforeLine(foundIndex);
+                }
+            }
+
+            SetAuto(true);
+            SyncAutoButtonUi(true);
+            UpdateCurrentSourceLineNumber(runLineNumber, startLine);
+            isPlaying = true;
+        }
+
+        public void EnsureExportMenuHidden()
+        {
+            if (menuGo != null && menuGo.activeSelf)
+            {
+                menuGo.SetActive(false);
+            }
+            if (debugConsole != null && debugConsole.gameObject.activeSelf)
+            {
+                debugConsole.gameObject.SetActive(false);
+            }
+            if (settingAreaGo != null && settingAreaGo.activeSelf)
+            {
+                settingAreaGo.SetActive(false);
+            }
+        }
+
         private IEnumerator StartCliPlaybackRoutine(
             bool enableAuto,
             int expectedSessionVersion,
@@ -1128,10 +1259,7 @@ namespace ArisStudio
             if (label != null) label.gameObject.SetActive(false);
             if (banner != null)
             {
-                if (banner.blur != null) banner.blur.SetActive(false);
-                if (banner.b1 != null) banner.b1.SetActive(false);
-                if (banner.b2 != null) banner.b2.SetActive(false);
-                banner.CloseBanner();
+                banner.CloseBannerImmediate();
             }
             end?.Clear();
             subtitleOverlay?.Clear();
@@ -1255,6 +1383,11 @@ namespace ArisStudio
                 return;
             }
 
+            // Persistent FX/filter commands are collected and replayed in source order after the main pass,
+            // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
+            var fxReplayCommands = new List<string>();
+            bgFxFactory?.Initialize();
+
             var limit = Math.Min(exclusiveEndIndex, textsData.Length);
             for (var i = 0; i < limit; i++)
             {
@@ -1335,6 +1468,7 @@ namespace ArisStudio
                         case "label":
                         case "banner":
                         case "banner2":
+                        case "nextepisode":
                         case "screen":
                         case "curtain":
                         case "speedline":
@@ -1348,13 +1482,18 @@ namespace ArisStudio
                         case "delay":
                         case "cam":
                         case "camera":
-                        case "filter":
-                        case "fx":
-                        case "bgfx":
                         case "transition":
                         case "trans":
                         case "video":
                         case "ui":
+                            break;
+
+                        case "fx":
+                        case "bgfx":
+                        case "filter":
+                            // Collected in source order so `fx show wave` / `filter ...` and their
+                            // later clears cancel each other exactly as they would during live playback.
+                            fxReplayCommands.Add(trimmed);
                             break;
 
                         default:
@@ -1372,6 +1511,46 @@ namespace ArisStudio
             }
 
             ApplyDialogueDisplayMode();
+
+            ReplayFxCommands(fxReplayCommands);
+        }
+
+        private void ReplayFxCommands(List<string> fxCommands)
+        {
+            if (fxCommands == null || fxCommands.Count == 0) return;
+
+            // Any wave/tvnoise left over from an earlier live playback is cleared here; the replayed
+            // fx show lines below re-assert exactly the state that was active before the target line.
+            screenFilterEffect?.FilterCommand("filter clear 0");
+
+            foreach (var raw in fxCommands)
+            {
+                var tokens = raw.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (tokens.Length < 2) continue;
+
+                var cmd = tokens[0].ToLowerInvariant();
+                if (cmd == "filter")
+                {
+                    ReplayFilterCommand(tokens);
+                    continue;
+                }
+
+                var action = tokens[1].ToLowerInvariant();
+                if (action == "show" && tokens.Length >= 3)
+                {
+                    var key = tokens[2].Trim().ToLowerInvariant();
+                    // One-shot presets are skipped on replay; only persistent FX state is rebuilt.
+                    if (key == "waveshort" || key == "flash" || key == "flash_sound") continue;
+                }
+
+                bgFxFactory?.FxCommand(raw);
+
+                if (action == "clear" || action == "reset" || (action == "hide" && tokens.Length < 3))
+                {
+                    // fx clear also drops the filter-bridged presets (wave/tvnoise); keep the filter in sync.
+                    screenFilterEffect?.FilterCommand("filter clear 0");
+                }
+            }
         }
 
         private void ReplayBgCommand(string trimmed, string[] tokens)
@@ -1409,14 +1588,100 @@ namespace ArisStudio
         {
             if (tokens.Length < 2) return;
             var coverAction = tokens[1].ToLowerInvariant();
-            if (coverAction == "set" || coverAction == "add" || coverAction == "show" ||
-                coverAction == "hide" || coverAction == "clear")
+            switch (coverAction)
             {
-                var cmd = tokens.Length > 2
-                    ? $"cover {coverAction} {string.Join(" ", tokens, 2, tokens.Length - 2)}"
-                    : $"cover {coverAction}";
-                imageFactory?.ImageCommand(cmd);
+                case "set":
+                case "setd":
+                    if (tokens.Length >= 3)
+                    {
+                        imageFactory?.ImageCommand($"cover setD {tokens[2]}");
+                    }
+                    break;
+                case "add":
+                case "addd":
+                case "show":
+                case "showd":
+                    if (tokens.Length >= 3)
+                    {
+                        imageFactory?.ImageCommand($"cover showD {string.Join(" ", tokens, 2, tokens.Length - 2)}");
+                    }
+                    else
+                    {
+                        imageFactory?.ImageCommand("cover showD");
+                    }
+                    break;
+                case "hide":
+                case "hided":
+                    imageFactory?.ImageCommand(tokens.Length >= 3 ? $"cover hideD {tokens[2]}" : "cover hideD");
+                    break;
+                case "pos":
+                case "move":
+                    if (tokens.Length >= 4)
+                    {
+                        var args = tokens.Length >= 5 && !float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+                            ? $"{tokens[2]} {tokens[3]} {tokens[4]} 0"
+                            : $"{tokens[2]} {tokens[3]} 0";
+                        imageFactory?.ImageCommand($"cover pos {args}");
+                    }
+                    break;
+                case "scale":
+                    if (tokens.Length >= 3)
+                    {
+                        var args = tokens.Length >= 4 && !float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+                            ? $"{tokens[2]} {tokens[3]} 0"
+                            : $"{tokens[2]} 0";
+                        imageFactory?.ImageCommand($"cover scale {args}");
+                    }
+                    break;
+                case "clear":
+                    imageFactory?.ImageCommand("cover clear");
+                    break;
             }
+        }
+
+        private void ReplayFilterCommand(string[] tokens)
+        {
+            if (tokens.Length < 2 || screenFilterEffect == null) return;
+            var sub = tokens[1].ToLowerInvariant();
+            if (sub == "flash" || sub == "waveshort") return;
+
+            if (sub == "clear" || sub == "reset")
+            {
+                screenFilterEffect.FilterCommand("filter clear 0");
+                return;
+            }
+
+            if (sub == "bg" || sub == "back")
+            {
+                if (tokens.Length < 3) return;
+                var bgSub = tokens[2].ToLowerInvariant();
+                if (bgSub == "clear" || bgSub == "reset")
+                {
+                    screenFilterEffect.FilterCommand("filter bg clear 0");
+                    return;
+                }
+                if (bgSub == "tint")
+                {
+                    var colorTok = tokens.Length >= 4 ? tokens[3] : "red";
+                    var intTok = tokens.Length >= 5 ? tokens[4] : "0.7";
+                    screenFilterEffect.FilterCommand($"filter bg tint {colorTok} {intTok} 0");
+                    return;
+                }
+                var bgVal = tokens.Length >= 4 ? tokens[3] : (bgSub == "red" ? "0.7" : "1");
+                screenFilterEffect.FilterCommand($"filter bg {bgSub} {bgVal} 0");
+                return;
+            }
+
+            if (sub == "tint")
+            {
+                var colorTok = tokens.Length >= 3 ? tokens[2] : "red";
+                var intTok = tokens.Length >= 4 ? tokens[3] : "0.7";
+                screenFilterEffect.FilterCommand($"filter tint {colorTok} {intTok} 0");
+                return;
+            }
+
+            var val = tokens.Length >= 3 ? tokens[2] : (sub == "red" || sub == "wave" ? "0.7" : "1");
+            screenFilterEffect.FilterCommand($"filter {sub} {val} 0");
         }
 
         private void ReplayL2dCommand(string trimmed, string[] tokens)
@@ -1430,8 +1695,14 @@ namespace ArisStudio
                 return;
             }
 
-            if (l2dVerb == "talk" || l2dVerb == "act" || l2dVerb == "pat")
+            if (l2dVerb == "talk" || l2dVerb == "act")
             {
+                return;
+            }
+
+            if (l2dVerb == "pat")
+            {
+                bgSprFactory?.BgSprCommand(trimmed);
                 return;
             }
 
@@ -1586,6 +1857,7 @@ namespace ArisStudio
                 case "hophop":
                 case "greeting":
                 case "stiff":
+                case "shake":
                 case "shakex":
                 case "shakey":
                     break;
@@ -1623,6 +1895,17 @@ namespace ArisStudio
                     }
                     break;
 
+                case "close":
+                case "closed":
+                    // Jump replay: land instantly, never replay the 0.7s zoom animation.
+                    sprFactory.SprCommand($"s {id} closeD");
+                    break;
+
+                case "back":
+                case "backd":
+                    sprFactory.SprCommand($"s {id} backD");
+                    break;
+
                 case "pos":
                 case "slot":
                 case "x":
@@ -1630,9 +1913,15 @@ namespace ArisStudio
                 case "z":
                 case "state":
                 case "skin":
-                case "close":
-                case "back":
                 case "hl":
+                case "signal":
+                case "comm":
+                case "hologram":
+                case "glitch":
+                case "silhouette":
+                case "black":
+                case "whitesilhouette":
+                case "white":
                     sprFactory.SprCommand(tokens.Length > argStart
                         ? $"s {id} {verb} {string.Join(" ", tokens, argStart, tokens.Length - argStart)}"
                         : $"s {id} {verb}");
@@ -1700,7 +1989,7 @@ namespace ArisStudio
             currentSourceLineNumber = 0;
 
             label.gameObject.SetActive(false);
-            banner.CloseBanner();
+            banner?.CloseBannerImmediate();
             ResetUiVisibility();
 
             autoTimer = 0;
@@ -2131,6 +2420,18 @@ namespace ArisStudio
                     case "end":
                         subtitleOverlay?.Clear();
                         end.EndCommand(trimmed);
+                        if (l.Length >= 2)
+                        {
+                            if (l[1].Equals("finish", StringComparison.OrdinalIgnoreCase) ||
+                                l[1].Equals("continue", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasReachedEndCommand = true;
+                            }
+                            else if (l[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasReachedEndCommand = false;
+                            }
+                        }
                         isPlaying = false;
                         break;
 
@@ -2182,11 +2483,34 @@ namespace ArisStudio
                                 debugConsole.PrintLog("Auto WaitVoice: <color=lime>OFF</color>");
                             }
                         }
-                        else if (autoTokens.Length >= 2 &&
-                            float.TryParse(autoTokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedAuto))
+                        else if (autoTokens.Length >= 2)
                         {
-                            autoSeconds = parsedAuto;
-                            debugConsole.PrintLog($"Auto Seconds: <color=lime>{autoSeconds} s</color>");
+                            var preset = autoTokens[1].ToLowerInvariant();
+                            if (preset == "long")
+                            {
+                                autoSeconds = 3.0f;
+                                debugConsole?.PrintLog($"Auto Seconds (long): <color=lime>{autoSeconds} s</color>");
+                            }
+                            else if (preset == "default")
+                            {
+                                autoSeconds = 1.5f;
+                                debugConsole?.PrintLog($"Auto Seconds (default): <color=lime>{autoSeconds} s</color>");
+                            }
+                            else if (preset == "short")
+                            {
+                                autoSeconds = 0.75f;
+                                debugConsole?.PrintLog($"Auto Seconds (short): <color=lime>{autoSeconds} s</color>");
+                            }
+                            else if (preset == "veryshort" || preset == "very_short" || preset == "very-short")
+                            {
+                                autoSeconds = 0.375f;
+                                debugConsole?.PrintLog($"Auto Seconds (veryshort): <color=lime>{autoSeconds} s</color>");
+                            }
+                            else if (float.TryParse(autoTokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedAuto))
+                            {
+                                autoSeconds = parsedAuto;
+                                debugConsole?.PrintLog($"Auto Seconds: <color=lime>{autoSeconds} s</color>");
+                            }
                         }
                         break;
                     }
@@ -2337,16 +2661,44 @@ namespace ArisStudio
                     // Banner
                     case "banner":
                         subtitleOverlay?.Clear();
-                        banner.SetBanner1Text(trimmed);
-                        isPlaying = false;
-                        isBanner = true;
+                        if (banner != null)
+                        {
+                            banner.SetBanner1Text(trimmed);
+                            isPlaying = false;
+                            isBanner = true;
+                            autoTimer = 0f;
+                        }
                         break;
                     case "banner2":
                         subtitleOverlay?.Clear();
-                        banner.SetBanner2Text(trimmed);
-                        isPlaying = false;
-                        isBanner = true;
+                        if (banner != null)
+                        {
+                            banner.SetBanner2Text(trimmed);
+                            isPlaying = false;
+                            isBanner = true;
+                            autoTimer = 0f;
+                        }
                         break;
+                    case "nextepisode":
+                    {
+                        subtitleOverlay?.Clear();
+                        if (banner != null)
+                        {
+                            var bgId = ExtractNextEpisodeBgId(trimmed);
+                            Texture2D previewTex = null;
+                            if (!string.IsNullOrEmpty(bgId) && imageFactory != null)
+                            {
+                                imageFactory.TryGetBackgroundTexture(bgId, out previewTex);
+                            }
+
+                            var expectedSession = scheduleSessionVersion;
+                            banner.SetNextEpisode(trimmed, previewTex, () => OnNextEpisodeCompleted(expectedSession));
+                            isPlaying = false;
+                            isBanner = true;
+                            autoTimer = 0f;
+                        }
+                        break;
+                    }
 
                     // ScreenEffect
                     case "screen":
@@ -2497,6 +2849,53 @@ namespace ArisStudio
             }
         }
 
+        private void OnNextEpisodeCompleted(int expectedSession)
+        {
+            if (expectedSession != scheduleSessionVersion) return;
+            if (!isBanner) return;
+            isBanner = false;
+            isPlaying = true;
+        }
+
+        private static string ExtractNextEpisodeBgId(string command)
+        {
+            if (string.IsNullOrWhiteSpace(command)) return null;
+
+            var outside = new StringBuilder(command.Length);
+            var inBacktick = false;
+            for (var i = 0; i < command.Length; i++)
+            {
+                var c = command[i];
+                if (c == '`')
+                {
+                    inBacktick = !inBacktick;
+                    outside.Append(' ');
+                    continue;
+                }
+
+                if (!inBacktick)
+                {
+                    outside.Append(c);
+                }
+            }
+
+            var tokens = outside.ToString().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 1; i < tokens.Length; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Length > 3 && tok.StartsWith("bg=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = tok.Substring(3).Trim().Trim('"', '`');
+                    if (!string.IsNullOrEmpty(val))
+                    {
+                        return val;
+                    }
+                }
+            }
+
+            return null;
+        }
+
         private void HandleDelayedCommand(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
@@ -2640,7 +3039,7 @@ namespace ArisStudio
                 {
                     menuGo.SetActive(true);
                 }
-                if (textArea != null && uiTextWasActiveBeforeHotkey)
+                if (textArea != null && uiTextWasActiveBeforeHotkey && !uiTextHidden)
                 {
                     textArea.gameObject.SetActive(true);
                 }
@@ -2728,6 +3127,20 @@ namespace ArisStudio
             if (remainder.Equals("clear", StringComparison.OrdinalIgnoreCase))
             {
                 subtitleOverlay?.Clear();
+                return;
+            }
+
+            var remTokens = remainder.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (remTokens.Length >= 1 && remTokens[0].Equals("fadeout", StringComparison.OrdinalIgnoreCase))
+            {
+                var dur = 2.0f;
+                if (remTokens.Length >= 2 &&
+                    float.TryParse(remTokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDur))
+                {
+                    dur = parsedDur;
+                }
+
+                subtitleOverlay?.FadeOut(dur);
                 return;
             }
 

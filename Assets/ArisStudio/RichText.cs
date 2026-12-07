@@ -106,6 +106,31 @@ namespace RichText
             return inner.Length == 5 || inner[5] == '=' || char.IsWhiteSpace(inner[5]);
         }
 
+        public static char? RichTextCharAt(this string text, int visibleIndex)
+        {
+            if (string.IsNullOrEmpty(text) || visibleIndex < 0)
+            {
+                return null;
+            }
+
+            var m = new RichTextSubStringMaker(text);
+            var count = 0;
+            while (m.IsConsumable())
+            {
+                if (m.Consume())
+                {
+                    if (count == visibleIndex)
+                    {
+                        var pos = m.ConsumedLength - 1;
+                        return pos >= 0 && pos < text.Length ? text[pos] : (char?)null;
+                    }
+                    count += 1;
+                }
+            }
+
+            return null;
+        }
+
         public static int RichTextLength(this string text)
         {
             var m = new RichTextSubStringMaker(text);

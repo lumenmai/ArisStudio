@@ -35,7 +35,8 @@ namespace ArisStudio
 
         private static readonly HashSet<string> KnownBgVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "set", "change", "crossfade", "fade", "show", "hide", "showD", "hideD", "shakeX", "shakeY", "spine"
+            "set", "change", "crossfade", "fade", "show", "hide", "showD", "hideD", "shakeX", "shakeY", "spine",
+            "scale", "scroll", "reset"
         };
 
         private static readonly HashSet<string> KnownCoverVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -70,9 +71,10 @@ namespace ArisStudio
         private static readonly HashSet<string> KnownSprVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "show", "showD", "hide", "hideD", "hl", "skin", "state",
+            "signal", "comm", "hologram", "silhouette", "black", "whitesilhouette", "white", "glitch",
             "emo", "emoInit",
-            "empty", "up", "down", "jump", "hophop", "greeting",
-            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "close", "back", "shakeX", "shakeY",
+            "empty", "jump", "hophop", "greeting",
+            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "close", "back", "closeD", "backD", "shake", "shakeX", "shakeY",
             "layout", "autolayout",
             "al", "ar", "dl", "dr", "falldownl", "falldownr", "stiff"
         };
@@ -80,7 +82,7 @@ namespace ArisStudio
         private static readonly HashSet<string> BuiltInCommandKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "t", "th", "tc", "txt", "text", "st", "stm",
-            "button", "buttonS", "label", "banner", "banner2",
+            "button", "buttonS", "label", "banner", "banner2", "nextepisode",
             "wait", "auto", "jump", "end",
             "cam", "camera", "filter", "fx", "bgfx", "transition", "trans",
             "video", "ui", "screen", "curtain",
@@ -92,7 +94,7 @@ namespace ArisStudio
         private static readonly HashSet<string> ReservedColonKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "choice", "load", "bg", "bgm", "se", "voice", "l2d", "bgs", "spr", "s",
-            "st", "stm", "label", "banner", "banner2", "button", "buttons", "text",
+            "st", "stm", "label", "banner", "banner2", "nextepisode", "button", "buttons", "text",
             "wait", "auto", "at", "delay", "target", "jump", "end", "ui",
             "cam", "camera", "filter", "fx", "bgfx", "transition", "trans",
             "video", "screen", "curtain", "show", "hide", "char", "say",
@@ -102,30 +104,23 @@ namespace ArisStudio
 
         private static readonly HashSet<string> KnownEmotionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Action", "Aggro", "Angry", "AngryNew", "Anxiety", "Bulb",
-            "Chat", "ChatNew", "Dot", "DotNew", "E", "EQ",
-            "Exclaim", "ExclaimNew", "Exclamation", "Heart", "HeartNew",
-            "Idea", "Music", "MusicNew", "Note", "Q", "Question", "QuestionNew",
-            "Respond", "RespondNew", "Sad", "Shy", "ShyNew", "Sigh", "Silence",
-            "Sparkle", "Steam", "Surprise", "SurpriseNew", "Sweat", "SweatDrop", "SweatNew",
-            "Tear", "Think", "Twinkle", "TwinkleNew", "Upset", "UpsetNew", "Zzz"
+            "Heart", "Respond", "Music", "Twinkle", "Upset",
+            "Sweat", "Dot", "Chat", "Exclaim", "Surprise",
+            "Question", "Shy", "Angry", "Steam", "Sigh",
+            "Sad", "Bulb", "Anxiety", "Think", "Zzz"
         };
 
         private static readonly HashSet<string> KnownActionVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "jump", "hophop", "greeting", "stiff", "up", "down", "empty",
+            "jump", "hophop", "greeting", "stiff", "empty",
             "close", "back", "shake", "shakeX", "shakeY",
             "al", "ar", "dl", "dr", "falldownL", "falldownR"
         };
 
         private static readonly HashSet<string> KnownSlotNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "left", "center", "right", "farleft", "farright",
-            "ll", "l", "c", "r", "rr",
-            "fl", "fr", "mid", "left2", "right2",
-            "p1", "p2", "p3", "p4", "p5",
-            "slot1", "slot2", "slot3", "slot4", "slot5",
-            "#1", "#2", "#3", "#4", "#5"
+            "f1", "f2", "f3", "f4", "f5",
+            "b1", "b2", "b3"
         };
 
         private struct CharProfile
@@ -1406,9 +1401,6 @@ namespace ArisStudio
 
         private static string NormalizeSlotName(string slot)
         {
-            if (string.IsNullOrEmpty(slot)) return slot;
-            if (slot.Equals("ll", StringComparison.OrdinalIgnoreCase)) return "farleft";
-            if (slot.Equals("rr", StringComparison.OrdinalIgnoreCase)) return "farright";
             return slot;
         }
 
@@ -1706,6 +1698,8 @@ namespace ArisStudio
                     return NormalizeSingleArgBacktickCommand(line, "banner", sourceLine, ctx.Result.Diagnostics);
                 case "banner2":
                     return NormalizeBanner2Command(line, sourceLine, ctx.Result.Diagnostics);
+                case "nextepisode":
+                    return NormalizeNextEpisodeCommand(ctx, line, sourceLine);
                 case "end":
                     return NormalizeEndCommand(line, sourceLine, ctx.Result.Diagnostics);
                 case "button":
@@ -1794,6 +1788,55 @@ namespace ArisStudio
             }
 
             return "banner2 `" + SanitizeBackticks(tokens[1].Value) + "` `" + SanitizeBackticks(tokens[2].Value) + "`";
+        }
+
+        private static string NormalizeNextEpisodeCommand(PreprocessContext ctx, string line, int sourceLine)
+        {
+            TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
+            if (hasUnclosedQuote)
+            {
+                ctx.Result.Diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'nextepisode' command.");
+            }
+
+            if (tokens.Count < 2) return line;
+
+            string bgId = null;
+            var positional = new List<Token>(2);
+            for (var i = 1; i < tokens.Count; i++)
+            {
+                var tok = tokens[i];
+                if (!tok.IsFullyQuoted && TryParseKeyValue(tok.Value, "bg", out var parsedBg))
+                {
+                    var trimmedBg = parsedBg.Trim().Trim('"', '`');
+                    if (!string.IsNullOrEmpty(trimmedBg))
+                    {
+                        bgId = EnsureImplicitBg(ctx, trimmedBg);
+                    }
+                }
+                else
+                {
+                    positional.Add(tok);
+                }
+            }
+
+            if (positional.Count == 0)
+            {
+                return string.IsNullOrEmpty(bgId) ? line : "nextepisode `` bg=" + bgId;
+            }
+
+            var sb = new StringBuilder("nextepisode `");
+            sb.Append(SanitizeBackticks(positional[0].Value)).Append('`');
+            if (positional.Count >= 2)
+            {
+                sb.Append(" `").Append(SanitizeBackticks(positional[1].Value)).Append('`');
+            }
+
+            if (!string.IsNullOrEmpty(bgId))
+            {
+                sb.Append(" bg=").Append(bgId);
+            }
+
+            return sb.ToString();
         }
 
         private static string NormalizeEndCommand(string line, int sourceLine, List<string> diagnostics)

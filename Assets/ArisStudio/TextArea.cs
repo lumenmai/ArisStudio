@@ -27,9 +27,11 @@ namespace ArisStudio
 
         private string tmpContent;
         private string rawContent;
+        private bool hasCurrentSpeaker;
 
         private int currentPos;
         private float timer;
+        private float nextCharDelay = DefaultTypingInterval;
         private bool typing;
         private float typingInterval = DefaultTypingInterval;
 
@@ -38,9 +40,12 @@ namespace ArisStudio
         private const string FontNamePrefKey = "ArisStudio.FontName";
         private const string AutoSecondsPrefKey = "ArisStudio.AutoSeconds";
         private const float DefaultTypingInterval = 0.04f;
-        private const float DefaultAutoSeconds = 2.3f;
-        private const float MinAutoSeconds = 0.5f;
+        private const float LineIntervalTime = 0.20f;
+        private const float DefaultAutoSeconds = 1.5f;
+        private const float MinAutoSeconds = 0.375f;
         private const float MaxAutoSeconds = 5.0f;
+        private const float BrBounceHalfPeriod = 0.60f;
+        private const float BrBounceOffsetY = -18.75f; // Official NextArrow -25px @ 1440p -> -18.75px @ 1080p
 
         private Font activeFont;
         private Font builtinRoundedFont;
@@ -62,6 +67,10 @@ namespace ArisStudio
         private UnityEngine.UI.Image textLineImage;
         private Outline tContentOutline;
         private Shadow tContentShadow;
+        private RectTransform brRectTransform;
+        private Vector2 brBaseAnchoredPos;
+        private bool hasBrBasePos;
+        private float brBounceElapsed;
 
         public Font ActiveFont => activeFont;
         public float TypingInterval => typingInterval;
@@ -188,7 +197,14 @@ namespace ArisStudio
                 var brAnimator = br.GetComponent<Animator>();
                 if (brAnimator != null)
                 {
-                    brAnimator.speed = 1.5f;
+                    brAnimator.enabled = false;
+                }
+
+                brRectTransform = br.GetComponent<RectTransform>();
+                if (brRectTransform != null && !hasBrBasePos)
+                {
+                    brBaseAnchoredPos = brRectTransform.anchoredPosition;
+                    hasBrBasePos = true;
                 }
             }
 
@@ -288,7 +304,11 @@ namespace ArisStudio
             if (textTopBgImage != null) textTopBgImage.enabled = !frameless;
             if (textLineImage != null) textLineImage.enabled = !frameless;
             if (tName != null) tName.gameObject.SetActive(!frameless);
-            if (frameless && br != null) br.SetActive(false);
+            if (frameless && br != null)
+            {
+                br.SetActive(false);
+                ResetBrBounce();
+            }
 
             if (tContent == null) return;
 
@@ -350,7 +370,7 @@ namespace ArisStudio
 
             if (modeChanged && rawContent != null)
             {
-                var displayContent = BuildDisplayContent(rawContent, isFramelessMode);
+                var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker);
                 tmpContent = displayContent == string.Empty ? " " : displayContent;
                 if (typing)
                 {
@@ -368,6 +388,7 @@ namespace ArisStudio
                     tContent.text = tmpContent;
                     if (br != null && gameObject.activeSelf)
                     {
+                        ResetBrBounce();
                         br.SetActive(!frameless);
                     }
                 }
@@ -473,16 +494,15 @@ namespace ArisStudio
 
             // Clear persistent scene-serialized listeners copied from TypeIntervalSlider.
             autoSecondsSlider.onValueChanged = new Slider.SliderEvent();
-            autoSecondsSlider.minValue = 5f;
-            autoSecondsSlider.maxValue = 50f;
-            autoSecondsSlider.wholeNumbers = true;
+            autoSecondsSlider.wholeNumbers = false;
+            autoSecondsSlider.minValue = MinAutoSeconds;
+            autoSecondsSlider.maxValue = MaxAutoSeconds;
 
-            var initialSteps = Mathf.Clamp(Mathf.Round(AutoSeconds * 10f), 5f, 50f);
-            AutoSeconds = initialSteps / 10f;
-            autoSecondsSlider.SetValueWithoutNotify(initialSteps);
+            AutoSeconds = Mathf.Clamp(AutoSeconds, MinAutoSeconds, MaxAutoSeconds);
+            autoSecondsSlider.SetValueWithoutNotify(AutoSeconds);
             if (autoSecondsValueText != null)
             {
-                autoSecondsValueText.text = $"{AutoSeconds:F1} s";
+                autoSecondsValueText.text = FormatAutoSeconds(AutoSeconds);
             }
 
             autoSecondsSlider.onValueChanged.AddListener(HandleAutoSecondsSliderChanged);
@@ -490,10 +510,24 @@ namespace ArisStudio
 
         private void HandleAutoSecondsSliderChanged(float rawValue)
         {
-            AutoSeconds = Mathf.Clamp(Mathf.Round(rawValue) / 10f, MinAutoSeconds, MaxAutoSeconds);
+            float snapped;
+            if (rawValue <= MinAutoSeconds + 0.025f)
+            {
+                snapped = MinAutoSeconds;
+            }
+            else if (Mathf.Abs(rawValue - 0.75f) <= 0.03f)
+            {
+                snapped = 0.75f;
+            }
+            else
+            {
+                snapped = Mathf.Round(rawValue * 10f) / 10f;
+            }
+
+            AutoSeconds = Mathf.Clamp(snapped, MinAutoSeconds, MaxAutoSeconds);
             if (autoSecondsValueText != null)
             {
-                autoSecondsValueText.text = $"{AutoSeconds:F1} s";
+                autoSecondsValueText.text = FormatAutoSeconds(AutoSeconds);
             }
 
             if (!isRestoring)
@@ -503,6 +537,21 @@ namespace ArisStudio
             }
 
             OnAutoSecondsChanged?.Invoke(AutoSeconds);
+        }
+
+        private static string FormatAutoSeconds(float seconds)
+        {
+            if (Mathf.Abs(seconds - Mathf.Round(seconds * 10f) / 10f) < 0.001f)
+            {
+                return $"{seconds:F1} s";
+            }
+
+            if (Mathf.Abs(seconds - Mathf.Round(seconds * 100f) / 100f) < 0.001f)
+            {
+                return $"{seconds:F2} s";
+            }
+
+            return $"{seconds:F3} s";
         }
 
         private void SetupResetTextDefaultsButton()
@@ -566,12 +615,12 @@ namespace ArisStudio
             AutoSeconds = DefaultAutoSeconds;
             if (autoSecondsSlider != null)
             {
-                autoSecondsSlider.SetValueWithoutNotify(23f);
+                autoSecondsSlider.SetValueWithoutNotify(AutoSeconds);
             }
 
             if (autoSecondsValueText != null)
             {
-                autoSecondsValueText.text = $"{AutoSeconds:F1} s";
+                autoSecondsValueText.text = FormatAutoSeconds(AutoSeconds);
             }
 
             OnAutoSecondsChanged?.Invoke(AutoSeconds);
@@ -605,18 +654,75 @@ namespace ArisStudio
 
         private void Update()
         {
+            UpdateBrBounce();
+
             if (!typing) return;
 
             timer += Time.deltaTime;
-            if (timer < typingInterval) return;
+            var requiredDelay = currentPos == 0 ? typingInterval : nextCharDelay;
+            if (timer < requiredDelay) return;
 
-            timer = 0;
+            timer = 0f;
+            var revealedChar = tmpContent.RichTextCharAt(currentPos);
             currentPos++;
             tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
 
             if (currentPos >= tmpContent.RichTextLength())
             {
+                nextCharDelay = typingInterval;
                 PlayAllText();
+            }
+            else
+            {
+                nextCharDelay = revealedChar == '\n'
+                    ? Mathf.Max(typingInterval, LineIntervalTime)
+                    : typingInterval;
+            }
+        }
+
+        private void UpdateBrBounce()
+        {
+            if (br == null || !br.activeInHierarchy) return;
+
+            if (brRectTransform == null)
+            {
+                brRectTransform = br.GetComponent<RectTransform>();
+                if (brRectTransform == null) return;
+            }
+
+            if (!hasBrBasePos)
+            {
+                brBaseAnchoredPos = brRectTransform.anchoredPosition;
+                hasBrBasePos = true;
+            }
+
+            brBounceElapsed += Time.deltaTime;
+            var u = Mathf.PingPong(brBounceElapsed / BrBounceHalfPeriod, 1f);
+            var eased = u * u;
+            brRectTransform.anchoredPosition = new Vector2(
+                brBaseAnchoredPos.x,
+                brBaseAnchoredPos.y + BrBounceOffsetY * eased);
+        }
+
+        private void ResetBrBounce()
+        {
+            brBounceElapsed = 0f;
+            if (brRectTransform == null && br != null)
+            {
+                brRectTransform = br.GetComponent<RectTransform>();
+            }
+
+            if (brRectTransform != null)
+            {
+                if (!hasBrBasePos)
+                {
+                    brBaseAnchoredPos = brRectTransform.anchoredPosition;
+                    hasBrBasePos = true;
+                }
+                else
+                {
+                    brRectTransform.anchoredPosition = brBaseAnchoredPos;
+                }
             }
         }
 
@@ -1097,15 +1203,22 @@ namespace ArisStudio
                 gameObject.SetActive(true);
             }
 
-            timer = 0;
+            timer = 0f;
+            currentPos = 0;
+            nextCharDelay = typingInterval;
+            hasCurrentSpeaker = !string.IsNullOrWhiteSpace(sName);
             tName.text = sName == string.Empty ? " " : sName;
             tGroup.text = sGroup == string.Empty ? " " : sGroup;
             tContent.text = string.Empty;
             rawContent = string.IsNullOrEmpty(sContent) ? string.Empty : sContent.Replace("<br>", "\n");
-            var displayContent = BuildDisplayContent(rawContent, isFramelessMode);
+            var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker);
             tmpContent = displayContent == string.Empty ? " " : displayContent;
             typing = true;
-            br.SetActive(false);
+            if (br != null)
+            {
+                br.SetActive(false);
+                ResetBrBounce();
+            }
 
             OnDialogueDisplayed?.Invoke(sName ?? string.Empty, sGroup ?? string.Empty, rawContent);
         }
@@ -1131,9 +1244,9 @@ namespace ArisStudio
             return result;
         }
 
-        private string BuildDisplayContent(string raw, bool frameless)
+        private string BuildDisplayContent(string raw, bool frameless, bool hasSpeaker)
         {
-            var formatted = frameless ? FormatFramelessDialogueLines(raw) : raw;
+            var formatted = frameless && hasSpeaker ? FormatFramelessDialogueLines(raw) : raw;
             var targetFont = activeFont != null ? activeFont : (tContent != null ? tContent.font : null);
             return NormalizeConnectedDashes(formatted, targetFont);
         }
@@ -1239,8 +1352,13 @@ namespace ArisStudio
         public void PlayAllText()
         {
             typing = false;
-            if (br != null) br.SetActive(!isFramelessMode);
+            if (br != null)
+            {
+                ResetBrBounce();
+                br.SetActive(!isFramelessMode);
+            }
             currentPos = 0;
+            nextCharDelay = typingInterval;
             tContent.text = tmpContent;
             mainControl.SetTyping(false);
         }

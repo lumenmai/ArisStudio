@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using ArisStudio.Spr;
 using RichText;
 using UnityEngine;
 using UnityEngine.UI;
@@ -9,7 +10,8 @@ namespace ArisStudio
     public class SubtitleOverlay : MonoBehaviour
     {
         private const float DefaultTypingInterval = 0.04f;
-        private const float SmoothFadeDuration = 1.2f;
+        private const float LineIntervalTime = 0.20f;
+        private const float SmoothFadeDuration = 2.0f;
         private const float SubtitleWidth = 1560f;
         private const int DefaultFontSize = 46;
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
@@ -26,6 +28,7 @@ namespace ArisStudio
         private bool initialized;
         private bool isTyping;
         private bool isFading;
+        private bool isFadingOut;
         private string fullContent = string.Empty;
 
         public bool IsTyping => isTyping || isFading;
@@ -75,6 +78,7 @@ namespace ArisStudio
             StopActiveCoroutine();
             isTyping = false;
             isFading = false;
+            isFadingOut = false;
 
             if (!overlayRoot.activeSelf)
             {
@@ -161,6 +165,12 @@ namespace ArisStudio
                 return;
             }
 
+            if (isFadingOut)
+            {
+                Clear();
+                return;
+            }
+
             StopActiveCoroutine();
             isTyping = false;
             isFading = false;
@@ -176,11 +186,33 @@ namespace ArisStudio
             }
         }
 
+        public void FadeOut(float duration = 2.0f)
+        {
+            if (overlayRoot == null || !overlayRoot.activeSelf || subtitleCanvasGroup == null)
+            {
+                Clear();
+                return;
+            }
+
+            if (duration <= 0f || !gameObject.activeInHierarchy)
+            {
+                Clear();
+                return;
+            }
+
+            StopActiveCoroutine();
+            isTyping = false;
+            isFading = true;
+            isFadingOut = true;
+            activeCoroutine = StartCoroutine(FadeOutRoutine(duration));
+        }
+
         public void Clear()
         {
             StopActiveCoroutine();
             isTyping = false;
             isFading = false;
+            isFadingOut = false;
             fullContent = string.Empty;
 
             if (subtitleText != null)
@@ -217,6 +249,17 @@ namespace ArisStudio
         {
             var currentPos = 0;
             var timer = 0f;
+            var nextDelay = ResolveTypingInterval();
+
+            if (nextDelay <= 0f)
+            {
+                subtitleText.text = text;
+                isTyping = false;
+                activeCoroutine = null;
+                yield break;
+            }
+
+            subtitleText.text = text.RichTextRevealWithHiddenTail(0);
 
             while (currentPos < totalLength)
             {
@@ -228,11 +271,22 @@ namespace ArisStudio
                 }
 
                 timer += Time.deltaTime;
-                while (timer >= interval && currentPos < totalLength)
+                while (currentPos < totalLength)
                 {
-                    timer -= interval;
+                    var requiredDelay = currentPos == 0 ? interval : nextDelay;
+                    if (timer < requiredDelay)
+                    {
+                        break;
+                    }
+
+                    timer -= requiredDelay;
+                    var revealedChar = text.RichTextCharAt(currentPos);
                     currentPos++;
-                    subtitleText.text = text.RichTextSubString(currentPos);
+                    subtitleText.text = text.RichTextRevealWithHiddenTail(currentPos);
+
+                    nextDelay = revealedChar == '\n'
+                        ? Mathf.Max(interval, LineIntervalTime)
+                        : interval;
                 }
 
                 yield return null;
@@ -250,13 +304,33 @@ namespace ArisStudio
             {
                 elapsed += Time.deltaTime;
                 var progress = Mathf.Clamp01(elapsed / SmoothFadeDuration);
-                subtitleCanvasGroup.alpha = Mathf.SmoothStep(0f, 1f, progress);
+                subtitleCanvasGroup.alpha = OfficialScenarioSpace.EaseOutQuad(progress);
                 yield return null;
             }
 
             subtitleCanvasGroup.alpha = 1f;
             isFading = false;
             activeCoroutine = null;
+        }
+
+        private IEnumerator FadeOutRoutine(float duration)
+        {
+            var startAlpha = subtitleCanvasGroup != null ? subtitleCanvasGroup.alpha : 1f;
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                var progress = Mathf.Clamp01(elapsed / duration);
+                var eased = OfficialScenarioSpace.EaseOutQuad(progress);
+                if (subtitleCanvasGroup != null)
+                {
+                    subtitleCanvasGroup.alpha = Mathf.Lerp(startAlpha, 0f, eased);
+                }
+
+                yield return null;
+            }
+
+            Clear();
         }
 
         private float ResolveTypingInterval()
@@ -333,10 +407,12 @@ namespace ArisStudio
             var outline = textGo.AddComponent<Outline>();
             outline.effectColor = new Color(0f, 0f, 0f, 0.92f);
             outline.effectDistance = new Vector2(2f, -2f);
+            outline.useGraphicAlpha = true;
 
             var shadow = textGo.AddComponent<Shadow>();
             shadow.effectColor = new Color(0f, 0f, 0f, 0.65f);
             shadow.effectDistance = new Vector2(0f, -2f);
+            shadow.useGraphicAlpha = true;
 
             overlayRoot.SetActive(false);
         }

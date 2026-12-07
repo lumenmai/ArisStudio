@@ -28,18 +28,32 @@ namespace ArisStudio.Spr
         // Dictionary<string, GameObject> charList = new Dictionary<string, GameObject>();
 
         List<string> showList = new List<string>();
+        // 已被显式定位（槽位/坐标/移动/滑入目标/排位结果）的角色；未定位者在 ApplyLayout 中排到最后
+        private readonly HashSet<string> positionedSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool autoLayoutEnabled = false;
         private float autoLayoutSpeed = 0f;
 
-        private static readonly float[] Layout1X = { 0f };
+        // 官方 UIScenarioNew 槽位坐标 (1440p NGUI px * WorldUnitsPerPixel = 1/72)
+        private const float SlotF1X = -925f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotF2X = -435f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotF3X = 0f;
+        private const float SlotF4X = 435f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotF5X = 925f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotB1X = -535f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotB2X = 0f;
+        private const float SlotB3X = 535f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotBackY = 185f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotBackScale = 0.8f;
+
+        private static readonly float[] Layout1X = { SlotF3X };
         private static readonly float[] Layout1Z = { 0.3f };
-        private static readonly float[] Layout2X = { -5.93f, 5.93f };
+        private static readonly float[] Layout2X = { SlotF2X, SlotF4X };
         private static readonly float[] Layout2Z = { 0.2f, 0.2f };
-        private static readonly float[] Layout3X = { -10.37f, 0f, 10.37f };
+        private static readonly float[] Layout3X = { SlotF1X, SlotF3X, SlotF5X };
         private static readonly float[] Layout3Z = { 0.1f, 0.3f, 0.1f };
-        private static readonly float[] Layout4X = { -11.2f, -3.75f, 3.75f, 11.2f };
-        private static readonly float[] Layout4Z = { 0.1f, 0.25f, 0.25f, 0.1f };
-        private static readonly float[] Layout5X = { -10.37f, -5.93f, 0f, 5.93f, 10.37f };
+        private static readonly float[] Layout4X = { SlotF1X, SlotF2X, SlotF4X, SlotF5X };
+        private static readonly float[] Layout4Z = { 0.1f, 0.2f, 0.2f, 0.1f };
+        private static readonly float[] Layout5X = { SlotF1X, SlotF2X, SlotF3X, SlotF4X, SlotF5X };
         private static readonly float[] Layout5Z = { 0.1f, 0.2f, 0.3f, 0.2f, 0.1f };
 
         private void Start()
@@ -51,6 +65,7 @@ namespace ArisStudio.Spr
         {
             sprDataPath = Path.Combine(rootPath, "Spr");
             charDataPath = Path.Combine(rootPath, "Character");
+            OldEmoticonScript.SetEmoticonDataPath(rootPath);
         }
 
         // ReSharper disable Unity.PerformanceAnalysis
@@ -64,6 +79,7 @@ namespace ArisStudio.Spr
             ssList.Clear();
             idToAssetName.Clear();
             showList.Clear();
+            positionedSprites.Clear();
             autoLayoutEnabled = false;
             autoLayoutSpeed = 0f;
         }
@@ -79,6 +95,7 @@ namespace ArisStudio.Spr
             {
                 var oldRoot = existingGo.transform.parent != null ? existingGo.transform.parent.gameObject : existingGo;
                 showList.Remove(nameId);
+                positionedSprites.Remove(nameId);
                 Destroy(oldRoot);
             }
 
@@ -153,7 +170,7 @@ namespace ArisStudio.Spr
 
             ApplyCharacterVerticalCalibration(sprGo, sprSkeletonDataAsset, skeletonAnimation, SprScale);
 
-            sprGo.GetComponent<SprState>().SprInit();
+            sprGo.GetComponent<SprState>().SprInit(defMaterial, commMaterial);
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
             RegisterLoadedSpr(nameId, sprGo);
@@ -239,7 +256,7 @@ namespace ArisStudio.Spr
 
             ApplyCharacterVerticalCalibration(sprGo, sprSkeletonDataAsset, skeletonAnimation, appliedScale);
 
-            sprGo.GetComponent<SprState>().SprInit();
+            sprGo.GetComponent<SprState>().SprInit(defMaterial, commMaterial);
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
             RegisterLoadedSpr(nameId, sprGo);
@@ -506,7 +523,7 @@ namespace ArisStudio.Spr
                 charSprite.material = stateMaterial;
             }
 
-            charGo.GetComponent<SprState>().CharInit(charSpriteDic);
+            charGo.GetComponent<SprState>().CharInit(charSpriteDic, defMaterial, commMaterial);
             charGo.GetComponent<OldSprEmotion>().InitEmoticon(scale);
 
             RegisterLoadedSpr(nameId, charGo);
@@ -533,79 +550,62 @@ namespace ArisStudio.Spr
 
         public static bool TryResolveSlotAlias(string token, bool allowBareSlotNumber, out float x, out float defaultZ)
         {
+            return TryResolveSlotAlias(token, allowBareSlotNumber, out x, out _, out defaultZ, out _);
+        }
+
+        public static bool TryResolveSlotAlias(
+            string token,
+            bool allowBareSlotNumber,
+            out float x,
+            out float y,
+            out float defaultZ,
+            out float slotScale)
+        {
             x = 0f;
+            y = 0f;
             defaultZ = 0f;
+            slotScale = 1f;
             if (string.IsNullOrWhiteSpace(token)) return false;
 
             switch (token.Trim().ToLowerInvariant())
             {
-                case "farleft":
-                case "left2":
-                case "fl":
-                case "p1":
-                case "slot1":
-                case "#1":
-                    x = -10.37f;
+                case "f1":
+                    x = SlotF1X;
                     defaultZ = 0.1f;
                     return true;
-                case "left":
-                case "l":
-                case "p2":
-                case "slot2":
-                case "#2":
-                    x = -5.93f;
+                case "f2":
+                    x = SlotF2X;
                     defaultZ = 0.2f;
                     return true;
-                case "center":
-                case "mid":
-                case "c":
-                case "p3":
-                case "slot3":
-                case "#3":
-                    x = 0f;
+                case "f3":
+                    x = SlotF3X;
                     defaultZ = 0.3f;
                     return true;
-                case "right":
-                case "r":
-                case "p4":
-                case "slot4":
-                case "#4":
-                    x = 5.93f;
+                case "f4":
+                    x = SlotF4X;
                     defaultZ = 0.2f;
                     return true;
-                case "farright":
-                case "right2":
-                case "fr":
-                case "p5":
-                case "slot5":
-                case "#5":
-                    x = 10.37f;
+                case "f5":
+                    x = SlotF5X;
                     defaultZ = 0.1f;
                     return true;
-                case "1":
-                    if (!allowBareSlotNumber) return false;
-                    x = -10.37f;
-                    defaultZ = 0.1f;
+                case "b1":
+                    x = SlotB1X;
+                    y = SlotBackY;
+                    defaultZ = 0.0f;
+                    slotScale = SlotBackScale;
                     return true;
-                case "2":
-                    if (!allowBareSlotNumber) return false;
-                    x = -5.93f;
-                    defaultZ = 0.2f;
+                case "b2":
+                    x = SlotB2X;
+                    y = SlotBackY;
+                    defaultZ = 0.0f;
+                    slotScale = SlotBackScale;
                     return true;
-                case "3":
-                    if (!allowBareSlotNumber) return false;
-                    x = 0f;
-                    defaultZ = 0.3f;
-                    return true;
-                case "4":
-                    if (!allowBareSlotNumber) return false;
-                    x = 5.93f;
-                    defaultZ = 0.2f;
-                    return true;
-                case "5":
-                    if (!allowBareSlotNumber) return false;
-                    x = 10.37f;
-                    defaultZ = 0.1f;
+                case "b3":
+                    x = SlotB3X;
+                    y = SlotBackY;
+                    defaultZ = 0.0f;
+                    slotScale = SlotBackScale;
                     return true;
                 default:
                     return false;
@@ -619,14 +619,28 @@ namespace ArisStudio.Spr
             out bool hasDefaultZ,
             out float defaultZ)
         {
+            return TryParseTargetX(token, allowBareSlotNumber, out x, out _, out hasDefaultZ, out defaultZ, out _);
+        }
+
+        public static bool TryParseTargetX(
+            string token,
+            bool allowBareSlotNumber,
+            out float x,
+            out float y,
+            out bool hasDefaultZ,
+            out float defaultZ,
+            out float slotScale)
+        {
             x = 0f;
+            y = 0f;
             hasDefaultZ = false;
             defaultZ = 0f;
+            slotScale = 1f;
             if (string.IsNullOrWhiteSpace(token)) return false;
 
             if (allowBareSlotNumber)
             {
-                if (TryResolveSlotAlias(token, true, out x, out defaultZ))
+                if (TryResolveSlotAlias(token, true, out x, out y, out defaultZ, out slotScale))
                 {
                     hasDefaultZ = true;
                     return true;
@@ -640,7 +654,7 @@ namespace ArisStudio.Spr
                 return true;
             }
 
-            if (TryResolveSlotAlias(token, false, out x, out defaultZ))
+            if (TryResolveSlotAlias(token, false, out x, out y, out defaultZ, out slotScale))
             {
                 hasDefaultZ = true;
                 return true;
@@ -676,6 +690,22 @@ namespace ArisStudio.Spr
             }
         }
 
+        private static bool IsInstantToken(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            switch (token.Trim().ToLowerInvariant())
+            {
+                case "d":
+                case "instant":
+                case "immediate":
+                case "now":
+                case "0":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static float GetSpriteLocalZ(GameObject sprGo, SprMove sprMove)
         {
             var posTransform = sprMove != null && sprMove.sprBase != null
@@ -686,19 +716,34 @@ namespace ArisStudio.Spr
 
         private static void ApplyDefaultZIfUnset(GameObject sprGo, SprMove sprMove, bool hasDefaultZ, float defaultZ)
         {
-            if (hasDefaultZ && Mathf.Approximately(GetSpriteLocalZ(sprGo, sprMove), 0f))
+            if (hasDefaultZ && Mathf.Abs(GetSpriteLocalZ(sprGo, sprMove)) < 0.5f)
             {
                 sprMove.SetZ(defaultZ);
             }
         }
 
-        private static void ApplySlotPosition(GameObject sprGo, float targetX, bool hasDefaultZ, float defaultZ)
+        private void ApplySlotPosition(
+            string id,
+            GameObject sprGo,
+            float targetX,
+            float slotY,
+            bool hasDefaultZ,
+            float defaultZ,
+            float slotScale)
         {
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove == null) return;
 
             sprMove.SetX(targetX);
+            sprMove.ApplySlotTransform(slotY, slotScale);
             ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+            positionedSprites.Add(id);
+        }
+
+        private void RemoveFromShowList(string id)
+        {
+            showList.Remove(id);
+            positionedSprites.Remove(id);
         }
 
         private void SlideSpriteIn(string id, GameObject sprGo, bool fromRight, string[] l)
@@ -709,10 +754,13 @@ namespace ArisStudio.Spr
             sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
 
             var targetX = sprMove.GetX();
-            if (l.Length >= 4 && TryParseTargetX(l[3], true, out var parsedX, out var hasDefaultZ, out var defaultZ))
+            if (l.Length >= 4 &&
+                TryParseTargetX(l[3], true, out var parsedX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
             {
                 targetX = parsedX;
+                sprMove.ApplySlotTransform(slotY, slotScale);
                 ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+                positionedSprites.Add(id);
             }
 
             AddToShowList(id);
@@ -728,7 +776,7 @@ namespace ArisStudio.Spr
             sprMove.SlideOutToSide(toRight, () =>
             {
                 SetSpriteVisibilityDirect(sprGo, false);
-                showList.Remove(id);
+                RemoveFromShowList(id);
             });
         }
 
@@ -740,7 +788,7 @@ namespace ArisStudio.Spr
             sprAnim.FallDown(toRight, () =>
             {
                 SetSpriteVisibilityDirect(sprGo, false);
-                showList.Remove(id);
+                RemoveFromShowList(id);
             });
         }
 
@@ -754,21 +802,36 @@ namespace ArisStudio.Spr
 
         public void ApplyLayout(float speed = 0f)
         {
-            var activeSprites = new List<GameObject>(showList.Count);
-            foreach (var id in showList)
+            // 收集有效条目 (id, sprGo, orderIndex)，orderIndex 为在 showList 中的先后顺序
+            var entries = new List<(string id, GameObject sprGo, int orderIndex, float sortX)>(showList.Count);
+            for (var orderIndex = 0; orderIndex < showList.Count; orderIndex++)
             {
-                if (ssList.TryGetValue(id, out var sprGo) && sprGo != null)
-                {
-                    activeSprites.Add(sprGo);
-                }
+                var id = showList[orderIndex];
+                if (!ssList.TryGetValue(id, out var sprGo) || sprGo == null) continue;
+
+                var sprMove = sprGo.GetComponent<SprMove>();
+                // 显式位于后排槽位 (B1..B3) 的角色不参与前排自动排位，保留其后排坐标与 0.8 缩放
+                if (sprMove != null && sprMove.IsBackRow) continue;
+
+                var sortX = sprMove != null && positionedSprites.Contains(id)
+                    ? sprMove.GetEffectiveX()
+                    : float.PositiveInfinity;
+                entries.Add((id, sprGo, orderIndex, sortX));
             }
 
-            var count = activeSprites.Count;
+            var count = entries.Count;
             if (count == 0) return;
+
+            // 稳定排序：已定位者按有效 X 升序，未定位者 (+Inf) 排在最后；相等时按 orderIndex 升序
+            entries.Sort((a, b) =>
+            {
+                var cmp = a.sortX.CompareTo(b.sortX);
+                return cmp != 0 ? cmp : a.orderIndex.CompareTo(b.orderIndex);
+            });
 
             for (var i = 0; i < count; i++)
             {
-                var sprGo = activeSprites[i];
+                var sprGo = entries[i].sprGo;
                 var sprMove = sprGo.GetComponent<SprMove>();
                 if (sprMove == null) continue;
 
@@ -798,7 +861,7 @@ namespace ArisStudio.Spr
                         break;
                     default:
                         var t = (float)i / (count - 1);
-                        targetX = Mathf.Lerp(-12.0f, 12.0f, t);
+                        targetX = Mathf.Lerp(SlotF1X, SlotF5X, t);
                         targetZ = 0.1f + 0.2f * (1f - Mathf.Abs(2f * t - 1f));
                         break;
                 }
@@ -817,6 +880,8 @@ namespace ArisStudio.Spr
                 {
                     sprMove.SetZ(targetZ);
                 }
+
+                positionedSprites.Add(entries[i].id);
             }
         }
 
@@ -862,6 +927,7 @@ namespace ArisStudio.Spr
             }
 
             showList.Clear();
+            positionedSprites.Clear();
         }
 
         private bool TryHandleLayoutCommand(string[] l)
@@ -939,7 +1005,7 @@ namespace ArisStudio.Spr
                         var sprState = allSprGo.GetComponent<SprState>();
                         if (sprState != null) sprState.Hide();
                     }
-                    showList.Remove(l[2]);
+                    RemoveFromShowList(l[2]);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                 }
                 else
@@ -1015,9 +1081,10 @@ namespace ArisStudio.Spr
                     sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
 
                     var hasExplicitPos = false;
-                    if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
+                    if (l.Length >= 4 &&
+                        TryParseTargetX(l[3], true, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
                     {
-                        ApplySlotPosition(sprGo, targetX, hasDefaultZ, defaultZ);
+                        ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
                         hasExplicitPos = true;
                     }
 
@@ -1047,14 +1114,14 @@ namespace ArisStudio.Spr
                 case "hide":
                 {
                     sprGo.GetComponent<SprState>().Hide();
-                    showList.Remove(id);
+                    RemoveFromShowList(id);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
                 case "hided":
                 {
                     SetSpriteVisibilityDirect(sprGo, false);
-                    showList.Remove(id);
+                    RemoveFromShowList(id);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
@@ -1095,16 +1162,6 @@ namespace ArisStudio.Spr
                     sprGo.GetComponent<SprAnimation>().Empty();
                     break;
                 }
-                case "up":
-                {
-                    sprGo.GetComponent<SprAnimation>().Up();
-                    break;
-                }
-                case "down":
-                {
-                    sprGo.GetComponent<SprAnimation>().Down();
-                    break;
-                }
                 case "jump":
                 {
                     sprGo.GetComponent<SprAnimation>().Jump();
@@ -1125,18 +1182,27 @@ namespace ArisStudio.Spr
                 case "pos":
                 case "slot":
                 {
-                    if (l.Length >= 4 && TryParseTargetX(l[3], true, out var targetX, out var hasDefaultZ, out var defaultZ))
+                    if (l.Length >= 4 &&
+                        TryParseTargetX(l[3], true, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
                     {
                         sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
-                        ApplySlotPosition(sprGo, targetX, hasDefaultZ, defaultZ);
+                        ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
                     }
                     break;
                 }
                 case "x":
                 {
-                    if (l.Length >= 4 && TryParseTargetX(l[3], false, out var targetX, out _, out _))
+                    if (l.Length >= 4 &&
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
                     {
-                        sprGo.GetComponent<SprMove>().SetX(targetX);
+                        var sprMove = sprGo.GetComponent<SprMove>();
+                        if (sprMove != null)
+                        {
+                            sprMove.SetX(targetX);
+                            sprMove.ApplySlotTransform(slotY, slotScale);
+                            ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+                        }
+                        positionedSprites.Add(id);
                     }
                     break;
                 }
@@ -1160,10 +1226,17 @@ namespace ArisStudio.Spr
                 case "movex":
                 {
                     if (l.Length >= 5 &&
-                        TryParseTargetX(l[3], false, out var targetX, out _, out _) &&
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale) &&
                         TryParseFloat(l[4], out var speed))
                     {
-                        sprGo.GetComponent<SprMove>().Move2X(targetX, speed);
+                        var sprMove = sprGo.GetComponent<SprMove>();
+                        if (sprMove != null)
+                        {
+                            sprMove.ApplySlotTransform(slotY, slotScale);
+                            ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+                            sprMove.Move2X(targetX, speed);
+                        }
+                        positionedSprites.Add(id);
                     }
                     break;
                 }
@@ -1179,12 +1252,12 @@ namespace ArisStudio.Spr
                 }
                 case "close":
                 {
-                    sprGo.GetComponent<SprMove>().Close();
+                    sprGo.GetComponent<SprMove>().Close(l.Length >= 4 && IsInstantToken(l[3]));
                     break;
                 }
                 case "back":
                 {
-                    sprGo.GetComponent<SprMove>().Back();
+                    sprGo.GetComponent<SprMove>().Back(l.Length >= 4 && IsInstantToken(l[3]));
                     break;
                 }
                 case "shakex":
@@ -1233,6 +1306,43 @@ namespace ArisStudio.Spr
                             break;
                         case "stiff":
                             sprGo.GetComponent<SprAnimation>()?.Stiff();
+                            break;
+                        case "shake":
+                            sprGo.GetComponent<SprAnimation>()?.Shake();
+                            break;
+                        case "signal":
+                        case "comm":
+                        case "hologram":
+                        {
+                            var enabled = l.Length < 4 || !TryParseAutoLayoutToggle(l[3], out var parsedToggle) || parsedToggle;
+                            sprGo.GetComponent<SprState>()?.SetSignal(enabled);
+                            break;
+                        }
+                        case "silhouette":
+                        case "black":
+                        {
+                            var enabled = l.Length < 4 || !TryParseAutoLayoutToggle(l[3], out var parsedToggle) || parsedToggle;
+                            sprGo.GetComponent<SprState>()?.SetSilhouette(enabled);
+                            break;
+                        }
+                        case "whitesilhouette":
+                        case "white":
+                        {
+                            var enabled = l.Length < 4 || !TryParseAutoLayoutToggle(l[3], out var parsedToggle) || parsedToggle;
+                            sprGo.GetComponent<SprState>()?.SetWhiteSilhouette(enabled);
+                            break;
+                        }
+                        case "glitch":
+                        {
+                            var enabled = l.Length < 4 || !TryParseAutoLayoutToggle(l[3], out var parsedToggle) || parsedToggle;
+                            sprGo.GetComponent<SprState>()?.SetGlitch(enabled);
+                            break;
+                        }
+                        case "closed":
+                            sprGo.GetComponent<SprMove>()?.Close(true);
+                            break;
+                        case "backd":
+                            sprGo.GetComponent<SprMove>()?.Back(true);
                             break;
                     }
                     break;

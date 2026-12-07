@@ -26,7 +26,21 @@ namespace ArisStudio.Image
 
         private RawImage bgOverlayImage;
         private Coroutine bgCrossfadeCoroutine;
+        private Coroutine bgScaleCoroutine;
+        private Coroutine bgScrollCoroutine;
+        private Material bgFilterMaterial;
 
+        private const float DefaultBgTransformDuration = 1.0f;
+        private Vector3 defaultBgScale = Vector3.one;
+        private Vector2 currentBgScrollOffset;
+        private bool bgDefaultsCaptured;
+
+        private static readonly int BgGrayProp = Shader.PropertyToID("_Gray");
+        private static readonly int BgSepiaProp = Shader.PropertyToID("_Sepia");
+        private static readonly int BgBlurProp = Shader.PropertyToID("_Blur");
+        private static readonly int BgTintColorProp = Shader.PropertyToID("_TintColor");
+
+        private const float DefaultCoverFadeDuration = 0.22f;
         private Vector2 defaultCoverAnchoredPos;
         private Vector3 defaultCoverScale = Vector3.one;
         private bool coverDefaultsCaptured;
@@ -35,10 +49,24 @@ namespace ArisStudio.Image
         Dictionary<string, Texture2D> backgroundList = new Dictionary<string, Texture2D>();
         Dictionary<string, Texture2D> coverList = new Dictionary<string, Texture2D>();
         readonly Dictionary<string, RawImage> activeCovers = new Dictionary<string, RawImage>();
+        readonly Dictionary<RawImage, Coroutine> coverFadeCoroutines = new Dictionary<RawImage, Coroutine>();
+        readonly Dictionary<RawImage, Coroutine> coverMoveCoroutines = new Dictionary<RawImage, Coroutine>();
+        readonly Dictionary<RawImage, Coroutine> coverScaleCoroutines = new Dictionary<RawImage, Coroutine>();
+        readonly Dictionary<RawImage, Vector3> coverTargetScales = new Dictionary<RawImage, Vector3>();
 
         private void Awake()
         {
+            CaptureBgDefaults();
             CaptureCoverDefaults();
+        }
+
+        private void OnDestroy()
+        {
+            if (bgFilterMaterial != null)
+            {
+                Destroy(bgFilterMaterial);
+                bgFilterMaterial = null;
+            }
         }
 
         private void Update()
@@ -83,8 +111,11 @@ namespace ArisStudio.Image
 
         public void Initialize()
         {
+            CaptureBgDefaults();
             CaptureCoverDefaults();
             StopBgCrossfade(clearOverlay: true);
+            ResetBgTransform(0f);
+            ResetBgFilterState();
             bgShowing = false;
             bgHiding = false;
             bgShowTimer = 0f;
@@ -96,11 +127,88 @@ namespace ArisStudio.Image
             coverList.Clear();
         }
 
+        public void SetBgFilterState(float gray, float sepia, float blur, Color tintColor)
+        {
+            var isInactive = gray <= 0.0001f &&
+                             sepia <= 0.0001f &&
+                             blur <= 0.0001f &&
+                             tintColor.a <= 0.0001f;
+
+            if (isInactive && bgFilterMaterial == null)
+            {
+                return;
+            }
+
+            EnsureBgFilterMaterial();
+            if (bgFilterMaterial == null) return;
+
+            bgFilterMaterial.SetFloat(BgGrayProp, Mathf.Clamp01(gray));
+            bgFilterMaterial.SetFloat(BgSepiaProp, Mathf.Clamp01(sepia));
+            bgFilterMaterial.SetFloat(BgBlurProp, Mathf.Max(0f, blur));
+            bgFilterMaterial.SetColor(BgTintColorProp, tintColor);
+
+            if (backgroundImage != null && backgroundImage.material != bgFilterMaterial)
+            {
+                backgroundImage.material = bgFilterMaterial;
+            }
+            if (bgOverlayImage != null && bgOverlayImage.material != bgFilterMaterial)
+            {
+                bgOverlayImage.material = bgFilterMaterial;
+            }
+        }
+
+        public void ResetBgFilterState()
+        {
+            if (bgFilterMaterial == null) return;
+            bgFilterMaterial.SetFloat(BgGrayProp, 0f);
+            bgFilterMaterial.SetFloat(BgSepiaProp, 0f);
+            bgFilterMaterial.SetFloat(BgBlurProp, 0f);
+            bgFilterMaterial.SetColor(BgTintColorProp, new Color(1f, 0f, 0f, 0f));
+        }
+
+        private void EnsureBgFilterMaterial()
+        {
+            if (bgFilterMaterial != null) return;
+            var shader = Resources.Load<Shader>("ArisStudioBgFilter") ?? Shader.Find("Hidden/ArisStudio/BgFilter");
+            if (shader != null)
+            {
+                bgFilterMaterial = new Material(shader)
+                {
+                    name = "ArisStudioBgFilterMaterial",
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                ResetBgFilterState();
+            }
+        }
+
         #region Load Image
 
         public bool HasLoadedBg(string id)
         {
             return !string.IsNullOrEmpty(id) && backgroundList.TryGetValue(id, out var tex) && tex != null;
+        }
+
+        public bool TryGetBackgroundTexture(string id, out Texture2D texture)
+        {
+            if (!string.IsNullOrEmpty(id))
+            {
+                if (backgroundList.TryGetValue(id, out texture) && texture != null)
+                {
+                    return true;
+                }
+
+                foreach (var kv in backgroundList)
+                {
+                    if (string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                    {
+                        texture = kv.Value;
+                        return true;
+                    }
+                }
+            }
+
+            texture = null;
+            return false;
         }
 
         public bool HasLoadedCover(string id)
@@ -122,7 +230,9 @@ namespace ArisStudio.Image
         private IEnumerator LoadImage(string nameId, string imageName, string imageType)
         {
             byte[] imageData;
-            var texture = new Texture2D(1, 1);
+            var texture = imageType == "Background"
+                ? new Texture2D(1, 1, TextureFormat.RGBA32, true)
+                : new Texture2D(1, 1);
 
             switch (imageType)
             {
@@ -137,7 +247,9 @@ namespace ArisStudio.Image
                         yield break;
                     }
                     imageData = www.downloadHandler.data;
+                    texture.filterMode = FilterMode.Trilinear;
                     texture.LoadImage(imageData);
+                    texture.Apply(true, false);
                     backgroundList[nameId] = texture;
                     break;
                 }
@@ -246,6 +358,16 @@ namespace ArisStudio.Image
                         case "shakeY":
                             bgShake.ShakeY(float.Parse(l[2], CultureInfo.InvariantCulture), float.Parse(l[3], CultureInfo.InvariantCulture), float.Parse(l[4], CultureInfo.InvariantCulture));
                             break;
+
+                        case "scale":
+                            HandleBgScale(l);
+                            break;
+                        case "scroll":
+                            HandleBgScroll(l);
+                            break;
+                        case "reset":
+                            HandleBgReset(l);
+                            break;
                     }
 
                     break;
@@ -254,41 +376,68 @@ namespace ArisStudio.Image
                     switch (l[1])
                     {
                         case "set":
+                        case "setD":
+                        {
                             if (!HasRequiredArg(l, 3, "cover id", imageCommand)) break;
                             CaptureCoverDefaults();
                             if (!TryGetLoadedTexture(coverList, "Cover", l[2], out var coverTmp)) break;
+                            var dur = l[1] == "setD" ? 0f : DefaultCoverFadeDuration;
+                            if (l[1] != "setD" && l.Length >= 4 && float.TryParse(l[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedSetDur))
+                            {
+                                dur = Mathf.Max(0f, parsedSetDur);
+                            }
+                            StopCoverCoroutines(coverImage);
                             coverImage.rectTransform.sizeDelta = new Vector2(coverTmp.width, coverTmp.height) / 1.5f;
                             coverImage.rectTransform.anchoredPosition = defaultCoverAnchoredPos;
-                            coverImage.rectTransform.localScale = defaultCoverScale;
+                            coverTargetScales[coverImage] = defaultCoverScale;
                             coverImage.texture = coverTmp;
-                            coverImage.gameObject.SetActive(true);
                             primaryCoverId = l[2];
+                            FadeCoverIn(coverImage, defaultCoverScale, dur);
                             break;
+                        }
                         case "add":
+                        case "addD":
                             if (l.Length >= 3)
                             {
-                                ShowAdditionalCover(l);
+                                ShowAdditionalCover(l, immediate: l[1] == "addD");
                             }
                             break;
                         case "show":
+                        case "showD":
                             if (l.Length >= 3)
                             {
-                                ShowAdditionalCover(l);
+                                ShowAdditionalCover(l, immediate: l[1] == "showD");
                             }
-                            else
+                            else if (coverImage != null)
                             {
-                                coverImage.gameObject.SetActive(true);
+                                var targetScale = coverTargetScales.TryGetValue(coverImage, out var ts) ? ts : defaultCoverScale;
+                                FadeCoverIn(coverImage, targetScale, l[1] == "showD" ? 0f : DefaultCoverFadeDuration);
                             }
                             break;
                         case "hide":
+                        case "hideD":
+                        {
+                            var dur = l[1] == "hideD" ? 0f : DefaultCoverFadeDuration;
                             if (l.Length >= 3)
                             {
-                                HideCoverById(l[2]);
+                                if (l[1] != "hideD" && l.Length >= 4 && float.TryParse(l[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedHideDur))
+                                {
+                                    dur = Mathf.Max(0f, parsedHideDur);
+                                }
+                                HideCoverById(l[2], dur);
                             }
-                            else
+                            else if (coverImage != null)
                             {
-                                coverImage.gameObject.SetActive(false);
+                                FadeCoverOut(coverImage, dur);
                             }
+                            break;
+                        }
+                        case "pos":
+                        case "move":
+                            HandleCoverMove(l, isInstantDefault: l[1] == "pos");
+                            break;
+                        case "scale":
+                            HandleCoverScale(l);
                             break;
                         case "clear":
                             ClearAllCovers();
@@ -415,6 +564,8 @@ namespace ArisStudio.Image
 
         private IEnumerator CrossfadeBackgroundCoroutine(Texture2D nextTex, float duration)
         {
+            bgOverlayImage.rectTransform.anchoredPosition = backgroundImage.rectTransform.anchoredPosition;
+            bgOverlayImage.rectTransform.localScale = backgroundImage.rectTransform.localScale;
             bgOverlayImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(nextTex.width, nextTex.height);
             bgOverlayImage.texture = nextTex;
             bgOverlayImage.color = new Color(1, 1, 1, 0);
@@ -441,6 +592,166 @@ namespace ArisStudio.Image
             bgCrossfadeCoroutine = null;
         }
 
+        private void CaptureBgDefaults()
+        {
+            if (bgDefaultsCaptured || backgroundImage == null) return;
+            defaultBgScale = backgroundImage.rectTransform.localScale;
+            currentBgScrollOffset = Vector2.zero;
+            bgDefaultsCaptured = true;
+        }
+
+        private void HandleBgScale(string[] tokens)
+        {
+            CaptureBgDefaults();
+            if (backgroundImage == null || tokens.Length < 3) return;
+            if (!float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var scale)) return;
+
+            var dur = DefaultBgTransformDuration;
+            if (tokens.Length >= 4 && float.TryParse(tokens[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDur))
+            {
+                dur = Mathf.Max(0f, parsedDur);
+            }
+
+            var targetScale = defaultBgScale * Mathf.Max(0.01f, scale);
+            StartBgScaleTween(targetScale, dur);
+        }
+
+        private void HandleBgScroll(string[] tokens)
+        {
+            CaptureBgDefaults();
+            if (backgroundImage == null || tokens.Length < 4) return;
+            if (!float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) ||
+                !float.TryParse(tokens[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var y))
+            {
+                return;
+            }
+
+            var dur = DefaultBgTransformDuration;
+            if (tokens.Length >= 5 && float.TryParse(tokens[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDur))
+            {
+                dur = Mathf.Max(0f, parsedDur);
+            }
+
+            StartBgScrollTween(new Vector2(x, y), dur);
+        }
+
+        private void HandleBgReset(string[] tokens)
+        {
+            CaptureBgDefaults();
+            var dur = DefaultBgTransformDuration;
+            if (tokens.Length >= 3 && float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDur))
+            {
+                dur = Mathf.Max(0f, parsedDur);
+            }
+
+            ResetBgTransform(dur);
+        }
+
+        public void ResetBgTransform(float duration = DefaultBgTransformDuration)
+        {
+            CaptureBgDefaults();
+            if (backgroundImage == null) return;
+            StartBgScaleTween(defaultBgScale, duration);
+            StartBgScrollTween(Vector2.zero, duration);
+        }
+
+        private void StartBgScaleTween(Vector3 targetScale, float duration)
+        {
+            if (bgScaleCoroutine != null)
+            {
+                StopCoroutine(bgScaleCoroutine);
+                bgScaleCoroutine = null;
+            }
+
+            if (duration <= 0f || !gameObject.activeInHierarchy)
+            {
+                ApplyBgScale(targetScale);
+                return;
+            }
+
+            bgScaleCoroutine = StartCoroutine(TweenBgScaleLinearCoroutine(targetScale, duration));
+        }
+
+        private void StartBgScrollTween(Vector2 targetOffset, float duration)
+        {
+            if (bgScrollCoroutine != null)
+            {
+                StopCoroutine(bgScrollCoroutine);
+                bgScrollCoroutine = null;
+            }
+
+            if (duration <= 0f || !gameObject.activeInHierarchy)
+            {
+                ApplyBgScrollOffset(targetOffset);
+                return;
+            }
+
+            bgScrollCoroutine = StartCoroutine(TweenBgScrollLinearCoroutine(targetOffset, duration));
+        }
+
+        private IEnumerator TweenBgScaleLinearCoroutine(Vector3 targetScale, float duration)
+        {
+            var startScale = backgroundImage.rectTransform.localScale;
+            var elapsed = 0f;
+            while (elapsed < duration && backgroundImage != null)
+            {
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                ApplyBgScale(Vector3.LerpUnclamped(startScale, targetScale, t));
+                yield return null;
+            }
+
+            if (backgroundImage != null)
+            {
+                ApplyBgScale(targetScale);
+            }
+            bgScaleCoroutine = null;
+        }
+
+        private IEnumerator TweenBgScrollLinearCoroutine(Vector2 targetOffset, float duration)
+        {
+            var startOffset = currentBgScrollOffset;
+            var elapsed = 0f;
+            while (elapsed < duration && backgroundImage != null)
+            {
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                ApplyBgScrollOffset(Vector2.LerpUnclamped(startOffset, targetOffset, t));
+                yield return null;
+            }
+
+            if (backgroundImage != null)
+            {
+                ApplyBgScrollOffset(targetOffset);
+            }
+            bgScrollCoroutine = null;
+        }
+
+        private void ApplyBgScale(Vector3 scale)
+        {
+            if (backgroundImage == null) return;
+            backgroundImage.rectTransform.localScale = scale;
+            if (bgOverlayImage != null)
+            {
+                bgOverlayImage.rectTransform.localScale = scale;
+            }
+        }
+
+        private void ApplyBgScrollOffset(Vector2 nextOffset)
+        {
+            if (backgroundImage == null) return;
+            var delta = nextOffset - currentBgScrollOffset;
+            if (delta != Vector2.zero)
+            {
+                backgroundImage.rectTransform.anchoredPosition += delta;
+                if (bgOverlayImage != null)
+                {
+                    bgOverlayImage.rectTransform.anchoredPosition += delta;
+                }
+                currentBgScrollOffset = nextOffset;
+            }
+        }
+
         private void CaptureCoverDefaults()
         {
             if (coverDefaultsCaptured || coverImage == null) return;
@@ -449,7 +760,7 @@ namespace ArisStudio.Image
             coverDefaultsCaptured = true;
         }
 
-        private void ShowAdditionalCover(string[] tokens)
+        private void ShowAdditionalCover(string[] tokens, bool immediate = false)
         {
             CaptureCoverDefaults();
             if (!HasRequiredArg(tokens, 3, "cover id", string.Empty))
@@ -465,6 +776,11 @@ namespace ArisStudio.Image
             var x = tokens.Length >= 4 && float.TryParse(tokens[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var px) ? px : 0f;
             var y = tokens.Length >= 5 && float.TryParse(tokens[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var py) ? py : 0f;
             var scale = tokens.Length >= 6 && float.TryParse(tokens[5], NumberStyles.Float, CultureInfo.InvariantCulture, out var ps) ? ps : 1f;
+            var dur = immediate ? 0f : DefaultCoverFadeDuration;
+            if (!immediate && tokens.Length >= 7 && float.TryParse(tokens[6], NumberStyles.Float, CultureInfo.InvariantCulture, out var pd))
+            {
+                dur = Mathf.Max(0f, pd);
+            }
 
             if (!activeCovers.TryGetValue(coverId, out var targetCover) || targetCover == null)
             {
@@ -475,31 +791,236 @@ namespace ArisStudio.Image
                 activeCovers[coverId] = targetCover;
             }
 
+            StopCoverCoroutines(targetCover);
+            var targetScaleVec = defaultCoverScale * scale;
+            coverTargetScales[targetCover] = targetScaleVec;
             targetCover.rectTransform.sizeDelta = new Vector2(coverTex.width, coverTex.height) / 1.5f;
             targetCover.rectTransform.anchoredPosition = defaultCoverAnchoredPos + new Vector2(x, y);
-            targetCover.rectTransform.localScale = defaultCoverScale * scale;
             targetCover.texture = coverTex;
-            targetCover.color = Color.white;
-            targetCover.gameObject.SetActive(true);
+            FadeCoverIn(targetCover, targetScaleVec, dur);
         }
 
-        private void HideCoverById(string coverId)
+        private void HideCoverById(string coverId, float duration = DefaultCoverFadeDuration)
         {
             if (activeCovers.TryGetValue(coverId, out var extraCover) && extraCover != null)
             {
-                extraCover.gameObject.SetActive(false);
+                FadeCoverOut(extraCover, duration);
             }
 
             if (primaryCoverId == coverId && coverImage != null)
             {
-                coverImage.gameObject.SetActive(false);
+                FadeCoverOut(coverImage, duration);
             }
+        }
+
+        private RawImage ResolveCoverTarget(string coverId)
+        {
+            if (!string.IsNullOrEmpty(coverId))
+            {
+                if (activeCovers.TryGetValue(coverId, out var extra) && extra != null) return extra;
+                if (string.Equals(primaryCoverId, coverId, StringComparison.OrdinalIgnoreCase) && coverImage != null) return coverImage;
+            }
+            return coverImage;
+        }
+
+        private void HandleCoverMove(string[] tokens, bool isInstantDefault)
+        {
+            CaptureCoverDefaults();
+            if (tokens.Length < 4) return;
+
+            RawImage target;
+            int coordIdx;
+            if (float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                target = coverImage;
+                coordIdx = 2;
+            }
+            else
+            {
+                target = ResolveCoverTarget(tokens[2]);
+                coordIdx = 3;
+            }
+
+            if (target == null || tokens.Length < coordIdx + 2) return;
+            if (!float.TryParse(tokens[coordIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) ||
+                !float.TryParse(tokens[coordIdx + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var y))
+            {
+                return;
+            }
+
+            var dur = isInstantDefault ? 0f : 0.35f;
+            if (tokens.Length >= coordIdx + 3 && float.TryParse(tokens[coordIdx + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out var pd))
+            {
+                dur = Mathf.Max(0f, pd);
+            }
+
+            var dest = defaultCoverAnchoredPos + new Vector2(x, y);
+            StopCoverCoroutineSlot(coverMoveCoroutines, target);
+            if (dur <= 0f || !target.gameObject.activeInHierarchy)
+            {
+                target.rectTransform.anchoredPosition = dest;
+                return;
+            }
+            coverMoveCoroutines[target] = StartCoroutine(TweenCoverPositionCoroutine(target, dest, dur));
+        }
+
+        private void HandleCoverScale(string[] tokens)
+        {
+            CaptureCoverDefaults();
+            if (tokens.Length < 3) return;
+
+            RawImage target;
+            int valIdx;
+            if (float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                target = coverImage;
+                valIdx = 2;
+            }
+            else
+            {
+                target = ResolveCoverTarget(tokens[2]);
+                valIdx = 3;
+            }
+
+            if (target == null || tokens.Length < valIdx + 1) return;
+            if (!float.TryParse(tokens[valIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out var s)) return;
+
+            var dur = 0.25f;
+            if (tokens.Length >= valIdx + 2 && float.TryParse(tokens[valIdx + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var pd))
+            {
+                dur = Mathf.Max(0f, pd);
+            }
+
+            var destScale = defaultCoverScale * Mathf.Max(0.01f, s);
+            coverTargetScales[target] = destScale;
+            StopCoverCoroutineSlot(coverScaleCoroutines, target);
+            if (dur <= 0f || !target.gameObject.activeInHierarchy)
+            {
+                target.rectTransform.localScale = destScale;
+                return;
+            }
+            coverScaleCoroutines[target] = StartCoroutine(TweenCoverScaleCoroutine(target, destScale, dur));
+        }
+
+        private void FadeCoverIn(RawImage target, Vector3 targetScale, float duration)
+        {
+            if (target == null) return;
+            StopCoverCoroutineSlot(coverFadeCoroutines, target);
+            target.gameObject.SetActive(true);
+
+            if (duration <= 0f || !gameObject.activeInHierarchy)
+            {
+                target.rectTransform.localScale = targetScale;
+                target.color = Color.white;
+                return;
+            }
+
+            target.color = new Color(1f, 1f, 1f, 0f);
+            target.rectTransform.localScale = targetScale * 0.94f;
+            coverFadeCoroutines[target] = StartCoroutine(CoverFadeCoroutine(target, 0f, 1f, targetScale * 0.94f, targetScale, duration, hideOnEnd: false));
+        }
+
+        private void FadeCoverOut(RawImage target, float duration)
+        {
+            if (target == null) return;
+            StopCoverCoroutineSlot(coverFadeCoroutines, target);
+
+            if (duration <= 0f || !target.gameObject.activeInHierarchy || !gameObject.activeInHierarchy)
+            {
+                target.color = Color.white;
+                target.gameObject.SetActive(false);
+                return;
+            }
+
+            var startAlpha = target.color.a;
+            var curScale = target.rectTransform.localScale;
+            coverFadeCoroutines[target] = StartCoroutine(CoverFadeCoroutine(target, startAlpha, 0f, curScale, curScale * 0.97f, duration, hideOnEnd: true));
+        }
+
+        private IEnumerator CoverFadeCoroutine(RawImage target, float fromAlpha, float toAlpha, Vector3 fromScale, Vector3 toScale, float duration, bool hideOnEnd)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration && target != null)
+            {
+                elapsed += Time.deltaTime;
+                var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                target.color = new Color(1f, 1f, 1f, Mathf.Lerp(fromAlpha, toAlpha, t));
+                target.rectTransform.localScale = Vector3.LerpUnclamped(fromScale, toScale, t);
+                yield return null;
+            }
+
+            if (target != null)
+            {
+                target.color = new Color(1f, 1f, 1f, toAlpha);
+                target.rectTransform.localScale = toScale;
+                if (hideOnEnd)
+                {
+                    target.gameObject.SetActive(false);
+                    target.color = Color.white;
+                }
+                coverFadeCoroutines.Remove(target);
+            }
+        }
+
+        private IEnumerator TweenCoverPositionCoroutine(RawImage target, Vector2 dest, float duration)
+        {
+            var start = target.rectTransform.anchoredPosition;
+            var elapsed = 0f;
+            while (elapsed < duration && target != null)
+            {
+                elapsed += Time.deltaTime;
+                var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                target.rectTransform.anchoredPosition = Vector2.LerpUnclamped(start, dest, t);
+                yield return null;
+            }
+            if (target != null)
+            {
+                target.rectTransform.anchoredPosition = dest;
+                coverMoveCoroutines.Remove(target);
+            }
+        }
+
+        private IEnumerator TweenCoverScaleCoroutine(RawImage target, Vector3 dest, float duration)
+        {
+            var start = target.rectTransform.localScale;
+            var elapsed = 0f;
+            while (elapsed < duration && target != null)
+            {
+                elapsed += Time.deltaTime;
+                var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                target.rectTransform.localScale = Vector3.LerpUnclamped(start, dest, t);
+                yield return null;
+            }
+            if (target != null)
+            {
+                target.rectTransform.localScale = dest;
+                coverScaleCoroutines.Remove(target);
+            }
+        }
+
+        private void StopCoverCoroutineSlot(Dictionary<RawImage, Coroutine> dict, RawImage target)
+        {
+            if (target == null) return;
+            if (dict.TryGetValue(target, out var routine))
+            {
+                if (routine != null) StopCoroutine(routine);
+                dict.Remove(target);
+            }
+        }
+
+        private void StopCoverCoroutines(RawImage target)
+        {
+            StopCoverCoroutineSlot(coverFadeCoroutines, target);
+            StopCoverCoroutineSlot(coverMoveCoroutines, target);
+            StopCoverCoroutineSlot(coverScaleCoroutines, target);
         }
 
         private void ClearAllCovers()
         {
             if (coverImage != null)
             {
+                StopCoverCoroutines(coverImage);
+                coverImage.color = Color.white;
                 coverImage.gameObject.SetActive(false);
                 if (coverDefaultsCaptured)
                 {
@@ -513,10 +1034,15 @@ namespace ArisStudio.Image
             {
                 if (kv.Value != null)
                 {
+                    StopCoverCoroutines(kv.Value);
                     Destroy(kv.Value.gameObject);
                 }
             }
             activeCovers.Clear();
+            coverFadeCoroutines.Clear();
+            coverMoveCoroutines.Clear();
+            coverScaleCoroutines.Clear();
+            coverTargetScales.Clear();
         }
     }
 }

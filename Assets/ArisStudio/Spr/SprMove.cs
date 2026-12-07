@@ -22,17 +22,45 @@ namespace ArisStudio.Spr
         private float shakeXt, shakeYt;
         private bool xShaking, yShaking;
 
-        //CloseUp
+        //CloseUp (官方 Slot/TweenController TweenScale：0.7s，1.0 -> 1.2，二次 Ease-Out，枢轴 = 槽位原点/屏幕中心)
+        public const float OfficialCloseUpScale = 1.2f;
+        public const float OfficialCloseUpDuration = 0.7f;
         private float characterWorldHeight = 30.12f;
         private bool isCloseUp;
-        private float appliedCloseDeltaY;
+        private float closeScale = 1f;
+        private float closeTargetScale = 1f;
+        private Coroutine closeCoroutine;
 
-        //Slide
+        //Slot transform (前排 F1..F5: offsetY=0, scale=1; 后排 B1..B3: offsetY=+185/72, scale=0.8)
+        private float slotOffsetY;
+        private float slotScale = 1f;
+        private float appliedCompositeScale = 1f;
+        private float appliedCompositeDeltaY;
+        private float compositePivotDistanceY = -OfficialScenarioSpace.SlotPivotWorldY;
+
+        //Slide (官方 Slot TweenPosition：0.6s 定长二次 Ease-Out)
+        public const float OfficialSlideDuration = 0.6f;
         private Coroutine slideCoroutine;
+        private float slideTargetX;
+
+        public bool IsCloseUp => isCloseUp;
+        public float CharacterWorldHeight => characterWorldHeight;
+        public float SlotOffsetY => slotOffsetY;
+        public float SlotScale => slotScale;
+        public bool IsBackRow => slotScale < 0.999f || Mathf.Abs(slotOffsetY) > 1e-4f;
 
         private void OnDisable()
         {
-            StopSlideCoroutine();
+            // 失活时把未完成的侧滑/特写直接落到终点，防止下次 show 时残留中间态。
+            if (slideCoroutine != null)
+            {
+                StopSlideCoroutine();
+                var tf = GetTargetTransform();
+                var pos = tf.localPosition;
+                tf.localPosition = new Vector3(slideTargetX, pos.y, pos.z);
+            }
+
+            CompleteCloseUpTween();
             xMoving = false;
         }
 
@@ -135,6 +163,17 @@ namespace ArisStudio.Spr
             return GetTargetTransform().localPosition.x;
         }
 
+        /// <summary>
+        /// 排位用的有效 X：滑动/移动中返回目标点，抖动中返回抖动原点，否则返回当前 X。
+        /// </summary>
+        public float GetEffectiveX()
+        {
+            if (slideCoroutine != null) return slideTargetX;
+            if (xMoving) return moveX;
+            if (xShaking) return oXPosition;
+            return GetX();
+        }
+
         public void SetX(float x)
         {
             StopSlideCoroutine();
@@ -168,6 +207,9 @@ namespace ArisStudio.Spr
             xMoving = true;
         }
 
+        /// <summary>
+        /// 侧滑入场 (ar/al)：官方 0.6s 定长二次 Ease-Out。speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
+        /// </summary>
         public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f)
         {
             StopSlideCoroutine();
@@ -178,15 +220,19 @@ namespace ArisStudio.Spr
             var pos = tf.localPosition;
             tf.localPosition = new Vector3(startX, pos.y, pos.z);
 
-            if (!gameObject.activeInHierarchy)
+            if (!gameObject.activeInHierarchy || speed <= 0f)
             {
                 tf.localPosition = new Vector3(targetX, pos.y, pos.z);
                 return;
             }
 
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(targetX, speed, null));
+            slideTargetX = targetX;
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(startX, targetX, OfficialSlideDuration, null));
         }
 
+        /// <summary>
+        /// 侧滑退场 (dl/dr)：官方 0.6s 定长二次 Ease-Out。speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
+        /// </summary>
         public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f)
         {
             StopSlideCoroutine();
@@ -195,7 +241,7 @@ namespace ArisStudio.Spr
             var endX = toRight ? 22f : -22f;
             var tf = GetTargetTransform();
 
-            if (!gameObject.activeInHierarchy)
+            if (!gameObject.activeInHierarchy || speed <= 0f)
             {
                 var pos = tf.localPosition;
                 tf.localPosition = new Vector3(endX, pos.y, pos.z);
@@ -203,26 +249,22 @@ namespace ArisStudio.Spr
                 return;
             }
 
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(endX, speed, onComplete));
+            slideTargetX = endX;
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(tf.localPosition.x, endX, OfficialSlideDuration, onComplete));
         }
 
-        private IEnumerator SlideHorizontalCoroutine(float targetX, float speed, Action onComplete)
+        private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float duration, Action onComplete)
         {
             var tf = GetTargetTransform();
-            if (speed > 0f && !Mathf.Approximately(tf.localPosition.x, targetX))
+            var elapsed = 0f;
+            do
             {
-                while (true)
-                {
-                    yield return null;
-                    var pos = tf.localPosition;
-                    var nextX = Mathf.MoveTowards(pos.x, targetX, speed * Time.deltaTime);
-                    tf.localPosition = new Vector3(nextX, pos.y, pos.z);
-                    if (Mathf.Approximately(nextX, targetX))
-                    {
-                        break;
-                    }
-                }
-            }
+                yield return null;
+                elapsed += Time.deltaTime;
+                var eased = OfficialScenarioSpace.EaseOutQuad(duration > 0f ? elapsed / duration : 1f);
+                var pos = tf.localPosition;
+                tf.localPosition = new Vector3(Mathf.LerpUnclamped(startX, targetX, eased), pos.y, pos.z);
+            } while (elapsed < duration);
 
             var finalPos = tf.localPosition;
             tf.localPosition = new Vector3(targetX, finalPos.y, finalPos.z);
@@ -245,25 +287,136 @@ namespace ArisStudio.Spr
             }
         }
 
-        public void Close()
+        /// <summary>
+        /// 应用官方槽位垂直偏移与缩放（前排 F1..F5 为 (0, 1)，后排 B1..B3 为 (+185/72, 0.8)）。
+        /// 与 CloseUp 特写缩放及 Greeting 动作缩放绕官方枢轴 (SlotPivotWorldY) 乘法叠加，互不破坏。
+        /// </summary>
+        public void ApplySlotTransform(float yOffset, float scale)
         {
-            if (isCloseUp) return;
+            var safeScale = scale > 1e-4f ? scale : 1f;
+            if (sprBase == null)
+            {
+                slotOffsetY = yOffset;
+                slotScale = safeScale;
+                return;
+            }
 
-            appliedCloseDeltaY = Mathf.Clamp(0.25f * characterWorldHeight, 5.5f, 9.5f);
-            var pos = sprBase.transform.localPosition;
-            sprBase.transform.localScale = new Vector3(1.5f, 1.5f, 1f);
-            sprBase.transform.localPosition = new Vector3(pos.x, pos.y - appliedCloseDeltaY, pos.z);
-            isCloseUp = true;
+            var baseY = sprBase.transform.localPosition.y - appliedCompositeDeltaY;
+            compositePivotDistanceY = baseY - OfficialScenarioSpace.SlotPivotWorldY;
+
+            slotOffsetY = yOffset;
+            slotScale = safeScale;
+            ApplyCompositeTransform();
         }
 
+        /// <summary>Closeup 特写：官方 0.7s 二次 Ease-Out，scale 1.0 -> 1.2，绕屏幕中心 (官方槽位原点) 缩放。</summary>
+        public void Close()
+        {
+            Close(false);
+        }
+
+        public void Close(bool immediate)
+        {
+            if (sprBase == null) return;
+            isCloseUp = true;
+            StartCloseTween(OfficialCloseUpScale, immediate);
+        }
+
+        /// <summary>退出特写：官方 0.7s 二次 Ease-Out，scale 回到 1.0 并撤销垂直锚点补偿。</summary>
         public void Back()
         {
-            sprBase.transform.localScale = Vector3.one;
-            if (!isCloseUp) return;
+            Back(false);
+        }
 
-            var pos = sprBase.transform.localPosition;
-            sprBase.transform.localPosition = new Vector3(pos.x, pos.y + appliedCloseDeltaY, pos.z);
+        public void Back(bool immediate)
+        {
+            if (sprBase == null) return;
             isCloseUp = false;
+            StartCloseTween(1f, immediate);
+        }
+
+        /// <summary>立即把进行中的 Close/Back 补间落到终点 (跳转回放/失活时使用)。</summary>
+        public void CompleteCloseUpTween()
+        {
+            if (closeCoroutine != null)
+            {
+                StopCoroutine(closeCoroutine);
+                closeCoroutine = null;
+            }
+
+            if (sprBase != null && !Mathf.Approximately(closeScale, closeTargetScale))
+            {
+                ApplyCloseScale(closeTargetScale);
+            }
+        }
+
+        private void StartCloseTween(float targetScale, bool immediate)
+        {
+            if (closeCoroutine != null)
+            {
+                StopCoroutine(closeCoroutine);
+                closeCoroutine = null;
+            }
+
+            closeTargetScale = targetScale;
+
+            // 去除当前已叠加的槽位/特写位移后，计算基准 Y 相对官方枢轴 (屏幕中心) 的距离
+            var baseY = sprBase.transform.localPosition.y - appliedCompositeDeltaY;
+            compositePivotDistanceY = baseY - OfficialScenarioSpace.SlotPivotWorldY;
+
+            if (immediate || !gameObject.activeInHierarchy || Mathf.Approximately(closeScale, targetScale))
+            {
+                ApplyCloseScale(targetScale);
+                return;
+            }
+
+            closeCoroutine = StartCoroutine(CloseTweenCoroutine(closeScale, targetScale));
+        }
+
+        private IEnumerator CloseTweenCoroutine(float fromScale, float toScale)
+        {
+            var elapsed = 0f;
+            while (elapsed < OfficialCloseUpDuration)
+            {
+                yield return null;
+                elapsed += Time.deltaTime;
+                var eased = OfficialScenarioSpace.EaseOutQuad(elapsed / OfficialCloseUpDuration);
+                ApplyCloseScale(Mathf.LerpUnclamped(fromScale, toScale, eased));
+            }
+
+            ApplyCloseScale(toScale);
+            closeCoroutine = null;
+        }
+
+        private void ApplyCloseScale(float scale)
+        {
+            closeScale = scale;
+            ApplyCompositeTransform();
+        }
+
+        private void ApplyCompositeTransform()
+        {
+            if (sprBase == null) return;
+            var tf = sprBase.transform;
+
+            // 乘法叠加 (slotScale * closeScale)，兼容 SprAnimation (Greeting) 同时驱动的 scale.y
+            var nextCompositeScale = slotScale * closeScale;
+            var prevScale = Mathf.Abs(appliedCompositeScale) > 1e-5f ? appliedCompositeScale : 1f;
+            var ls = tf.localScale;
+            var nextScaleX = ls.x / prevScale * nextCompositeScale;
+            var nextScaleY = ls.y / prevScale * nextCompositeScale;
+            if (Mathf.Abs(nextScaleX - nextCompositeScale) < 1e-4f) nextScaleX = nextCompositeScale;
+            if (Mathf.Abs(nextScaleY - nextCompositeScale) < 1e-4f) nextScaleY = nextCompositeScale;
+            tf.localScale = new Vector3(nextScaleX, nextScaleY, ls.z);
+
+            var nextDeltaY = (Mathf.Approximately(nextCompositeScale, 1f)
+                ? 0f
+                : (nextCompositeScale - 1f) * compositePivotDistanceY) + slotOffsetY;
+            var pos = tf.localPosition;
+            tf.localPosition = new Vector3(pos.x, pos.y + (nextDeltaY - appliedCompositeDeltaY), pos.z);
+
+            appliedCompositeScale = nextCompositeScale;
+            appliedCompositeDeltaY = nextDeltaY;
         }
 
         public void ShakeX(float xa, float xh, float xt)

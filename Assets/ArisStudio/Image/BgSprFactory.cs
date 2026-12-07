@@ -60,6 +60,9 @@ namespace ArisStudio.Image
         private const float DefaultMoveDuration = 0.5f;
         private const float DefaultScaleDuration = 0.5f;
         private const float TalkToIdleMixDuration = 0.8f;
+        private const float ShortOverlayMaxDuration = 0.15f;
+        private const float PatOverlayMixDuration = 0.2f;
+        private const float PatMotionFrequencyHz = 0.7f;
         private const float AutoFrameRefScale = 0.01f;
         private const float AutoFrameOverscan = 1.03f;
         private const float CamViewHeight = 20f;
@@ -98,6 +101,10 @@ namespace ArisStudio.Image
             public Coroutine scaleCoroutine;
             public Coroutine introCoroutine;
             public int animVersion;
+            public bool patMotionActive;
+            public float patMotionElapsed;
+            public int patBodyTrack = -1;
+            public int patFaceTrack = -1;
         }
 
         private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>();
@@ -171,6 +178,7 @@ namespace ArisStudio.Image
                 entry.allowSpineVoiceEvents = false;
                 entry.activeVoicePartFilter = null;
                 entry.timelinePlaying = false;
+                StopPatMotion(entry);
                 StopEntryCoroutines(entry);
 
                 if (entry.gameObject != null)
@@ -204,6 +212,103 @@ namespace ArisStudio.Image
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
             StartCoroutine(LoadAndCreateSpineBgCoroutine(id, name, scale, anim, sessionVersion));
+        }
+
+        private void Update()
+        {
+            if (bgSprList.Count == 0) return;
+
+            var dt = Time.deltaTime;
+            if (dt <= 0f) return;
+
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry == null || !entry.patMotionActive) continue;
+                if (entry.gameObject == null || !entry.gameObject.activeInHierarchy || entry.skeletonAnimation == null)
+                {
+                    StopPatMotion(entry);
+                    continue;
+                }
+
+                var state = entry.skeletonAnimation.AnimationState;
+                if (state == null)
+                {
+                    StopPatMotion(entry);
+                    continue;
+                }
+
+                entry.patMotionElapsed += dt;
+                var wave = 0.5f + 0.5f * Mathf.Sin(entry.patMotionElapsed * PatMotionFrequencyHz * Mathf.PI * 2f);
+                var anyApplied = false;
+
+                if (entry.patBodyTrack >= 0)
+                {
+                    anyApplied |= ApplyPatMotionToTrack(state, entry.patBodyTrack, wave);
+                }
+
+                if (entry.patFaceTrack >= 0)
+                {
+                    anyApplied |= ApplyPatMotionToTrack(state, entry.patFaceTrack, wave);
+                }
+
+                if (!anyApplied)
+                {
+                    StopPatMotion(entry);
+                }
+            }
+        }
+
+        private static void StopPatMotion(BgSprEntry entry)
+        {
+            if (entry == null) return;
+            entry.patMotionActive = false;
+            entry.patMotionElapsed = 0f;
+            entry.patBodyTrack = -1;
+            entry.patFaceTrack = -1;
+        }
+
+        private static bool ApplyPatMotionToTrack(Spine.AnimationState state, int trackIndex, float wave)
+        {
+            var trackEntry = state.GetCurrent(trackIndex);
+            if (trackEntry == null ||
+                trackEntry.Animation == null ||
+                string.Equals(trackEntry.Animation.Name, "<empty>", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var dur = trackEntry.Animation.Duration;
+            if (dur > 0f && dur <= 0.5f)
+            {
+                trackEntry.TimeScale = 0f;
+                trackEntry.TrackTime = Mathf.Lerp(dur * 0.35f, dur, wave);
+            }
+            else if (dur <= 0f)
+            {
+                trackEntry.TimeScale = 0f;
+                trackEntry.Alpha = Mathf.Lerp(0.75f, 1.0f, wave);
+            }
+
+            return true;
+        }
+
+        private static void EnsureDefaultIdleOnTrackZero(Spine.AnimationState state, BgSprEntry entry)
+        {
+            if (state == null || entry == null || string.IsNullOrEmpty(entry.defaultIdleAnim)) return;
+
+            var current0 = state.GetCurrent(0);
+            if (current0 == null ||
+                current0.Animation == null ||
+                !string.Equals(current0.Animation.Name, entry.defaultIdleAnim, StringComparison.OrdinalIgnoreCase) ||
+                !current0.Loop)
+            {
+                var idleEntry = state.SetAnimation(0, entry.defaultIdleAnim, true);
+                if (idleEntry != null)
+                {
+                    idleEntry.MixDuration = PatOverlayMixDuration;
+                }
+            }
         }
 
         private void OnDestroy()
@@ -1617,6 +1722,7 @@ namespace ArisStudio.Image
                 entry.allowSpineVoiceEvents = false;
                 entry.activeVoicePartFilter = null;
                 entry.timelinePlaying = false;
+                StopPatMotion(entry);
                 StopEntryCoroutines(entry);
                 entry.gameObject.SetActive(false);
                 if (entry.introSceneGo != null)
@@ -1684,7 +1790,8 @@ namespace ArisStudio.Image
             }
 
             var skeletonData = GetSkeletonData(entry);
-            if (skeletonData == null || skeletonData.FindAnimation(animName) == null)
+            var targetAnim = skeletonData != null ? skeletonData.FindAnimation(animName) : null;
+            if (targetAnim == null)
             {
                 debugConsole?.PrintLog($"<color=yellow>BgSpr animation not found: {tokens[2]} -> {animName}</color>");
                 return;
@@ -1695,7 +1802,34 @@ namespace ArisStudio.Image
             entry.activeVoicePartFilter = null;
 
             var state = entry.skeletonAnimation.AnimationState;
-            state.SetAnimation(track, animName, loop);
+            var isLookOverlay = animName.StartsWith("Look_", StringComparison.OrdinalIgnoreCase);
+            var isPatOverlay = animName.StartsWith("Pat_", StringComparison.OrdinalIgnoreCase);
+            var isEndTransition = animName.StartsWith("PatEnd_", StringComparison.OrdinalIgnoreCase) ||
+                                  animName.StartsWith("LookEnd_", StringComparison.OrdinalIgnoreCase);
+
+            var shouldPreserveIdleOnTrackZero =
+                track == 0 &&
+                loop &&
+                !string.IsNullOrEmpty(entry.defaultIdleAnim) &&
+                !string.Equals(animName, entry.defaultIdleAnim, StringComparison.OrdinalIgnoreCase) &&
+                (isLookOverlay || isPatOverlay || targetAnim.Duration <= ShortOverlayMaxDuration);
+
+            if (shouldPreserveIdleOnTrackZero)
+            {
+                EnsureDefaultIdleOnTrackZero(state, entry);
+                var overlayTrack = state.SetAnimation(1, targetAnim, true);
+                if (overlayTrack != null)
+                {
+                    overlayTrack.MixDuration = PatOverlayMixDuration;
+                }
+                if (isLookOverlay)
+                {
+                    state.SetEmptyAnimation(2, PatOverlayMixDuration);
+                }
+                return;
+            }
+
+            var playedTrack = state.SetAnimation(track, targetAnim, loop);
             if (!loop)
             {
                 if (track == 0 && !string.IsNullOrEmpty(entry.defaultIdleAnim))
@@ -1706,6 +1840,23 @@ namespace ArisStudio.Image
                 {
                     state.AddEmptyAnimation(track, 0.25f, 0f);
                 }
+
+                if (isEndTransition)
+                {
+                    if (track == 0)
+                    {
+                        state.SetEmptyAnimation(1, 0.25f);
+                        state.SetEmptyAnimation(2, 0.25f);
+                    }
+                    else if (track == 1)
+                    {
+                        state.SetEmptyAnimation(2, 0.25f);
+                    }
+                }
+            }
+            else if (track > 0 && playedTrack != null && (isLookOverlay || isPatOverlay || targetAnim.Duration <= ShortOverlayMaxDuration))
+            {
+                playedTrack.MixDuration = PatOverlayMixDuration;
             }
         }
 
@@ -1901,12 +2052,18 @@ namespace ArisStudio.Image
                         evState.SetAnimation(1, faceAnim, false);
                         evState.AddEmptyAnimation(1, TalkToIdleMixDuration, 0f);
                     }
+                    else
+                    {
+                        evState.SetEmptyAnimation(1, PatOverlayMixDuration);
+                    }
                 }
                 else
                 {
                     evState.SetAnimation(0, exactAnim, false);
                     QueueIdleAfterTalk(evState, entry);
+                    evState.SetEmptyAnimation(1, PatOverlayMixDuration);
                 }
+                evState.SetEmptyAnimation(2, PatOverlayMixDuration);
                 return;
             }
 
@@ -1942,7 +2099,81 @@ namespace ArisStudio.Image
             }
 
             var state = entry.skeletonAnimation.AnimationState;
-            if (bodyAnim != null || faceAnim != null)
+            if (isPat)
+            {
+                EnsureDefaultIdleOnTrackZero(state, entry);
+
+                if (bodyAnim != null || faceAnim != null)
+                {
+                    if (bodyAnim != null)
+                    {
+                        var bodyTrack = state.SetAnimation(1, bodyAnim, loop);
+                        if (bodyTrack != null)
+                        {
+                            bodyTrack.MixDuration = PatOverlayMixDuration;
+                        }
+                        if (!loop)
+                        {
+                            state.AddEmptyAnimation(1, PatOverlayMixDuration, 0f);
+                        }
+                        else
+                        {
+                            entry.patBodyTrack = 1;
+                        }
+                    }
+                    else
+                    {
+                        state.SetEmptyAnimation(1, PatOverlayMixDuration);
+                    }
+
+                    if (faceAnim != null)
+                    {
+                        var faceTrack = state.SetAnimation(2, faceAnim, loop);
+                        if (faceTrack != null)
+                        {
+                            faceTrack.MixDuration = PatOverlayMixDuration;
+                        }
+                        if (!loop)
+                        {
+                            state.AddEmptyAnimation(2, PatOverlayMixDuration, 0f);
+                        }
+                        else
+                        {
+                            entry.patFaceTrack = 2;
+                        }
+                    }
+                    else
+                    {
+                        state.SetEmptyAnimation(2, PatOverlayMixDuration);
+                    }
+                }
+                else
+                {
+                    var exactTrack = state.SetAnimation(1, exactAnim, loop);
+                    if (exactTrack != null)
+                    {
+                        exactTrack.MixDuration = PatOverlayMixDuration;
+                    }
+                    if (!loop)
+                    {
+                        state.AddEmptyAnimation(1, PatOverlayMixDuration, 0f);
+                    }
+                    else
+                    {
+                        entry.patBodyTrack = 1;
+                    }
+                    state.SetEmptyAnimation(2, PatOverlayMixDuration);
+                }
+
+                if (loop && (entry.patBodyTrack >= 0 || entry.patFaceTrack >= 0))
+                {
+                    entry.patMotionActive = true;
+                    entry.patMotionElapsed = 0f;
+                    if (entry.patBodyTrack >= 0) ApplyPatMotionToTrack(state, entry.patBodyTrack, 0.5f);
+                    if (entry.patFaceTrack >= 0) ApplyPatMotionToTrack(state, entry.patFaceTrack, 0.5f);
+                }
+            }
+            else if (bodyAnim != null || faceAnim != null)
             {
                 if (bodyAnim != null)
                 {
@@ -1961,6 +2192,12 @@ namespace ArisStudio.Image
                         state.AddEmptyAnimation(1, TalkToIdleMixDuration, 0f);
                     }
                 }
+                else
+                {
+                    state.SetEmptyAnimation(1, PatOverlayMixDuration);
+                }
+
+                state.SetEmptyAnimation(2, PatOverlayMixDuration);
             }
             else
             {
@@ -1969,6 +2206,8 @@ namespace ArisStudio.Image
                 {
                     QueueIdleAfterTalk(state, entry);
                 }
+                state.SetEmptyAnimation(1, PatOverlayMixDuration);
+                state.SetEmptyAnimation(2, PatOverlayMixDuration);
             }
 
             if (hasVoice)
@@ -1989,6 +2228,8 @@ namespace ArisStudio.Image
         {
             if (tokens.Length < 3) return;
             if (!TryGetEntry(tokens[2], out var entry)) return;
+
+            StopPatMotion(entry);
 
             var state = entry.skeletonAnimation.AnimationState;
             if (tokens.Length >= 4 &&
@@ -2237,6 +2478,7 @@ namespace ArisStudio.Image
                 entry.allowSpineVoiceEvents = false;
                 entry.activeVoicePartFilter = null;
                 entry.timelinePlaying = false;
+                StopPatMotion(entry);
                 StopEntryCoroutines(entry);
                 if (entry.gameObject != null)
                 {
@@ -3483,12 +3725,14 @@ namespace ArisStudio.Image
 
             entry.allowSpineVoiceEvents = false;
             entry.activeVoicePartFilter = null;
+            StopPatMotion(entry);
 
             var state = entry.skeletonAnimation.AnimationState;
             if (state == null) return;
 
             SetIdleFromTalk(state, entry);
             state.SetEmptyAnimation(1, TalkToIdleMixDuration);
+            state.SetEmptyAnimation(2, PatOverlayMixDuration);
         }
 
         private void InterruptIntroAndActivateMain(BgSprEntry entry, bool activateMain)
@@ -3498,6 +3742,7 @@ namespace ArisStudio.Image
             entry.allowSpineVoiceEvents = false;
             entry.activeVoicePartFilter = null;
             entry.timelinePlaying = false;
+            StopPatMotion(entry);
             if (entry.introCoroutine != null)
             {
                 StopCoroutine(entry.introCoroutine);
