@@ -50,19 +50,26 @@ namespace ArisStudio.Image
         private string sprDataPath;
 
         private GameObject bgSprBase;
+        private GameObject l2dBackdropGo;
+        private Material l2dBackdropMaterial;
         private Material bgSprTemplateMaterial;
         private Sound.SoundFactory soundFactory;
         private Action<bool> onL2dHideUiChanged;
         private int sessionVersion;
         private bool autoBgmEnabled = true;
         private bool autoVoiceEnabled = true;
+        private int lastViewportWidth;
+        private int lastViewportHeight;
+        private float lastCamAspect;
+        private float lastCamOrthoSize;
 
         private const float DefaultMoveDuration = 0.5f;
         private const float DefaultScaleDuration = 0.5f;
         private const float TalkToIdleMixDuration = 0.8f;
         private const float ShortOverlayMaxDuration = 0.15f;
         private const float PatOverlayMixDuration = 0.2f;
-        private const float PatMotionFrequencyHz = 0.7f;
+        private const float PatMotionFrequencyHz = 0.35f;
+        private const float PatEaseInDuration = 0.35f;
         private const float AutoFrameRefScale = 0.01f;
         private const float AutoFrameOverscan = 1.03f;
         private const float CamViewHeight = 20f;
@@ -82,6 +89,11 @@ namespace ArisStudio.Image
             public string introSceneAnim;
             public Vector3 baseLocalPosition;
             public Vector3 baseLocalScale;
+            public bool autoFrame;
+            public Vector2 boundsSize;
+            public Vector3 localCenterOffset;
+            public Vector2 userOffset;
+            public float userScale = 1f;
             public string defaultIdleAnim;
             public string entryAnim;
             public bool hasExplicitLoadAnim;
@@ -160,6 +172,7 @@ namespace ArisStudio.Image
             }
 
             bgSprList.Clear();
+            SyncBackdropVisibility();
         }
 
         public bool HasLoadedBgSpr(string id)
@@ -178,6 +191,8 @@ namespace ArisStudio.Image
                 entry.allowSpineVoiceEvents = false;
                 entry.activeVoicePartFilter = null;
                 entry.timelinePlaying = false;
+                entry.userOffset = Vector2.zero;
+                entry.userScale = 1f;
                 StopPatMotion(entry);
                 StopEntryCoroutines(entry);
 
@@ -190,13 +205,14 @@ namespace ArisStudio.Image
 
                 if (entry.introSceneGo != null)
                 {
-                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition;
+                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition + new Vector3(0f, 0f, -0.1f);
                     entry.introSceneGo.transform.localScale = entry.baseLocalScale;
                     entry.introSceneGo.SetActive(false);
                 }
             }
 
             activeL2dId = null;
+            SyncBackdropVisibility();
             onL2dHideUiChanged?.Invoke(false);
             soundFactory?.KeepL2dBgm();
             soundFactory?.StopL2dVoice();
@@ -214,8 +230,204 @@ namespace ArisStudio.Image
             StartCoroutine(LoadAndCreateSpineBgCoroutine(id, name, scale, anim, sessionVersion));
         }
 
+        private static void GetLiveCameraViewSize(out float viewW, out float viewH)
+        {
+            var cam = Camera.main;
+            if (cam != null && cam.orthographic && cam.orthographicSize > 0.001f && cam.aspect > 0.001f)
+            {
+                viewH = cam.orthographicSize * 2f;
+                viewW = viewH * cam.aspect;
+                return;
+            }
+
+            viewW = CamViewWidth;
+            viewH = CamViewHeight;
+        }
+
+        private static void ApplyAutoFrameLayout(BgSprEntry entry, float viewW, float viewH)
+        {
+            if (entry == null) return;
+
+            if (entry.autoFrame && entry.boundsSize.x > 0.001f && entry.boundsSize.y > 0.001f)
+            {
+                var fitScale = Mathf.Clamp(
+                    Mathf.Max(viewW / entry.boundsSize.x, viewH / entry.boundsSize.y) * AutoFrameOverscan,
+                    0.05f,
+                    10f);
+                entry.baseLocalScale = new Vector3(fitScale, fitScale, 1f);
+                entry.baseLocalPosition = new Vector3(
+                    -entry.localCenterOffset.x * fitScale,
+                    -entry.localCenterOffset.y * fitScale,
+                    0f);
+            }
+
+            if (entry.moveCoroutine == null)
+            {
+                var targetPos = entry.baseLocalPosition + new Vector3(entry.userOffset.x, entry.userOffset.y, 0f);
+                if (entry.gameObject != null)
+                {
+                    entry.gameObject.transform.localPosition = targetPos;
+                }
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localPosition = targetPos + new Vector3(0f, 0f, -0.1f);
+                }
+            }
+
+            if (entry.scaleCoroutine == null)
+            {
+                var targetScale = entry.baseLocalScale * entry.userScale;
+                if (entry.gameObject != null)
+                {
+                    entry.gameObject.transform.localScale = targetScale;
+                }
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.transform.localScale = targetScale;
+                }
+            }
+        }
+
+        private void RefreshAllEntriesForViewport()
+        {
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry != null)
+                {
+                    ApplyAutoFrameLayout(entry, viewW, viewH);
+                }
+            }
+        }
+
+        private void EnsureL2dBackdrop()
+        {
+            if (bgSprBase == null) return;
+
+            if (l2dBackdropGo == null)
+            {
+                var existing = bgSprBase.transform.Find("L2dBackdrop");
+                if (existing != null)
+                {
+                    l2dBackdropGo = existing.gameObject;
+                }
+                else
+                {
+                    l2dBackdropGo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                    l2dBackdropGo.name = "L2dBackdrop";
+                    l2dBackdropGo.transform.SetParent(bgSprBase.transform, false);
+                    var col = l2dBackdropGo.GetComponent<Collider>();
+                    if (col != null)
+                    {
+                        Destroy(col);
+                    }
+                    l2dBackdropGo.SetActive(HasAnyActiveBgOrL2d());
+                }
+            }
+
+            l2dBackdropGo.transform.localPosition = new Vector3(0f, 0f, 0.5f);
+            l2dBackdropGo.transform.localRotation = Quaternion.identity;
+
+            var mr = l2dBackdropGo.GetComponent<MeshRenderer>();
+            if (mr != null)
+            {
+                if (l2dBackdropMaterial == null)
+                {
+                    var shader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+                    if (shader != null)
+                    {
+                        l2dBackdropMaterial = new Material(shader)
+                        {
+                            name = "L2dBackdropMaterial",
+                            color = Color.black,
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
+                    }
+                }
+
+                if (l2dBackdropMaterial != null)
+                {
+                    mr.sharedMaterial = l2dBackdropMaterial;
+                }
+                mr.sortingOrder = 0;
+            }
+
+            UpdateBackdropScale();
+        }
+
+        private void UpdateBackdropScale()
+        {
+            if (l2dBackdropGo == null) return;
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+            l2dBackdropGo.transform.localScale = new Vector3(viewW * 2.5f, viewH * 2.5f, 1f);
+        }
+
+        private bool HasAnyActiveBgOrL2d()
+        {
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry == null) continue;
+                if ((entry.gameObject != null && entry.gameObject.activeSelf) ||
+                    (entry.introSceneGo != null && entry.introSceneGo.activeSelf) ||
+                    entry.timelinePlaying)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void SyncBackdropVisibility()
+        {
+            var shouldBeActive = HasAnyActiveBgOrL2d();
+            if (shouldBeActive)
+            {
+                if (bgSprBase == null)
+                {
+                    EnsureBgSprBase();
+                }
+                else if (l2dBackdropGo == null)
+                {
+                    EnsureL2dBackdrop();
+                }
+            }
+
+            if (l2dBackdropGo != null && l2dBackdropGo.activeSelf != shouldBeActive)
+            {
+                l2dBackdropGo.SetActive(shouldBeActive);
+            }
+        }
+
+        private void CheckViewportChange()
+        {
+            var cam = Camera.main;
+            var camAspect = cam != null ? cam.aspect : 0f;
+            var camOrtho = cam != null ? cam.orthographicSize : 0f;
+            var w = Screen.width;
+            var h = Screen.height;
+
+            if (w != lastViewportWidth ||
+                h != lastViewportHeight ||
+                Mathf.Abs(camAspect - lastCamAspect) > 0.0001f ||
+                Mathf.Abs(camOrtho - lastCamOrthoSize) > 0.0001f)
+            {
+                lastViewportWidth = w;
+                lastViewportHeight = h;
+                lastCamAspect = camAspect;
+                lastCamOrthoSize = camOrtho;
+                RefreshAllEntriesForViewport();
+                UpdateBackdropScale();
+            }
+        }
+
         private void Update()
         {
+            CheckViewportChange();
+            SyncBackdropVisibility();
+
             if (bgSprList.Count == 0) return;
 
             var dt = Time.deltaTime;
@@ -239,17 +451,16 @@ namespace ArisStudio.Image
                 }
 
                 entry.patMotionElapsed += dt;
-                var wave = 0.5f + 0.5f * Mathf.Sin(entry.patMotionElapsed * PatMotionFrequencyHz * Mathf.PI * 2f);
                 var anyApplied = false;
 
                 if (entry.patBodyTrack >= 0)
                 {
-                    anyApplied |= ApplyPatMotionToTrack(state, entry.patBodyTrack, wave);
+                    anyApplied |= ApplyPatMotionToTrack(state, entry.patBodyTrack, entry.patMotionElapsed);
                 }
 
                 if (entry.patFaceTrack >= 0)
                 {
-                    anyApplied |= ApplyPatMotionToTrack(state, entry.patFaceTrack, wave);
+                    anyApplied |= ApplyPatMotionToTrack(state, entry.patFaceTrack, entry.patMotionElapsed);
                 }
 
                 if (!anyApplied)
@@ -268,7 +479,7 @@ namespace ArisStudio.Image
             entry.patFaceTrack = -1;
         }
 
-        private static bool ApplyPatMotionToTrack(Spine.AnimationState state, int trackIndex, float wave)
+        private static bool ApplyPatMotionToTrack(Spine.AnimationState state, int trackIndex, float elapsed)
         {
             var trackEntry = state.GetCurrent(trackIndex);
             if (trackEntry == null ||
@@ -282,12 +493,25 @@ namespace ArisStudio.Image
             if (dur > 0f && dur <= 0.5f)
             {
                 trackEntry.TimeScale = 0f;
-                trackEntry.TrackTime = Mathf.Lerp(dur * 0.35f, dur, wave);
+                if (elapsed < PatEaseInDuration)
+                {
+                    var u = Mathf.Clamp01(elapsed / PatEaseInDuration);
+                    var eased = u * u * (3f - 2f * u);
+                    trackEntry.TrackTime = Mathf.Lerp(0f, dur * 0.85f, eased);
+                }
+                else
+                {
+                    var swayElapsed = elapsed - PatEaseInDuration;
+                    // Phase offset sin(phase) = -0.2 aligns sway start seamlessly with 0.85 * dur.
+                    var phase = Mathf.Asin(-0.2f);
+                    var wave = 0.5f + 0.5f * Mathf.Sin(swayElapsed * PatMotionFrequencyHz * Mathf.PI * 2f + phase);
+                    trackEntry.TrackTime = Mathf.Lerp(dur * 0.75f, dur, wave);
+                }
             }
             else if (dur <= 0f)
             {
                 trackEntry.TimeScale = 0f;
-                trackEntry.Alpha = Mathf.Lerp(0.75f, 1.0f, wave);
+                trackEntry.Alpha = 1f;
             }
 
             return true;
@@ -317,6 +541,11 @@ namespace ArisStudio.Image
             {
                 Destroy(bgSprTemplateMaterial);
                 bgSprTemplateMaterial = null;
+            }
+            if (l2dBackdropMaterial != null)
+            {
+                Destroy(l2dBackdropMaterial);
+                l2dBackdropMaterial = null;
             }
         }
 
@@ -478,12 +707,14 @@ namespace ArisStudio.Image
 
             var localCenterOffset = boundsCenterWorld - bgSprBase.transform.position;
 
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+
             if (autoFrame)
             {
                 var fitScale = 1f;
                 if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
                 {
-                    fitScale = Mathf.Clamp(Mathf.Max(CamViewWidth / boundsSize.x, CamViewHeight / boundsSize.y) * AutoFrameOverscan, 0.05f, 10f);
+                    fitScale = Mathf.Clamp(Mathf.Max(viewW / boundsSize.x, viewH / boundsSize.y) * AutoFrameOverscan, 0.05f, 10f);
                 }
 
                 go.transform.localScale = new Vector3(fitScale, fitScale, 1f);
@@ -501,6 +732,11 @@ namespace ArisStudio.Image
                 skeletonAnimation = skeletonAnimation,
                 baseLocalPosition = go.transform.localPosition,
                 baseLocalScale = go.transform.localScale,
+                autoFrame = autoFrame,
+                boundsSize = boundsSize,
+                localCenterOffset = localCenterOffset,
+                userOffset = Vector2.zero,
+                userScale = 1f,
                 defaultIdleAnim = defaultIdleAnim,
                 entryAnim = entryAnim,
                 hasExplicitLoadAnim = hasExplicitLoadAnim,
@@ -693,12 +929,14 @@ namespace ArisStudio.Image
 
             var localCenterOffset = boundsCenterWorld - bgSprBase.transform.position;
 
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+
             if (autoFrame)
             {
                 var fitScale = 1f;
                 if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
                 {
-                    fitScale = Mathf.Clamp(Mathf.Max(CamViewWidth / boundsSize.x, CamViewHeight / boundsSize.y) * AutoFrameOverscan, 0.05f, 10f);
+                    fitScale = Mathf.Clamp(Mathf.Max(viewW / boundsSize.x, viewH / boundsSize.y) * AutoFrameOverscan, 0.05f, 10f);
                 }
 
                 go.transform.localScale = new Vector3(fitScale, fitScale, 1f);
@@ -716,6 +954,11 @@ namespace ArisStudio.Image
                 skeletonAnimation = skeletonAnimation,
                 baseLocalPosition = go.transform.localPosition,
                 baseLocalScale = go.transform.localScale,
+                autoFrame = autoFrame,
+                boundsSize = boundsSize,
+                localCenterOffset = localCenterOffset,
+                userOffset = Vector2.zero,
+                userScale = 1f,
                 defaultIdleAnim = defaultIdleAnim,
                 entryAnim = entryAnim,
                 hasExplicitLoadAnim = hasExplicitLoadAnim,
@@ -767,6 +1010,7 @@ namespace ArisStudio.Image
                             StopEntryCoroutines(hideEntry);
                             hideEntry.gameObject.SetActive(false);
                         }
+                        SyncBackdropVisibility();
                     }
                     else
                     {
@@ -819,6 +1063,7 @@ namespace ArisStudio.Image
                     entry.gameObject.SetActive(false);
                 }
             }
+            SyncBackdropVisibility();
         }
 
         private void HandleSpineBgShow(string id, string[] tokens, int argStartIndex)
@@ -864,8 +1109,10 @@ namespace ArisStudio.Image
                 entry.introSceneGo.SetActive(false);
             }
 
-            entry.gameObject.transform.localPosition = entry.baseLocalPosition;
-            entry.gameObject.transform.localScale = entry.baseLocalScale;
+            entry.userOffset = Vector2.zero;
+            entry.userScale = 1f;
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+            ApplyAutoFrameLayout(entry, viewW, viewH);
 
             var skeletonData = GetSkeletonData(entry);
             var state = entry.skeletonAnimation != null ? entry.skeletonAnimation.AnimationState : null;
@@ -911,6 +1158,7 @@ namespace ArisStudio.Image
             }
 
             entry.gameObject.SetActive(true);
+            SyncBackdropVisibility();
         }
 
         private void HandleSpineBgAnim(string id, string animName, string[] tokens, int flagStartIndex)
@@ -972,6 +1220,7 @@ namespace ArisStudio.Image
             {
                 entry.gameObject.SetActive(true);
             }
+            SyncBackdropVisibility();
         }
 
         private void HandleSpineBgAnims(string id)
@@ -1262,8 +1511,10 @@ namespace ArisStudio.Image
             var y = numericArgs.Count >= 2 ? numericArgs[1] : 0f;
             var scale = numericArgs.Count >= 3 ? numericArgs[2] : 1f;
 
-            entry.gameObject.transform.localPosition = entry.baseLocalPosition + new Vector3(x, y, 0f);
-            entry.gameObject.transform.localScale = entry.baseLocalScale * scale;
+            entry.userOffset = new Vector2(x, y);
+            entry.userScale = scale;
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+            ApplyAutoFrameLayout(entry, viewW, viewH);
 
             var shouldPlayIntro = !skipIntro
                 && !string.IsNullOrEmpty(entry.entryAnim)
@@ -1297,6 +1548,7 @@ namespace ArisStudio.Image
                     entry.introSceneGo.SetActive(false);
                 }
                 entry.gameObject.SetActive(false);
+                SyncBackdropVisibility();
                 soundFactory?.StopL2dVoice();
                 entry.introCoroutine = StartCoroutine(
                     PlayTimelineCoroutine(entry, entry.animVersion, hideUi, skipVoice, inlineVoices, forceVoice));
@@ -1309,6 +1561,7 @@ namespace ArisStudio.Image
                 entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
                 entry.gameObject.SetActive(false);
                 entry.introSceneGo.SetActive(true);
+                SyncBackdropVisibility();
 
                 var homeData = GetSkeletonData(entry);
                 var useSpineEventsForIntro = !skipVoice
@@ -1346,6 +1599,7 @@ namespace ArisStudio.Image
 
             entry.skeletonAnimation.Update(0f);
             entry.gameObject.SetActive(true);
+            SyncBackdropVisibility();
 
             if (skipVoice)
             {
@@ -1413,6 +1667,7 @@ namespace ArisStudio.Image
                     entry.introSceneGo.SetActive(false);
                 }
                 entry.gameObject.SetActive(false);
+                SyncBackdropVisibility();
                 soundFactory?.StopL2dVoice();
                 entry.introCoroutine = StartCoroutine(
                     PlayTimelineCoroutine(entry, entry.animVersion, hideUi, skipVoice, inlineVoices, forceVoice));
@@ -1425,6 +1680,7 @@ namespace ArisStudio.Image
                 entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
                 entry.gameObject.SetActive(false);
                 entry.introSceneGo.SetActive(true);
+                SyncBackdropVisibility();
 
                 var homeData = GetSkeletonData(entry);
                 var useSpineEventsForIntro = !skipVoice
@@ -1450,6 +1706,7 @@ namespace ArisStudio.Image
             {
                 entry.gameObject.SetActive(true);
             }
+            SyncBackdropVisibility();
 
             var state = entry.skeletonAnimation.AnimationState;
             state.ClearTracks();
@@ -1557,6 +1814,57 @@ namespace ArisStudio.Image
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Cancels any remaining Spine Talk_* voice events and smoothly closes active Talk tracks
+        /// when the player advances to the next dialogue beat before the current L2D talk finishes.
+        /// </summary>
+        public void StopActiveTalkVoice()
+        {
+            foreach (var entry in bgSprList.Values)
+            {
+                if (entry == null ||
+                    entry.isSpineBg ||
+                    entry.timelinePlaying ||
+                    entry.gameObject == null ||
+                    !entry.gameObject.activeInHierarchy ||
+                    entry.skeletonAnimation == null ||
+                    entry.skeletonAnimation.AnimationState == null)
+                {
+                    continue;
+                }
+
+                var state = entry.skeletonAnimation.AnimationState;
+                var t0 = state.GetCurrent(0);
+                var t1 = state.GetCurrent(1);
+                var t0IsTalk = t0 != null && t0.Animation != null &&
+                               t0.Animation.Name.StartsWith("Talk_", StringComparison.OrdinalIgnoreCase);
+                var t1IsTalk = t1 != null && t1.Animation != null &&
+                               t1.Animation.Name.StartsWith("Talk_", StringComparison.OrdinalIgnoreCase);
+
+                if (!t0IsTalk && !t1IsTalk)
+                {
+                    continue;
+                }
+
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+
+                if (t1IsTalk)
+                {
+                    state.SetEmptyAnimation(1, 0.2f);
+                }
+
+                if (t0IsTalk && !string.IsNullOrEmpty(entry.defaultIdleAnim))
+                {
+                    var idleEntry = state.SetAnimation(0, entry.defaultIdleAnim, true);
+                    if (idleEntry != null)
+                    {
+                        idleEntry.MixDuration = 0.25f;
+                    }
+                }
+            }
         }
 
         private bool HasPendingVoiceEventOnTrack(BgSprEntry entry, TrackEntry track)
@@ -1734,6 +2042,7 @@ namespace ArisStudio.Image
                     activeL2dId = FindAnyActiveL2dId(excludeId: targetId);
                 }
             }
+            SyncBackdropVisibility();
             if (!HasActiveBgSpr())
             {
                 onL2dHideUiChanged?.Invoke(false);
@@ -2116,9 +2425,18 @@ namespace ArisStudio.Image
                         {
                             state.AddEmptyAnimation(1, PatOverlayMixDuration, 0f);
                         }
-                        else
+                        else if (bodyTrack != null && bodyTrack.Animation != null)
                         {
-                            entry.patBodyTrack = 1;
+                            var bodyDur = bodyTrack.Animation.Duration;
+                            if (bodyDur > 0f && bodyDur <= 0.5f)
+                            {
+                                entry.patBodyTrack = 1;
+                            }
+                            else if (bodyDur <= 0f)
+                            {
+                                bodyTrack.TimeScale = 0f;
+                                bodyTrack.Alpha = 1f;
+                            }
                         }
                     }
                     else
@@ -2128,7 +2446,8 @@ namespace ArisStudio.Image
 
                     if (faceAnim != null)
                     {
-                        var faceTrack = state.SetAnimation(2, faceAnim, loop);
+                        // Play faceAnim non-looping so it mixes into its final closed-eyes pose and holds cleanly.
+                        var faceTrack = state.SetAnimation(2, faceAnim, false);
                         if (faceTrack != null)
                         {
                             faceTrack.MixDuration = PatOverlayMixDuration;
@@ -2136,10 +2455,6 @@ namespace ArisStudio.Image
                         if (!loop)
                         {
                             state.AddEmptyAnimation(2, PatOverlayMixDuration, 0f);
-                        }
-                        else
-                        {
-                            entry.patFaceTrack = 2;
                         }
                     }
                     else
@@ -2158,19 +2473,27 @@ namespace ArisStudio.Image
                     {
                         state.AddEmptyAnimation(1, PatOverlayMixDuration, 0f);
                     }
-                    else
+                    else if (exactTrack != null && exactTrack.Animation != null)
                     {
-                        entry.patBodyTrack = 1;
+                        var exactDur = exactTrack.Animation.Duration;
+                        if (exactDur > 0f && exactDur <= 0.5f)
+                        {
+                            entry.patBodyTrack = 1;
+                        }
+                        else if (exactDur <= 0f)
+                        {
+                            exactTrack.TimeScale = 0f;
+                            exactTrack.Alpha = 1f;
+                        }
                     }
                     state.SetEmptyAnimation(2, PatOverlayMixDuration);
                 }
 
-                if (loop && (entry.patBodyTrack >= 0 || entry.patFaceTrack >= 0))
+                if (loop && entry.patBodyTrack >= 0)
                 {
                     entry.patMotionActive = true;
                     entry.patMotionElapsed = 0f;
-                    if (entry.patBodyTrack >= 0) ApplyPatMotionToTrack(state, entry.patBodyTrack, 0.5f);
-                    if (entry.patFaceTrack >= 0) ApplyPatMotionToTrack(state, entry.patFaceTrack, 0.5f);
+                    ApplyPatMotionToTrack(state, entry.patBodyTrack, 0f);
                 }
             }
             else if (bodyAnim != null || faceAnim != null)
@@ -2302,6 +2625,7 @@ namespace ArisStudio.Image
                 entry.moveCoroutine = null;
             }
 
+            entry.userOffset = new Vector2(x, y);
             var targetPos = entry.baseLocalPosition + new Vector3(x, y, 0f);
             if (dur <= 0f)
             {
@@ -2330,6 +2654,7 @@ namespace ArisStudio.Image
                 entry.scaleCoroutine = null;
             }
 
+            entry.userScale = scale;
             var targetScale = entry.baseLocalScale * scale;
             if (dur <= 0f)
             {
@@ -2478,6 +2803,8 @@ namespace ArisStudio.Image
                 entry.allowSpineVoiceEvents = false;
                 entry.activeVoicePartFilter = null;
                 entry.timelinePlaying = false;
+                entry.userOffset = Vector2.zero;
+                entry.userScale = 1f;
                 StopPatMotion(entry);
                 StopEntryCoroutines(entry);
                 if (entry.gameObject != null)
@@ -2488,13 +2815,14 @@ namespace ArisStudio.Image
                 }
                 if (entry.introSceneGo != null)
                 {
-                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition;
+                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition + new Vector3(0f, 0f, -0.1f);
                     entry.introSceneGo.transform.localScale = entry.baseLocalScale;
                     entry.introSceneGo.SetActive(false);
                 }
             }
 
             activeL2dId = null;
+            SyncBackdropVisibility();
 
             onL2dHideUiChanged?.Invoke(false);
             HandleL2dExitAudio(keepBgm, restoreBgm, stopBgm, keepVoice);
@@ -3859,6 +4187,7 @@ namespace ArisStudio.Image
 
             bgSprBase.transform.position = BgSprBasePosition;
             bgSprBase.transform.localScale = Vector3.one;
+            EnsureL2dBackdrop();
         }
 
         private string ResolveSpineBgAssetPath(string name)

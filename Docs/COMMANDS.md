@@ -22,14 +22,20 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `load cover <id> <filename>` | `Data/Image/Cover/` | 预加载道具/插图遮罩（`.png` / `.jpg`） |
 | `load spr <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘（不带 `.skel` 后缀），默认材质 |
 | `load sprC <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
+| `load custom <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 加载自定义 Spine 立绘，可显式指定缩放、待机动画名与贴图列表 |
+| `load customC <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 同 `load custom`，启用 `signal` 全息扫描线材质 |
+| `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘角色（无需 Spine，可用 `s <id> state <文件名>` 切换差分） |
+| `load charC <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 同 `load char`，启用 `signal` 全息扫描线材质 |
 | `load bgm <id> <filename>` | `Data/Bgm/` | 预加载背景音乐（`.ogg` / `.wav` / `.mp3`） |
 | `load se <id> <filename>` | `Data/SoundEffect/` | 预加载音效或环境音（`.wav` / `.ogg` / `.mp3`） |
 | `load voice <id> <rel_path>` | `Data/Voice/<folder>/` | 预加载角色语音（支持子目录相对路径，如 `JP_Aris/Aris_Lobby_1.ogg`） |
 | `load l2d <id> <Asset_home> [scale] [anim] [bgm=<file>]` | `Data/L2D/` | 预加载记忆大厅 L2D（自动关联同名前缀 `*_timeline.json`） |
 | `load spinebg <id> <Asset> [scale] [anim]` | `Data/L2D/SpineBG/` | 预加载 Spine 动态背景 |
 | `load video <id> <rel_path>` | `Data/Video/` | 预加载过场视频 |
-| `char <id> "<名称>" "<社团>" [spr=<spr_asset>\|spr=none] [comm]` | `Data/Spr/` | 声明角色档案并自动预加载立绘；带 `comm` 则启用全息材质 |
+| `char <id> "<名称>" "<社团>" [spr=<spr_asset>\|spr=none] [comm]` | `Data/Spr/` | 声明角色档案并自动预加载立绘；社团留空 `""` 时页面不显示社团栏；`spr=none` 表示无立绘纯画外音；带 `comm` 启用全息材质 |
 | `load end` | — | 显式结束资源预加载区，进入正文演出 |
+
+> **导入自定义素材说明**：自定义角色（静态多差分 PNG 放入 `Data/Character/<目录>/` 用 `load char`；自定义 Spine 4.2 `.skel/.atlas/.png` 放入 `Data/Spr/` 用 `load spr` 或 `load custom`）、自定义背景/插图（`Data/Image/Background/`、`Data/Image/Cover/`）、自定义音频（`Data/Bgm/`、`Data/SoundEffect/`、`Data/Voice/`）、自定义视频（`Data/Video/`）、自定义 L2D（`Data/L2D/`）及自定义字体（`.ttf`/`.otf` 放入 `Data/Font/` 自动优先加载）均可按上表直接载入。
 
 ### 1.2 显式加载与隐式加载规则
 

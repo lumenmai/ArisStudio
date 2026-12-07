@@ -53,6 +53,7 @@ namespace ArisStudio
 
         private DialogueDisplayMode dialogueDisplayMode = DialogueDisplayMode.Auto;
         private string pendingSpeakerId = string.Empty;
+        private bool voiceTriggeredInCurrentBeat;
 
         private bool isPlaying, isTyping, isSelecting, isBanner;
 
@@ -151,6 +152,7 @@ namespace ArisStudio
             end = GetComponent<End>();
             end?.Configure(soundFactory);
             menuGo = GameObject.Find("FrontSide/Menu") ?? GameObject.Find("Menu");
+            ApplyOfficialMenuLayout();
 
             InitializeV050Modules();
 
@@ -162,6 +164,18 @@ namespace ArisStudio
             }
 
             InitializeScriptPicker();
+        }
+
+        private void ApplyOfficialMenuLayout()
+        {
+            if (menuGo == null) return;
+            var rt = menuGo.GetComponent<RectTransform>();
+            if (rt == null) return;
+
+            rt.anchorMin = new Vector2(1f, 1f);
+            rt.anchorMax = new Vector2(1f, 1f);
+            rt.pivot = new Vector2(1f, 1f);
+            rt.anchoredPosition = new Vector2(-27f, -15f);
         }
 
         private void InitializeScriptPicker()
@@ -483,8 +497,25 @@ namespace ArisStudio
                 return;
             }
 
+            StopPreviousBeatVoice();
             isPlaying = true;
             // debugConsole.PrintLog("Play Once");
+        }
+
+        private void StopPreviousBeatVoice()
+        {
+            voiceTriggeredInCurrentBeat = false;
+            soundFactory?.StopNonLoopingVoice();
+            bgSprFactory?.StopActiveTalkVoice();
+        }
+
+        private void OnEnterNewDialogueBeat()
+        {
+            if (!voiceTriggeredInCurrentBeat)
+            {
+                StopPreviousBeatVoice();
+            }
+            voiceTriggeredInCurrentBeat = false;
         }
 
         public void FastForwardStep()
@@ -524,6 +555,7 @@ namespace ArisStudio
             if (subtitleOverlay != null && subtitleOverlay.IsTyping)
             {
                 subtitleOverlay.CompleteTyping();
+                StopPreviousBeatVoice();
                 isPlaying = true;
                 return;
             }
@@ -538,6 +570,7 @@ namespace ArisStudio
                 {
                     isTyping = false;
                 }
+                StopPreviousBeatVoice();
                 isPlaying = true;
                 return;
             }
@@ -594,6 +627,7 @@ namespace ArisStudio
 
             runLineNumber = targetLine;
             UpdateCurrentSourceLineNumber(targetLine, currentSourceLineNumber);
+            StopPreviousBeatVoice();
             isSelecting = false;
             isPlaying = true;
             debugConsole?.PrintLog($"Select: <color=lime>{tName}</color>");
@@ -1296,6 +1330,7 @@ namespace ArisStudio
             autoWaitVoice = true;
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;
+            voiceTriggeredInCurrentBeat = false;
 
             if (isAuto)
             {
@@ -1444,6 +1479,7 @@ namespace ArisStudio
             // Persistent FX/filter commands are collected and replayed in source order after the main pass,
             // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
             var fxReplayCommands = new List<string>();
+            string pendingL2dTalk = null;
             bgFxFactory?.Initialize();
 
             var limit = Math.Min(exclusiveEndIndex, textsData.Length);
@@ -1456,10 +1492,14 @@ namespace ArisStudio
                 }
 
                 var trimmed = rawLine.Trim();
-                if (trimmed.Length == 0 ||
-                    trimmed.StartsWith("//", StringComparison.Ordinal) ||
-                    trimmed.StartsWith("=", StringComparison.Ordinal))
+                if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal))
                 {
+                    continue;
+                }
+
+                if (trimmed.StartsWith("=", StringComparison.Ordinal))
+                {
+                    pendingL2dTalk = null;
                     continue;
                 }
 
@@ -1488,8 +1528,22 @@ namespace ArisStudio
 
                         case "bgs":
                         case "l2d":
+                        {
+                            var l2dVerb = tokens.Length >= 2 ? tokens[1].ToLowerInvariant() : string.Empty;
+                            if (l2dVerb == "talk")
+                            {
+                                pendingL2dTalk = trimmed;
+                            }
+                            else if (l2dVerb == "wait" || l2dVerb == "hide" || l2dVerb == "clear" ||
+                                     l2dVerb == "idle" || l2dVerb == "show" || l2dVerb == "start" ||
+                                     l2dVerb == "pat" || l2dVerb == "anim" || l2dVerb == "state" ||
+                                     l2dVerb == "act")
+                            {
+                                pendingL2dTalk = null;
+                            }
                             ReplayL2dCommand(trimmed, tokens);
                             break;
+                        }
 
                         case "bgm":
                             ReplayBgmCommand(tokens);
@@ -1507,13 +1561,9 @@ namespace ArisStudio
                             ReplayTextCommand(tokens);
                             break;
 
-                        case "load":
-                        case "char":
-                        case "target":
                         case "end":
                         case "changetxt":
                         case "wait":
-                        case "auto":
                         case "jump":
                         case "txt":
                         case "t":
@@ -1523,10 +1573,17 @@ namespace ArisStudio
                         case "stm":
                         case "button":
                         case "buttons":
-                        case "label":
                         case "banner":
                         case "banner2":
                         case "nextepisode":
+                            pendingL2dTalk = null;
+                            break;
+
+                        case "load":
+                        case "char":
+                        case "target":
+                        case "auto":
+                        case "label":
                         case "screen":
                         case "curtain":
                         case "speedline":
@@ -1571,6 +1628,12 @@ namespace ArisStudio
             ApplyDialogueDisplayMode();
 
             ReplayFxCommands(fxReplayCommands);
+
+            if (!string.IsNullOrEmpty(pendingL2dTalk))
+            {
+                bgSprFactory?.BgSprCommand(pendingL2dTalk);
+                voiceTriggeredInCurrentBeat = true;
+            }
         }
 
         private void ReplayFxCommands(List<string> fxCommands)
@@ -2024,6 +2087,7 @@ namespace ArisStudio
         {
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;
+            voiceTriggeredInCurrentBeat = false;
             textArea.gameObject.SetActive(false);
             dialogueLog?.Clear();
             subtitleOverlay?.Clear();
@@ -2655,6 +2719,7 @@ namespace ArisStudio
                         subtitleOverlay?.Clear();
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        OnEnterNewDialogueBeat();
                         isPlaying = false;
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
@@ -2664,6 +2729,7 @@ namespace ArisStudio
                         subtitleOverlay?.Clear();
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        OnEnterNewDialogueBeat();
                         isPlaying = false;
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
@@ -2673,6 +2739,7 @@ namespace ArisStudio
                         subtitleOverlay?.Clear();
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        OnEnterNewDialogueBeat();
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
                         break;
@@ -2680,6 +2747,7 @@ namespace ArisStudio
                     case "th":
                         subtitleOverlay?.Clear();
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        OnEnterNewDialogueBeat();
                         pendingSpeakerId = l.Length > 1 ? l[1] : string.Empty;
                         if (l.Length > 1)
                         {
@@ -2740,12 +2808,25 @@ namespace ArisStudio
 
                     // Button
                     case "button":
+                        OnEnterNewDialogueBeat();
                         subtitleOverlay?.Clear();
                         isSelecting = selectButton != null && selectButton.SelectCommand(trimmed);
+                        if (isSelecting && textArea != null)
+                        {
+                            if (isTyping)
+                            {
+                                textArea.PlayAllText();
+                            }
+                            if (textArea.gameObject.activeSelf)
+                            {
+                                textArea.gameObject.SetActive(false);
+                            }
+                        }
                         isPlaying = !isSelecting;
                         break;
                     case "buttons":
                     {
+                        OnEnterNewDialogueBeat();
                         subtitleOverlay?.Clear();
                         if (l.Length >= 2 && int.TryParse(l[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var autoSelectIdx))
                         {
@@ -2758,6 +2839,17 @@ namespace ArisStudio
                             debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
                             isSelecting = false;
                         }
+                        if (isSelecting && textArea != null)
+                        {
+                            if (isTyping)
+                            {
+                                textArea.PlayAllText();
+                            }
+                            if (textArea.gameObject.activeSelf)
+                            {
+                                textArea.gameObject.SetActive(false);
+                            }
+                        }
                         isPlaying = !isSelecting;
                         break;
                     }
@@ -2768,6 +2860,7 @@ namespace ArisStudio
                         break;
                     // Banner
                     case "banner":
+                        OnEnterNewDialogueBeat();
                         subtitleOverlay?.Clear();
                         if (banner != null)
                         {
@@ -2778,6 +2871,7 @@ namespace ArisStudio
                         }
                         break;
                     case "banner2":
+                        OnEnterNewDialogueBeat();
                         subtitleOverlay?.Clear();
                         if (banner != null)
                         {
@@ -2789,6 +2883,7 @@ namespace ArisStudio
                         break;
                     case "nextepisode":
                     {
+                        OnEnterNewDialogueBeat();
                         subtitleOverlay?.Clear();
                         if (banner != null)
                         {
@@ -2883,6 +2978,18 @@ namespace ArisStudio
                         soundFactory.SoundCommand(trimmed);
                         break;
                     case "voice":
+                        if (l.Length >= 2)
+                        {
+                            var voiceAction = l[1].ToLowerInvariant();
+                            if (voiceAction == "play" || voiceAction == "set")
+                            {
+                                voiceTriggeredInCurrentBeat = true;
+                            }
+                            else if (voiceAction == "stop")
+                            {
+                                voiceTriggeredInCurrentBeat = false;
+                            }
+                        }
                         soundFactory.SoundCommand(trimmed);
                         break;
 
@@ -2903,6 +3010,10 @@ namespace ArisStudio
                         var l2dVerb = l2dTokens.Length >= 2 ? l2dTokens[1] : string.Empty;
                         var isEntryVerb = l2dVerb.Equals("show", StringComparison.OrdinalIgnoreCase) ||
                                           l2dVerb.Equals("start", StringComparison.OrdinalIgnoreCase);
+                        if (l2dVerb.Equals("talk", StringComparison.OrdinalIgnoreCase) || isEntryVerb)
+                        {
+                            voiceTriggeredInCurrentBeat = true;
+                        }
                         bgSprFactory.BgSprCommand(trimmed);
                         if (isEntryVerb && bgSprFactory != null && bgSprFactory.HasActiveL2d())
                         {
@@ -3253,6 +3364,7 @@ namespace ArisStudio
             }
 
             var backtickIdx = text.IndexOf('`', i);
+            OnEnterNewDialogueBeat();
             var doubleQuoteIdx = text.IndexOf('"', i);
             var openIdx = -1;
             var quoteChar = '\0';

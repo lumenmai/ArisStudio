@@ -1705,6 +1705,19 @@ namespace ArisStudio.Sound
             voice?.Stop();
         }
 
+        /// <summary>
+        /// Stops any currently playing one-shot dialogue or L2D voice (and cancels pending L2D voice queues),
+        /// while preserving explicitly looped ambient voice tracks (`voice play <id> loop`).
+        /// </summary>
+        public void StopNonLoopingVoice()
+        {
+            CancelL2dVoiceState();
+            if (voice != null && !voice.IsLooping)
+            {
+                voice.Stop();
+            }
+        }
+
         public void StopL2dVoice()
         {
             StopVoice();

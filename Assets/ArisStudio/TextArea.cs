@@ -46,6 +46,11 @@ namespace ArisStudio
         private const float MaxAutoSeconds = 5.0f;
         private const float BrBounceHalfPeriod = 0.60f;
         private const float BrBounceOffsetY = -18.75f; // Official NextArrow -25px @ 1440p -> -18.75px @ 1080p
+        private const float OfficialLineWidth1080p = 1793f;
+        private const float OfficialMinSideMargin1080p = 64f;
+        private const float OfficialTextAreaHeight1080p = 271f;
+        private const float OfficialTextTopHeight1080p = 181f;
+        private const float OfficialNextArrowY1080p = 90f;
 
         private Font activeFont;
         private Font builtinRoundedFont;
@@ -61,7 +66,7 @@ namespace ArisStudio
         private Label cachedLabel;
         private End cachedEnd;
         private bool isFramelessMode;
-        private int boxBaseFontSize = 40;
+        private int boxBaseFontSize = 44;
         private UnityEngine.UI.Image textAreaBgImage;
         private UnityEngine.UI.Image textTopBgImage;
         private UnityEngine.UI.Image textLineImage;
@@ -71,6 +76,9 @@ namespace ArisStudio
         private Vector2 brBaseAnchoredPos;
         private bool hasBrBasePos;
         private float brBounceElapsed;
+        private int lastLayoutScreenWidth;
+        private int lastLayoutScreenHeight;
+        private float lastLayoutCanvasWidth;
 
         public Font ActiveFont => activeFont;
         public float TypingInterval => typingInterval;
@@ -153,23 +161,36 @@ namespace ArisStudio
             }
 
             var textTopTransform = transform.Find("TextTop");
-            var textTopRect = textTopTransform != null ? textTopTransform.GetComponent<RectTransform>() : null;
-            if (textTopRect != null)
-            {
-                textTopRect.sizeDelta = new Vector2(textTopRect.sizeDelta.x, 170f);
-            }
             textTopBgImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
             if (textTopBgImage != null)
             {
                 textTopBgImage.color = dialogueBgColor;
             }
 
-            if (tName != null) tName.fontSize = 56;
+            if (tName != null)
+            {
+                tName.fontSize = 62;
+                tName.fontStyle = FontStyle.Bold;
+                tName.verticalOverflow = VerticalWrapMode.Overflow;
+                var nameRect = tName.rectTransform;
+                if (nameRect != null)
+                {
+                    nameRect.anchoredPosition = new Vector2(4f, 4f);
+                    nameRect.sizeDelta = new Vector2(nameRect.sizeDelta.x, 104f);
+                }
+            }
             if (tGroup != null)
             {
-                tGroup.fontSize = 32;
-                tGroup.fontStyle = FontStyle.Normal;
-                tGroup.color = new Color(124f / 255f, 208f / 255f, 255f / 255f, 1f);
+                tGroup.fontSize = 42;
+                tGroup.fontStyle = FontStyle.Bold;
+                tGroup.verticalOverflow = VerticalWrapMode.Overflow;
+                tGroup.color = new Color(124f / 255f, 209f / 255f, 1f, 1f);
+                var groupRect = tGroup.rectTransform;
+                if (groupRect != null)
+                {
+                    groupRect.anchoredPosition = new Vector2(19f, 6f);
+                    groupRect.sizeDelta = new Vector2(groupRect.sizeDelta.x, 84f);
+                }
             }
             if (tContent != null)
             {
@@ -177,15 +198,19 @@ namespace ArisStudio
                 tContent.resizeTextForBestFit = true;
                 tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
                 tContent.resizeTextMaxSize = boxBaseFontSize;
-                tContent.lineSpacing = 1.22f;
+                tContent.lineSpacing = 1.24f;
                 var contentRect = tContent.rectTransform;
                 if (contentRect != null)
                 {
-                    contentRect.anchoredPosition = new Vector2(4f, -6f);
-                    contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, 236f);
+                    contentRect.anchoredPosition = new Vector2(8f, -28f);
+                    contentRect.sizeDelta = new Vector2(-12f, 224f);
                 }
 
                 tContentOutline = tContent.GetComponent<Outline>() ?? tContent.gameObject.AddComponent<Outline>();
+                tContentOutline.effectColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
+                tContentOutline.effectDistance = new Vector2(1.8f, -1.8f);
+                tContentOutline.useGraphicAlpha = true;
+
                 tContentShadow = FindNonOutlineShadow(tContent.gameObject) ?? tContent.gameObject.AddComponent<Shadow>();
                 tContentShadow.enabled = false;
                 tContentShadow.useGraphicAlpha = true;
@@ -193,7 +218,7 @@ namespace ArisStudio
 
             if (br != null)
             {
-                br.transform.localScale = new Vector3(0.72f, 0.72f, 1f);
+                br.transform.localScale = new Vector3(0.85f, 0.85f, 1f);
                 var brAnimator = br.GetComponent<Animator>();
                 if (brAnimator != null)
                 {
@@ -201,11 +226,6 @@ namespace ArisStudio
                 }
 
                 brRectTransform = br.GetComponent<RectTransform>();
-                if (brRectTransform != null && !hasBrBasePos)
-                {
-                    brBaseAnchoredPos = brRectTransform.anchoredPosition;
-                    hasBrBasePos = true;
-                }
             }
 
             var dividerTransform = transform.Find("TextTop/TextLine");
@@ -229,9 +249,11 @@ namespace ArisStudio
             if (textLineImage != null)
             {
                 var dividerColor = textLineImage.color;
-                dividerColor.a = 0.67f;
+                dividerColor.a = 0.45f;
                 textLineImage.color = dividerColor;
             }
+
+            ApplyOfficialLayoutForViewport(true);
 
             if (sSlider != null)
             {
@@ -242,6 +264,112 @@ namespace ArisStudio
             {
                 tSlider.text = $"{typingInterval:F2} s";
             }
+        }
+
+        private float GetParentCanvasWidth()
+        {
+            var parentCanvas = GetComponentInParent<Canvas>();
+            if (parentCanvas != null)
+            {
+                var canvasRect = parentCanvas.GetComponent<RectTransform>();
+                if (canvasRect != null && canvasRect.rect.width > 1f)
+                {
+                    return canvasRect.rect.width;
+                }
+            }
+
+            var parentRect = transform.parent as RectTransform;
+            if (parentRect != null && parentRect.rect.width > 1f)
+            {
+                return parentRect.rect.width;
+            }
+
+            return 1920f;
+        }
+
+        private void ApplyOfficialLayoutForViewport(bool force)
+        {
+            var canvasWidth = GetParentCanvasWidth();
+            var screenW = Screen.width;
+            var screenH = Screen.height;
+
+            if (!force &&
+                screenW == lastLayoutScreenWidth &&
+                screenH == lastLayoutScreenHeight &&
+                Mathf.Abs(canvasWidth - lastLayoutCanvasWidth) < 0.5f)
+            {
+                return;
+            }
+
+            lastLayoutScreenWidth = screenW;
+            lastLayoutScreenHeight = screenH;
+            lastLayoutCanvasWidth = canvasWidth;
+
+            var rootRect = GetComponent<RectTransform>();
+            if (rootRect != null)
+            {
+                rootRect.anchorMin = new Vector2(0f, 0f);
+                rootRect.anchorMax = new Vector2(1f, 0f);
+                rootRect.pivot = new Vector2(0.5f, 0f);
+                rootRect.anchoredPosition = Vector2.zero;
+                rootRect.sizeDelta = new Vector2(0f, OfficialTextAreaHeight1080p);
+            }
+
+            var textTopTransform = transform.Find("TextTop");
+            var textTopRect = textTopTransform != null ? textTopTransform.GetComponent<RectTransform>() : null;
+            if (textTopRect != null)
+            {
+                textTopRect.anchorMin = new Vector2(0f, 1f);
+                textTopRect.anchorMax = new Vector2(1f, 1f);
+                textTopRect.pivot = new Vector2(0.5f, 0f);
+                textTopRect.anchoredPosition = Vector2.zero;
+                textTopRect.sizeDelta = new Vector2(0f, OfficialTextTopHeight1080p);
+            }
+
+            var lineWidth = Mathf.Clamp(
+                OfficialLineWidth1080p,
+                320f,
+                Mathf.Max(320f, canvasWidth - OfficialMinSideMargin1080p * 2f));
+
+            var textLineRect = textLineImage != null
+                ? textLineImage.rectTransform
+                : transform.Find("TextTop/TextLine")?.GetComponent<RectTransform>();
+            if (textLineRect != null)
+            {
+                textLineRect.anchorMin = new Vector2(0.5f, 0f);
+                textLineRect.anchorMax = new Vector2(0.5f, 0f);
+                textLineRect.pivot = new Vector2(0.5f, 0f);
+                textLineRect.anchoredPosition = Vector2.zero;
+                textLineRect.sizeDelta = new Vector2(lineWidth, 3f);
+            }
+
+            if (br != null)
+            {
+                if (brRectTransform == null)
+                {
+                    brRectTransform = br.GetComponent<RectTransform>();
+                }
+                if (brRectTransform != null)
+                {
+                    brRectTransform.anchorMin = new Vector2(0.5f, 0f);
+                    brRectTransform.anchorMax = new Vector2(0.5f, 0f);
+                    brRectTransform.pivot = new Vector2(0.5f, 0.5f);
+                    brRectTransform.localScale = new Vector3(0.85f, 0.85f, 1f);
+                    brBaseAnchoredPos = new Vector2(
+                        Mathf.Min(lineWidth * 0.5f + 22f, canvasWidth * 0.5f - 32f),
+                        OfficialNextArrowY1080p);
+                    hasBrBasePos = true;
+                    if (!br.activeInHierarchy)
+                    {
+                        brRectTransform.anchoredPosition = brBaseAnchoredPos;
+                    }
+                }
+            }
+        }
+
+        private void OnEnable()
+        {
+            ApplyOfficialLayoutForViewport(false);
         }
 
         private static Shadow FindNonOutlineShadow(GameObject target)
@@ -318,26 +446,29 @@ namespace ArisStudio
                 tContent.alignment = TextAnchor.UpperLeft;
                 if (contentRect != null)
                 {
-                    contentRect.anchoredPosition = new Vector2(6f, -29f);
-                    contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, 185f);
+                    contentRect.anchoredPosition = new Vector2(8f, -72f);
+                    contentRect.sizeDelta = new Vector2(-12f, 185f);
                 }
 
-                tContent.fontSize = 38;
+                tContent.fontSize = 42;
                 tContent.resizeTextForBestFit = true;
                 tContent.resizeTextMinSize = 26;
-                tContent.resizeTextMaxSize = 38;
+                tContent.resizeTextMaxSize = 42;
                 tContent.lineSpacing = 1.32f;
 
                 if (tContentOutline != null)
                 {
-                    tContentOutline.effectColor = new Color(0f, 0f, 0f, 0.90f);
-                    tContentOutline.effectDistance = new Vector2(1.15f, -1.15f);
+                    tContentOutline.effectColor = new Color(0f, 0f, 0f, 0.92f);
+                    tContentOutline.effectDistance = new Vector2(1.5f, -1.5f);
                     tContentOutline.useGraphicAlpha = true;
                 }
 
                 if (tContentShadow != null)
                 {
-                    tContentShadow.enabled = false;
+                    tContentShadow.enabled = true;
+                    tContentShadow.effectColor = new Color(0f, 0f, 0f, 0.75f);
+                    tContentShadow.effectDistance = new Vector2(0f, -2.5f);
+                    tContentShadow.useGraphicAlpha = true;
                 }
             }
             else
@@ -345,20 +476,20 @@ namespace ArisStudio
                 tContent.alignment = TextAnchor.UpperLeft;
                 if (contentRect != null)
                 {
-                    contentRect.anchoredPosition = new Vector2(4f, -6f);
-                    contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, 236f);
+                    contentRect.anchoredPosition = new Vector2(8f, -28f);
+                    contentRect.sizeDelta = new Vector2(-12f, 224f);
                 }
 
                 tContent.fontSize = boxBaseFontSize;
                 tContent.resizeTextForBestFit = true;
                 tContent.resizeTextMaxSize = boxBaseFontSize;
                 tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
-                tContent.lineSpacing = 1.22f;
+                tContent.lineSpacing = 1.24f;
 
                 if (tContentOutline != null)
                 {
-                    tContentOutline.effectColor = new Color(46f / 255f, 64f / 255f, 88f / 255f, 1f);
-                    tContentOutline.effectDistance = new Vector2(1f, -1f);
+                    tContentOutline.effectColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
+                    tContentOutline.effectDistance = new Vector2(1.8f, -1.8f);
                     tContentOutline.useGraphicAlpha = true;
                 }
 
@@ -442,6 +573,7 @@ namespace ArisStudio
 
             SetupAutoSecondsSlider();
             SetupResetTextDefaultsButton();
+            ApplyOfficialLayoutForViewport(true);
         }
 
         private void SetupAutoSecondsSlider()
@@ -654,6 +786,7 @@ namespace ArisStudio
 
         private void Update()
         {
+            ApplyOfficialLayoutForViewport(false);
             UpdateBrBounce();
 
             if (!typing) return;
@@ -1336,7 +1469,7 @@ namespace ArisStudio
                     targetSize = 32;
                     break;
                 case "medium":
-                    targetSize = 40;
+                    targetSize = 44;
                     break;
             }
 
