@@ -1,0 +1,809 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+
+namespace ArisStudio.Sound
+{
+    /// <summary>
+    /// Deterministic virtual-time audio mixer for offline video export.
+    /// Runs strictly on rendered video frame boundaries (independent of Unity FMOD wall-clock DSP),
+    /// eliminating A/V drift regardless of whether rendering is faster or slower than real-time.
+    /// </summary>
+    public static class OfflineAudioMixer
+    {
+        private const int OutputChannels = 2;
+
+        private sealed class CachedClip
+        {
+            public readonly float[] Samples;
+            public readonly int Channels;
+            public readonly int Frequency;
+            public readonly int Frames;
+
+            public CachedClip(float[] samples, int channels, int frequency)
+            {
+                Samples = samples;
+                Channels = Math.Max(1, channels);
+                Frequency = Math.Max(1, frequency);
+                Frames = samples.Length / Channels;
+            }
+        }
+
+        private sealed class SeVoice
+        {
+            public string Id;
+            public CachedClip Clip;
+            public double FramePos;
+            public bool Loop;
+            public bool Paused;
+            public float ChannelVolume;
+            public float Pitch;
+            public float LastGain;
+            public bool DirectEffectiveGain;
+            public int StartOrder;
+        }
+
+        private static readonly Dictionary<int, CachedClip> ClipCache = new Dictionary<int, CachedClip>();
+        private static readonly List<SeVoice> SeVoices = new List<SeVoice>();
+
+        private static bool isRecording;
+        private static int outputSampleRate = 48000;
+        private static int targetFps = 60;
+        private static long totalSamplesWritten;
+        private static FileStream wavStream;
+        private static BinaryWriter wavWriter;
+        private static byte[] pcmScratch = Array.Empty<byte>();
+        private static int nextSeOrder;
+
+        // BGM state
+        private static CachedClip bgmClip;
+        private static double bgmFramePos;
+        private static bool bgmPlaying;
+        private static bool bgmLoop = true;
+        private static bool bgmHasLoopInterval;
+        private static double bgmLoopStartFrame;
+        private static double bgmLoopEndFrame;
+        private static float bgmTargetGain;
+        private static float bgmLastGain;
+
+        // Secondary fading-out BGM slot (official 0.5s old-BGM fadeout on BGM switch)
+        private static CachedClip fadeOutBgmClip;
+        private static double fadeOutBgmFramePos;
+        private static bool fadeOutBgmLoop;
+        private static bool fadeOutBgmHasLoopInterval;
+        private static double fadeOutBgmLoopStartFrame;
+        private static double fadeOutBgmLoopEndFrame;
+        private static float fadeOutBgmStartGain;
+        private static long fadeOutBgmElapsedSamples;
+        private static long fadeOutBgmTotalSamples;
+
+        // Voice state
+        private static CachedClip voiceClip;
+        private static double voiceFramePos;
+        private static bool voicePlaying;
+        private static bool voicePaused;
+        private static bool voiceLoop;
+        private static float voiceTargetGain;
+        private static float voiceLastGain;
+
+        // SE global volume (from SoundEffect)
+        private static float seGlobalVolume = 1f;
+
+        public static bool IsRecording => isRecording;
+
+        public static bool IsVoicePlaying =>
+            isRecording && voicePlaying && !voicePaused && voiceClip != null &&
+            (voiceLoop || voiceFramePos < voiceClip.Frames);
+
+        public static bool Begin(string wavPath, int sampleRate, int fps)
+        {
+            Abort();
+
+            try
+            {
+                var dir = Path.GetDirectoryName(wavPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                outputSampleRate = Math.Max(8000, sampleRate);
+                targetFps = Math.Max(1, fps);
+                totalSamplesWritten = 0;
+
+                wavStream = new FileStream(wavPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+                wavWriter = new BinaryWriter(wavStream);
+                WriteWavHeaderPlaceholder(wavWriter, outputSampleRate, OutputChannels);
+
+                ResetPlaybackState();
+                isRecording = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[OfflineAudioMixer] Failed to initialize WAV writer: {ex}");
+                Abort();
+                return false;
+            }
+        }
+
+        public static void ResetPlaybackState()
+        {
+            bgmClip = null;
+            bgmFramePos = 0;
+            bgmPlaying = false;
+            bgmLoop = true;
+            bgmHasLoopInterval = false;
+            bgmLoopStartFrame = 0;
+            bgmLoopEndFrame = 0;
+            bgmTargetGain = 0f;
+            bgmLastGain = 0f;
+
+            fadeOutBgmClip = null;
+            fadeOutBgmFramePos = 0;
+            fadeOutBgmLoop = false;
+            fadeOutBgmHasLoopInterval = false;
+            fadeOutBgmLoopStartFrame = 0;
+            fadeOutBgmLoopEndFrame = 0;
+            fadeOutBgmStartGain = 0f;
+            fadeOutBgmElapsedSamples = 0;
+            fadeOutBgmTotalSamples = 0;
+
+            voiceClip = null;
+            voiceFramePos = 0;
+            voicePlaying = false;
+            voicePaused = false;
+            voiceLoop = false;
+            voiceTargetGain = 0f;
+            voiceLastGain = 0f;
+
+            SeVoices.Clear();
+            nextSeOrder = 0;
+        }
+
+        private static CachedClip GetOrDecodeClip(AudioClip clip)
+        {
+            if (clip == null) return null;
+            var id = clip.GetInstanceID();
+            if (ClipCache.TryGetValue(id, out var cached))
+            {
+                return cached;
+            }
+
+            try
+            {
+                if (clip.loadState == AudioDataLoadState.Unloaded)
+                {
+                    clip.LoadAudioData();
+                }
+
+                var frames = clip.samples;
+                var channels = Math.Max(1, clip.channels);
+                var freq = Math.Max(1, clip.frequency);
+                if (frames <= 0)
+                {
+                    return null;
+                }
+
+                var data = new float[frames * channels];
+                if (!clip.GetData(data, 0))
+                {
+                    Debug.LogWarning($"[OfflineAudioMixer] AudioClip.GetData failed for '{clip.name}'.");
+                    return null;
+                }
+
+                cached = new CachedClip(data, channels, freq);
+                ClipCache[id] = cached;
+                return cached;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[OfflineAudioMixer] Failed to decode AudioClip '{clip.name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        #region BGM Hooks
+
+        public static void SetBgm(AudioClip clip, float startSec, bool loop, float effectiveGain, float oldFadeOutSec = 0f)
+        {
+            if (!isRecording) return;
+            var nextClip = GetOrDecodeClip(clip);
+            if (oldFadeOutSec > 0f && bgmPlaying && bgmClip != null && bgmClip != nextClip && bgmTargetGain > 0.0001f)
+            {
+                fadeOutBgmClip = bgmClip;
+                fadeOutBgmFramePos = bgmFramePos;
+                fadeOutBgmLoop = bgmLoop;
+                fadeOutBgmHasLoopInterval = bgmHasLoopInterval;
+                fadeOutBgmLoopStartFrame = bgmLoopStartFrame;
+                fadeOutBgmLoopEndFrame = bgmLoopEndFrame;
+                fadeOutBgmStartGain = bgmTargetGain;
+                fadeOutBgmElapsedSamples = 0;
+                fadeOutBgmTotalSamples = Math.Max(1L, (long)Math.Round(oldFadeOutSec * outputSampleRate));
+            }
+            else if (oldFadeOutSec <= 0f)
+            {
+                fadeOutBgmClip = null;
+            }
+
+            bgmClip = nextClip;
+            bgmLoop = loop;
+            bgmHasLoopInterval = false;
+            bgmLoopStartFrame = 0;
+            bgmLoopEndFrame = 0;
+            bgmFramePos = bgmClip != null
+                ? Math.Max(0.0, Math.Min(startSec * bgmClip.Frequency, Math.Max(0, bgmClip.Frames - 1)))
+                : 0.0;
+            bgmTargetGain = Mathf.Clamp01(effectiveGain);
+            bgmLastGain = bgmTargetGain;
+            bgmPlaying = bgmClip != null;
+        }
+
+        public static void PlayBgm()
+        {
+            if (!isRecording || bgmClip == null) return;
+            bgmPlaying = true;
+        }
+
+        public static void PauseBgm()
+        {
+            if (!isRecording) return;
+            bgmPlaying = false;
+        }
+
+        public static void StopBgm()
+        {
+            if (!isRecording) return;
+            bgmPlaying = false;
+            bgmFramePos = 0.0;
+            bgmLastGain = 0f;
+            fadeOutBgmClip = null;
+        }
+
+        public static void SetBgmLoop(bool loop)
+        {
+            if (!isRecording) return;
+            bgmLoop = loop;
+            if (!loop)
+            {
+                bgmHasLoopInterval = false;
+            }
+        }
+
+        public static void SetBgmLoopInterval(float startSec, float endSec)
+        {
+            if (!isRecording || bgmClip == null) return;
+            if (startSec < 0f || startSec >= endSec) return;
+            bgmHasLoopInterval = true;
+            bgmLoop = true;
+            bgmLoopStartFrame = startSec * bgmClip.Frequency;
+            bgmLoopEndFrame = Math.Min(endSec * bgmClip.Frequency, bgmClip.Frames);
+            if (bgmFramePos >= bgmLoopEndFrame)
+            {
+                bgmFramePos = bgmLoopStartFrame;
+            }
+        }
+
+        public static void ClearBgmLoopInterval()
+        {
+            if (!isRecording) return;
+            bgmHasLoopInterval = false;
+            bgmLoopStartFrame = 0;
+            bgmLoopEndFrame = 0;
+        }
+
+        public static void SetBgmEffectiveGain(float effectiveGain)
+        {
+            if (!isRecording) return;
+            bgmTargetGain = Mathf.Clamp01(effectiveGain);
+        }
+
+        #endregion
+
+        #region Voice Hooks
+
+        public static void SetVoice(AudioClip clip, bool loop, float effectiveGain)
+        {
+            if (!isRecording) return;
+            voiceClip = GetOrDecodeClip(clip);
+            voiceFramePos = 0.0;
+            voiceLoop = loop;
+            voicePaused = false;
+            voiceTargetGain = Mathf.Clamp01(effectiveGain);
+            voiceLastGain = voiceTargetGain;
+            voicePlaying = voiceClip != null;
+        }
+
+        public static void PlayVoice()
+        {
+            if (!isRecording || voiceClip == null) return;
+            voicePaused = false;
+            voicePlaying = true;
+        }
+
+        public static void PauseVoice()
+        {
+            if (!isRecording) return;
+            voicePaused = true;
+        }
+
+        public static void StopVoice()
+        {
+            if (!isRecording) return;
+            voicePlaying = false;
+            voicePaused = false;
+            voiceFramePos = 0.0;
+            voiceLastGain = 0f;
+        }
+
+        public static void SetVoiceLoop(bool loop)
+        {
+            if (!isRecording) return;
+            voiceLoop = loop;
+        }
+
+        public static void SetVoiceEffectiveGain(float effectiveGain)
+        {
+            if (!isRecording) return;
+            voiceTargetGain = Mathf.Clamp01(effectiveGain);
+        }
+
+        #endregion
+
+        #region SE / OneShot Hooks
+
+        public static void SetSeGlobalVolume(float globalVol)
+        {
+            if (!isRecording) return;
+            seGlobalVolume = Mathf.Clamp01(globalVol);
+        }
+
+        public static void PlaySeChannel(string id, AudioClip clip, bool loop, float channelVolume, float pitch)
+        {
+            if (!isRecording || clip == null) return;
+            var cached = GetOrDecodeClip(clip);
+            if (cached == null) return;
+
+            if (loop && !string.IsNullOrEmpty(id))
+            {
+                for (var i = SeVoices.Count - 1; i >= 0; i--)
+                {
+                    if (SeVoices[i].Loop && SeVoices[i].Id == id)
+                    {
+                        SeVoices.RemoveAt(i);
+                    }
+                }
+            }
+
+            if (SeVoices.Count >= 32)
+            {
+                SeVoices.RemoveAt(0);
+            }
+
+            var gain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * Mathf.Clamp01(channelVolume));
+            SeVoices.Add(new SeVoice
+            {
+                Id = id,
+                Clip = cached,
+                FramePos = 0.0,
+                Loop = loop,
+                Paused = false,
+                ChannelVolume = Mathf.Clamp01(channelVolume),
+                Pitch = Mathf.Clamp(pitch, 0.25f, 3f),
+                LastGain = gain,
+                DirectEffectiveGain = false,
+                StartOrder = ++nextSeOrder
+            });
+        }
+
+        public static void PlayOneShotDirect(string id, AudioClip clip, float effectiveGain, float pitch = 1f)
+        {
+            if (!isRecording || clip == null) return;
+            var cached = GetOrDecodeClip(clip);
+            if (cached == null) return;
+
+            if (SeVoices.Count >= 32)
+            {
+                SeVoices.RemoveAt(0);
+            }
+
+            var clampedGain = Mathf.Clamp01(effectiveGain);
+            SeVoices.Add(new SeVoice
+            {
+                Id = id,
+                Clip = cached,
+                FramePos = 0.0,
+                Loop = false,
+                Paused = false,
+                ChannelVolume = clampedGain,
+                Pitch = Mathf.Clamp(pitch, 0.25f, 3f),
+                LastGain = clampedGain,
+                DirectEffectiveGain = true,
+                StartOrder = ++nextSeOrder
+            });
+        }
+
+        public static void SetSeChannelVolume(string id, float channelVol)
+        {
+            if (!isRecording || string.IsNullOrEmpty(id)) return;
+            var clamped = Mathf.Clamp01(channelVol);
+            for (var i = 0; i < SeVoices.Count; i++)
+            {
+                if (!SeVoices[i].DirectEffectiveGain && SeVoices[i].Id == id)
+                {
+                    SeVoices[i].ChannelVolume = clamped;
+                }
+            }
+        }
+
+        public static void PauseSe(string id = null)
+        {
+            if (!isRecording) return;
+            for (var i = 0; i < SeVoices.Count; i++)
+            {
+                if (SeVoices[i].DirectEffectiveGain) continue;
+                if (id == null || SeVoices[i].Id == id)
+                {
+                    SeVoices[i].Paused = true;
+                }
+            }
+        }
+
+        public static void ResumeSe()
+        {
+            if (!isRecording) return;
+            for (var i = 0; i < SeVoices.Count; i++)
+            {
+                if (!SeVoices[i].DirectEffectiveGain)
+                {
+                    SeVoices[i].Paused = false;
+                }
+            }
+        }
+
+        public static void StopSe(string id = null)
+        {
+            if (!isRecording) return;
+            if (id == null)
+            {
+                for (var i = SeVoices.Count - 1; i >= 0; i--)
+                {
+                    if (!SeVoices[i].DirectEffectiveGain)
+                    {
+                        SeVoices.RemoveAt(i);
+                    }
+                }
+                return;
+            }
+
+            for (var i = SeVoices.Count - 1; i >= 0; i--)
+            {
+                if (!SeVoices[i].DirectEffectiveGain && SeVoices[i].Id == id)
+                {
+                    SeVoices.RemoveAt(i);
+                }
+            }
+        }
+
+        public static void SetSeOnce(string id = null)
+        {
+            if (!isRecording) return;
+            if (id == null)
+            {
+                if (SeVoices.Count > 0)
+                {
+                    SeVoices[SeVoices.Count - 1].Loop = false;
+                }
+                return;
+            }
+
+            for (var i = 0; i < SeVoices.Count; i++)
+            {
+                if (SeVoices[i].Id == id)
+                {
+                    SeVoices[i].Loop = false;
+                }
+            }
+        }
+
+        public static void SetSeLoopLast()
+        {
+            if (!isRecording || SeVoices.Count == 0) return;
+            SeVoices[SeVoices.Count - 1].Loop = true;
+        }
+
+        #endregion
+
+        #region Per-Frame Mixing & Finalize
+
+        public static void MixFrame(int frameIndex)
+        {
+            if (!isRecording || wavWriter == null) return;
+
+            var startSample = (long)Math.Round(frameIndex * (double)outputSampleRate / targetFps);
+            var endSample = (long)Math.Round((frameIndex + 1) * (double)outputSampleRate / targetFps);
+            var sampleCount = (int)Math.Max(1, endSample - startSample);
+            var byteCount = sampleCount * OutputChannels * 2;
+            if (pcmScratch.Length < byteCount)
+            {
+                pcmScratch = new byte[byteCount];
+            }
+
+            var bgmStartGain = bgmLastGain;
+            var bgmEndGain = bgmTargetGain;
+            bgmLastGain = bgmEndGain;
+
+            var voiceStartGain = voiceLastGain;
+            var voiceEndGain = voiceTargetGain;
+            voiceLastGain = voiceEndGain;
+
+            var bgmStep = bgmClip != null ? (double)bgmClip.Frequency / outputSampleRate : 0.0;
+            var fadeOutBgmStep = fadeOutBgmClip != null ? (double)fadeOutBgmClip.Frequency / outputSampleRate : 0.0;
+            var voiceStep = voiceClip != null ? (double)voiceClip.Frequency / outputSampleRate : 0.0;
+
+            var invCount = sampleCount > 1 ? 1.0f / (sampleCount - 1) : 1.0f;
+
+            // Precompute per-SE start/end gains for smooth interpolation across the frame.
+            for (var s = 0; s < sampleCount; s++)
+            {
+                var t = s * invCount;
+                float mixL = 0f;
+                float mixR = 0f;
+
+                if (bgmPlaying && bgmClip != null)
+                {
+                    if (bgmHasLoopInterval && bgmLoopEndFrame > bgmLoopStartFrame)
+                    {
+                        if (bgmFramePos >= bgmLoopEndFrame)
+                        {
+                            bgmFramePos = bgmLoopStartFrame + (bgmFramePos - bgmLoopEndFrame);
+                        }
+                    }
+                    else if (bgmFramePos >= bgmClip.Frames)
+                    {
+                        if (bgmLoop && bgmClip.Frames > 0)
+                        {
+                            bgmFramePos %= bgmClip.Frames;
+                        }
+                        else
+                        {
+                            bgmPlaying = false;
+                        }
+                    }
+
+                    if (bgmPlaying)
+                    {
+                        SampleStereo(bgmClip, bgmFramePos, out var l, out var r);
+                        var g = bgmStartGain + (bgmEndGain - bgmStartGain) * t;
+                        mixL += l * g;
+                        mixR += r * g;
+                        bgmFramePos += bgmStep;
+                    }
+                }
+
+                if (fadeOutBgmClip != null && fadeOutBgmTotalSamples > 0)
+                {
+                    if (fadeOutBgmElapsedSamples >= fadeOutBgmTotalSamples)
+                    {
+                        fadeOutBgmClip = null;
+                    }
+                    else
+                    {
+                        if (fadeOutBgmHasLoopInterval && fadeOutBgmLoopEndFrame > fadeOutBgmLoopStartFrame)
+                        {
+                            if (fadeOutBgmFramePos >= fadeOutBgmLoopEndFrame)
+                            {
+                                fadeOutBgmFramePos = fadeOutBgmLoopStartFrame + (fadeOutBgmFramePos - fadeOutBgmLoopEndFrame);
+                            }
+                        }
+                        else if (fadeOutBgmFramePos >= fadeOutBgmClip.Frames)
+                        {
+                            if (fadeOutBgmLoop && fadeOutBgmClip.Frames > 0)
+                            {
+                                fadeOutBgmFramePos %= fadeOutBgmClip.Frames;
+                            }
+                            else
+                            {
+                                fadeOutBgmClip = null;
+                            }
+                        }
+
+                        if (fadeOutBgmClip != null)
+                        {
+                            var fadeRatio = 1f - (float)((double)fadeOutBgmElapsedSamples / fadeOutBgmTotalSamples);
+                            var g = fadeOutBgmStartGain * Mathf.Clamp01(fadeRatio);
+                            SampleStereo(fadeOutBgmClip, fadeOutBgmFramePos, out var l, out var r);
+                            mixL += l * g;
+                            mixR += r * g;
+                            fadeOutBgmFramePos += fadeOutBgmStep;
+                            fadeOutBgmElapsedSamples++;
+                        }
+                    }
+                }
+
+                if (voicePlaying && !voicePaused && voiceClip != null)
+                {
+                    if (voiceFramePos >= voiceClip.Frames)
+                    {
+                        if (voiceLoop && voiceClip.Frames > 0)
+                        {
+                            voiceFramePos %= voiceClip.Frames;
+                        }
+                        else
+                        {
+                            voicePlaying = false;
+                        }
+                    }
+
+                    if (voicePlaying)
+                    {
+                        SampleStereo(voiceClip, voiceFramePos, out var l, out var r);
+                        var g = voiceStartGain + (voiceEndGain - voiceStartGain) * t;
+                        mixL += l * g;
+                        mixR += r * g;
+                        voiceFramePos += voiceStep;
+                    }
+                }
+
+                for (var i = SeVoices.Count - 1; i >= 0; i--)
+                {
+                    var v = SeVoices[i];
+                    if (v.Paused || v.Clip == null) continue;
+
+                    if (v.FramePos >= v.Clip.Frames)
+                    {
+                        if (v.Loop && v.Clip.Frames > 0)
+                        {
+                            v.FramePos %= v.Clip.Frames;
+                        }
+                        else
+                        {
+                            SeVoices.RemoveAt(i);
+                            continue;
+                        }
+                    }
+
+                    var targetGain = v.DirectEffectiveGain
+                        ? v.ChannelVolume
+                        : SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * v.ChannelVolume);
+                    var g = v.LastGain + (targetGain - v.LastGain) * t;
+                    SampleStereo(v.Clip, v.FramePos, out var l, out var r);
+                    mixL += l * g;
+                    mixR += r * g;
+                    v.FramePos += (double)v.Clip.Frequency * v.Pitch / outputSampleRate;
+                }
+
+                var pcmL = FloatToPcm16(SoftClip(mixL));
+                var pcmR = FloatToPcm16(SoftClip(mixR));
+                var offset = s * 4;
+                pcmScratch[offset] = (byte)(pcmL & 0xFF);
+                pcmScratch[offset + 1] = (byte)((pcmL >> 8) & 0xFF);
+                pcmScratch[offset + 2] = (byte)(pcmR & 0xFF);
+                pcmScratch[offset + 3] = (byte)((pcmR >> 8) & 0xFF);
+            }
+
+            for (var i = 0; i < SeVoices.Count; i++)
+            {
+                var v = SeVoices[i];
+                v.LastGain = v.DirectEffectiveGain
+                    ? v.ChannelVolume
+                    : SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * v.ChannelVolume);
+            }
+
+            wavWriter.Write(pcmScratch, 0, byteCount);
+            totalSamplesWritten += sampleCount;
+        }
+
+        public static void Finish()
+        {
+            if (!isRecording) return;
+            isRecording = false;
+
+            try
+            {
+                if (wavWriter != null && wavStream != null)
+                {
+                    wavWriter.Flush();
+                    var dataBytes = (uint)Math.Min(uint.MaxValue - 36, totalSamplesWritten * OutputChannels * 2);
+                    wavStream.Seek(4, SeekOrigin.Begin);
+                    wavWriter.Write(dataBytes + 36);
+                    wavStream.Seek(40, SeekOrigin.Begin);
+                    wavWriter.Write(dataBytes);
+                    wavWriter.Flush();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[OfflineAudioMixer] Failed to finalize WAV header: {ex}");
+            }
+            finally
+            {
+                CloseStream();
+                ResetPlaybackState();
+                ClipCache.Clear();
+            }
+        }
+
+        public static void Abort()
+        {
+            isRecording = false;
+            CloseStream();
+            ResetPlaybackState();
+            ClipCache.Clear();
+        }
+
+        private static void CloseStream()
+        {
+            try { wavWriter?.Dispose(); } catch { }
+            try { wavStream?.Dispose(); } catch { }
+            wavWriter = null;
+            wavStream = null;
+        }
+
+        private static void SampleStereo(CachedClip clip, double framePos, out float left, out float right)
+        {
+            var idx0 = (int)framePos;
+            if (idx0 < 0) idx0 = 0;
+            if (idx0 >= clip.Frames)
+            {
+                left = 0f;
+                right = 0f;
+                return;
+            }
+
+            var idx1 = idx0 + 1 < clip.Frames ? idx0 + 1 : idx0;
+            var frac = (float)(framePos - idx0);
+            var ch = clip.Channels;
+            var samples = clip.Samples;
+
+            if (ch == 1)
+            {
+                var val = samples[idx0] + (samples[idx1] - samples[idx0]) * frac;
+                left = val;
+                right = val;
+            }
+            else
+            {
+                var base0 = idx0 * ch;
+                var base1 = idx1 * ch;
+                left = samples[base0] + (samples[base1] - samples[base0]) * frac;
+                right = samples[base0 + 1] + (samples[base1 + 1] - samples[base0 + 1]) * frac;
+            }
+        }
+
+        private static float SoftClip(float x)
+        {
+            if (x > 0.95f) return 0.95f + 0.05f * (float)Math.Tanh((x - 0.95f) / 0.05f);
+            if (x < -0.95f) return -0.95f + 0.05f * (float)Math.Tanh((x + 0.95f) / 0.05f);
+            return x;
+        }
+
+        private static short FloatToPcm16(float x)
+        {
+            var clamped = Mathf.Clamp(x, -1f, 1f);
+            return (short)Mathf.RoundToInt(clamped * 32767f);
+        }
+
+        private static void WriteWavHeaderPlaceholder(BinaryWriter w, int sampleRate, int channels)
+        {
+            var blockAlign = (short)(channels * 2);
+            var byteRate = sampleRate * blockAlign;
+            w.Write(new[] { 'R', 'I', 'F', 'F' });
+            w.Write((uint)36);
+            w.Write(new[] { 'W', 'A', 'V', 'E' });
+            w.Write(new[] { 'f', 'm', 't', ' ' });
+            w.Write((uint)16);
+            w.Write((ushort)1); // PCM
+            w.Write((ushort)channels);
+            w.Write((uint)sampleRate);
+            w.Write((uint)byteRate);
+            w.Write((ushort)blockAlign);
+            w.Write((ushort)16);
+            w.Write(new[] { 'd', 'a', 't', 'a' });
+            w.Write((uint)0);
+        }
+
+        #endregion
+    }
+}

@@ -1,0 +1,707 @@
+using System;
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+using ArisStudio.Sound;
+using UnityEngine;
+using Debug = UnityEngine.Debug;
+
+namespace ArisStudio
+{
+    [Serializable]
+    public class VideoExportConfig
+    {
+        public string scriptPath;
+        public string outputPath;
+        public string statusPath;
+        public string ffmpegPath;
+        public int width = 1920;
+        public int height = 1080;
+        public int fps = 60;
+        public int crf = 18;
+        public string preset = "medium";
+        public float autoSeconds = 1.5f;
+        public bool waitVoice = true;
+        public float choiceDelaySeconds = 2.0f;
+        public int[] choices;
+        public int[] choiceLines;
+        public int[] choiceOptions;
+        public float tailSeconds = 6.4f;
+        public int startLine;
+        public bool hideUiMenu = false;
+        public int maxDurationSeconds = 1800;
+    }
+
+    [Serializable]
+    public class VideoExportStatus
+    {
+        public string phase;
+        public int frame;
+        public double virtualSeconds;
+        public int currentLine;
+        public int totalLines;
+        public double progress;
+        public double renderFps;
+        public string message;
+        public string outputPath;
+        public string error;
+    }
+
+    /// <summary>
+    /// Offscreen fixed-framerate MP4 exporter driven by --export-config <json>.
+    /// Renders Main Camera (including BackSide & FrontSide ScreenSpaceCamera Canvases)
+    /// into an offscreen RenderTexture at target resolution, streams RGBA frames to FFmpeg,
+    /// mixes virtual-time audio via OfflineAudioMixer, and muxes the final MP4.
+    /// </summary>
+    public class VideoExportController : MonoBehaviour
+    {
+        public static bool IsActive { get; private set; }
+
+        private MainControl mainControl;
+        private VideoExportConfig config;
+        private RenderTexture captureRT;
+        private Texture2D readbackTex;
+
+        private Process ffmpegVideoProc;
+        private Stream ffmpegVideoStdin;
+        private StringBuilder ffmpegVideoStderr;
+        private BlockingCollection<byte[]> frameQueue;
+        private ConcurrentBag<byte[]> bufferPool;
+        private Thread writerThread;
+        private volatile string writerError;
+
+        private string tempDir;
+        private string tempVideoPath;
+        private string tempWavPath;
+
+        private int frameCount;
+        private int choiceEncounterIndex;
+        private readonly Dictionary<int, int> choiceBySourceLine = new Dictionary<int, int>();
+        private float choiceWaitTimer;
+        private float tailTimer;
+        private bool enteringTail;
+        private bool finished;
+        private Stopwatch wallClock;
+        private long lastStatusWriteMs;
+
+        public void BeginExport(MainControl control, string configPath)
+        {
+            mainControl = control;
+            IsActive = true;
+
+            try
+            {
+                if (string.IsNullOrWhiteSpace(configPath) || !File.Exists(configPath))
+                {
+                    FailAndQuit($"导出配置文件不存在：{configPath}");
+                    return;
+                }
+
+                var rawJson = File.ReadAllText(configPath, Encoding.UTF8);
+                config = JsonUtility.FromJson<VideoExportConfig>(rawJson);
+                if (config == null)
+                {
+                    FailAndQuit("无法解析导出配置 JSON。");
+                    return;
+                }
+
+                config.width = Mathf.Clamp(config.width > 0 ? config.width : 1920, 640, 3840) & ~1;
+                config.height = Mathf.Clamp(config.height > 0 ? config.height : 1080, 360, 2160) & ~1;
+                config.fps = Mathf.Clamp(config.fps > 0 ? config.fps : 60, 15, 60);
+                config.crf = Mathf.Clamp(config.crf > 0 ? config.crf : 18, 10, 35);
+                if (string.IsNullOrWhiteSpace(config.preset)) config.preset = "medium";
+                config.autoSeconds = Mathf.Clamp(config.autoSeconds > 0f ? config.autoSeconds : 1.5f, 0.2f, 15f);
+                config.choiceDelaySeconds = Mathf.Clamp(config.choiceDelaySeconds > 0f ? config.choiceDelaySeconds : 2.0f, 0.2f, 10f);
+                config.tailSeconds = Mathf.Clamp(config.tailSeconds >= 0f ? config.tailSeconds : 6.4f, 0f, 15f);
+                config.maxDurationSeconds = Mathf.Clamp(config.maxDurationSeconds > 0 ? config.maxDurationSeconds : 1800, 30, 7200);
+
+                choiceBySourceLine.Clear();
+                if (config.choiceLines != null && config.choiceOptions != null)
+                {
+                    var count = Math.Min(config.choiceLines.Length, config.choiceOptions.Length);
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (config.choiceLines[i] > 0 && config.choiceOptions[i] > 0)
+                        {
+                            choiceBySourceLine[config.choiceLines[i]] = config.choiceOptions[i];
+                        }
+                    }
+                }
+
+                Application.runInBackground = true;
+                QualitySettings.vSyncCount = 0;
+                Application.targetFrameRate = -1;
+                AudioListener.volume = 0f;
+                Cursor.visible = false;
+
+                WriteStatus("loading", 0.02, "正在加载剧本与本地素材...");
+                StartCoroutine(ExportRoutine());
+            }
+            catch (Exception ex)
+            {
+                FailAndQuit($"初始化视频导出失败：{ex.Message}");
+            }
+        }
+
+        private IEnumerator ExportRoutine()
+        {
+            if (mainControl == null)
+            {
+                FailAndQuit("MainControl 未就绪。");
+                yield break;
+            }
+
+            if (string.IsNullOrWhiteSpace(config.scriptPath) || !File.Exists(config.scriptPath))
+            {
+                FailAndQuit($"剧本文件不存在：{config.scriptPath}");
+                yield break;
+            }
+
+            if (string.IsNullOrWhiteSpace(config.ffmpegPath) || !File.Exists(config.ffmpegPath))
+            {
+                FailAndQuit($"FFmpeg 不存在：{config.ffmpegPath}");
+                yield break;
+            }
+
+            mainControl.BeginVideoExportLoad(config.scriptPath, config.autoSeconds, config.waitVoice, config.hideUiMenu);
+
+            // Wait for script text load (real-time, before locking captureFramerate).
+            var loadWaitStart = Time.realtimeSinceStartup;
+            while (mainControl.TextsLength <= 0 && !mainControl.VideoExportLoadFailed)
+            {
+                if (Time.realtimeSinceStartup - loadWaitStart > 15f)
+                {
+                    FailAndQuit("加载剧本超时。");
+                    yield break;
+                }
+                yield return null;
+            }
+
+            if (mainControl.VideoExportLoadFailed || mainControl.TextsLength <= 0)
+            {
+                FailAndQuit("加载剧本失败或剧本为空。");
+                yield break;
+            }
+
+            // Allow async UnityWebRequest local asset preloads (BG / Spr / BGM / SE / Voice / L2D) to settle.
+            WriteStatus("loading", 0.05, "正在等待立绘、背景与音频预加载完成...");
+            var settleDeadline = Time.realtimeSinceStartup + 1.5f;
+            while (Time.realtimeSinceStartup < settleDeadline)
+            {
+                yield return null;
+            }
+
+            var mainCam = Camera.main;
+            if (mainCam == null)
+            {
+                FailAndQuit("未找到场景 Main Camera。");
+                yield break;
+            }
+
+            if (!PrepareEncoderAndBuffers())
+            {
+                yield break;
+            }
+
+            // Lock deterministic virtual timestep and start virtual-time audio mixer.
+            Time.captureFramerate = config.fps;
+            if (!OfflineAudioMixer.Begin(tempWavPath, 48000, config.fps))
+            {
+                FailAndQuit("初始化离线音频混音器失败。");
+                yield break;
+            }
+
+            wallClock = Stopwatch.StartNew();
+            frameCount = 0;
+            choiceEncounterIndex = 0;
+            choiceWaitTimer = 0f;
+            tailTimer = 0f;
+            enteringTail = false;
+
+            // Start playback cleanly from line 0 (or configured startLine).
+            mainControl.BeginVideoExportPlayback(config.startLine, config.hideUiMenu);
+            WriteStatus("rendering", 0.06, "开始离屏定帧渲染...");
+
+            var endOfFrame = new WaitForEndOfFrame();
+            var frameBytes = config.width * config.height * 4;
+            var maxFrames = config.maxDurationSeconds * config.fps;
+
+            while (!finished)
+            {
+                yield return endOfFrame;
+
+                if (!string.IsNullOrEmpty(writerError))
+                {
+                    FailAndQuit($"FFmpeg 视频编码写入失败：{writerError}");
+                    yield break;
+                }
+
+                // Re-enforce menu visibility if script toggled anything unintentionally.
+                if (config.hideUiMenu)
+                {
+                    mainControl.EnsureExportMenuHidden();
+                }
+
+                // Handle automatic choice selection in virtual time.
+                HandleAutomaticBranchChoice();
+
+                // Render MainCamera + ScreenSpaceCamera Canvases into offscreen RT.
+                CaptureCurrentFrame(mainCam, frameBytes);
+
+                // Mix exact audio slice for this rendered virtual frame.
+                OfflineAudioMixer.MixFrame(frameCount);
+                frameCount++;
+
+                // Check end-of-story / tail hold.
+                if (!enteringTail)
+                {
+                    var reachedEndCmd = mainControl.HasReachedEndCommand;
+                    var exhaustedLines =
+                        mainControl.RunLineNumber >= mainControl.TextsLength &&
+                        mainControl.IsPlaying &&
+                        !mainControl.IsTyping &&
+                        !mainControl.IsWaiting &&
+                        !mainControl.IsSelecting &&
+                        !mainControl.IsWaitingL2dTimeline &&
+                        !mainControl.IsBanner &&
+                        !OfflineAudioMixer.IsVoicePlaying;
+
+                    if (reachedEndCmd || exhaustedLines)
+                    {
+                        enteringTail = true;
+                        tailTimer = 0f;
+                    }
+                }
+                else
+                {
+                    tailTimer += Time.deltaTime;
+                    if (tailTimer >= config.tailSeconds)
+                    {
+                        break;
+                    }
+                }
+
+                if (frameCount >= maxFrames)
+                {
+                    Debug.LogWarning($"[VideoExportController] Reached max duration ({config.maxDurationSeconds}s), stopping capture.");
+                    break;
+                }
+
+                if (wallClock.ElapsedMilliseconds - lastStatusWriteMs >= 250)
+                {
+                    lastStatusWriteMs = wallClock.ElapsedMilliseconds;
+                    var lineRatio = mainControl.TotalSourceLines > 0
+                        ? Math.Min(1.0, (double)mainControl.CurrentSourceLineNumber / mainControl.TotalSourceLines)
+                        : (mainControl.TextsLength > 0 ? Math.Min(1.0, (double)mainControl.RunLineNumber / mainControl.TextsLength) : 0.0);
+                    var progress = 0.06 + lineRatio * 0.84;
+                    var msg = enteringTail
+                        ? "正在录制结尾收尾画面与淡出..."
+                        : $"正在渲染第 {mainControl.CurrentSourceLineNumber} / {mainControl.TotalSourceLines} 行...";
+                    WriteStatus("rendering", progress, msg);
+                }
+            }
+
+            // Stop fixed timestep capture and finalize video + audio + mux.
+            Time.captureFramerate = 0;
+
+            WriteStatus("mixing_audio", 0.92, "正在完成视频流编码与离线音频写入...");
+            yield return null;
+
+            var videoOk = FinishVideoPipe(out var videoErr);
+            OfflineAudioMixer.Finish();
+
+            if (!videoOk)
+            {
+                FailAndQuit($"FFmpeg 视频编码失败：{videoErr}");
+                yield break;
+            }
+
+            WriteStatus("muxing", 0.96, "正在通过 FFmpeg 封装最终 MP4...");
+            yield return null;
+
+            var muxOk = RunMuxProcess(out var muxErr);
+            if (!muxOk)
+            {
+                FailAndQuit($"FFmpeg 音画封装失败：{muxErr}");
+                yield break;
+            }
+
+            CleanupTempMedia();
+            finished = true;
+            WriteStatus("done", 1.0, "视频导出完成");
+            Debug.Log($"[VideoExportController] Export completed: {config.outputPath} ({frameCount} frames)");
+            yield return null;
+
+            IsActive = false;
+            Application.Quit(0);
+        }
+
+        private void HandleAutomaticBranchChoice()
+        {
+            if (mainControl == null || !mainControl.IsSelecting || mainControl.selectButton == null || !mainControl.selectButton.IsSelecting)
+            {
+                choiceWaitTimer = 0f;
+                return;
+            }
+
+            choiceWaitTimer += Time.deltaTime;
+            if (choiceWaitTimer < config.choiceDelaySeconds)
+            {
+                return;
+            }
+
+            var optionCount = Math.Max(1, mainControl.selectButton.OptionCount);
+            var desired = 1;
+            if (optionCount > 1)
+            {
+                var srcLine = mainControl.CurrentSourceLineNumber;
+                if (srcLine > 0 && choiceBySourceLine.TryGetValue(srcLine, out var mappedOption))
+                {
+                    desired = mappedOption;
+                }
+                else if (!mainControl.selectButton.IsSenseiReplyOnly)
+                {
+                    if (config.choices != null && choiceEncounterIndex < config.choices.Length)
+                    {
+                        desired = config.choices[choiceEncounterIndex];
+                    }
+                    choiceEncounterIndex++;
+                }
+            }
+            desired = Mathf.Clamp(desired, 1, optionCount);
+            choiceWaitTimer = 0f;
+            Debug.Log($"[VideoExportController] Auto-selecting option {desired}/{optionCount} at L{mainControl.CurrentSourceLineNumber}");
+            mainControl.selectButton.Select(desired);
+        }
+
+        private bool PrepareEncoderAndBuffers()
+        {
+            try
+            {
+                var statusDir = !string.IsNullOrEmpty(config.statusPath)
+                    ? Path.GetDirectoryName(config.statusPath)
+                    : Path.GetTempPath();
+                tempDir = !string.IsNullOrEmpty(statusDir) ? statusDir : Path.GetTempPath();
+                Directory.CreateDirectory(tempDir);
+
+                tempVideoPath = Path.Combine(tempDir, "export_video_only.mp4");
+                tempWavPath = Path.Combine(tempDir, "export_audio_48k.wav");
+
+                var outDir = Path.GetDirectoryName(config.outputPath);
+                if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
+                {
+                    Directory.CreateDirectory(outDir);
+                }
+
+                captureRT = new RenderTexture(config.width, config.height, 24, RenderTextureFormat.ARGB32)
+                {
+                    antiAliasing = 1,
+                    filterMode = FilterMode.Bilinear
+                };
+                captureRT.Create();
+                readbackTex = new Texture2D(config.width, config.height, TextureFormat.RGBA32, false);
+
+                frameQueue = new BlockingCollection<byte[]>(8);
+                bufferPool = new ConcurrentBag<byte[]>();
+                ffmpegVideoStderr = new StringBuilder();
+                writerError = null;
+
+                var args =
+                    $"-y -loglevel warning -f rawvideo -pix_fmt rgba -s {config.width}x{config.height} -r {config.fps} -i pipe:0 " +
+                    $"-vf vflip -c:v libx264 -preset {config.preset} -crf {config.crf} -pix_fmt yuv420p -an \"{tempVideoPath}\"";
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = config.ffmpegPath,
+                    Arguments = args,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = false
+                };
+
+                ffmpegVideoProc = new Process { StartInfo = psi };
+                ffmpegVideoProc.ErrorDataReceived += (_, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.Data))
+                    {
+                        lock (ffmpegVideoStderr)
+                        {
+                            if (ffmpegVideoStderr.Length < 4096)
+                            {
+                                ffmpegVideoStderr.AppendLine(e.Data);
+                            }
+                        }
+                    }
+                };
+
+                if (!ffmpegVideoProc.Start())
+                {
+                    FailAndQuit("无法启动 FFmpeg 视频编码进程。");
+                    return false;
+                }
+
+                ffmpegVideoProc.BeginErrorReadLine();
+                ffmpegVideoStdin = ffmpegVideoProc.StandardInput.BaseStream;
+
+                writerThread = new Thread(VideoWriterLoop)
+                {
+                    IsBackground = true,
+                    Name = "ArisVideoExportWriter"
+                };
+                writerThread.Start();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                FailAndQuit($"准备编码器失败：{ex.Message}");
+                return false;
+            }
+        }
+
+        private void CaptureCurrentFrame(Camera mainCam, int expectedBytes)
+        {
+            var prevTarget = mainCam.targetTexture;
+            var prevActive = RenderTexture.active;
+            try
+            {
+                mainCam.targetTexture = captureRT;
+                Canvas.ForceUpdateCanvases();
+                mainCam.Render();
+
+                RenderTexture.active = captureRT;
+                readbackTex.ReadPixels(new Rect(0, 0, config.width, config.height), 0, 0, false);
+
+                var nativeData = readbackTex.GetRawTextureData<byte>();
+                if (!bufferPool.TryTake(out var buf) || buf.Length != expectedBytes)
+                {
+                    buf = new byte[expectedBytes];
+                }
+                nativeData.CopyTo(buf);
+                frameQueue.Add(buf);
+            }
+            finally
+            {
+                RenderTexture.active = prevActive;
+                mainCam.targetTexture = prevTarget;
+            }
+        }
+
+        private void VideoWriterLoop()
+        {
+            try
+            {
+                foreach (var frame in frameQueue.GetConsumingEnumerable())
+                {
+                    ffmpegVideoStdin.Write(frame, 0, frame.Length);
+                    if (bufferPool.Count < 10)
+                    {
+                        bufferPool.Add(frame);
+                    }
+                }
+                ffmpegVideoStdin.Flush();
+                ffmpegVideoStdin.Close();
+            }
+            catch (Exception ex)
+            {
+                writerError = ex.Message;
+            }
+        }
+
+        private bool FinishVideoPipe(out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                frameQueue?.CompleteAdding();
+                if (writerThread != null && writerThread.IsAlive)
+                {
+                    writerThread.Join(30000);
+                }
+                if (ffmpegVideoProc != null)
+                {
+                    if (!ffmpegVideoProc.HasExited)
+                    {
+                        ffmpegVideoProc.WaitForExit(60000);
+                    }
+                    if (!ffmpegVideoProc.HasExited)
+                    {
+                        ffmpegVideoProc.Kill();
+                        error = "FFmpeg 视频编码收尾超时。";
+                        return false;
+                    }
+                    if (ffmpegVideoProc.ExitCode != 0)
+                    {
+                        lock (ffmpegVideoStderr)
+                        {
+                            error = $"exit code {ffmpegVideoProc.ExitCode}: {ffmpegVideoStderr}";
+                        }
+                        return false;
+                    }
+                }
+                if (!string.IsNullOrEmpty(writerError))
+                {
+                    error = writerError;
+                    return false;
+                }
+                return File.Exists(tempVideoPath);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                DisposeVideoEncoder();
+            }
+        }
+
+        private bool RunMuxProcess(out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                var args =
+                    $"-y -loglevel warning -i \"{tempVideoPath}\" -i \"{tempWavPath}\" " +
+                    $"-c:v copy -c:a aac -b:a 192k -movflags +faststart -shortest \"{config.outputPath}\"";
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = config.ffmpegPath,
+                    Arguments = args,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = false
+                };
+
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                    {
+                        error = "无法启动 FFmpeg 封装进程。";
+                        return false;
+                    }
+                    var stderr = proc.StandardError.ReadToEnd();
+                    proc.WaitForExit(120000);
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill();
+                        error = "FFmpeg 封装超时。";
+                        return false;
+                    }
+                    if (proc.ExitCode != 0)
+                    {
+                        error = $"exit code {proc.ExitCode}: {stderr}";
+                        return false;
+                    }
+                }
+
+                return File.Exists(config.outputPath);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private void WriteStatus(string phase, double progress, string message, string error = "")
+        {
+            if (config == null || string.IsNullOrWhiteSpace(config.statusPath)) return;
+            try
+            {
+                var elapsedSec = wallClock != null ? wallClock.Elapsed.TotalSeconds : 0.0;
+                var status = new VideoExportStatus
+                {
+                    phase = phase,
+                    frame = frameCount,
+                    virtualSeconds = config.fps > 0 ? (double)frameCount / config.fps : 0.0,
+                    currentLine = mainControl != null ? mainControl.CurrentSourceLineNumber : 0,
+                    totalLines = mainControl != null ? mainControl.TotalSourceLines : 0,
+                    progress = Math.Max(0.0, Math.Min(1.0, progress)),
+                    renderFps = elapsedSec > 0.1 ? frameCount / elapsedSec : 0.0,
+                    message = message ?? string.Empty,
+                    outputPath = config.outputPath ?? string.Empty,
+                    error = error ?? string.Empty
+                };
+
+                var json = JsonUtility.ToJson(status);
+                var tmpPath = config.statusPath + ".tmp";
+                File.WriteAllText(tmpPath, json, Encoding.UTF8);
+                if (File.Exists(config.statusPath))
+                {
+                    File.Delete(config.statusPath);
+                }
+                File.Move(tmpPath, config.statusPath);
+            }
+            catch
+            {
+                // Ignore transient file contention while KeiEditor polls status.
+            }
+        }
+
+        private void FailAndQuit(string error)
+        {
+            Debug.LogError($"[VideoExportController] {error}");
+            Time.captureFramerate = 0;
+            OfflineAudioMixer.Abort();
+            DisposeVideoEncoder();
+            CleanupTempMedia();
+            WriteStatus("error", 0.0, "视频导出失败", error);
+            IsActive = false;
+            Application.Quit(1);
+        }
+
+        private void DisposeVideoEncoder()
+        {
+            try { frameQueue?.Dispose(); } catch { }
+            frameQueue = null;
+
+            try
+            {
+                if (ffmpegVideoProc != null && !ffmpegVideoProc.HasExited)
+                {
+                    ffmpegVideoProc.Kill();
+                }
+            }
+            catch { }
+
+            try { ffmpegVideoProc?.Dispose(); } catch { }
+            ffmpegVideoProc = null;
+            ffmpegVideoStdin = null;
+
+            if (captureRT != null)
+            {
+                captureRT.Release();
+                Destroy(captureRT);
+                captureRT = null;
+            }
+            if (readbackTex != null)
+            {
+                Destroy(readbackTex);
+                readbackTex = null;
+            }
+        }
+
+        private void CleanupTempMedia()
+        {
+            try { if (!string.IsNullOrEmpty(tempVideoPath) && File.Exists(tempVideoPath)) File.Delete(tempVideoPath); } catch { }
+            try { if (!string.IsNullOrEmpty(tempWavPath) && File.Exists(tempWavPath)) File.Delete(tempWavPath); } catch { }
+        }
+
+        private void OnDestroy()
+        {
+            IsActive = false;
+            Time.captureFramerate = 0;
+            OfflineAudioMixer.Abort();
+            DisposeVideoEncoder();
+        }
+    }
+}

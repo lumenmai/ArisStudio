@@ -16,7 +16,9 @@ namespace ArisStudio.Sound
         private bool isPaused;
         private bool isRestoring;
 
-        public bool IsPlaying => voice != null && voice.isPlaying;
+        public bool IsPlaying => OfflineAudioMixer.IsRecording
+            ? OfflineAudioMixer.IsVoicePlaying
+            : (voice != null && voice.isPlaying);
         public bool IsPaused => isPaused;
         public bool IsLooping => loopEnabled || (voice != null && voice.loop);
         public float CurrentVolume => volume;
@@ -62,6 +64,7 @@ namespace ArisStudio.Sound
             ApplyEffectiveVolume();
             isPaused = false;
             voice.Play();
+            OfflineAudioMixer.SetVoice(ac, loopEnabled, voice.volume);
         }
 
         public void Play()
@@ -72,6 +75,7 @@ namespace ArisStudio.Sound
             {
                 voice.Play();
             }
+            OfflineAudioMixer.PlayVoice();
         }
 
         public void Pause()
@@ -82,6 +86,7 @@ namespace ArisStudio.Sound
                 voice.Pause();
                 isPaused = true;
             }
+            OfflineAudioMixer.PauseVoice();
         }
 
         public void Stop()
@@ -89,6 +94,7 @@ namespace ArisStudio.Sound
             EnsureSource();
             isPaused = false;
             voice.Stop();
+            OfflineAudioMixer.StopVoice();
         }
 
         public void Loop()
@@ -96,6 +102,7 @@ namespace ArisStudio.Sound
             loopEnabled = true;
             EnsureSource();
             voice.loop = true;
+            OfflineAudioMixer.SetVoiceLoop(true);
         }
 
         public void Once()
@@ -103,6 +110,7 @@ namespace ArisStudio.Sound
             loopEnabled = false;
             EnsureSource();
             voice.loop = false;
+            OfflineAudioMixer.SetVoiceLoop(false);
         }
 
         public void SetVolume(float v)
@@ -144,6 +152,7 @@ namespace ArisStudio.Sound
             EnsureSource();
             if (voice == null) return;
             voice.volume = SoundFactory.ComputeEffectiveVoiceGain(volume);
+            OfflineAudioMixer.SetVoiceEffectiveGain(voice.volume);
         }
 
         private void ApplySliderVolume(bool saveToPrefs)

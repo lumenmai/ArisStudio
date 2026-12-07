@@ -12,6 +12,12 @@ namespace ArisStudio.Sound
         public Text vText;
 
         private AudioSource bgm;
+        private AudioSource fadeOutSource;
+        private bool isFadingOutOldBgm;
+        private float oldBgmFadeElapsed;
+        private float oldBgmFadeDuration;
+        private float oldBgmFadeStartVol;
+        private const float DefaultSwitchFadeOutSeconds = 0.5f;
 
         private bool down;
         private float downTime;
@@ -71,8 +77,72 @@ namespace ArisStudio.Sound
             }
         }
 
+        private void EnsureFadeOutSource()
+        {
+            if (fadeOutSource != null) return;
+            var existing = transform.Find("BgmFadeOut");
+            if (existing != null)
+            {
+                fadeOutSource = existing.GetComponent<AudioSource>();
+            }
+            if (fadeOutSource == null)
+            {
+                var go = existing != null ? existing.gameObject : new GameObject("BgmFadeOut");
+                go.transform.SetParent(transform, false);
+                fadeOutSource = go.GetComponent<AudioSource>() ?? go.AddComponent<AudioSource>();
+            }
+            fadeOutSource.playOnAwake = false;
+            fadeOutSource.spatialBlend = 0f;
+        }
+
+        private void StopOldBgmFadeOut()
+        {
+            isFadingOutOldBgm = false;
+            oldBgmFadeElapsed = 0f;
+            oldBgmFadeDuration = 0f;
+            oldBgmFadeStartVol = 0f;
+            if (fadeOutSource != null)
+            {
+                fadeOutSource.Stop();
+                fadeOutSource.clip = null;
+            }
+        }
+
+        private void StartOldBgmFadeOut(AudioClip oldClip, float oldTime, bool oldLoop, float startVol, float duration)
+        {
+            if (oldClip == null || startVol <= 0.0001f || duration <= 0f)
+            {
+                StopOldBgmFadeOut();
+                return;
+            }
+
+            EnsureFadeOutSource();
+            fadeOutSource.Stop();
+            fadeOutSource.clip = oldClip;
+            fadeOutSource.loop = oldLoop;
+            fadeOutSource.time = Mathf.Clamp(oldTime, 0f, Mathf.Max(0f, oldClip.length - 0.02f));
+            fadeOutSource.volume = startVol;
+            fadeOutSource.Play();
+
+            oldBgmFadeStartVol = startVol;
+            oldBgmFadeDuration = duration;
+            oldBgmFadeElapsed = 0f;
+            isFadingOutOldBgm = true;
+        }
+
         private void Update()
         {
+            if (isFadingOutOldBgm && fadeOutSource != null)
+            {
+                oldBgmFadeElapsed += Time.deltaTime;
+                var t = oldBgmFadeDuration > 0f ? Mathf.Clamp01(oldBgmFadeElapsed / oldBgmFadeDuration) : 1f;
+                fadeOutSource.volume = oldBgmFadeStartVol * (1f - t);
+                if (t >= 1f || !fadeOutSource.isPlaying)
+                {
+                    StopOldBgmFadeOut();
+                }
+            }
+
             if (bgm != null && hasLoopInterval && bgm.isPlaying && bgm.clip != null)
             {
                 var currentTime = bgm.time;
@@ -110,6 +180,18 @@ namespace ArisStudio.Sound
             EnsureSource();
             StopFade();
             down = false;
+
+            var switchFadeOutSec = 0f;
+            if (initialFadeScale > 0f && bgm.isPlaying && bgm.clip != null && bgm.clip != ac)
+            {
+                switchFadeOutSec = DefaultSwitchFadeOutSeconds;
+                StartOldBgmFadeOut(bgm.clip, bgm.time, bgm.loop, bgm.volume, switchFadeOutSec);
+            }
+            else if (initialFadeScale <= 0f)
+            {
+                StopOldBgmFadeOut();
+            }
+
             fadeScale = Mathf.Clamp01(initialFadeScale);
             ClearLoopInterval();
             bgm.clip = ac;
@@ -117,6 +199,7 @@ namespace ArisStudio.Sound
             lastPlaybackTime = 0f;
             ApplyEffectiveVolume();
             bgm.Play();
+            OfflineAudioMixer.SetBgm(ac, 0f, true, bgm.volume, switchFadeOutSec);
         }
 
         public void PlayClipAtTime(AudioClip clip, float startTime, float volume)
@@ -136,35 +219,45 @@ namespace ArisStudio.Sound
             ApplyVolumeUI(logicalVolume);
             ApplyEffectiveVolume();
             bgm.Play();
+            OfflineAudioMixer.SetBgm(clip, clampedTime, true, bgm.volume);
         }
 
         public void Play()
         {
             EnsureSource();
             bgm.Play();
+            OfflineAudioMixer.PlayBgm();
         }
 
         public void Pause()
         {
             EnsureSource();
             bgm.Pause();
+            if (fadeOutSource != null && fadeOutSource.isPlaying)
+            {
+                fadeOutSource.Pause();
+            }
+            OfflineAudioMixer.PauseBgm();
         }
 
         public void Stop()
         {
             EnsureSource();
             StopFade();
+            StopOldBgmFadeOut();
             down = false;
             lastPlaybackTime = 0f;
             bgm.Stop();
             fadeScale = 1f;
             ApplyEffectiveVolume();
+            OfflineAudioMixer.StopBgm();
         }
 
         public void Loop()
         {
             EnsureSource();
             bgm.loop = true;
+            OfflineAudioMixer.SetBgmLoop(true);
         }
 
         public void Once()
@@ -172,6 +265,7 @@ namespace ArisStudio.Sound
             EnsureSource();
             ClearLoopInterval();
             bgm.loop = false;
+            OfflineAudioMixer.SetBgmLoop(false);
         }
 
         public bool SetLoopInterval(float startSec, float endSec)
@@ -195,6 +289,7 @@ namespace ArisStudio.Sound
                 lastPlaybackTime = bgm.time;
             }
 
+            OfflineAudioMixer.SetBgmLoopInterval(startSec, endSec);
             return true;
         }
 
@@ -204,6 +299,7 @@ namespace ArisStudio.Sound
             loopStartSec = 0f;
             loopEndSec = 0f;
             lastPlaybackTime = 0f;
+            OfflineAudioMixer.ClearBgmLoopInterval();
         }
 
         public void SetVolume(float v)
@@ -229,6 +325,7 @@ namespace ArisStudio.Sound
             EnsureSource();
             if (bgm == null) return;
             bgm.volume = SoundFactory.ComputeEffectiveBgmGain(logicalVolume * fadeScale);
+            OfflineAudioMixer.SetBgmEffectiveGain(bgm.volume);
         }
 
         public void ChangeVolume()

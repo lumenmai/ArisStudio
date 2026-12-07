@@ -164,6 +164,7 @@ namespace ArisStudio.Sound
             target.isPaused = false;
             target.startOrder = ++nextStartOrder;
             target.source.Play();
+            OfflineAudioMixer.PlaySeChannel(id, ac, loop, target.channelVolume, 1f);
 
             lastUsedChannel = target;
         }
@@ -184,6 +185,7 @@ namespace ArisStudio.Sound
             target.isPaused = false;
             target.startOrder = ++nextStartOrder;
             target.source.Play();
+            OfflineAudioMixer.PlaySeChannel(id, clip, false, target.channelVolume, target.source.pitch);
 
             lastUsedChannel = target;
         }
@@ -255,6 +257,7 @@ namespace ArisStudio.Sound
 
         public void ApplyVolumes()
         {
+            OfflineAudioMixer.SetSeGlobalVolume(globalVolume);
             for (var i = 0; i < channels.Count; i++)
             {
                 var ch = channels[i];
@@ -282,6 +285,7 @@ namespace ArisStudio.Sound
             {
                 lastUsedChannel.source.Play();
             }
+            OfflineAudioMixer.ResumeSe();
         }
 
         public void Pause()
@@ -296,6 +300,7 @@ namespace ArisStudio.Sound
                     ch.isPaused = true;
                 }
             }
+            OfflineAudioMixer.PauseSe();
         }
 
         public void Pause(string id)
@@ -310,6 +315,7 @@ namespace ArisStudio.Sound
                     ch.isPaused = true;
                 }
             }
+            OfflineAudioMixer.PauseSe(id);
         }
 
         public void Stop()
@@ -321,6 +327,7 @@ namespace ArisStudio.Sound
                 StopChannel(channels[i]);
             }
             lastUsedChannel = null;
+            OfflineAudioMixer.StopSe();
         }
 
         public void Stop(string id)
@@ -338,6 +345,7 @@ namespace ArisStudio.Sound
                     }
                 }
             }
+            OfflineAudioMixer.StopSe(id);
         }
 
         private static void StopChannel(SeChannel ch)
@@ -356,6 +364,7 @@ namespace ArisStudio.Sound
             {
                 lastUsedChannel.source.loop = true;
             }
+            OfflineAudioMixer.SetSeLoopLast();
         }
 
         public void Once()
@@ -365,6 +374,7 @@ namespace ArisStudio.Sound
             {
                 lastUsedChannel.source.loop = false;
             }
+            OfflineAudioMixer.SetSeOnce();
         }
 
         public void Once(string id)
@@ -378,6 +388,7 @@ namespace ArisStudio.Sound
                     ch.source.loop = false;
                 }
             }
+            OfflineAudioMixer.SetSeOnce(id);
         }
 
         public void SetVolume(float v)
@@ -395,6 +406,7 @@ namespace ArisStudio.Sound
             EnsureInitialized();
             var clamped = Mathf.Clamp01(v);
             idVolumes[id] = clamped;
+            OfflineAudioMixer.SetSeChannelVolume(id, clamped);
 
             for (var i = 0; i < channels.Count; i++)
             {
