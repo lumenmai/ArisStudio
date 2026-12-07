@@ -1,0 +1,601 @@
+# ArisStudio 指令与词表参考手册（COMMANDS）
+
+> **文档定位**：本文档为 **ArisStudio 引擎客观指令语法与官方词表参考手册**，面向人类创作者与 AI Agent 共读，随 ArisStudio 源码仓库同步维护。关于剧本创作方法论、个人导演偏好与 `AssetIndex/` 查询流程，请另阅运行包根目录的 `AI_GUIDE.md`（不纳入源码仓库）。
+
+---
+
+## 1. 脚本结构与资源加载
+
+ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），按行顺序解析执行。
+
+- **注释与空行**：以 `//` 开头的整行视为注释；空白行自动忽略。
+- **标准三段式结构**：
+  1. **资源预加载区**：显式声明 `load ...` 与角色档案 `char ...`。
+  2. **加载结束标记**：`load end`（当存在显式 `load` 区块时用于结束预加载阶段）。
+  3. **正文演出区**：节拍设置、场景调度、角色演出、对话、分支、L2D 与结局指令。
+
+### 1.1 预加载指令一览
+
+| 指令语法 | 资源目录 / 解析规则 | 说明 |
+| :--- | :--- | :--- |
+| `load bg <id> <filename>` | `Data/Image/Background/` | 预加载背景图（`.jpg` / `.png` / `.jpeg`） |
+| `load cover <id> <filename>` | `Data/Image/Cover/` | 预加载道具/插图遮罩（`.png` / `.jpg`） |
+| `load spr <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘（不带 `.skel` 后缀），默认材质 |
+| `load sprC <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
+| `load bgm <id> <filename>` | `Data/Bgm/` | 预加载背景音乐（`.ogg` / `.wav` / `.mp3`） |
+| `load se <id> <filename>` | `Data/SoundEffect/` | 预加载音效或环境音（`.wav` / `.ogg` / `.mp3`） |
+| `load voice <id> <rel_path>` | `Data/Voice/<folder>/` | 预加载角色语音（支持子目录相对路径，如 `JP_Aris/Aris_Lobby_1.ogg`） |
+| `load l2d <id> <Asset_home> [scale] [anim] [bgm=<file>]` | `Data/L2D/` | 预加载记忆大厅 L2D（自动关联同名前缀 `*_timeline.json`） |
+| `load spinebg <id> <Asset> [scale] [anim]` | `Data/L2D/SpineBG/` | 预加载 Spine 动态背景 |
+| `load video <id> <rel_path>` | `Data/Video/` | 预加载过场视频 |
+| `char <id> "<名称>" "<社团>" [spr=<spr_asset>\|spr=none] [comm]` | `Data/Spr/` | 声明角色档案并自动预加载立绘；带 `comm` 则启用全息材质 |
+| `load end` | — | 显式结束资源预加载区，进入正文演出 |
+
+### 1.2 显式加载与隐式加载规则
+
+- 推荐在文件头部统一用 `char` 声明全部出场角色，并用 `load` 显式声明背景、BGM、SE、Voice 与 L2D，确保剧本可读性与零歧义。
+- `bg set <stem>`、`bgm set <stem>`、`se play <stem>`、`voice play <rel_path>`、`l2d show <Asset_home>` 支持预处理器自动查找并隐式预加载，但跨子目录语音或需要自定义短 ID 时仍应使用 `load`。
+
+```text
+// 1) 资源预加载与角色声明
+load bg bg_club BG_CS_Millennium_01.jpg
+load bgm bgm_daily Theme_04.ogg
+load se se_door SE_DoorOpen_01.wav
+load voice v_aris_01 JP_Aris/Aris_Lobby_1.ogg
+char aris "爱丽丝" "游戏开发部" spr=aris_spr
+char arona "阿罗娜" "什亭之匣" spr=arona_spr comm
+char narrator_voice "神秘声音" "？？？" spr=none
+load end
+
+// 2) 节拍设置与正文演出
+auto default
+auto waitvoice on
+bg set bg_club 0.5
+bgm set bgm_daily
+```
+
+---
+
+## 2. 舞台坐标系与 8 个官方标准槽位
+
+ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
+
+- **参考分辨率高度**：`1440 px`（正交相机 `orthoSize = 10.0`，视口世界高度 `20.0`，16:9 视口世界宽度 `35.5556`）
+- **像素换算比**：`1 px = 1 / 72 ≈ 0.0138889 world unit`
+- **立绘枢轴高度**：`Y = 10.8`（世界坐标基准）
+- **Z 轴深度层级（由远到近）**：
+  - `BackSide_BG (10.0)` -> `L2D / SpineBG (5.0)` -> `FX_Background (2.5)` -> `Characters_SprBase (0.0)` -> `FX_Front (-2.0)` -> `FrontSide_UI (-5.0)` -> `Main_Camera (-10.0)`
+
+### 2.1 官方 8 槽位参数表
+
+舞台仅存在**前排 5 槽位 (`f1`–`f5`)** 与 **后排 3 槽位 (`b1`–`b3`)** 共 8 个官方标准槽位：
+
+| 槽位 ID | 排位 | 世界 X | 1440p 像素 X | Y 偏移 | 缩放 | 默认 Z | 位置说明 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `f1` | Front | `-12.8472` | `-925 px` | `0.0000` (`0 px`) | `1.0x` | `0.1` | 前排最左 |
+| `f2` | Front | `-6.0417` | `-435 px` | `0.0000` (`0 px`) | `1.0x` | `0.2` | 前排左 |
+| `f3` | Front | `0.0000` | `0 px` | `0.0000` (`0 px`) | `1.0x` | `0.3` | 前排居中（最前层） |
+| `f4` | Front | `+6.0417` | `+435 px` | `0.0000` (`0 px`) | `1.0x` | `0.2` | 前排右 |
+| `f5` | Front | `+12.8472` | `+925 px` | `0.0000` (`0 px`) | `1.0x` | `0.1` | 前排最右 |
+| `b1` | Back | `-7.4306` | `-535 px` | `+2.5694` (`+185/72`) | `0.8x` | `0.0` | 后排左（位于前排之后） |
+| `b2` | Back | `0.0000` | `0 px` | `+2.5694` (`+185/72`) | `0.8x` | `0.0` | 后排中（位于前排之后） |
+| `b3` | Back | `+7.4306` | `+535 px` | `+2.5694` (`+185/72`) | `0.8x` | `0.0` | 后排右（位于前排之后） |
+
+### 2.2 舞台站位示意图
+
+```text
+  -12.85       -7.43   -6.04        0.00        +6.04   +7.43       +12.85  (World X)
++---------------------------------------------------------------------------+
+|                                                                           |
+|                [ b1 ]            [ b2 ]            [ b3 ]                 | <- Back Row:  0.8x, Y=+185/72 (+2.57), Z=0.0
+|                -535px             0px              +535px                 |    (位于前排之后，不受自动排位影响)
+|                                                                           |
+|   [ f1 ]              [ f2 ]     [ f3 ]     [ f4 ]              [ f5 ]    | <- Front Row: 1.0x, Y=0, Z=0.1/0.2/0.3/0.2/0.1
+|   -925px              -435px      0px       +435px              +925px    |    (参与 spr layout 自动排位)
+|                                                                           |
++---------------------------------------------------------------------------+
+```
+
+### 2.3 前排自动排位规则
+
+- `spr layout [speed]`：仅对当前在场的**前排角色**按人数套用官方标准阵型；`speed = 0` 时瞬时落位。**后排角色 (`b1`–`b3`) 始终保持原位不受影响**。
+- `spr autolayout on|off [speed]`：开关角色 `show` / `hide` 时的自动重排。
+- 官方前排人数阵型映射：
+  - **1 人**：`f3`
+  - **2 人**：`f2`, `f4`
+  - **3 人**：`f1`, `f3`, `f5`
+  - **4 人**：`f1`, `f2`, `f4`, `f5`
+  - **5 人**：`f1`, `f2`, `f3`, `f4`, `f5`
+
+---
+
+## 3. 角色调度、官方 10 动作与视觉状态
+
+所有角色控制指令均以 `s <id> ...` 开头。
+
+### 3.1 入场、退场、侧滑与位移
+
+| 指令语法 | 时长 / 缓动 | 说明 |
+| :--- | :--- | :--- |
+| `s <id> show [slot]` | `1.0s` Linear | 淡入显示角色；可选指定官方槽位（`f1`–`f5`、`b1`–`b3`） |
+| `s <id> showD [slot]` | `0.0s` | 瞬时显示角色 |
+| `s <id> hide` | `0.6s` Linear | 淡出隐藏角色并移出活跃舞台 |
+| `s <id> hideD` | `0.0s` | 瞬时隐藏角色 |
+| `s hide all` / `s hideD all` | `0.6s` / `0.0s` | 淡出或瞬时隐藏全部在场角色 |
+| `s <id> al [slot]` | `0.6s` EaseOutQuad | **Appear moving Left**：从**右侧屏外 (`+22`)** 向左滑入目标槽位 |
+| `s <id> ar [slot]` | `0.6s` EaseOutQuad | **Appear moving Right**：从**左侧屏外 (`-22`)** 向右滑入目标槽位 |
+| `s <id> dl` | `0.6s` EaseOutQuad | **Disappear Left**：向**左侧屏外 (`-22`)** 滑出并隐藏 |
+| `s <id> dr` | `0.6s` EaseOutQuad | **Disappear Right**：向**右侧屏外 (`+22`)** 滑出并隐藏 |
+| `s <id> pos <slot\|x>` | `0.0s` | 瞬时将角色定位到官方槽位或世界 X 坐标 |
+| `s <id> move <slot\|x> <speed>` | 按速度计算 | 水平平滑移动到目标槽位或世界 X（推荐 `speed = 20..35`） |
+| `s <id> movex <slot\|x> <speed>` | 按速度计算 | 同 `move`，沿 X 轴平滑移动到槽位或世界 X |
+| `s <id> movey <world_y> <speed>` | 按速度计算 | 沿 Y 轴平滑移动到指定局部 Y 偏移 |
+| `s <id> y <world_y>` | `0.0s` | 瞬时设置局部 Y 偏移 |
+| `s <id> z <depth>` | `0.0s` | 瞬时设置深度层级（数值越大越靠近镜头） |
+| `s <id> close [0]` / `s <id> closeD` | `0.7s` EaseOutQuad / `0.0s` | 官方特写缩放至 **`1.2x`**（围绕屏幕中心缩放，可与后排 `0.8x` 乘法叠加；传 `0` 或 `closeD` 瞬切） |
+| `s <id> back [0]` / `s <id> backD` | `0.7s` EaseOutQuad / `0.0s` | 退出特写恢复 **`1.0x`**（传 `0` 或 `backD` 瞬切） |
+
+### 3.2 官方 10 角色动作
+
+| 官方动作名 | 指令语法 | 对应官方 Clip | 时长 | 自动隐藏 | 演出效果 |
+| :--- | :--- | :--- | ---: | :--- | :--- |
+| `Idle` | `s <id> empty` | `Empty` | `0.000s` | 否 | 重置当前程序动作姿态，恢复自然待机 |
+| `Shake` | `s <id> shake` | `UIAni_SC_Char_Shake_2` | `0.483s` | 否 | 受击/震惊水平衰减大震（`0 -> -40 -> +40 -> -10 -> +10 -> -5 -> +5 -> 0 px`） |
+| `Greeting` | `s <id> greeting` | `UIAni_SC_Char_Greeting` | `0.717s` | 否 | 礼貌鞠躬/点头（`Y: 0 -> -100 px -> 0`，微压缩 `scale.y 0.99`） |
+| `FalldownLeft` | `s <id> falldownL` | `UIAni_SC_Char_FallDownL` | `1.783s` | 是 | 向左摇晃倾倒（最大 `-41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`）并隐藏复位 |
+| `FalldownRight` | `s <id> falldownR` | `UIAni_SC_Char_FallDownR` | `1.783s` | 是 | 向右摇晃倾倒（最大 `+41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`）并隐藏复位 |
+| `Stiff` | `s <id> stiff` | `UIAni_SC_Char_Shake_1` | `0.783s` | 否 | 紧张/害怕高频微颤（`X ±7 px` 快速抖动） |
+| `Hophop` | `s <id> hophop` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
+| `Jump` | `s <id> jump` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
+| `FalldownLeftAuto` | `s <id> falldownL` | `UIAni_SC_Char_FallDownL` | `1.783s` | 是 | 向左倒地并在结束后自动退场（`falldownL` 运行时原生行为） |
+| `FalldownRightAuto` | `s <id> falldownR` | `UIAni_SC_Char_FallDownR` | `1.783s` | 是 | 向右倒地并在结束后自动退场（`falldownR` 运行时原生行为） |
+
+> 提示：若需精确触发 0.483s 官方受击大震 `UIAni_SC_Char_Shake_2`，请在台词前单独写 `s <id> shake`。
+
+### 3.3 角色表情与视觉状态
+
+| 状态/属性 | 指令语法 | 免疫发言变暗 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 表情切换 | `s <id> state <expr>` | — | 切换 Spine 表情编号（如 `00`、`01`、`02`...`99`）；以 `01` 结尾的表情会自动每 `3.5..4.5s` 眨眼 |
+| 全息通讯 | `s <id> signal [on\|off]` | 是 | 切换全息扫描线材质（默认 `on`），不受非发言者变暗影响 |
+| 黑色剪影 | `s <id> silhouette [on\|off]` | 是 | 纯黑剪影填充（与 `white` 互斥） |
+| 白色剪影 | `s <id> white [on\|off]` | 是 | 纯白剪影填充（与 `silhouette` 互斥） |
+| 色差故障 | `s <id> glitch [on\|off]` | 否 | 官方 20-tap RGB 色差撕裂故障特效 |
+| 高亮亮度 | `s <id> hl <0..1>` | — | 手动设置亮度（`1.0` = 发言高亮，`0.7` = 听众变暗；冒号对话与 `th` 会自动管理） |
+| Spine 皮肤 | `s <id> skin <skin_name>` | — | 切换立绘 Spine Skin（需先在 `characters_and_spr_index.json` 中确认支持） |
+
+---
+
+## 4. 官方 20 情绪气泡
+
+触发方式：独立指令 `s <id> emo <EmoticonName>`，或写在冒号对话修饰符内 `<id>(<expr>, <EmoticonName>): "..."`。
+
+| 情绪名 | 时长 | 自动配套 SFX | 音量倍率 | 适用语境 |
+| :--- | ---: | :--- | ---: | :--- |
+| `Heart` | `1.300s` | `SFX_Emoticon_Motion_Heart` | `1.00` | 喜爱、心动、愉悦 |
+| `Respond` | `1.683s` | `SFX_Emoticon_Motion_Respond` | `1.00` | 回应、倾听、察觉 |
+| `Music` | `1.383s` | `SFX_Emoticon_Motion_Music` | `1.00` | 哼歌、轻快、俏皮 |
+| `Twinkle` | `2.500s` | `SFX_Emoticon_Motion_Twinkle` | `1.00` | 闪亮、得意、满怀期待 |
+| `Upset` | `1.767s` | `SFX_Emoticon_Motion_Upset` | `1.00` | 慌乱、困扰、漩涡烦躁 |
+| `Sweat` | `1.283s` | `SFX_Emoticon_Motion_Sweat` | `1.00` | 尴尬、冷汗、苦笑 |
+| `Dot` | `1.683s` | `SFX_Emoticon_Motion_Dot` | `1.00` | 无语、沉默省略号 `...` |
+| `Chat` | `1.283s` | `SFX_Emoticon_Motion_Chat` | `1.00` | 健谈、热络交谈 |
+| `Exclaim` | `1.483s` | `SFX_Emoticon_Motion_Exclaim` | `1.00` | 警觉、顿悟、感叹 `!` |
+| `Surprise` | `1.317s` | `SFX_Emoticon_Motion_Surprise` | `1.00` | 震惊、大吃一惊 `!?` |
+| `Question` | `1.483s` | `SFX_Emoticon_Motion_Question` | `1.00` | 疑惑、好奇 `?` |
+| `Shy` | `1.250s` | `SFX_Emoticon_Motion_Shy` | `1.00` | 害羞、脸红、腼腆 |
+| `Angry` | `1.033s` | `SFX_Emoticon_Motion_Angry` | `0.65` | 生气、恼怒、青筋 |
+| `Steam` | `1.083s` | 场景默认 | `1.00` | 气炸、怒气喷发蒸汽 |
+| `Sigh` | `1.083s` | 场景默认 | `1.00` | 叹气、无奈、松一口气 |
+| `Sad` | `1.667s` | 场景默认 | `1.00` | 失落、消沉黑线 |
+| `Bulb` | `1.667s` | 场景默认 | `1.00` | 灵光一闪、想到主意 |
+| `Anxiety` | `1.767s` | 场景默认 | `1.00` | 焦虑、不安涂鸦 |
+| `Think` | `1.300s` | `SFX_Emoticon_Motion_Chat` | `1.00` | 思索、思考气泡 |
+| `Zzz` | `2.833s` | 无（静音） | `1.00` | 犯困、熟睡 |
+
+---
+
+## 5. 背景、插图遮罩、幕布、镜头与滤镜
+
+### 5.1 背景控制 (`bg`)
+
+| 指令语法 | 默认时长 / 缓动 | 说明 |
+| :--- | :--- | :--- |
+| `bg set <id> [sec]` | `0.5s` Linear | 不传时长：从黑淡入（0.5s）；传入时长：交叉淡入（`0` = 瞬切） |
+| `bg fade <id> [sec=0.5]` | `0.5s` Linear | 平滑交叉淡入切换至目标背景 |
+| `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
+| `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
+| `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放背景层 |
+| `bg scroll <x> <y> [sec=1.0]` | `1.0s` Linear | 线性滚动背景画布像素偏移 |
+| `bg reset [sec=1.0]` | `1.0s` Linear | 线性复位背景缩放与偏移 |
+| `bg shakeX <freq> <amp> <halfCycles>` | 官方 `0.6s` | 水平衰减震动（8 关键帧 Hermite）；传 `0 0 0` 为官方标准 `0.6s / 100px@1440p`，否则时长 = `halfCycles / freq` |
+| `bg shakeY <freq> <amp> <halfCycles>` | 官方 `0.6s` | 垂直衰减震动（规则同 `shakeX`） |
+
+### 5.2 插图与道具遮罩 (`cover`)
+
+用于展示信件、手机画面、CG 道具浮窗等前景图片层（由 `load cover <id> <filename>` 预加载）：
+
+| 指令语法 | 默认时长 | 说明 |
+| :--- | ---: | :--- |
+| `cover set <id> [sec=0.22]` | `0.22s` | 淡入并缩放显示主 Cover 图 |
+| `cover setD <id>` | `0.00s` | 瞬时显示主 Cover 图 |
+| `cover add <id> [x=0] [y=0] [scale=1.0] [sec=0.22]` | `0.22s` | 叠加显示额外 Cover 图层 |
+| `cover move [id] <x> <y> [sec=0.35]` | `0.35s` | 平滑移动指定（或主）Cover 位置 |
+| `cover pos [id] <x> <y>` | `0.00s` | 瞬时设置 Cover 位置 |
+| `cover scale [id] <scale> [sec=0.25]` | `0.25s` | 平滑缩放 Cover |
+| `cover hide [id] [sec=0.22]` | `0.22s` | 淡出隐藏主或指定 Cover |
+| `cover clear` | `0.00s` | 立即清除全部 Cover 图层 |
+
+### 5.3 全屏幕布 (`curtain`)
+
+默认线性渐隐（`1.0s`）：
+
+- 显隐：`curtain show [sec=1.0]`、`curtain hide [sec=1.0]`、`curtain showD`、`curtain hideD`
+- 颜色与透明度：`curtain black`、`curtain white`、`curtain red`、`curtain color <#RRGGBB>`、`curtain a <0..1>`
+
+### 5.4 镜头控制 (`cam`)
+
+主镜头与背景同步联动，默认时长 `1.0s`、默认线性插值（可选 `smooth` 平滑缓动）：
+
+| 指令语法 | 参数范围 | 说明 |
+| :--- | :--- | :--- |
+| `cam zoom <scale> [sec=1.0] [linear\|smooth]` | `scale: 0.25..5.0` | 主镜头与背景同步推拉缩放 |
+| `cam move <x> <y> [sec=1.0] [linear\|smooth]` | 世界坐标偏移 | 镜头平移 |
+| `cam shake <intensity> [sec=1.0]` | 强度浮点值 | 25Hz Perlin 噪声阻尼镜头震动 |
+| `cam reset [sec=1.0] [linear\|smooth]` | — | 复位镜头缩放至 `1.0`、偏移至 `(0, 0)` |
+
+### 5.5 全屏滤镜 (`filter`) 与仅背景滤镜 (`filter bg`)
+
+所有常驻滤镜**默认时长均为 `0s`（瞬时生效）**；当传入正数时长时采用 `SmoothStep` 过渡。
+
+| 滤镜范围 | 指令语法 | 官方默认强度 | 默认时长 | 说明 |
+| :--- | :--- | ---: | ---: | :--- |
+| 全屏 | `filter red [intensity] [sec]` | `0.886` (`#FF0000 @ 226/255`) | `0.00s` | 全屏猩红警戒色调 |
+| 全屏 | `filter gray [intensity] [sec]` | `0.900` | `0.00s` | 全屏去饱和灰阶 |
+| 全屏 | `filter sepia [intensity] [sec]` | `1.000` | `0.00s` | 全屏暖棕回忆滤镜 |
+| 全屏 | `filter blur [intensity] [sec]` | `1.000` | `0.00s` | 全屏 Dual Kawase 4-pass 模糊 |
+| 全屏 | `filter wave [intensity\|off]` | `1.000` | `0.00s` | 水波扭曲（自动委托官方 `UI_FX_BG_Wave_F`） |
+| 全屏 | `filter waveshort [intensity] [sec]` | `1.000` | `0.85s` | 单次短水波冲击脉冲 |
+| 全屏 | `filter tvnoise [intensity\|off]` | `1.000` | `0.00s` | 电视雪花干扰（自动委托官方 `UI_FX_BG_TvNoise`） |
+| 全屏 | `filter flash [color=white] [sec]` | `1.000` | `0.40s` | 单次全屏闪白/闪色（15% 上升 + 85% 衰减） |
+| 全屏 | `filter vignette [intensity] [sec]` | `1.000` | `0.00s` | 暗角压边 |
+| 全屏 | `filter invert [intensity] [sec]` | `1.000` | `0.00s` | 反色滤镜 |
+| 全屏 | `filter tint <color> [intensity] [sec]` | `0.700` | `0.00s` | 自定义染色（颜色名或 `#RRGGBB`） |
+| 全屏 | `filter clear [sec]` | — | `0.00s` | 清除全部全屏、仅背景与委托滤镜 |
+| 仅背景 | `filter bg red [intensity] [sec]` | `0.886` | `0.00s` | 仅背景猩红染色（角色不受影响） |
+| 仅背景 | `filter bg gray [intensity] [sec]` | `0.900` | `0.00s` | 仅背景灰阶 |
+| 仅背景 | `filter bg sepia [intensity] [sec]` | `1.000` | `0.00s` | 仅背景回忆棕 |
+| 仅背景 | `filter bg blur [intensity] [sec]` | `1.000` (`0..3.0`) | `0.00s` | 仅背景景深虚化（角色保持清晰） |
+| 仅背景 | `filter bg tint <color> [intensity] [sec]` | `0.700` | `0.00s` | 仅背景自定义染色 |
+| 仅背景 | `filter bg clear [sec]` | — | `0.00s` | 清除仅背景滤镜 |
+
+---
+
+## 6. 完整 73 种官方 `BG_*` 视觉特效与 22 种官方转场
+
+### 6.1 `BG_*` 视觉特效指令与核心规则
+
+- `fx show <BG_Name> [intensity=1.0] [bg|front]`：生成官方 BGFX 预制体；传 `bg` 强制整体置于角色后方，省略则按官方 `BG` / `FG` / `Mixed` 分层自动拆分。
+- `fx hide <BG_Name>`：移除指定特效及其自动伴随滤镜。
+- `fx clear`：移除当前全部活跃 BGFX。
+
+**关键运行规则**：
+1. 标记为 **One-Shot** 的特效播完后会**定格在最后一帧**，必须显式调用 `fx hide <BG_Name>` 或 `fx clear` 清理。
+2. 官方 BGFX 预制体内置音轨默认静音；使用 `*_Sound` 变体时如需声音，请另行配合 `se play`。
+3. `Mixed` 层级会自动将子节点拆分为角色后方（Back）与角色前方、对话框下方（Front）双层渲染。
+
+### 6.2 完整 73 种官方 `BG_*` 清单（按类别分组）
+
+#### 氛围与烟尘（9 项）
+
+| 官方特效名 | 默认层级 | 类型 | 官方特效名 | 默认层级 | 类型 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `BG_Ash_Black` | Mixed | Loop | `BG_Dust_L` | Mixed | Loop |
+| `BG_Ash_Black_2` | BG | Loop | `BG_BigDust_L` | Mixed | Loop |
+| `BG_Ash_Gray` | BG | Loop | `BG_Mist_L` | FG | Loop |
+| `BG_Ash_Gray_2` | BG | Loop | `BG_SandStorm_L` | Mixed | Loop |
+| `BG_Ash_Red` | Mixed | Loop | — | — | — |
+
+#### 遮罩、瞄具与视线（13 项，均为 `FG` + `One-Shot`）
+
+| 官方特效名 | 说明 | 官方特效名 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `BG_Binocular` | 双筒望远镜视野 | `BG_Periscopic_Sight_Night_Vision` | 潜望镜夜视仪视野 |
+| `BG_Telescope` | 单筒望远镜视野 | `BG_EyeClose` | 闭眼遮罩动画 |
+| `BG_Telescopic_Sight` | 狙击瞄准镜（日间） | `BG_EyeOpen` | 睁眼遮罩动画 |
+| `BG_Telescopic_Sight_Night` | 狙击瞄准镜（夜间） | `BG_TvTurnOff` | CRT 关机收缩 |
+| `BG_Telescopic_Sight_Night_Vision` | 狙击瞄准镜（夜视） | `BG_TvTurnOff_Sound` | CRT 关机收缩（音效变体） |
+| `BG_Periscopic_Sight` | 潜望镜瞄具（日间） | `BG_FocusLine` | 集中线冲击帧 |
+| `BG_Periscopic_Sight_Night` | 潜望镜瞄具（夜间） | — | — |
+
+#### 胶片质感（4 项）
+
+| 官方特效名 | 默认层级 | 类型 | 官方特效名 | 默认层级 | 类型 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `BG_Film_Grain` | FG | Loop | `BG_Film_Grain_notone` | FG | Loop |
+| `BG_Film_Grain_BG` | Mixed | Loop | `BG_Film_Grain_notone_BG` | FG | Loop |
+
+#### 滤镜预制与畸变（11 项）
+
+| 官方特效名 | 默认层级 | 类型 | 伴随滤镜 / 说明 |
+| :--- | :--- | :--- | :--- |
+| `BG_Filter_Flashback` | FG | Loop | 自动伴随 `sepia 1.0` |
+| `BG_Filter_Flashback_BG` | BG | Loop | 自动伴随 `bg sepia 1.0` |
+| `BG_Filter_Red` | FG | Loop | 全屏红光氛围 |
+| `BG_Filter_Red_BG` | BG | Loop | 背景红光氛围 |
+| `BG_Filter_Gray` | FG | Loop | 自动伴随 `gray 0.9` |
+| `BG_Wave_F` | Mixed | Loop | 持续水波扭曲 |
+| `BG_WaveShort_F` | FG | One-Shot | 短促水波扭曲 |
+| `BG_TvNoise` | FG | Loop | 电视雪花噪点 |
+| `BG_TvNoise_Sound` | FG | Loop | 电视雪花噪点（音效变体） |
+| `BG_Flash` | BG | One-Shot | 背景瞬闪 |
+| `BG_Flash_Sound` | BG | One-Shot | 背景瞬闪（音效变体） |
+
+#### 战斗、火焰与烟花（9 项）
+
+| 官方特效名 | 默认层级 | 类型 | 官方特效名 | 默认层级 | 类型 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `BG_Fire` | Mixed | Loop | `BG_Ricochet` | FG | One-Shot |
+| `BG_ScatterFire_1` | FG | Loop | `BG_Ricochet_2` | FG | One-Shot |
+| `BG_ScatterFire_2` | FG | Loop | `BG_Fireworks_L_BGOff_01` | BG | Loop |
+| `BG_UnderFire` | BG | Loop | `BG_Fireworks_L_BGOff_02` | BG | Loop |
+| `BG_UnderFire_R` | BG | Loop | — | — | — |
+
+#### 天气（6 项）
+
+| 官方特效名 | 默认层级 | 类型 | 官方特效名 | 默认层级 | 类型 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `BG_Rain_L` | FG | Loop | `BG_SnowStorm_Sound` | Mixed | Loop |
+| `BG_Snow_L` | FG | Loop | `BG_SnowStorm2_Sound` | Mixed | Loop |
+| `BG_Sweetrain_L` | FG | Loop | `BG_Sweetrain_L_Sound` | FG | Loop |
+
+#### 情绪光效与传送（9 项）
+
+| 官方特效名 | 默认层级 | 类型 | 官方特效名 | 默认层级 | 类型 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `BG_Cherryblossom_Fly` | Mixed | Loop | `BG_Shining_L` | BG | Loop |
+| `BG_Cherryblossom_Fly_Sound` | Mixed | Loop | `BG_Shining_L_BGOff` | BG | Loop |
+| `BG_Love_L` | BG | Loop | `BG_GrowupLight` | FG | Loop |
+| `BG_Love_L_BGOff` | BG | Loop | `BG_GrowupLight_Sound_L` | FG | Loop |
+| `BG_Teleport` | Mixed | One-Shot | — | — | — |
+
+#### 速度线滚动（12 项，均为 `BG` + `Loop`）
+
+| 方向 | 0.5x 速度 | 1.0x 速度 | 1.5x 速度 |
+| :--- | :--- | :--- | :--- |
+| 向左滚动 | `BG_ScrollL_0.5` | `BG_ScrollL_1.0` | `BG_ScrollL_1.5` |
+| 向右滚动 | `BG_ScrollR_0.5` | `BG_ScrollR_1.0` | `BG_ScrollR_1.5` |
+| 向上滚动 | `BG_ScrollT_0.5` | `BG_ScrollT_1.0` | `BG_ScrollT_1.5` |
+| 向下滚动 | `BG_ScrollB_0.5` | `BG_ScrollB_1.0` | `BG_ScrollB_1.5` |
+
+### 6.3 完整 22 种官方转场 (`transition`)
+
+指令语法：`transition <OfficialName> [duration] [color]`（可选颜色：`black` 默认、`white`、`#RRGGBB`；亦可写作 `UI_FX_<OfficialName>`）；亦可直接用 `fx show <OfficialName>` 或 `fx show UI_FX_<OfficialName>` 按默认时长调用；清理用 `transition clear`。
+
+| 官方转场名 | 标准指令 | 方向 | 默认时长 | 结束自动隐藏 |
+| :--- | :--- | :--- | ---: | :--- |
+| `UI_FX_CircleTransition` | `transition CircleTransition` | Full | `2.0s` | 是 |
+| `UI_FX_CircleTransition_In` | `transition CircleTransition_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_CircleTransition_Out` | `transition CircleTransition_Out` | Out | `1.0s` | 是 |
+| `UI_FX_HorSwipe_LtoR` | `transition HorSwipe_LtoR` | Full | `2.0s` | 是 |
+| `UI_FX_HorSwipe_LtoR_In` | `transition HorSwipe_LtoR_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_HorSwipe_LtoR_Out` | `transition HorSwipe_LtoR_Out` | Out | `1.0s` | 是 |
+| `UI_FX_HorSwipe_RtoL` | `transition HorSwipe_RtoL` | Full | `2.0s` | 是 |
+| `UI_FX_HorSwipe_RtoL_In` | `transition HorSwipe_RtoL_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_HorSwipe_RtoL_Out` | `transition HorSwipe_RtoL_Out` | Out | `1.0s` | 是 |
+| `UI_FX_HorSwipe_M_In` | `transition HorSwipe_M_In` | In | `1.5s` | 是 |
+| `UI_FX_HorSwipe_M_Out` | `transition HorSwipe_M_Out` | Out | `1.5s` | 是 |
+| `UI_FX_VerSwipe_BtoT` | `transition VerSwipe_BtoT` | Full | `2.0s` | 是 |
+| `UI_FX_VerSwipe_BtoT_In` | `transition VerSwipe_BtoT_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_VerSwipe_BtoT_Out` | `transition VerSwipe_BtoT_Out` | Out | `1.0s` | 是 |
+| `UI_FX_VerSwipe_TtoB` | `transition VerSwipe_TtoB` | Full | `2.0s` | 是 |
+| `UI_FX_VerSwipe_TtoB_In` | `transition VerSwipe_TtoB_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_VerSwipe_TtoB_Out` | `transition VerSwipe_TtoB_Out` | Out | `1.0s` | 是 |
+| `UI_FX_NoiseTransition` | `transition NoiseTransition` | Full | `2.0s` | 是 |
+| `UI_FX_NoiseTransition_In` | `transition NoiseTransition_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_NoiseTransition_Out` | `transition NoiseTransition_Out` | Out | `1.0s` | 是 |
+| `UI_FX_TimePass_In` | `transition TimePass_In` | In | `1.0s` | 否（保持遮黑） |
+| `UI_FX_TimePass_Out` | `transition TimePass_Out` | Out | `1.0s` | 是 |
+
+标准切场写法：
+
+```text
+transition HorSwipe_LtoR_In
+wait 1.0
+s hideD all
+bg set bg_next 0
+transition HorSwipe_LtoR_Out
+wait 1.0
+```
+
+---
+
+## 7. 对话、选项分支、地点牌、字幕、节拍与结局
+
+### 7.1 对话系统
+
+- **推荐高级语法**（预处理器自动展开为槽位、表情、情绪、动作、语音与 `th` 高亮）：
+  - 角色发言：`<id>: "台词内容"`
+  - 带修饰符发言：`<id>(<expr>, <Emoticon>, <action>, pos=<slot>, voice=<id_or_rel_path>, talk=<l2d_slot>, name="<临时名>", club="<临时社团>"): "台词内容"`（黑影或未揭名阶段推荐用全角 `name="？？？", club=""` 与 `voice=` 同行绑定；中文剧情严禁使用半角 `???`）
+  - 纯旁白：`"旁白内容"`（无名字、无社团）
+- **底层对话指令**（**必须**使用反引号 `` ` `` 包裹三个字段；**严禁写成双引号 `t "..." "" "..."`**，否则引擎会判定格式错误并静默跳过该行，导致无字幕且语音与下一句台词抢拍）：
+  - `` th <id> `<名称>` `<社团>` `<正文>` ``：阻塞对话，自动高亮 `<id>` 为 `1.0`、其余前排角色变暗为 `0.7`
+  - `` t `<名称>` `<社团>` `<正文>` ``：阻塞对话，不改变当前立绘高亮状态（空社团写作 `` `` ``，如 `` t `？？？` `` `台词` ``）
+  - `` tc `<名称>` `<社团>` `<正文>` ``：非阻塞更新对话框文本
+- **对话框样式与富文本**：
+  - `text mode auto|box|frameless`：`auto` 在进入 L2D 时自动切换为无框风格（无框模式下仅在存在说话人姓名时加 `— ` 前缀，纯旁白不加横杠）；**Blue Archive 官方记忆大厅（MemorialLobby）剧情推荐显式使用 `text mode box`** 以保持原版暗色渐变底部对话框质感
+  - `text size small|medium|big`：字号分别对应 `32` / `40`（默认）/ `60`
+  - `text interval <sec>`：逐字打字间隔（默认 `0.04s`，换行停顿 `0.2s`）
+  - `text hide`：隐藏底部对话框
+  - 富文本标签：`\n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
+
+### 7.2 老师回复与分支跳转
+
+| 指令语法 | 说明 |
+| :--- | :--- |
+| `sensei: "<文本>"` | 单选项老师回复按钮，点击后继续下一行 |
+| `sensei: "<选项1>" \| "<选项2>"` | 多选项老师回复按钮，全部汇合至下一行 |
+| `choice` / `- "<选项>"` / `end choice` | 结构化内联分支块（推荐；最多 3 个标准按钮，自动生成跳转与汇合点） |
+| `` button `<文案1>` `<目标1>` [`<文案2>` `<目标2>` ...] `` | 底层显式分支按钮（支持数字键 1–9） |
+| `` buttonS <1基序号> `<文案1>` `<目标1>` ... `` | 定时分支按钮，`2.0s` 后自动选中指定序号 |
+| `target <label>` / `jump <label>` | 定义跳转锚点 / 无条件跳转至锚点 |
+
+### 7.3 地点牌 (`label`)、章节卡 (`banner`) 与无框字幕 (`st` / `stm`)
+
+| 指令语法 | 时长 / 阻塞 | 说明 |
+| :--- | :--- | :--- |
+| `label "<文本>"` | `3.5s` 非阻塞 | 官方左上角地点牌（约 0.55s 淡入 + 2.3s 停留 + 0.65s 淡出，峰值透明度 0.941） |
+| `banner "<标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 单行章节标题卡（暗幕/白横幅纵向展开/文字微推缩放，点击或 Auto 模式结束后 `0.50s` 淡出） |
+| `banner2 "<章节>" "<副标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 双行章节与副标题卡（带章节号与黄色短横线，点击或 Auto 结束后 `0.50s` 淡出） |
+| `nextepisode "<幕号>" "<标题>" [bg=<bg_id>]` | `3.35s` 自动推进 | 官方 `UIAni_Scenario_NextEpisode` 下一幕过场卡（上下黑幕 `0.567s` 拉开 + 可选预览图 `1.8x→1.0x` 冲击缩放入场 + 白横幅展开 + ~2s 停留 + `2.90..3.35s` 平滑收黑自动衔接下一幕，支持点击跳过；亦支持单标题 `nextepisode "<标题>"`） |
+| `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 自由坐标左对齐无框字幕（`x` 范围 `-920..720`，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；亦支持 `x=` `y=` `size=` `mode=` 键值写法） |
+| `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 水平居中无框字幕 |
+| `st fadeout [sec=2.0]` | `2.0s` 非阻塞 | 以 EaseOutQuad 平滑淡出当前无框字幕 |
+| `st clear` | `0.0s` | 立即清除无框字幕 |
+
+> 说明：显示 `st` / `stm` 时会自动隐藏底部对话框；后续任何对话、按钮、章节卡或结局指令均会自动清除无框字幕。
+
+### 7.4 节拍控制、自动播放与流程指令
+
+| 指令语法 | 说明 |
+| :--- | :--- |
+| `wait <sec>` | 阻塞等待指定秒数 |
+| `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令 |
+| `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
+| `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
+| `auto waitvoice on\|off` | Auto 模式下是否等待当前语音 / L2D 对话语音播完后再计时（默认 `on`） |
+| `ui hide [all\|menu\|text]` / `ui show [all\|menu\|text]` | 隐藏或恢复指定 UI 层 |
+| `video play <id> [loop] [full]` / `video stop` | 播放或停止预加载视频（`full` 覆盖在对话框上方） |
+| `ChangeTxt <script_name>` | 跳转加载 `0Txt/` 下的另一份剧本 |
+
+### 7.5 官方结局 (`end`)
+
+| 指令语法 | 总时长 | 演出细节 |
+| :--- | ---: | :--- |
+| `end continue [keepbgm]` | `3.000s` | 官方 "To Be Continued..." 过场（0.5s 前景 UI 淡出 + 2.5s 压暗/模糊/文字滑入/黑边）；默认 1.2s 淡出 BGM，传 `keepbgm` 保留音乐 |
+| `end finish "<标题>" [keepbgm] [mute]` | `6.300s`（主体 `5.800s`） | 官方章节完结盖章过场（0.5s 前景 UI 淡出 + 1.0s 标题展示 + `1.817s` 印章落地同步触发 `UI_Stamp_ST_01.wav` + **`3.00s` 停留展示 (`1.90..4.90s`)** + `0.40s` 淡出并闭合上下黑边 + `0.50s` 纯黑保持）；自动停语音并 1.2s 淡出 BGM；视频导出默认尾帧建议 `6.4s` |
+| `end clear` | `0.000s` | 清除结局画面并恢复前景 UI |
+
+---
+
+## 8. 音频系统与完整 L2D 记忆大厅演出
+
+### 8.1 背景音乐 (`bgm`)、音效 (`se`) 与语音 (`voice`)
+
+| 通道 | 指令语法 | 说明 |
+| :--- | :--- | :--- |
+| BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM；不加 `fade` 时旧 BGM 自动在 **`0.5s`** 内淡出、新曲立即起播；加 `fade` 则按 `sec` 淡出后淡入 |
+| BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
+| BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | 设定逻辑音量（默认 `0.3`）、线性渐变、或 `1.0s` 淡至静音 |
+| BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 配置自定义循环区间或设为单次播放 |
+| SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
+| SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
+| Voice | `voice play <id> [once\|loop]` | 播放角色语音（`auto waitvoice on` 时阻塞 Auto 推进） |
+| Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
+
+**语音路径规则**：语音文件按角色存放于 `Data/Voice/<folder>/`（例如 `Data/Voice/JP_Aris/Aris_MemorialLobby_1.ogg`）。在 `load voice` 或 `voice=` 修饰符中填写相对 `Data/Voice/` 的路径（如 `JP_Aris/Aris_MemorialLobby_1.ogg`）。
+
+### 8.2 L2D 记忆大厅 (`l2d`) 与动态背景 (`bg spine`)
+
+进入 L2D 时的引擎自动行为：
+1. `l2d show` 自动瞬时隐藏全部在场立绘（等效 `s hideD all`）。
+2. 当 `text mode` 为 `auto` 时，自动切换为无框字幕风格（纯旁白无横杠前缀）；若需还原官方记忆大厅剧情的暗色渐变底部对话框，请在 `l2d show` 前显式声明 `text mode box`。
+3. 若 `Data/L2D/` 下存在同名 `*_timeline.json`（且未传 `nointro` 或 `bg`），自动执行官方多轨入场时间轴（Scene 切入 -> Home 主体 -> 定时 SFX -> Spine Event 对口型语音 -> UI 显隐）；**紧接写 `l2d wait`** 即可等待过场播完（支持点击/空格跳过）。
+
+| 指令语法 | 说明 |
+| :--- | :--- |
+| `load l2d <id> <Asset_home> [scale] [anim] [bgm=<file>]` | 预加载 L2D 资产并可选绑定专属 BGM |
+| `l2d show <id> [hideui] [bg] [intro\|nointro] [withbgm\|nobgm\|bgm=<file>] [withvoice\|novoice\|voice=<paths>] [x y [scale]]` | 显示 L2D；传 `bg` 作为纯动态背景（跳过过场/BGM/语音） |
+| `l2d wait` | **阻塞**等待当前 L2D 入场 Timeline 完成 |
+| `l2d skip [id]` | 立即跳过当前 L2D 过场并切至 `Idle_01` |
+| `l2d start <id> [hideui] [withvoice\|novoice\|voice=<paths>]` | 重新播放入场 Timeline / `Start_Idle_01` |
+| `l2d talk [id] <slot_or_anim> [loop\|once] [withvoice\|novoice\|voice=<paths>] [part=<n>]` | **核心对口型指令**：同步播放 `Talk_<slot>_M`（Track 0 身体）+ `Talk_<slot>_A`（Track 1 面部）与对应 `MemorialLobby` 分段语音，结束后 `0.8s` 平滑回到 `Idle_01`；支持 `01` 或 `01-1`（指定分段），活跃 `id` 可省略 |
+| `l2d pat [id] <slot_or_anim>` | 播放摸头互动动画（自动保留 Track 0 `Idle_01` 呼吸，并将 `Pat_01_M/A` 叠加至 Track 1/2 柔和循环摆动，绝不卡死立绘，绝不误触对话语音） |
+| `l2d anim [id] <anim_name> [loop\|once] [track=0..4]` | 在指定轨道直接播放精确 Spine 动画名 |
+| `l2d idle [id]` / `l2d trackclear <id> [track]` | `0.8s` 平滑回到 `Idle_01` / 清理叠加轨道 |
+| `l2d skin <id> <skin_name>` / `l2d move <id> <x> <y> [sec=0.5]` / `l2d scale <id> <scale> [sec=0.5]` | 切换皮肤、位移或缩放 L2D |
+| `l2d bind <id> <bgm_file>` / `l2d unbind <id>` | 绑定或解绑 L2D 专属 BGM |
+| `l2d bindvoice <id> <slot> <voice_spec>` / `l2d unbindvoice <id> [slot]` | 绑定或清除 `Talk` 槽位语音（多段以 `+` 连接） |
+| `l2d autobgm on\|off` / `l2d autovoice on\|off` | 开关自动 BGM 映射与自动 MemorialLobby 语音匹配（默认 `on`） |
+| `l2d hide [id] [keepbgm\|restorebgm\|stopbgm] [keepvoice]` | 退出 L2D（默认保留 BGM、停止 L2D 语音；推荐切回日常时传 `restorebgm`） |
+| `l2d clear [keepbgm\|restorebgm\|stopbgm] [keepvoice]` | 隐藏并重置全部 L2D 实例 |
+| `bg spine show <id> [anim\|intro] [loop\|once]` / `bg spine anim <id> <anim>` / `bg spine hide [id]` | 控制由 `load spinebg` 预加载的动态背景 |
+
+### 8.3 `*_timeline.json` 与 `Talk_01..05` + `MemorialLobby` 语音同步范式
+
+标准记忆大厅 L2D（如 `Aris_home`）通常包含 `Start_Idle_01`、`Idle_01`、`Talk_01_A/M` 至 `Talk_05_A/M` 与 `Pat_01_A/M`，并配有 `*_timeline.json` 及 `Data/Voice/JP_<Char>/<Char>_MemorialLobby_*.ogg`。
+
+> **L2D 口型同步硬性规范**：在记忆大厅 L2D 期间，**仅由 `l2d talk` 原生对口型轨触发对应 `MemorialLobby` 语音**；严禁在闭口姿态的 `l2d pat`、`Look_01_M` 或 `l2d idle` 上叠加外部 `voice play`，避免出现“有配音但角色嘴唇静止”的穿帮。摸头与凝视互动应使用旁白、环境音或 UI 音效承接。
+
+标准写法如下：
+
+```text
+load l2d aris_home Aris_home bgm=Theme_67.ogg
+char aris "爱丽丝" "游戏开发部" spr=aris_spr
+load end
+
+auto default
+auto waitvoice on
+text mode box
+
+// 1) 触发官方多轨 Timeline 入场过场并等待其结束
+l2d show aris_home
+l2d wait
+
+// 2) Talk_01..05 自动同步身体+面部双轨动画与 MemorialLobby 分段语音
+l2d talk aris_home 01
+aris: "爱丽丝不认为基沃托斯没有魔法。"
+
+l2d talk aris_home 02
+aris: "魔法是存在的。因为，老师现在让爱丽丝感到了幸福。"
+
+// 3) 摸头互动（Track 1/2 叠加于 Idle_01 呼吸之上，仅用旁白不叠外部语音）与回归待机
+l2d pat aris_home 01
+"轻轻抚摸了爱丽丝的头发。"
+l2d idle aris_home
+
+// 4) 退出 L2D 并恢复此前 BGM
+l2d hide aris_home restorebgm
+```
+
+---
+
+## 9. 官方时长与缓动速查表
+
+| 功能模块 | 官方时长 | 缓动曲线 | 是否阻塞 |
+| :--- | ---: | :--- | :--- |
+| `s <id> show` / `s <id> hide` | `1.000s` / `0.600s` | Linear | 非阻塞 |
+| `s <id> al` / `ar` / `dl` / `dr` | `0.600s` | EaseOutQuad | 非阻塞 |
+| `s <id> close` / `back` (`1.2x` / `1.0x`) | `0.700s` | EaseOutQuad | 非阻塞 |
+| `Jump` / `Shake` / `Hophop` / `Greeting` / `Stiff` | `0.333s` / `0.483s` / `0.650s` / `0.717s` / `0.783s` | Official 60fps | 非阻塞 |
+| `FalldownLeft` / `FalldownRight` | `1.783s`（自动隐藏） | Official 60fps | 非阻塞 |
+| 20 种官方情绪气泡 | `1.033s` – `2.833s` | Official 60fps | 非阻塞 |
+| `bg set` / `bg fade` / `bg show` / `bg hide` | `0.500s` | Linear | 非阻塞 |
+| `bg shakeX 0 0 0` / `bg shakeY 0 0 0` | `0.600s` | 8-key Hermite | 非阻塞 |
+| `bg scale/scroll/reset`、`cam`、`curtain` | `1.000s` | Linear | 非阻塞 |
+| `filter` / `filter bg`（常驻滤镜） | `0.000s`（瞬时） | `>0` 时 SmoothStep | 非阻塞 |
+| `transition ... in/out` / `full` / `horswipe_m` | `1.000s` / `2.000s` / `1.500s` | Hermite Smooth | 非阻塞 |
+| `label` 地点牌 | `3.500s` | TweenAlpha | 非阻塞 |
+| `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s` 进场 + `0.500s` 淡出 | Official 60fps | 阻塞（Auto 自动推进） |
+| `nextepisode`（`UIAni_Scenario_NextEpisode`） | `3.350s` | Official 60fps | 自动推进（可点击跳过） |
+| `stm smooth` / `st fadeout` | `2.000s` / `2.000s` | EaseOutQuad | `stm` 阻塞 |
+| `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 非阻塞 |
+| `l2d talk` 结束回 `Idle_01` | `0.800s` | Spine Mix | 非阻塞 |
+| `auto`（`long` / `default` / `short` / `veryshort`） | `3.0s` / `1.5s` / `0.75s` / `0.375s` | Timer | 自动推进 |
+| `end continue` / `end finish` | `3.000s` / `6.300s`（主体 `5.800s`，含 `3.0s` 盖章停留） | Official Sequence | 结束播放 |
+
+---
+
+## 10. 命令行启动参数速查
+
+`ArisStudio.exe` 支持以下命令行参数（适用于从外部编辑器启动、定向跳行预览或离线视频导出）：
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--script <name_or_path>` | 启动后自动加载并播放指定剧本（`0Txt/` 下脚本名或完整路径），启动首帧自动隐藏 `Run` 管理面板 |
+| `--line <N>` | 配合 `--script` 从指定 1-based 源码行开始回放前置舞台状态并播放 |
+| `--target <label>` | 配合 `--script` 跳转至指定 `target <label>` 开始播放 |
+| `--auto` | 启动后自动开启 Auto 播放模式 |
+| `--preview-port <port>` | 开启本地 HTTP 热预览桥（`GET /health`、`POST /preview`），启动首帧自动隐藏 `Run` 管理面板 |
+| `--export-config <json_path>` | 启动离线视频导出流程（锁定输入与浮层，结合外部 FFmpeg 渲染输出视频） |
+| `-screen-width <W> -screen-height <H> -screen-fullscreen <0\|1>` | Unity 标准窗口分辨率与全屏控制参数 |
