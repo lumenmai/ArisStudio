@@ -292,6 +292,7 @@ namespace ArisStudio
         }
 
         public bool IsDialogueLogOpen => dialogueLog != null && dialogueLog.IsOpen;
+        private bool IsPendingStartupReplay => cliAutoStartPending || cliAutoStartCoroutine != null || hotPreviewCoroutine != null;
         public void OpenDialogueLog()
         {
             if (VideoExportController.IsActive) return;
@@ -306,6 +307,13 @@ namespace ArisStudio
 
         private void Update()
         {
+            if (IsPendingStartupReplay)
+            {
+                autoTimer = 0f;
+                isPlaying = false;
+                return;
+            }
+
             if (isWaiting)
             {
                 autoTimer = 0;
@@ -450,7 +458,7 @@ namespace ArisStudio
 
         public void SetPlay()
         {
-            if (IsDialogueLogOpen)
+            if (IsDialogueLogOpen || IsPendingStartupReplay)
             {
                 return;
             }
@@ -481,7 +489,7 @@ namespace ArisStudio
 
         public void FastForwardStep()
         {
-            if (IsDialogueLogOpen || isSelecting)
+            if (IsDialogueLogOpen || isSelecting || IsPendingStartupReplay)
             {
                 return;
             }
@@ -936,6 +944,10 @@ namespace ArisStudio
             if (!Path.IsPathRooted(cleaned) && !string.IsNullOrEmpty(textDataPath))
             {
                 var combinedPath = Path.Combine(textDataPath, cleaned);
+                if (!File.Exists(combinedPath) && !cleaned.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    combinedPath = Path.Combine(textDataPath, cleaned + ".txt");
+                }
                 if (File.Exists(combinedPath))
                 {
                     var fullPath = Path.GetFullPath(combinedPath);
@@ -963,7 +975,16 @@ namespace ArisStudio
         private IEnumerator SetTextData(string textPath, bool saveLastScript = false, string scriptMemoryValue = null)
         {
             var expectedSession = scheduleSessionVersion;
-            using (var www = UnityWebRequest.Get(textPath))
+            var requestUri = textPath;
+            if (!string.IsNullOrEmpty(requestUri) &&
+                !requestUri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !requestUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                !requestUri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(requestUri))
+            {
+                requestUri = new Uri(Path.GetFullPath(requestUri)).AbsoluteUri;
+            }
+            using (var www = UnityWebRequest.Get(requestUri))
             {
                 yield return www.SendWebRequest();
                 if (expectedSession != scheduleSessionVersion)
@@ -1211,8 +1232,9 @@ namespace ArisStudio
                 SyncAutoButtonUi(true);
             }
 
-            // Allow local async UnityWebRequest preloads (BG/Cover/BGM/SE/Voice) to settle before line 0 runs.
-            yield return new WaitForSeconds(0.8f);
+            // Wait until all preloaded Spr/BG/Audio/L2D assets have actually finished loading
+            // (not just a fixed short timer), preventing black-screen jumps on cold start.
+            yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, 5.0f);
             cliAutoStartCoroutine = null;
 
             if (expectedSessionVersion != scheduleSessionVersion)
@@ -1381,7 +1403,7 @@ namespace ArisStudio
         {
             if (newLoadsStarted > 0)
             {
-                yield return new WaitForSeconds(0.6f);
+                yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, 5.0f);
             }
             else
             {
@@ -2093,6 +2115,55 @@ namespace ArisStudio
             }
         }
 
+        private IEnumerator WaitForPreloadedAssetsRoutine(int expectedSessionVersion, float maxWaitSec)
+        {
+            // Give newly spawned load coroutines at least 2 frames to start.
+            yield return null;
+            yield return null;
+
+            var deadline = Time.realtimeSinceStartup + Mathf.Max(0.5f, maxWaitSec);
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                if (expectedSessionVersion != scheduleSessionVersion)
+                {
+                    yield break;
+                }
+
+                if (AreAllPreloadedAssetsReady())
+                {
+                    // One extra settle frame so instantiated Unity objects finish OnEnable/Start.
+                    yield return null;
+                    yield break;
+                }
+
+                yield return null;
+            }
+        }
+
+        private bool AreAllPreloadedAssetsReady()
+        {
+            if (loadedAssetSignatures == null || loadedAssetSignatures.Count == 0)
+            {
+                return true;
+            }
+
+            foreach (var sigKey in loadedAssetSignatures.Keys)
+            {
+                if (string.IsNullOrEmpty(sigKey)) continue;
+                var sep = sigKey.IndexOf(':');
+                if (sep <= 0 || sep >= sigKey.Length - 1) continue;
+
+                var typeKey = sigKey.Substring(0, sep);
+                var assetId = sigKey.Substring(sep + 1);
+                if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private bool IsPreloadAssetAlreadyLoaded(string loadType, string assetId)
         {
             switch (loadType)
@@ -2115,6 +2186,7 @@ namespace ArisStudio
                 case "voice":
                     return soundFactory != null && soundFactory.HasLoadedVoice(assetId);
                 case "bgs":
+                case "bgspr":
                 case "l2d":
                 case "spinebg":
                     return bgSprFactory != null && bgSprFactory.HasLoadedBgSpr(assetId);
