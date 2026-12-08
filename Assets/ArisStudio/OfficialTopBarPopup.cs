@@ -21,16 +21,32 @@ namespace ArisStudio
         private const string OfficialListInboxResourceName = "Common_List_Inbox";
         private const string OfficialCloseIconResourceName = "Common_Icon_Close";
         private const string OfficialAutoPatternResourceName = "Common_Btn_Normal_Y_S_Pt";
-        private const string OfficialAutoSweepFxResourceName = "FX_TEX_Img_UIButton_01";
-        private const string AdditiveShaderResourceName = "ArisStudioUiAdditive";
+        private const string OfficialAutoFlowLineTextureResourceName = "FX_TEX_Gra_W_06b";
+        private const string OfficialAutoFlowCardTextureResourceName = "FX_TEX_Gra_L_01_clamp";
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
 
         private const float OfficialSkewDegrees = 10f;
         private const float SliceScale1440To1080 = 4f / 3f;
         private const float UiHideFadeDuration = 0.50f;
-        private const float AutoCardPulseDuration = 0.50f;
-        private const float AutoSweepCycleDuration = 1.80f;
-        private const float AutoSweepActiveDuration = 0.85f;
+        private const float AutoCardFlashDuration = 0.50f;
+        // Official FX_UI_Button_Auto "line" animation: UV.x scrolls 0.0 -> 4.0 over 10.0s.
+        private const float AutoFlowScrollCyclesPerSecond = 0.4f;
+        // Official HDR gains (_Color.rgb = 11.98431 for "line", 5.99 for "fx_card") calibrated for LDR.
+        private const float AutoLineHdrScale = 3.0f;
+        private const float AutoCardHdrScale = 1.6f;
+        // Visible yellow card face inset, compensating Common_Bg_Raius5px_Shadow's drop shadow:
+        // the sprite's underside shadow is 15px tall, so the yellow face stops 11px above the button
+        // rect's bottom edge while it starts flush with the top edge (measured on a 1080p export:
+        // card y 32..110 vs button rect y 33..121).
+        private const float AutoFlowFaceInsetLeft = 3.5f;
+        private const float AutoFlowFaceInsetRight = 3.5f;
+        private const float AutoFlowFaceInsetBottom = 12.5f;
+        private const float AutoFlowFaceInsetTop = 0.5f;
+        // The card face is bright yellow, so an additive rim drawn strictly inside it is invisible.
+        // Pushing the ribbon ~1.5px past the outline makes it read as the official golden rim light
+        // while still hugging the card symmetrically on all four edges.
+        private const float AutoFlowLineOutset = 1.5f;
+        private const float AutoFlowCardOutset = 0f;
         private const float TopBarButtonWidth = 213f;
         private const float TopBarButtonHeight = 91.5f;
         private const float MenuPopupWidth = 542f;
@@ -49,8 +65,8 @@ namespace ArisStudio
         private static readonly Color MenuOpenBgColor = new Color(21f / 255f, 55f / 255f, 87f / 255f, 0.902f); // #153757 a=0.902
         private static readonly Color AutoActiveBgColor = new Color(246f / 255f, 233f / 255f, 75f / 255f, 1f); // #F6E94B
         private static readonly Color AutoActiveTextColor = new Color(75f / 255f, 33f / 255f, 22f / 255f, 1f); // #4B2116
-        private static readonly Color AutoPulseWarmColor = new Color(1f, 247f / 255f, 178f / 255f, 1f);
-        private static readonly Color AutoSweepGoldColor = new Color(1f, 218f / 255f, 117f / 255f, 1f); // #FFDA75
+        private static readonly Color AutoFlowLineColor = new Color(1f, 0.85332f, 0.45755f, 1f); // #FFDA75 (official startColor)
+        private static readonly Color AutoCardFlashColor = new Color(1f, 246f / 255f, 138f / 255f, 1f); // #FFF68A (official ColorOverLifetime)
 
         private static readonly Color MenuPopupBgColor = new Color(1f, 1f, 1f, 0.784f);
         private static readonly Color MenuItemNormalColor = new Color(44f / 255f, 69f / 255f, 100f / 255f, 1f); // #2C4564
@@ -98,13 +114,11 @@ namespace ArisStudio
         private bool topBarButtonsStyled;
 
         private GameObject autoSelectGo;
-        private UiImage autoFxCardPulseImage;
-        private UiImage autoFxSweepImage;
-        private RectTransform autoFxSweepRect;
+        private AutoButtonFlowGraphic autoFlowCardGraphic;
+        private AutoButtonFlowGraphic autoFlowLineGraphic;
         private bool wasAutoSelectActive;
-        private float autoPulseElapsed = AutoCardPulseDuration;
-        private float autoSweepElapsed;
-        private Material autoFxAdditiveMaterial;
+        private float autoCardFlashElapsed = AutoCardFlashDuration;
+        private float autoFlowScrollElapsed;
 
         private GameObject menuPopupRoot;
         private RectTransform menuPopupPanelRect;
@@ -126,7 +140,8 @@ namespace ArisStudio
         private Sprite skipInboxBgSprite;
         private Sprite closeIconSprite;
         private Sprite autoPatternSprite;
-        private Sprite autoSweepFxSprite;
+        private Texture2D autoFlowLineTexture;
+        private Texture2D autoFlowCardTexture;
 
         private readonly List<Sprite> ownedRuntimeSprites = new List<Sprite>();
         private readonly List<Text> managedTexts = new List<Text>();
@@ -219,20 +234,10 @@ namespace ArisStudio
             skipInboxBgSprite = null;
             closeIconSprite = null;
             autoPatternSprite = null;
-            autoSweepFxSprite = null;
-
-            if (autoFxAdditiveMaterial != null)
-            {
-                if (Application.isPlaying)
-                {
-                    Destroy(autoFxAdditiveMaterial);
-                }
-                else
-                {
-                    DestroyImmediate(autoFxAdditiveMaterial);
-                }
-                autoFxAdditiveMaterial = null;
-            }
+            autoFlowLineTexture = null;
+            autoFlowCardTexture = null;
+            autoFlowCardGraphic = null;
+            autoFlowLineGraphic = null;
         }
 
         private void Update()
@@ -802,59 +807,87 @@ namespace ArisStudio
                 AutoActiveTextColor,
                 addOutline8: true);
 
-            // 3. Official FX_UI_Button_Auto layer (0.5s card bright pulse + continuous warm-gold sweep glow).
-            var fxMask = CreateAutoCardClipMask(autoSelectTransform, "AutoFxSweepMask", uiLayer);
-            var additiveMat = GetOrCreateAutoAdditiveMaterial();
+            // 3. Official FX_UI_Button_Auto layer, both nodes of the retail prefab:
+            //    fx_card = FX_MESH_UI_Side_2 + FX_TEX_Gra_L_01_clamp (0.5s activation wipe)
+            //    line    = FX_MESH_UI_Side_1 + FX_TEX_Gra_W_06b (two symmetric golden streaks
+            //              chasing each other around the 10 deg skewed perimeter, forever).
+            var flowRootGo = new GameObject("AutoFlowFx", typeof(RectTransform));
+            flowRootGo.layer = uiLayer;
+            var flowRootRt = flowRootGo.GetComponent<RectTransform>();
+            flowRootRt.SetParent(autoSelectTransform, false);
+            flowRootRt.anchorMin = Vector2.zero;
+            flowRootRt.anchorMax = Vector2.one;
+            flowRootRt.offsetMin = new Vector2(AutoFlowFaceInsetLeft, AutoFlowFaceInsetBottom);
+            flowRootRt.offsetMax = new Vector2(-AutoFlowFaceInsetRight, -AutoFlowFaceInsetTop);
+            flowRootRt.localScale = Vector3.one;
 
-            var pulseGo = new GameObject("FxCardPulse", typeof(RectTransform), typeof(UiImage));
-            pulseGo.layer = uiLayer;
-            var pulseRt = pulseGo.GetComponent<RectTransform>();
-            pulseRt.SetParent(fxMask, false);
-            pulseRt.anchorMin = Vector2.zero;
-            pulseRt.anchorMax = Vector2.one;
-            pulseRt.offsetMin = Vector2.zero;
-            pulseRt.offsetMax = Vector2.zero;
-            pulseRt.localScale = Vector3.one;
+            autoFlowCardGraphic = CreateAutoFlowGraphic(
+                flowRootRt,
+                "FxCard",
+                AutoButtonFlowGraphic.FlowMesh.CardFace,
+                autoFlowCardTexture,
+                new Color(0f, 0f, 0f, 0f),
+                AutoCardHdrScale,
+                useAlphaChannelAsMask: true,
+                forceWhiteRgb: true,
+                flipVerticalUv: true,
+                repeatTexture: false,
+                outset: AutoFlowCardOutset);
 
-            autoFxCardPulseImage = pulseGo.GetComponent<UiImage>();
-            if (bgRadius10Sprite != null)
-            {
-                autoFxCardPulseImage.sprite = bgRadius10Sprite;
-                autoFxCardPulseImage.type = UiImage.Type.Sliced;
-                autoFxCardPulseImage.fillCenter = true;
-            }
-            if (additiveMat != null)
-            {
-                autoFxCardPulseImage.material = additiveMat;
-            }
-            autoFxCardPulseImage.color = new Color(AutoPulseWarmColor.r, AutoPulseWarmColor.g, AutoPulseWarmColor.b, 0f);
-            autoFxCardPulseImage.raycastTarget = false;
-            EnsureSkewComponent(pulseGo, OfficialSkewDegrees);
+            autoFlowLineGraphic = CreateAutoFlowGraphic(
+                flowRootRt,
+                "FxLine",
+                AutoButtonFlowGraphic.FlowMesh.BorderRibbon,
+                autoFlowLineTexture,
+                AutoFlowLineColor,
+                AutoLineHdrScale,
+                useAlphaChannelAsMask: false,
+                forceWhiteRgb: false,
+                flipVerticalUv: false,
+                repeatTexture: true,
+                outset: AutoFlowLineOutset);
 
-            var sweepGo = new GameObject("FxSweepGlow", typeof(RectTransform), typeof(UiImage));
-            sweepGo.layer = uiLayer;
-            autoFxSweepRect = sweepGo.GetComponent<RectTransform>();
-            autoFxSweepRect.SetParent(fxMask, false);
-            autoFxSweepRect.anchorMin = new Vector2(0.5f, 0.5f);
-            autoFxSweepRect.anchorMax = new Vector2(0.5f, 0.5f);
-            autoFxSweepRect.pivot = new Vector2(0.5f, 0.5f);
-            autoFxSweepRect.sizeDelta = new Vector2(138f, 138f);
-            autoFxSweepRect.anchoredPosition = new Vector2(-190f, 0f);
-            autoFxSweepRect.localRotation = Quaternion.Euler(0f, 0f, -12f);
-            autoFxSweepRect.localScale = Vector3.one;
+            autoCardFlashElapsed = 0f;
+            autoFlowScrollElapsed = 0f;
+        }
 
-            autoFxSweepImage = sweepGo.GetComponent<UiImage>();
-            if (autoSweepFxSprite != null)
-            {
-                autoFxSweepImage.sprite = autoSweepFxSprite;
-            }
-            if (additiveMat != null)
-            {
-                autoFxSweepImage.material = additiveMat;
-            }
-            autoFxSweepImage.color = new Color(AutoSweepGoldColor.r, AutoSweepGoldColor.g, AutoSweepGoldColor.b, 0f);
-            autoFxSweepImage.raycastTarget = false;
-            EnsureSkewComponent(sweepGo, OfficialSkewDegrees);
+        private AutoButtonFlowGraphic CreateAutoFlowGraphic(
+            RectTransform parent,
+            string name,
+            AutoButtonFlowGraphic.FlowMesh mesh,
+            Texture2D texture,
+            Color tint,
+            float hdrScale,
+            bool useAlphaChannelAsMask,
+            bool forceWhiteRgb,
+            bool flipVerticalUv,
+            bool repeatTexture,
+            float outset)
+        {
+            var go = new GameObject(name, typeof(RectTransform));
+            go.layer = parent.gameObject.layer;
+
+            var rt = go.GetComponent<RectTransform>();
+            rt.SetParent(parent, false);
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.localScale = Vector3.one;
+
+            var graphic = go.AddComponent<AutoButtonFlowGraphic>();
+            graphic.Configure(
+                mesh,
+                texture,
+                tint,
+                hdrScale,
+                useAlphaChannelAsMask,
+                forceWhiteRgb,
+                flipVerticalUv,
+                repeatTexture,
+                outset);
+            return graphic;
         }
 
         private RectTransform CreateAutoCardClipMask(Transform parent, string name, int uiLayer)
@@ -959,94 +992,53 @@ namespace ArisStudio
             if (!wasAutoSelectActive)
             {
                 wasAutoSelectActive = true;
-                autoPulseElapsed = 0f;
-                autoSweepElapsed = 0f;
+                autoCardFlashElapsed = 0f;
+                autoFlowScrollElapsed = 0f;
             }
 
             var dt = VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
 
-            // 1. 0.5s activation card bright pulse (fx_card alpha curve).
-            if (autoFxCardPulseImage != null)
+            // 1. fx_card: official 0.5s activation wipe. ColorOverLifetime #FFF68A -> black with
+            //    _Main_Texture_No = 1, while UV.y rides the official offset curve.
+            if (autoFlowCardGraphic != null)
             {
-                if (autoPulseElapsed < AutoCardPulseDuration)
+                if (autoCardFlashElapsed < AutoCardFlashDuration)
                 {
-                    autoPulseElapsed += dt;
-                    var u = Mathf.Clamp01(autoPulseElapsed / AutoCardPulseDuration);
-                    float pulseAlpha;
-                    if (u < 0.18f)
-                    {
-                        pulseAlpha = Mathf.Lerp(0f, 0.58f, u / 0.18f);
-                    }
-                    else
-                    {
-                        var decayT = (u - 0.18f) / 0.82f;
-                        pulseAlpha = 0.58f * (1f - decayT) * (1f - decayT);
-                    }
-
-                    autoFxCardPulseImage.color = new Color(
-                        AutoPulseWarmColor.r,
-                        AutoPulseWarmColor.g,
-                        AutoPulseWarmColor.b,
-                        pulseAlpha);
+                    autoCardFlashElapsed += dt;
+                    var t = Mathf.Clamp01(autoCardFlashElapsed / AutoCardFlashDuration);
+                    var fade = 1f - t;
+                    autoFlowCardGraphic.color = new Color(
+                        AutoCardFlashColor.r * fade,
+                        AutoCardFlashColor.g * fade,
+                        AutoCardFlashColor.b * fade,
+                        fade);
+                    autoFlowCardGraphic.SetUvOffset(new Vector2(0f, SampleAutoCardWipeUvY(t)));
                 }
-                else if (autoFxCardPulseImage.color.a > 0f)
+                else if (autoFlowCardGraphic.color.a > 0f)
                 {
-                    autoFxCardPulseImage.color = new Color(
-                        AutoPulseWarmColor.r,
-                        AutoPulseWarmColor.g,
-                        AutoPulseWarmColor.b,
-                        0f);
+                    autoFlowCardGraphic.color = new Color(0f, 0f, 0f, 0f);
+                    autoFlowCardGraphic.SetUvOffset(Vector2.zero);
                 }
             }
 
-            // 2. Continuous periodic warm-gold diagonal light sweep (#FFDA75).
-            if (autoFxSweepImage != null && autoFxSweepRect != null)
+            // 2. line: official UV.x scroll 0.0 -> 4.0 over 10.0s (Repeat wrap). FX_MESH_UI_Side_1's
+            //    two halves both run UV.x 0 -> 1 around opposite sides, so the single scroll makes the
+            //    two symmetric streaks chase each other around the whole border.
+            if (autoFlowLineGraphic != null)
             {
-                autoSweepElapsed = (autoSweepElapsed + dt) % AutoSweepCycleDuration;
-                if (autoSweepElapsed <= AutoSweepActiveDuration)
-                {
-                    var sweepT = Mathf.Clamp01(autoSweepElapsed / AutoSweepActiveDuration);
-                    var easedT = sweepT * sweepT * (3f - 2f * sweepT);
-                    var x = Mathf.Lerp(-185f, 185f, easedT);
-                    var alpha = Mathf.Sin(sweepT * Mathf.PI) * 0.82f;
-
-                    autoFxSweepRect.anchoredPosition = new Vector2(x, 0f);
-                    autoFxSweepImage.color = new Color(
-                        AutoSweepGoldColor.r,
-                        AutoSweepGoldColor.g,
-                        AutoSweepGoldColor.b,
-                        alpha);
-                }
-                else if (autoFxSweepImage.color.a > 0f)
-                {
-                    autoFxSweepImage.color = new Color(
-                        AutoSweepGoldColor.r,
-                        AutoSweepGoldColor.g,
-                        AutoSweepGoldColor.b,
-                        0f);
-                }
+                autoFlowScrollElapsed += dt;
+                autoFlowLineGraphic.SetUvOffset(new Vector2(
+                    Mathf.Repeat(autoFlowScrollElapsed * AutoFlowScrollCyclesPerSecond, 4f),
+                    0f));
             }
         }
 
-        private Material GetOrCreateAutoAdditiveMaterial()
+        private static float SampleAutoCardWipeUvY(float t)
         {
-            if (autoFxAdditiveMaterial != null)
-            {
-                return autoFxAdditiveMaterial;
-            }
-
-            var shader = Resources.Load<Shader>(AdditiveShaderResourceName) ?? Shader.Find("ArisStudio/UIAdditive");
-            if (shader == null)
-            {
-                return null;
-            }
-
-            autoFxAdditiveMaterial = new Material(shader)
-            {
-                name = "RuntimeAutoButtonFxAdditive",
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            return autoFxAdditiveMaterial;
+            // Official fx_card UV.y offset curve: (0.175, -1.0), (0.473, -0.1365), (1.0, +0.1395).
+            if (t <= 0.175f) return -1f;
+            if (t <= 0.473f) return Mathf.Lerp(-1f, -0.1365f, (t - 0.175f) / 0.298f);
+            return Mathf.Lerp(-0.1365f, 0.1395f, (t - 0.473f) / 0.527f);
         }
 
         private void ApplyMenuButtonOpenState(bool isOpen)
@@ -1158,9 +1150,14 @@ namespace ArisStudio
                 autoPatternSprite = LoadOwnedSprite(OfficialAutoPatternResourceName, Vector4.zero);
             }
 
-            if (autoSweepFxSprite == null)
+            if (autoFlowLineTexture == null)
             {
-                autoSweepFxSprite = LoadOwnedSprite(OfficialAutoSweepFxResourceName, Vector4.zero);
+                autoFlowLineTexture = Resources.Load<Texture2D>(OfficialAutoFlowLineTextureResourceName);
+            }
+
+            if (autoFlowCardTexture == null)
+            {
+                autoFlowCardTexture = Resources.Load<Texture2D>(OfficialAutoFlowCardTextureResourceName);
             }
         }
 
