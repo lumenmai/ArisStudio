@@ -1054,6 +1054,7 @@ namespace ArisStudio.Image
                     {
                         mainTexture = textures[i]
                     };
+                    Spr.SprState.ConfigureStraightAlphaMode(mat, true);
                     materials[i] = mat;
                     handle.Materials.Add(mat);
                 }
@@ -1061,7 +1062,20 @@ namespace ArisStudio.Image
                 var sprAtlasAsset = SpineAtlasAsset.CreateRuntimeInstance(atlasTextAsset, materials, true);
                 handle.AtlasAsset = sprAtlasAsset;
 
-                var attachmentLoader = new AtlasAttachmentLoader(sprAtlasAsset.GetAtlas());
+                var atlas = sprAtlasAsset.GetAtlas();
+                if (atlas != null && atlas.Pages != null)
+                {
+                    for (var i = 0; i < atlas.Pages.Count; i++)
+                    {
+                        var page = atlas.Pages[i];
+                        if (page != null && page.rendererObject is Material pageMat)
+                        {
+                            Spr.SprState.ConfigureStraightAlphaMode(pageMat, !page.pma);
+                        }
+                    }
+                }
+
+                var attachmentLoader = new AtlasAttachmentLoader(atlas);
                 var binary = new SkeletonBinary(attachmentLoader)
                 {
                     Scale = scale

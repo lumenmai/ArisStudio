@@ -915,9 +915,9 @@ namespace ArisStudio
             rt.anchorMin = Vector2.zero;
             rt.anchorMax = Vector2.one;
             rt.pivot = new Vector2(0.5f, 0.5f);
-            // Slight upward optical offset compensates for Common_Bg_Raius5px_Shadow bottom drop shadow.
-            rt.offsetMin = new Vector2(0f, 8f);
-            rt.offsetMax = new Vector2(0f, -2f);
+            // Compensate for Common_Bg_Raius5px_Shadow bottom drop shadow (15px) and uppercase Latin font baseline.
+            rt.offsetMin = new Vector2(-1f, 15.5f);
+            rt.offsetMax = new Vector2(-1f, 5.5f);
 
             txt.text = labelContent;
             txt.font = currentFont != null ? currentFont : ResolveFallbackFont();

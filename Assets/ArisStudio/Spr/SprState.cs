@@ -348,30 +348,6 @@ namespace ArisStudio.Spr
             }
 
             var resolvedBlink = ResolveEyeCloseAnimation("01");
-            if (string.IsNullOrEmpty(resolvedBlink))
-            {
-                var data = sa.Skeleton.Data;
-                var eyeClose01 = data.FindAnimation("Eye_Close_01");
-                if (eyeClose01 != null)
-                {
-                    resolvedBlink = eyeClose01.Name;
-                }
-                else if (data.Animations != null)
-                {
-                    for (var i = 0; i < data.Animations.Count; i++)
-                    {
-                        var anim = data.Animations.Items[i];
-                        if (anim == null || string.IsNullOrEmpty(anim.Name)) continue;
-                        if (anim.Name.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            anim.Name.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            resolvedBlink = anim.Name;
-                            break;
-                        }
-                    }
-                }
-            }
-
             if (!string.IsNullOrEmpty(resolvedBlink))
             {
                 eyeCloseName = resolvedBlink;
@@ -994,10 +970,10 @@ namespace ArisStudio.Spr
                 return null;
             }
 
-            var eyeCloseCandidates = new List<Spine.Animation>();
-            Spine.Animation exactMatch = null;
-            Spine.Animation default01Match = null;
+            var trimmedState = stateName.Trim();
 
+            // 严格匹配与当前表情对应的 Eye_Close_<stateName>（如 01 -> Eye_Close_01、S2_01 -> Eye_Close_S2_01），
+            // 不再向其他无专属眨眼动画的情绪差分强行回退 Eye_Close_01，避免切到笑眼/惊慌/哭泣等表情时被迫眨眼穿帮。
             for (var i = 0; i < animations.Count; i++)
             {
                 var anim = animations.Items[i];
@@ -1005,45 +981,17 @@ namespace ArisStudio.Spr
                 var name = anim.Name;
                 var isEyeCloseAnim = name.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                      name.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (!isEyeCloseAnim) continue;
+                if (!isEyeCloseAnim || name.Equals(trimmedState, StringComparison.OrdinalIgnoreCase)) continue;
 
-                eyeCloseCandidates.Add(anim);
-
-                if (name.Equals("Eye_Close_" + stateName, StringComparison.OrdinalIgnoreCase) ||
-                    name.EndsWith("lose_" + stateName, StringComparison.OrdinalIgnoreCase))
+                if (name.Equals("Eye_Close_" + trimmedState, StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("EyeClose_" + trimmedState, StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith("lose_" + trimmedState, StringComparison.OrdinalIgnoreCase))
                 {
-                    exactMatch = anim;
-                }
-
-                if (name.Equals("Eye_Close_01", StringComparison.OrdinalIgnoreCase))
-                {
-                    default01Match = anim;
+                    return name;
                 }
             }
 
-            if (exactMatch != null && !exactMatch.Name.Equals(stateName, StringComparison.OrdinalIgnoreCase))
-            {
-                return exactMatch.Name;
-            }
-
-            Spine.Animation fallback = default01Match;
-            if (fallback == null && eyeCloseCandidates.Count == 1)
-            {
-                fallback = eyeCloseCandidates[0];
-            }
-
-            if (fallback == null || fallback.Name.Equals(stateName, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            var stateAnim = data.FindAnimation(stateName);
-            if (IsClosedEyeExpressionAnimation(data, stateAnim, fallback))
-            {
-                return null;
-            }
-
-            return fallback.Name;
+            return null;
         }
 
         private static bool IsClosedEyeStateName(string name)
@@ -1056,81 +1004,6 @@ namespace ArisStudio.Spr
                    name.IndexOf("wink", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    name.IndexOf("sleep", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    name.IndexOf("closed", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        /// <summary>
-        /// 检测表情动画本身是否已将眼部切换为闭眼/隐藏睁眼图层，避免在闭眼类表情上错误叠加 Eye_Close 眨眼。
-        /// </summary>
-        private static bool IsClosedEyeExpressionAnimation(
-            SkeletonData data,
-            Spine.Animation stateAnim,
-            Spine.Animation eyeCloseAnim)
-        {
-            if (data == null || stateAnim == null || stateAnim.Timelines == null)
-            {
-                return false;
-            }
-
-            HashSet<int> blinkSlotIndices = null;
-            if (eyeCloseAnim != null && eyeCloseAnim.Timelines != null)
-            {
-                for (var i = 0; i < eyeCloseAnim.Timelines.Count; i++)
-                {
-                    if (eyeCloseAnim.Timelines.Items[i] is AttachmentTimeline blinkTl)
-                    {
-                        if (blinkSlotIndices == null) blinkSlotIndices = new HashSet<int>();
-                        blinkSlotIndices.Add(blinkTl.SlotIndex);
-                    }
-                }
-            }
-
-            var slots = data.Slots;
-            var timelines = stateAnim.Timelines;
-            for (var i = 0; i < timelines.Count; i++)
-            {
-                if (!(timelines.Items[i] is AttachmentTimeline attTl)) continue;
-
-                var slotIdx = attTl.SlotIndex;
-                var slotName = slots != null && slotIdx >= 0 && slotIdx < slots.Count && slots.Items[slotIdx] != null
-                    ? slots.Items[slotIdx].Name ?? string.Empty
-                    : string.Empty;
-                var isBlinkSlot = blinkSlotIndices != null && blinkSlotIndices.Contains(slotIdx);
-                var isEyeSlot = isBlinkSlot || slotName.IndexOf("eye", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                var attNames = attTl.AttachmentNames;
-                if (attNames == null) continue;
-                for (var j = 0; j < attNames.Length; j++)
-                {
-                    var attName = attNames[j];
-                    if (string.IsNullOrEmpty(attName))
-                    {
-                        // 表情隐藏了眨眼目标眼部槽位（常见于切换到独立闭眼图层），视为闭眼类表情
-                        if (isBlinkSlot)
-                        {
-                            return true;
-                        }
-                        continue;
-                    }
-
-                    if (attName.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        attName.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        attName.IndexOf("close_eye", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        attName.IndexOf("wink", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        attName.IndexOf("sleep", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        return true;
-                    }
-
-                    if (isEyeSlot &&
-                        (attName.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                         attName.IndexOf("shut", StringComparison.OrdinalIgnoreCase) >= 0))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
         }
     }
 }
