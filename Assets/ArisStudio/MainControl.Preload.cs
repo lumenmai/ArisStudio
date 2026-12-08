@@ -1,0 +1,504 @@
+﻿using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using ArisStudio.Core;
+using ArisStudio.Image;
+using ArisStudio.Sound;
+using ArisStudio.Spr;
+using UnityEngine;
+
+namespace ArisStudio
+{
+    public partial class MainControl : MonoBehaviour
+    {
+        // ReSharper disable Unity.PerformanceAnalysis
+        public void PreLoad(string text)
+        {
+            PreLoad(text, -1, false);
+        }
+
+        private static string BuildPreloadSignatureKey(string loadType, string assetId)
+        {
+            if (string.IsNullOrEmpty(loadType) || string.IsNullOrEmpty(assetId)) return null;
+            switch (loadType)
+            {
+                case "spr":
+                case "sprc":
+                case "custom":
+                case "customc":
+                case "char":
+                case "charc":
+                    return $"spr:{assetId}";
+                case "bg":
+                    return $"bg:{assetId}";
+                case "cover":
+                    return $"cover:{assetId}";
+                case "bgm":
+                    return $"bgm:{assetId}";
+                case "se":
+                    return $"se:{assetId}";
+                case "voice":
+                    return $"voice:{assetId}";
+                case "amb":
+                case "ambience":
+                    return $"amb:{assetId}";
+                case "bgs":
+                case "l2d":
+                case "spinebg":
+                    return $"bgspr:{assetId}";
+                case "video":
+                    return $"video:{assetId}";
+                default:
+                    return null;
+            }
+        }
+
+        private IEnumerator WaitForPreloadedAssetsRoutine(int expectedSessionVersion, float maxWaitSec)
+        {
+            // Give newly spawned load coroutines at least 2 frames to start.
+            yield return null;
+            yield return null;
+
+            var deadline = Time.realtimeSinceStartup + Mathf.Max(0.5f, maxWaitSec);
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                if (expectedSessionVersion != scheduleSessionVersion)
+                {
+                    yield break;
+                }
+
+                if (AreAllPreloadedAssetsReady())
+                {
+                    // One extra settle frame so instantiated Unity objects finish OnEnable/Start.
+                    yield return null;
+                    yield break;
+                }
+
+                yield return null;
+            }
+        }
+
+        public bool AreAllPreloadedAssetsReady()
+        {
+            if (loadedAssetSignatures == null || loadedAssetSignatures.Count == 0)
+            {
+                return true;
+            }
+
+            foreach (var sigKey in loadedAssetSignatures.Keys)
+            {
+                if (string.IsNullOrEmpty(sigKey)) continue;
+                var sep = sigKey.IndexOf(':');
+                if (sep <= 0 || sep >= sigKey.Length - 1) continue;
+
+                var typeKey = sigKey.Substring(0, sep);
+                var assetId = sigKey.Substring(sep + 1);
+                if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool IsPreloadAssetAlreadyLoaded(string loadType, string assetId)
+        {
+            switch (loadType)
+            {
+                case "spr":
+                case "sprc":
+                case "custom":
+                case "customc":
+                case "char":
+                case "charc":
+                    return sprFactory != null && sprFactory.HasLoadedSpr(assetId);
+                case "bg":
+                    return imageFactory != null && imageFactory.HasLoadedBg(assetId);
+                case "cover":
+                    return imageFactory != null && imageFactory.HasLoadedCover(assetId);
+                case "bgm":
+                    return soundFactory != null && soundFactory.HasLoadedBgm(assetId);
+                case "se":
+                    return soundFactory != null && soundFactory.HasLoadedSe(assetId);
+                case "voice":
+                    return soundFactory != null && soundFactory.HasLoadedVoice(assetId);
+                case "amb":
+                case "ambience":
+                    return soundFactory != null && soundFactory.HasLoadedAmbience(assetId);
+                case "bgs":
+                case "bgspr":
+                case "l2d":
+                case "spinebg":
+                    return bgSprFactory != null && bgSprFactory.HasLoadedBgSpr(assetId);
+                case "video":
+                    return videoFactory != null && videoFactory.HasLoadedVideo(assetId);
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryExtractBracketList(string rawText, out string[] items)
+        {
+            items = Array.Empty<string>();
+            if (string.IsNullOrEmpty(rawText)) return false;
+            var openIdx = rawText.IndexOf('[');
+            if (openIdx < 0) return false;
+            var closeIdx = rawText.IndexOf(']', openIdx + 1);
+            if (closeIdx <= openIdx) return false;
+
+            var inner = rawText.Substring(openIdx + 1, closeIdx - openIdx - 1);
+            items = inner.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 0; i < items.Length; i++)
+            {
+                items[i] = items[i].Trim();
+            }
+            return items.Length > 0;
+        }
+
+        private bool PreLoad(string text, int expandedLineIndex, bool skipIfLoaded)
+        {
+            try
+            {
+                var textSplit = CommandTokenizer.SplitValues(text ?? string.Empty);
+                if (textSplit.Length < 4) return false;
+
+                var loadType = textSplit[1].ToLowerInvariant();
+                var assetId = textSplit[2];
+                var normalizedSignature = string.Join(" ", textSplit);
+                var sigKey = BuildPreloadSignatureKey(loadType, assetId);
+
+                if (skipIfLoaded &&
+                    !string.IsNullOrEmpty(sigKey) &&
+                    IsPreloadAssetAlreadyLoaded(loadType, assetId) &&
+                    loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
+                    string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                var startedAsyncLoad = false;
+                switch (loadType)
+                {
+                    case "spr":
+                    {
+                        sprFactory.CreateSprGameObjectWithDef(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "sprc":
+                    {
+                        sprFactory.CreateSprGameObjectWithComm(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "custom":
+                    {
+                        if (!TryExtractBracketList(text, out var customImgList) || textSplit.Length < 6) break;
+                        sprFactory.CreateCustomGameObjectWithDef(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], textSplit[5],
+                            customImgList);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "customc":
+                    {
+                        if (!TryExtractBracketList(text, out var customImgList) || textSplit.Length < 6) break;
+                        sprFactory.CreateCustomGameObjectWithComm(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], textSplit[5],
+                            customImgList);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "char":
+                    {
+                        if (!TryExtractBracketList(text, out var charImgList) || textSplit.Length < 5) break;
+                        sprFactory.CreateCharGameObjectWithDef(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], charImgList);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "charc":
+                    {
+                        if (!TryExtractBracketList(text, out var charImgList) || textSplit.Length < 5) break;
+                        sprFactory.CreateCharGameObjectWithComm(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], charImgList);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "bg":
+                    {
+                        imageFactory.LoadBackground(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "cover":
+                    {
+                        imageFactory.LoadCover(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "bgm":
+                    {
+                        soundFactory.LoadBgm(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "se":
+                    {
+                        soundFactory.LoadSoundEffect(assetId, textSplit[3]);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "voice":
+                    {
+                        var voiceRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
+                        soundFactory.LoadVoice(assetId, voiceRelPath);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "amb":
+                    case "ambience":
+                    {
+                        var ambRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
+                        soundFactory.LoadAmbience(assetId, ambRelPath);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "bgs":
+                    case "l2d":
+                    {
+                        var bgScale = 0f;
+                        string bgAnim = null;
+                        string boundBgm = null;
+                        var positional = new List<string>(2);
+                        for (var i = 4; i < textSplit.Length; i++)
+                        {
+                            var tok = textSplit[i];
+                            if (tok.StartsWith("bgm=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                boundBgm = tok.Substring(4);
+                            }
+                            else
+                            {
+                                positional.Add(tok);
+                            }
+                        }
+
+                        if (positional.Count >= 1)
+                        {
+                            if (float.TryParse(positional[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedScale))
+                            {
+                                bgScale = parsedScale;
+                                if (positional.Count >= 2)
+                                {
+                                    bgAnim = positional[1];
+                                }
+                            }
+                            else
+                            {
+                                bgAnim = positional[0];
+                            }
+                        }
+
+                        bgSprFactory.LoadBgSpr(assetId, textSplit[3], bgScale, bgAnim, boundBgm);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "spinebg":
+                    {
+                        var sbScale = 0f;
+                        string sbAnim = null;
+                        if (textSplit.Length >= 5)
+                        {
+                            if (float.TryParse(textSplit[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedScale))
+                            {
+                                sbScale = parsedScale;
+                                if (textSplit.Length >= 6)
+                                {
+                                    sbAnim = textSplit[5];
+                                }
+                            }
+                            else
+                            {
+                                sbAnim = textSplit[4];
+                            }
+                        }
+
+                        bgSprFactory.LoadSpineBg(assetId, textSplit[3], sbScale, sbAnim);
+                        startedAsyncLoad = true;
+                        break;
+                    }
+                    case "video":
+                    {
+                        var videoRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
+                        videoFactory.LoadVideo(assetId, videoRelPath);
+                        break;
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(sigKey))
+                {
+                    loadedAssetSignatures[sigKey] = normalizedSignature;
+                }
+
+                return startedAsyncLoad;
+            }
+            catch (Exception e)
+            {
+                var prefix = FormatSourceLinePrefix(expandedLineIndex);
+                debugConsole?.PrintLog($"{prefix}{e.Message}");
+                if (!string.IsNullOrEmpty(prefix))
+                {
+                    Debug.LogError($"{prefix}PreLoad error for '{text}': {e}");
+                }
+                else
+                {
+                    Debug.LogException(e);
+                }
+                return false;
+            }
+        }
+
+        private int PreLoadIncremental(string[] texts, List<string> implicitPreloadCommands)
+        {
+            targetList.Clear();
+            bookmarkList.Clear();
+            return ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: false);
+        }
+
+        private void PreLoad(string[] texts, List<string> implicitPreloadCommands = null, int[] sourceLineMap = null)
+        {
+            Initialize();
+            expandedToSourceLine = sourceLineMap ?? Array.Empty<int>();
+            ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: true);
+        }
+
+        private int ScanTargetsAndPreload(
+            string[] texts,
+            List<string> implicitPreloadCommands,
+            bool skipIfLoaded,
+            bool handleLoadEnd)
+        {
+            var newLoadsStarted = 0;
+
+            if (implicitPreloadCommands != null)
+            {
+                foreach (var cmd in implicitPreloadCommands)
+                {
+                    if (!string.IsNullOrWhiteSpace(cmd))
+                    {
+                        if (PreLoad(cmd.Trim(), -1, skipIfLoaded))
+                        {
+                            newLoadsStarted++;
+                        }
+                    }
+                }
+            }
+
+            if (texts != null)
+            {
+                var seenLoadEnd = false;
+                for (var lineIndex = 0; lineIndex < texts.Length; lineIndex++)
+                {
+                    var text = texts[lineIndex].Trim();
+                    if (text.StartsWith("target ", StringComparison.OrdinalIgnoreCase) ||
+                        text.StartsWith("target\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var targetName = text.Substring(7).Trim();
+                        if (string.IsNullOrEmpty(targetName))
+                        {
+                            var emptyMsg = $"{FormatSourceLinePrefix(lineIndex)}Empty target name.";
+                            Debug.LogWarning(emptyMsg);
+                            debugConsole?.PrintLog($"<color=yellow>{emptyMsg}</color>");
+                        }
+                        else
+                        {
+                            if (targetList.TryGetValue(targetName, out var existingLine))
+                            {
+                                var dupMsg = $"{FormatSourceLinePrefix(lineIndex)}Duplicate target '{targetName}' (overwriting line {existingLine} with {lineIndex}).";
+                                Debug.LogWarning(dupMsg);
+                                debugConsole?.PrintLog($"<color=yellow>{dupMsg}</color>");
+                            }
+
+                            targetList[targetName] = lineIndex;
+                        }
+                    }
+                    else if (text.StartsWith("bookmark ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("bookmark\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var bookmarkId = text.Substring(9).Trim();
+                        if (string.IsNullOrEmpty(bookmarkId))
+                        {
+                            var emptyMsg = $"{FormatSourceLinePrefix(lineIndex)}Empty bookmark id.";
+                            Debug.LogWarning(emptyMsg);
+                            debugConsole?.PrintLog($"<color=yellow>{emptyMsg}</color>");
+                        }
+                        else
+                        {
+                            if (bookmarkList.TryGetValue(bookmarkId, out var existingBookmarkLine))
+                            {
+                                var dupMsg = $"{FormatSourceLinePrefix(lineIndex)}Duplicate bookmark '{bookmarkId}' (overwriting line {existingBookmarkLine} with {lineIndex}).";
+                                Debug.LogWarning(dupMsg);
+                                debugConsole?.PrintLog($"<color=yellow>{dupMsg}</color>");
+                            }
+
+                            bookmarkList[bookmarkId] = lineIndex;
+                        }
+                    }
+                    else if (text.StartsWith("skip ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("skip\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        HandleSkipMetadataCommand(text, logToConsole: false);
+                    }
+                    else if (!seenLoadEnd &&
+                             (text.StartsWith("user ", StringComparison.OrdinalIgnoreCase) ||
+                              text.StartsWith("user\t", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        HandleUserCommand(text);
+                    }
+                    else if (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("load end\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        seenLoadEnd = true;
+                        if (handleLoadEnd)
+                        {
+                            runLineNumber = lineIndex;
+                            isPlaying = false;
+                            debugConsole.PrintLog($"PreLoad End at {runLineNumber}");
+                        }
+                    }
+                    else if (text.StartsWith("load ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("load\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (PreLoad(text, lineIndex, skipIfLoaded))
+                        {
+                            newLoadsStarted++;
+                        }
+                    }
+                    else if (text.StartsWith("amb load ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("amb\tload ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("amb load\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var ambTokens = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (ambTokens.Length >= 4)
+                        {
+                            var normalizedLoad = $"load amb {ambTokens[2]} {string.Join(" ", ambTokens, 3, ambTokens.Length - 3)}";
+                            if (PreLoad(normalizedLoad, lineIndex, skipIfLoaded))
+                            {
+                                newLoadsStarted++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            foreach (var t in targetList)
+            {
+                debugConsole?.PrintLog($"Target: <color=lime>{t.Key}</color> Line: <color=lime>{t.Value}</color>");
+            }
+
+            compiledScript = CompiledScript.CompileFromExpanded(texts, expandedToSourceLine);
+
+            return newLoadsStarted;
+        }
+    }
+}
