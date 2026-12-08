@@ -441,7 +441,7 @@ namespace ArisStudio.Sound
             }
 
             fadeScale = Mathf.Clamp01(initialFadeScale);
-            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            ClearLoopIntervalInternal(notifyOffline: false, resumeWithoutInterval: false);
             StopPrimarySources();
 
             currentClip = ac;
@@ -506,7 +506,7 @@ namespace ArisStudio.Sound
             }
 
             fadeScale = 0f;
-            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            ClearLoopIntervalInternal(notifyOffline: false, resumeWithoutInterval: false);
             StopPrimarySources();
 
             currentClip = ac;
@@ -551,10 +551,11 @@ namespace ArisStudio.Sound
             EnsureSources();
             if (bgm == null || clip == null) return;
             StopFade();
+            StopOldBgmFadeOut();
             down = false;
             isPaused = false;
             fadeScale = 1f;
-            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            ClearLoopIntervalInternal(notifyOffline: false, resumeWithoutInterval: false);
             StopPrimarySources();
 
             currentClip = clip;
@@ -661,6 +662,32 @@ namespace ArisStudio.Sound
             fadeScale = 1f;
             ApplyEffectiveVolume();
             OfflineAudioMixer.StopBgm();
+        }
+
+        public void ReleaseClips()
+        {
+            Stop();
+            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            currentClip = null;
+            if (bgm != null) bgm.clip = null;
+            if (loopCompanionSource != null) loopCompanionSource.clip = null;
+            if (fadeOutSource != null) fadeOutSource.clip = null;
+        }
+
+        public void DetachClipIfMatches(AudioClip clip)
+        {
+            if (clip == null) return;
+            if (fadeOutSource != null && ReferenceEquals(fadeOutSource.clip, clip))
+            {
+                StopOldBgmFadeOut();
+            }
+
+            if (ReferenceEquals(currentClip, clip) ||
+                (bgm != null && ReferenceEquals(bgm.clip, clip)) ||
+                (loopCompanionSource != null && ReferenceEquals(loopCompanionSource.clip, clip)))
+            {
+                ReleaseClips();
+            }
         }
 
         public void Loop()

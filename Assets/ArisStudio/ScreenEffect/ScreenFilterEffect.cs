@@ -1,12 +1,14 @@
 using System;
 using System.Collections;
 using System.Globalization;
+using ArisStudio.Core;
 using ArisStudio.Image;
+using ArisStudio.Spr;
 using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
 {
-    public class ScreenFilterEffect : MonoBehaviour
+    public class ScreenFilterEffect : MonoBehaviour, ISnappableStageModule
     {
         public DebugConsole debugConsole;
         public ImageFactory imageFactory;
@@ -50,6 +52,20 @@ namespace ArisStudio.ScreenEffect
         private Coroutine bgSepiaCoroutine;
         private Coroutine bgBlurCoroutine;
         private Coroutine bgTintCoroutine;
+
+        private float targetGray;
+        private float targetSepia;
+        private float targetBlur;
+        private float targetVignette;
+        private float targetInvert;
+        private float targetFlashAlpha;
+        private float targetTintAlpha;
+        private float targetWave;
+        private float targetTvNoise;
+        private float targetBgGray;
+        private float targetBgSepia;
+        private float targetBgBlur;
+        private float targetBgTintAlpha;
 
         private const float DefaultFilterDuration = 0f;
         private const float DefaultFlashDuration = 0.4f;
@@ -97,10 +113,66 @@ namespace ArisStudio.ScreenEffect
 
         private void OnDestroy()
         {
+            StopAllFilterCoroutines();
             if (filterMaterial != null)
             {
                 Destroy(filterMaterial);
                 filterMaterial = null;
+            }
+        }
+
+        public bool HasActiveTransition =>
+            grayCoroutine != null ||
+            sepiaCoroutine != null ||
+            blurCoroutine != null ||
+            vignetteCoroutine != null ||
+            invertCoroutine != null ||
+            flashCoroutine != null ||
+            tintCoroutine != null ||
+            waveCoroutine != null ||
+            tvNoiseCoroutine != null ||
+            bgGrayCoroutine != null ||
+            bgSepiaCoroutine != null ||
+            bgBlurCoroutine != null ||
+            bgTintCoroutine != null;
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (!HasActiveTransition) return;
+
+            var hadGray = grayCoroutine != null;
+            var hadSepia = sepiaCoroutine != null;
+            var hadBlur = blurCoroutine != null;
+            var hadVignette = vignetteCoroutine != null;
+            var hadInvert = invertCoroutine != null;
+            var hadFlash = flashCoroutine != null;
+            var hadTint = tintCoroutine != null;
+            var hadWave = waveCoroutine != null;
+            var hadTvNoise = tvNoiseCoroutine != null;
+            var hadBgGray = bgGrayCoroutine != null;
+            var hadBgSepia = bgSepiaCoroutine != null;
+            var hadBgBlur = bgBlurCoroutine != null;
+            var hadBgTint = bgTintCoroutine != null;
+
+            StopAllFilterCoroutines();
+
+            if (hadGray) gray = targetGray;
+            if (hadSepia) sepia = targetSepia;
+            if (hadBlur) blur = targetBlur;
+            if (hadVignette) vignette = targetVignette;
+            if (hadInvert) invert = targetInvert;
+            if (hadFlash) flashColor = new Color(flashColor.r, flashColor.g, flashColor.b, targetFlashAlpha);
+            if (hadTint) tintColor = new Color(tintColor.r, tintColor.g, tintColor.b, targetTintAlpha);
+            if (hadWave) wave = targetWave;
+            if (hadTvNoise) tvNoise = targetTvNoise;
+
+            if (hadBgGray || hadBgSepia || hadBgBlur || hadBgTint)
+            {
+                if (hadBgGray) bgGray = targetBgGray;
+                if (hadBgSepia) bgSepia = targetBgSepia;
+                if (hadBgBlur) bgBlur = targetBgBlur;
+                if (hadBgTint) bgTintColor = new Color(bgTintColor.r, bgTintColor.g, bgTintColor.b, targetBgTintAlpha);
+                SyncBgFilter();
             }
         }
 
@@ -122,6 +194,20 @@ namespace ArisStudio.ScreenEffect
             bgSepia = 0f;
             bgBlur = 0f;
             bgTintColor = new Color(DefaultRedFilterColor.r, DefaultRedFilterColor.g, DefaultRedFilterColor.b, 0f);
+
+            targetGray = 0f;
+            targetSepia = 0f;
+            targetBlur = 0f;
+            targetVignette = 0f;
+            targetInvert = 0f;
+            targetFlashAlpha = 0f;
+            targetTintAlpha = 0f;
+            targetWave = 0f;
+            targetTvNoise = 0f;
+            targetBgGray = 0f;
+            targetBgSepia = 0f;
+            targetBgBlur = 0f;
+            targetBgTintAlpha = 0f;
             SyncBgFilter();
         }
 
@@ -257,27 +343,27 @@ namespace ArisStudio.ScreenEffect
             {
                 case "gray":
                     ParseIntensityAndDuration(tokens, 2, out var grayVal, out var grayDur, defaultIntensity: DefaultGrayFilterIntensity);
-                    TweenScalar(ref grayCoroutine, () => gray, v => gray = v, grayVal, grayDur);
+                    TweenScalar(ref grayCoroutine, ref targetGray, () => gray, v => gray = v, () => grayCoroutine = null, grayVal, grayDur);
                     break;
 
                 case "sepia":
                     ParseIntensityAndDuration(tokens, 2, out var sepiaVal, out var sepiaDur);
-                    TweenScalar(ref sepiaCoroutine, () => sepia, v => sepia = v, sepiaVal, sepiaDur);
+                    TweenScalar(ref sepiaCoroutine, ref targetSepia, () => sepia, v => sepia = v, () => sepiaCoroutine = null, sepiaVal, sepiaDur);
                     break;
 
                 case "blur":
                     ParseIntensityAndDuration(tokens, 2, out var blurVal, out var blurDur);
-                    TweenScalar(ref blurCoroutine, () => blur, v => blur = v, blurVal, blurDur);
+                    TweenScalar(ref blurCoroutine, ref targetBlur, () => blur, v => blur = v, () => blurCoroutine = null, blurVal, blurDur);
                     break;
 
                 case "vignette":
                     ParseIntensityAndDuration(tokens, 2, out var vigVal, out var vigDur);
-                    TweenScalar(ref vignetteCoroutine, () => vignette, v => vignette = v, vigVal, vigDur);
+                    TweenScalar(ref vignetteCoroutine, ref targetVignette, () => vignette, v => vignette = v, () => vignetteCoroutine = null, vigVal, vigDur);
                     break;
 
                 case "invert":
                     ParseIntensityAndDuration(tokens, 2, out var invVal, out var invDur);
-                    TweenScalar(ref invertCoroutine, () => invert, v => invert = v, invVal, invDur);
+                    TweenScalar(ref invertCoroutine, ref targetInvert, () => invert, v => invert = v, () => invertCoroutine = null, invVal, invDur);
                     break;
 
                 case "red":
@@ -416,17 +502,18 @@ namespace ArisStudio.ScreenEffect
         public void SetTint(Color color, float intensity, float duration = DefaultFilterDuration)
         {
             tintColor = new Color(color.r, color.g, color.b, tintColor.a);
-            TweenScalar(ref tintCoroutine, () => tintColor.a, v => tintColor = new Color(tintColor.r, tintColor.g, tintColor.b, v), intensity, duration);
+            TweenScalar(ref tintCoroutine, ref targetTintAlpha, () => tintColor.a, v => tintColor = new Color(tintColor.r, tintColor.g, tintColor.b, v), () => tintCoroutine = null, intensity, duration);
         }
 
         public void SetWave(float intensity, float duration = DefaultFilterDuration)
         {
-            TweenScalar(ref waveCoroutine, () => wave, v => wave = v, intensity, duration);
+            TweenScalar(ref waveCoroutine, ref targetWave, () => wave, v => wave = v, () => waveCoroutine = null, intensity, duration);
         }
 
         public void PlayWaveShort(float intensity = 0.85f, float duration = DefaultWaveShortDuration)
         {
             StopCoroutineSafe(ref waveCoroutine);
+            targetWave = 0f;
             intensity = Mathf.Clamp01(intensity);
             if (duration <= 0f || intensity <= 0f)
             {
@@ -439,36 +526,29 @@ namespace ArisStudio.ScreenEffect
 
         public void SetTvNoise(float intensity, float duration = DefaultFilterDuration)
         {
-            TweenScalar(ref tvNoiseCoroutine, () => tvNoise, v => tvNoise = v, intensity, duration);
+            TweenScalar(ref tvNoiseCoroutine, ref targetTvNoise, () => tvNoise, v => tvNoise = v, () => tvNoiseCoroutine = null, intensity, duration);
         }
 
         public void SetBgGray(float intensity, float duration = DefaultFilterDuration)
         {
-            TweenScalar(ref bgGrayCoroutine, () => bgGray, v => { bgGray = v; SyncBgFilter(); }, intensity, duration);
+            TweenScalar(ref bgGrayCoroutine, ref targetBgGray, () => bgGray, v => { bgGray = v; SyncBgFilter(); }, () => bgGrayCoroutine = null, intensity, duration);
         }
 
         public void SetBgSepia(float intensity, float duration = DefaultFilterDuration)
         {
-            TweenScalar(ref bgSepiaCoroutine, () => bgSepia, v => { bgSepia = v; SyncBgFilter(); }, intensity, duration);
+            TweenScalar(ref bgSepiaCoroutine, ref targetBgSepia, () => bgSepia, v => { bgSepia = v; SyncBgFilter(); }, () => bgSepiaCoroutine = null, intensity, duration);
         }
 
         public void SetBgBlur(float intensity, float duration = DefaultFilterDuration)
         {
             var scaled = Mathf.Clamp(intensity, 0f, 3f);
-            StopCoroutineSafe(ref bgBlurCoroutine);
-            if (duration <= 0f)
-            {
-                bgBlur = scaled;
-                SyncBgFilter();
-                return;
-            }
-            bgBlurCoroutine = StartCoroutine(TweenScalarCoroutine(() => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, scaled, duration));
+            TweenScalar(ref bgBlurCoroutine, ref targetBgBlur, () => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, () => bgBlurCoroutine = null, scaled, duration, clamp01: false);
         }
 
         public void SetBgTint(Color color, float intensity, float duration = DefaultFilterDuration)
         {
             bgTintColor = new Color(color.r, color.g, color.b, bgTintColor.a);
-            TweenScalar(ref bgTintCoroutine, () => bgTintColor.a, v => { bgTintColor = new Color(bgTintColor.r, bgTintColor.g, bgTintColor.b, v); SyncBgFilter(); }, intensity, duration);
+            TweenScalar(ref bgTintCoroutine, ref targetBgTintAlpha, () => bgTintColor.a, v => { bgTintColor = new Color(bgTintColor.r, bgTintColor.g, bgTintColor.b, v); SyncBgFilter(); }, () => bgTintCoroutine = null, intensity, duration);
         }
 
         private void SyncBgFilter()
@@ -581,6 +661,7 @@ namespace ArisStudio.ScreenEffect
             }
 
             StopCoroutineSafe(ref flashCoroutine);
+            targetFlashAlpha = 0f;
 
             if (dur <= 0f)
             {
@@ -611,6 +692,19 @@ namespace ArisStudio.ScreenEffect
                 bgSepia = 0f;
                 bgBlur = 0f;
                 bgTintColor.a = 0f;
+                targetGray = 0f;
+                targetSepia = 0f;
+                targetBlur = 0f;
+                targetVignette = 0f;
+                targetInvert = 0f;
+                targetFlashAlpha = 0f;
+                targetTintAlpha = 0f;
+                targetWave = 0f;
+                targetTvNoise = 0f;
+                targetBgGray = 0f;
+                targetBgSepia = 0f;
+                targetBgBlur = 0f;
+                targetBgTintAlpha = 0f;
                 SyncBgFilter();
                 return;
             }
@@ -618,15 +712,15 @@ namespace ArisStudio.ScreenEffect
             // Tween each channel independently so subsequent commands (e.g. `filter clear 0.1`
             // followed immediately by `filter gray 1.0 0.2` or `filter flash`) only override
             // their own channel without cancelling the fade-out of other channels.
-            TweenScalar(ref grayCoroutine, () => gray, v => gray = v, 0f, duration);
-            TweenScalar(ref sepiaCoroutine, () => sepia, v => sepia = v, 0f, duration);
-            TweenScalar(ref blurCoroutine, () => blur, v => blur = v, 0f, duration);
-            TweenScalar(ref vignetteCoroutine, () => vignette, v => vignette = v, 0f, duration);
-            TweenScalar(ref invertCoroutine, () => invert, v => invert = v, 0f, duration);
-            TweenScalar(ref flashCoroutine, () => flashColor.a, v => flashColor.a = v, 0f, duration);
-            TweenScalar(ref tintCoroutine, () => tintColor.a, v => tintColor.a = v, 0f, duration);
-            TweenScalar(ref waveCoroutine, () => wave, v => wave = v, 0f, duration);
-            TweenScalar(ref tvNoiseCoroutine, () => tvNoise, v => tvNoise = v, 0f, duration);
+            TweenScalar(ref grayCoroutine, ref targetGray, () => gray, v => gray = v, () => grayCoroutine = null, 0f, duration);
+            TweenScalar(ref sepiaCoroutine, ref targetSepia, () => sepia, v => sepia = v, () => sepiaCoroutine = null, 0f, duration);
+            TweenScalar(ref blurCoroutine, ref targetBlur, () => blur, v => blur = v, () => blurCoroutine = null, 0f, duration);
+            TweenScalar(ref vignetteCoroutine, ref targetVignette, () => vignette, v => vignette = v, () => vignetteCoroutine = null, 0f, duration);
+            TweenScalar(ref invertCoroutine, ref targetInvert, () => invert, v => invert = v, () => invertCoroutine = null, 0f, duration);
+            TweenScalar(ref flashCoroutine, ref targetFlashAlpha, () => flashColor.a, v => flashColor.a = v, () => flashCoroutine = null, 0f, duration);
+            TweenScalar(ref tintCoroutine, ref targetTintAlpha, () => tintColor.a, v => tintColor.a = v, () => tintCoroutine = null, 0f, duration);
+            TweenScalar(ref waveCoroutine, ref targetWave, () => wave, v => wave = v, () => waveCoroutine = null, 0f, duration);
+            TweenScalar(ref tvNoiseCoroutine, ref targetTvNoise, () => tvNoise, v => tvNoise = v, () => tvNoiseCoroutine = null, 0f, duration);
             ClearBgFilters(duration);
         }
 
@@ -642,15 +736,18 @@ namespace ArisStudio.ScreenEffect
                 bgSepia = 0f;
                 bgBlur = 0f;
                 bgTintColor.a = 0f;
+                targetBgGray = 0f;
+                targetBgSepia = 0f;
+                targetBgBlur = 0f;
+                targetBgTintAlpha = 0f;
                 SyncBgFilter();
                 return;
             }
 
-            TweenScalar(ref bgGrayCoroutine, () => bgGray, v => { bgGray = v; SyncBgFilter(); }, 0f, duration);
-            TweenScalar(ref bgSepiaCoroutine, () => bgSepia, v => { bgSepia = v; SyncBgFilter(); }, 0f, duration);
-            StopCoroutineSafe(ref bgBlurCoroutine);
-            bgBlurCoroutine = StartCoroutine(TweenScalarCoroutine(() => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, 0f, duration));
-            TweenScalar(ref bgTintCoroutine, () => bgTintColor.a, v => { bgTintColor.a = v; SyncBgFilter(); }, 0f, duration);
+            TweenScalar(ref bgGrayCoroutine, ref targetBgGray, () => bgGray, v => { bgGray = v; SyncBgFilter(); }, () => bgGrayCoroutine = null, 0f, duration);
+            TweenScalar(ref bgSepiaCoroutine, ref targetBgSepia, () => bgSepia, v => { bgSepia = v; SyncBgFilter(); }, () => bgSepiaCoroutine = null, 0f, duration);
+            TweenScalar(ref bgBlurCoroutine, ref targetBgBlur, () => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, () => bgBlurCoroutine = null, 0f, duration, clamp01: false);
+            TweenScalar(ref bgTintCoroutine, ref targetBgTintAlpha, () => bgTintColor.a, v => { bgTintColor.a = v; SyncBgFilter(); }, () => bgTintCoroutine = null, 0f, duration);
         }
 
         private IEnumerator WaveShortCoroutine(float peakIntensity, float duration)
@@ -681,21 +778,35 @@ namespace ArisStudio.ScreenEffect
             waveCoroutine = null;
         }
 
-        private void TweenScalar(ref Coroutine slot, Func<float> getter, Action<float> setter, float target, float duration)
+        private void TweenScalar(
+            ref Coroutine slot,
+            ref float targetField,
+            Func<float> getter,
+            Action<float> setter,
+            Action clearSlot,
+            float target,
+            float duration,
+            bool clamp01 = true)
         {
             StopCoroutineSafe(ref slot);
 
-            target = Mathf.Clamp01(target);
+            target = clamp01 ? Mathf.Clamp01(target) : target;
+            targetField = target;
             if (duration <= 0f)
             {
                 setter(target);
                 return;
             }
 
-            slot = StartCoroutine(TweenScalarCoroutine(getter, setter, target, duration));
+            slot = StartCoroutine(TweenScalarCoroutine(getter, setter, clearSlot, target, duration));
         }
 
-        private IEnumerator TweenScalarCoroutine(Func<float> getter, Action<float> setter, float target, float duration)
+        private IEnumerator TweenScalarCoroutine(
+            Func<float> getter,
+            Action<float> setter,
+            Action clearSlot,
+            float target,
+            float duration)
         {
             var start = getter();
             var elapsed = 0f;
@@ -709,6 +820,7 @@ namespace ArisStudio.ScreenEffect
             }
 
             setter(target);
+            clearSlot?.Invoke();
         }
 
         private IEnumerator FlashCoroutine(Color color, float duration)
@@ -845,20 +957,35 @@ namespace ArisStudio.ScreenEffect
         public const int UiLayer = 5;
         public const int AboveAllFxLayer = 30;
 
+        private static readonly Vector3 StageBaselinePosition =
+            new Vector3(0f, OfficialScenarioSpace.SlotPivotWorldY, -10f);
+
         private static Camera mainCam;
         private static Camera uiOverlayCamera;
         private static Camera aboveAllFxCamera;
         private static Canvas backSideCanvas;
         private static Canvas frontSideCanvas;
-        private static Vector3 capturedUiCamPos;
-        private static Quaternion capturedUiCamRot;
-        private static float capturedUiCamOrtho = 10f;
-        private static bool uiPoseCaptured;
+        private static int backSideLayerFingerprint;
+        private static int frontSideLayerFingerprint;
+        private static bool layerSyncRequested = true;
         private static UiCameraSeparationDriver driver;
 
         public static Camera UiOverlayCamera => uiOverlayCamera;
         public static Camera AboveAllFxCamera => aboveAllFxCamera;
         public static bool IsInitialized => uiOverlayCamera != null && aboveAllFxCamera != null;
+
+        public static void RequestLayerSync()
+        {
+            layerSyncRequested = true;
+        }
+
+        private static float ComputeStageBaselineOrthoSize(Camera cam)
+        {
+            var aspect = cam != null && cam.aspect > 0.001f
+                ? cam.aspect
+                : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+            return OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
+        }
 
         public static void EnsureInitialized()
         {
@@ -870,15 +997,7 @@ namespace ArisStudio.ScreenEffect
             }
             if (mainCam == null) return;
 
-            if (!uiPoseCaptured)
-            {
-                capturedUiCamPos = mainCam.transform.position;
-                capturedUiCamRot = mainCam.transform.rotation;
-                capturedUiCamOrtho = mainCam.orthographic && mainCam.orthographicSize > 0.01f
-                    ? mainCam.orthographicSize
-                    : 10f;
-                uiPoseCaptured = true;
-            }
+            var stageOrtho = ComputeStageBaselineOrthoSize(mainCam);
 
             if (uiOverlayCamera == null)
             {
@@ -896,9 +1015,9 @@ namespace ArisStudio.ScreenEffect
                 uiOverlayCamera.clearFlags = CameraClearFlags.Depth;
                 uiOverlayCamera.cullingMask = 1 << UiLayer;
                 uiOverlayCamera.orthographic = true;
-                uiOverlayCamera.orthographicSize = capturedUiCamOrtho;
-                uiOverlayCamera.transform.position = capturedUiCamPos;
-                uiOverlayCamera.transform.rotation = capturedUiCamRot;
+                uiOverlayCamera.orthographicSize = stageOrtho;
+                uiOverlayCamera.transform.position = StageBaselinePosition;
+                uiOverlayCamera.transform.rotation = Quaternion.identity;
                 uiOverlayCamera.useOcclusionCulling = false;
             }
 
@@ -917,10 +1036,10 @@ namespace ArisStudio.ScreenEffect
 
                 aboveAllFxCamera.clearFlags = CameraClearFlags.Depth;
                 aboveAllFxCamera.cullingMask = 1 << AboveAllFxLayer;
-                aboveAllFxCamera.orthographic = mainCam.orthographic;
-                aboveAllFxCamera.orthographicSize = mainCam.orthographicSize;
-                aboveAllFxCamera.transform.position = mainCam.transform.position;
-                aboveAllFxCamera.transform.rotation = mainCam.transform.rotation;
+                aboveAllFxCamera.orthographic = true;
+                aboveAllFxCamera.orthographicSize = stageOrtho;
+                aboveAllFxCamera.transform.position = StageBaselinePosition;
+                aboveAllFxCamera.transform.rotation = Quaternion.identity;
                 aboveAllFxCamera.useOcclusionCulling = false;
             }
 
@@ -930,6 +1049,7 @@ namespace ArisStudio.ScreenEffect
                          ?? uiOverlayCamera.gameObject.AddComponent<UiCameraSeparationDriver>();
             }
 
+            layerSyncRequested = true;
             SyncOverlayCameras();
         }
 
@@ -945,13 +1065,17 @@ namespace ArisStudio.ScreenEffect
 
             ResolveCanvases();
 
+            var forceLayerSync = layerSyncRequested;
+            layerSyncRequested = false;
+
             if (backSideCanvas != null)
             {
                 if (backSideCanvas.worldCamera != mainCam)
                 {
                     backSideCanvas.worldCamera = mainCam;
+                    forceLayerSync = true;
                 }
-                SetLayerRecursively(backSideCanvas.transform, BackLayer);
+                SyncCanvasLayerIfChanged(backSideCanvas.transform, BackLayer, ref backSideLayerFingerprint, forceLayerSync);
             }
 
             if (frontSideCanvas != null && uiOverlayCamera != null)
@@ -959,12 +1083,15 @@ namespace ArisStudio.ScreenEffect
                 if (frontSideCanvas.worldCamera != uiOverlayCamera)
                 {
                     frontSideCanvas.worldCamera = uiOverlayCamera;
+                    forceLayerSync = true;
                 }
-                SetLayerRecursively(frontSideCanvas.transform, UiLayer);
+                SyncCanvasLayerIfChanged(frontSideCanvas.transform, UiLayer, ref frontSideLayerFingerprint, forceLayerSync);
                 mainCam.cullingMask &= ~(1 << UiLayer);
             }
 
             mainCam.cullingMask &= ~(1 << AboveAllFxLayer);
+
+            var stageOrtho = ComputeStageBaselineOrthoSize(mainCam);
 
             if (uiOverlayCamera != null)
             {
@@ -979,9 +1106,9 @@ namespace ArisStudio.ScreenEffect
                 uiOverlayCamera.targetDisplay = mainCam.targetDisplay;
                 uiOverlayCamera.rect = mainCam.rect;
                 uiOverlayCamera.orthographic = true;
-                uiOverlayCamera.orthographicSize = capturedUiCamOrtho;
-                uiOverlayCamera.transform.position = capturedUiCamPos;
-                uiOverlayCamera.transform.rotation = capturedUiCamRot;
+                uiOverlayCamera.orthographicSize = stageOrtho;
+                uiOverlayCamera.transform.position = StageBaselinePosition;
+                uiOverlayCamera.transform.rotation = Quaternion.identity;
             }
 
             if (aboveAllFxCamera != null)
@@ -996,10 +1123,41 @@ namespace ArisStudio.ScreenEffect
                 aboveAllFxCamera.renderingPath = mainCam.renderingPath;
                 aboveAllFxCamera.targetDisplay = mainCam.targetDisplay;
                 aboveAllFxCamera.rect = mainCam.rect;
-                aboveAllFxCamera.orthographic = mainCam.orthographic;
-                aboveAllFxCamera.orthographicSize = mainCam.orthographicSize;
-                aboveAllFxCamera.transform.position = mainCam.transform.position;
-                aboveAllFxCamera.transform.rotation = mainCam.transform.rotation;
+                aboveAllFxCamera.orthographic = true;
+                aboveAllFxCamera.orthographicSize = stageOrtho;
+                aboveAllFxCamera.transform.position = StageBaselinePosition;
+                aboveAllFxCamera.transform.rotation = Quaternion.identity;
+            }
+        }
+
+        private static void SyncCanvasLayerIfChanged(Transform root, int targetLayer, ref int cachedFingerprint, bool force)
+        {
+            if (root == null) return;
+            var fingerprint = ComputeHierarchyFingerprint(root, targetLayer);
+            if (!force && fingerprint == cachedFingerprint) return;
+
+            SetLayerRecursively(root, targetLayer);
+            cachedFingerprint = ComputeHierarchyFingerprint(root, targetLayer);
+        }
+
+        private static int ComputeHierarchyFingerprint(Transform root, int expectedLayer)
+        {
+            unchecked
+            {
+                var hash = 17;
+                hash = hash * 31 + root.GetInstanceID();
+                hash = hash * 31 + root.hierarchyCount;
+                hash = hash * 31 + (root.gameObject.layer == expectedLayer ? 1 : 0);
+                var directCount = root.childCount;
+                hash = hash * 31 + directCount;
+                for (var i = 0; i < directCount; i++)
+                {
+                    var child = root.GetChild(i);
+                    hash = hash * 31 + child.GetInstanceID();
+                    hash = hash * 31 + child.childCount;
+                    hash = hash * 31 + (child.gameObject.layer == expectedLayer ? 1 : 0);
+                }
+                return hash;
             }
         }
 
@@ -1057,7 +1215,9 @@ namespace ArisStudio.ScreenEffect
                     backSideCanvas = null;
                     frontSideCanvas = null;
                     mainCam = null;
-                    uiPoseCaptured = false;
+                    backSideLayerFingerprint = 0;
+                    frontSideLayerFingerprint = 0;
+                    layerSyncRequested = true;
                 }
             }
         }

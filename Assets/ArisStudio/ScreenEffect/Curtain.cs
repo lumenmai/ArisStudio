@@ -1,8 +1,10 @@
-﻿using UnityEngine;
+﻿using System;
+using ArisStudio.Core;
+using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
 {
-    public class Curtain : MonoBehaviour
+    public class Curtain : MonoBehaviour, ISnappableStageModule
     {
         private UnityEngine.UI.Image curtain;
 
@@ -16,6 +18,13 @@ namespace ArisStudio.ScreenEffect
         private float hideTime;
         private float activeHideDuration = ChangeHideTime;
         private bool hiding;
+
+        private float startAlpha;
+        private float targetAlpha;
+
+        private static float DeltaTime => VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
+
+        public bool HasActiveTransition => showing || hiding;
 
         private void Awake()
         {
@@ -35,35 +44,82 @@ namespace ArisStudio.ScreenEffect
             }
         }
 
+        private void SetAlpha(float alpha)
+        {
+            if (curtain == null) return;
+            var c = curtain.color;
+            curtain.color = new Color(c.r, c.g, c.b, Mathf.Clamp01(alpha));
+        }
+
+        private void ApplyColorRgb(Color targetRgb)
+        {
+            EnsureCurtain();
+            if (curtain == null) return;
+            var currentAlpha = curtain.color.a;
+            var preserveAlpha = showing || hiding || (currentAlpha > 0.0001f && currentAlpha < 0.9999f);
+            curtain.color = new Color(targetRgb.r, targetRgb.g, targetRgb.b, preserveAlpha ? currentAlpha : 1f);
+        }
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (!showing && !hiding) return;
+
+            EnsureCurtain();
+            var wasHiding = hiding;
+            showing = false;
+            hiding = false;
+            showTime = 0f;
+            hideTime = 0f;
+
+            if (curtain != null)
+            {
+                SetAlpha(targetAlpha);
+            }
+
+            gameObject.SetActive(!wasHiding);
+        }
+
         private void Update()
         {
+            if (!showing && !hiding) return;
+
+            EnsureCurtain();
+            if (curtain == null)
+            {
+                showing = false;
+                hiding = false;
+                return;
+            }
+
             if (showing)
             {
-                showTime += Time.deltaTime;
+                showTime += DeltaTime;
                 if (showTime >= activeShowDuration)
                 {
                     showTime = 0f;
-                    curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, 1f);
+                    SetAlpha(targetAlpha);
                     showing = false;
                 }
                 else
                 {
-                    curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, showTime / activeShowDuration);
+                    var t = Mathf.Clamp01(showTime / activeShowDuration);
+                    SetAlpha(Mathf.Lerp(startAlpha, targetAlpha, t));
                 }
             }
             else if (hiding)
             {
-                hideTime += Time.deltaTime;
+                hideTime += DeltaTime;
                 if (hideTime >= activeHideDuration)
                 {
                     hideTime = 0f;
-                    curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, 0f);
+                    SetAlpha(targetAlpha);
                     hiding = false;
                     gameObject.SetActive(false);
                 }
                 else
                 {
-                    curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, 1f - (hideTime / activeHideDuration));
+                    var t = Mathf.Clamp01(hideTime / activeHideDuration);
+                    SetAlpha(Mathf.Lerp(startAlpha, targetAlpha, t));
                 }
             }
         }
@@ -71,20 +127,32 @@ namespace ArisStudio.ScreenEffect
         public void Show(float duration = -1f)
         {
             EnsureCurtain();
+            if (curtain == null) return;
+
             hiding = false;
             hideTime = 0f;
             showTime = 0f;
             activeShowDuration = duration < 0f ? ChangeShowTime : duration;
+            targetAlpha = 1f;
 
             if (activeShowDuration <= 0f)
             {
-                curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, 1f);
+                SetAlpha(1f);
                 showing = false;
                 gameObject.SetActive(true);
                 return;
             }
 
-            curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, 0f);
+            if (!gameObject.activeInHierarchy)
+            {
+                startAlpha = 0f;
+                SetAlpha(0f);
+            }
+            else
+            {
+                startAlpha = curtain.color.a;
+            }
+
             showing = true;
             gameObject.SetActive(true);
         }
@@ -102,7 +170,8 @@ namespace ArisStudio.ScreenEffect
         public void Alpha(float alpha)
         {
             EnsureCurtain();
-            curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, alpha);
+            if (curtain == null) return;
+            SetAlpha(alpha);
         }
 
         public void Hide(float duration = -1f)
@@ -112,15 +181,24 @@ namespace ArisStudio.ScreenEffect
             showTime = 0f;
             hideTime = 0f;
             activeHideDuration = duration < 0f ? ChangeHideTime : duration;
+            targetAlpha = 0f;
 
-            if (activeHideDuration <= 0f || !gameObject.activeInHierarchy)
+            if (curtain == null)
             {
-                curtain.color = new Color(curtain.color.r, curtain.color.g, curtain.color.b, 0f);
                 hiding = false;
                 gameObject.SetActive(false);
                 return;
             }
 
+            if (activeHideDuration <= 0f || !gameObject.activeInHierarchy)
+            {
+                SetAlpha(0f);
+                hiding = false;
+                gameObject.SetActive(false);
+                return;
+            }
+
+            startAlpha = curtain.color.a;
             hiding = true;
         }
 
@@ -135,26 +213,37 @@ namespace ArisStudio.ScreenEffect
 
         public void Black()
         {
-            EnsureCurtain();
-            curtain.color = Color.black;
+            ApplyColorRgb(Color.black);
         }
 
         public void White()
         {
-            EnsureCurtain();
-            curtain.color = Color.white;
+            ApplyColorRgb(Color.white);
         }
 
         public void Red()
         {
-            EnsureCurtain();
-            curtain.color = Color.red;
+            ApplyColorRgb(Color.red);
         }
 
         public void SetColor(string color)
         {
             EnsureCurtain();
-            curtain.color = ColorUtility.TryParseHtmlString(color, out var c) ? c : curtain.color;
+            if (curtain == null || string.IsNullOrWhiteSpace(color)) return;
+
+            var trimmed = color.Trim();
+            if (!ColorUtility.TryParseHtmlString(trimmed, out var parsed)) return;
+
+            var hasExplicitAlpha = trimmed.StartsWith("#", StringComparison.Ordinal) &&
+                                   (trimmed.Length == 5 || trimmed.Length == 9);
+            if (hasExplicitAlpha)
+            {
+                curtain.color = parsed;
+            }
+            else
+            {
+                ApplyColorRgb(parsed);
+            }
         }
     }
 }

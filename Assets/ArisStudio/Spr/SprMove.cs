@@ -9,13 +9,15 @@ namespace ArisStudio.Spr
         public GameObject sprBase;
 
         //Move
+        private bool baseStateInitialized;
+        private float logicalBaseX, logicalBaseY, logicalBaseZ;
         private float moveX, moveY;
         private float moveXStart, moveXDuration, moveXElapsed;
         private float moveYSpeed;
         private bool xMoving, yMoving;
 
         //Shake
-        private float oXPosition, oYPosition;
+        private float shakeOffsetX, shakeOffsetY;
         private float shakeTimeX;
         private float shakeTimeY;
         private float shakeXa, shakeYa;
@@ -26,7 +28,6 @@ namespace ArisStudio.Spr
         //CloseUp (官方 Slot/TweenController TweenScale：0.7s，1.0 -> 1.2，二次 Ease-Out，枢轴 = 槽位原点/屏幕中心)
         public const float OfficialCloseUpScale = 1.2f;
         public const float OfficialCloseUpDuration = 0.7f;
-        private float characterWorldHeight = 30.12f;
         private bool isCloseUp;
         private float closeScale = 1f;
         private float closeTargetScale = 1f;
@@ -35,9 +36,11 @@ namespace ArisStudio.Spr
         //Slot transform (前排 F1..F5: offsetY=0, scale=1; 后排 B1..B3: offsetY=+185*wuPerPx, scale=0.8)
         private float slotOffsetY;
         private float slotScale = 1f;
-        private float appliedCompositeScale = 1f;
-        private float appliedCompositeDeltaY;
-        private float compositePivotDistanceY = -OfficialScenarioSpace.SlotPivotWorldY;
+
+        //SprAnimation 瞬时动作偏移（与 logicalBase / slotAndCloseDelta 解耦合成，彻底杜绝并发漂移）
+        private float animOffsetX;
+        private float animOffsetY;
+        private float animScaleYFactor = 1f;
 
         //Slide (官方 Slot TweenPosition：0.6s 定长二次 Ease-Out，全部 8 槽位起终点像素值来自 UIScenarioNew.prefab)
         public const float OfficialSlideDuration = 0.6f;
@@ -75,37 +78,151 @@ namespace ArisStudio.Spr
         {
             new OfficialSlotSlideSpec(-535f, 3200f, -2333f, -3000f, 3200f), // B1
             new OfficialSlotSlideSpec(   0f, 3000f, -3000f, -3000f, 3000f), // B2
-            new OfficialSlotSlideSpec( 535f, 3000f, -3000f, -3000f, 3200f), // B3
+            new OfficialSlotSlideSpec( 535f, 3000f, -3000f, -3000f, 3000f), // B3
         };
 
         private Coroutine slideCoroutine;
         private float slideTargetX;
+        private Action pendingSlideOnComplete;
 
         public bool IsCloseUp => isCloseUp;
-        public float CharacterWorldHeight => characterWorldHeight;
         public float SlotOffsetY => slotOffsetY;
         public float SlotScale => slotScale;
         public bool IsBackRow => slotScale < 0.999f || Mathf.Abs(slotOffsetY) > 1e-4f;
+        public bool HasActiveTransition =>
+            xMoving || yMoving || xShaking || yShaking || slideCoroutine != null || closeCoroutine != null;
+
+        private void Awake()
+        {
+            EnsureBaseStateInitialized();
+        }
+
+        private void EnsureBaseStateInitialized()
+        {
+            if (baseStateInitialized) return;
+            var tf = GetTargetTransform();
+            if (tf == null) return;
+            var lp = tf.localPosition;
+            logicalBaseX = lp.x;
+            logicalBaseY = lp.y;
+            logicalBaseZ = lp.z;
+            baseStateInitialized = true;
+        }
 
         private void OnDisable()
         {
-            // 失活时把未完成的侧滑/特写直接落到终点，防止下次 show 时残留中间态。
+            // 失活时把未完成的侧滑/特写/移动直接落到终点，防止下次 show 时残留中间态。
+            var dirty = false;
             if (slideCoroutine != null)
             {
                 StopSlideCoroutine();
-                var tf = GetTargetTransform();
-                var pos = tf.localPosition;
-                tf.localPosition = new Vector3(slideTargetX, pos.y, pos.z);
+                logicalBaseX = slideTargetX;
+                dirty = true;
+            }
+
+            if (xMoving)
+            {
+                logicalBaseX = moveX;
+                xMoving = false;
+                dirty = true;
+            }
+
+            if (yMoving)
+            {
+                logicalBaseY = moveY;
+                yMoving = false;
+                dirty = true;
+            }
+
+            if (xShaking)
+            {
+                shakeOffsetX = 0f;
+                shakeXa = 0f;
+                shakeXh = 0f;
+                shakeTimeX = 0f;
+                xShaking = false;
+                dirty = true;
+            }
+
+            if (yShaking)
+            {
+                shakeOffsetY = 0f;
+                shakeYa = 0f;
+                shakeYh = 0f;
+                shakeTimeY = 0f;
+                yShaking = false;
+                dirty = true;
             }
 
             CompleteCloseUpTween();
+            if (dirty)
+            {
+                ApplySynthesizedTransform();
+            }
+        }
+
+        public void SnapTransitionsToEnd()
+        {
+            EnsureBaseStateInitialized();
+            Action slideCallback = null;
+            var dirty = false;
+
+            if (slideCoroutine != null)
+            {
+                StopCoroutine(slideCoroutine);
+                slideCoroutine = null;
+                slideCallback = pendingSlideOnComplete;
+                pendingSlideOnComplete = null;
+                logicalBaseX = slideTargetX;
+                dirty = true;
+            }
+
             if (xMoving)
             {
-                var tf = GetTargetTransform();
-                var pos = tf.localPosition;
-                tf.localPosition = new Vector3(moveX, pos.y, pos.z);
+                logicalBaseX = moveX;
                 xMoving = false;
+                dirty = true;
             }
+
+            if (yMoving)
+            {
+                logicalBaseY = moveY;
+                yMoving = false;
+                dirty = true;
+            }
+
+            if (xShaking)
+            {
+                shakeOffsetX = 0f;
+                shakeXa = 0f;
+                shakeXh = 0f;
+                shakeTimeX = 0f;
+                xShaking = false;
+                dirty = true;
+            }
+
+            if (yShaking)
+            {
+                shakeOffsetY = 0f;
+                shakeYa = 0f;
+                shakeYh = 0f;
+                shakeTimeY = 0f;
+                yShaking = false;
+                dirty = true;
+            }
+
+            if (closeCoroutine != null || !Mathf.Approximately(closeScale, closeTargetScale))
+            {
+                CompleteCloseUpTween();
+                dirty = false; // CompleteCloseUpTween already calls ApplySynthesizedTransform when needed
+            }
+
+            if (dirty)
+            {
+                ApplySynthesizedTransform();
+            }
+
+            slideCallback?.Invoke();
         }
 
         private Transform GetTargetTransform()
@@ -120,43 +237,48 @@ namespace ArisStudio.Spr
                 StopCoroutine(slideCoroutine);
                 slideCoroutine = null;
             }
+            pendingSlideOnComplete = null;
         }
 
         private void Update()
         {
+            var dirty = false;
+
             if (xMoving)
             {
-                var tf = GetTargetTransform();
+                EnsureBaseStateInitialized();
                 moveXElapsed += Time.deltaTime;
                 if (moveXDuration <= 0f || moveXElapsed >= moveXDuration)
                 {
-                    var sbLp = tf.localPosition;
-                    tf.localPosition = new Vector3(moveX, sbLp.y, sbLp.z);
+                    logicalBaseX = moveX;
                     xMoving = false;
                 }
                 else
                 {
                     var eased = OfficialScenarioSpace.EaseOutQuad(moveXElapsed / moveXDuration);
-                    var sbLp = tf.localPosition;
-                    tf.localPosition = new Vector3(Mathf.LerpUnclamped(moveXStart, moveX, eased), sbLp.y, sbLp.z);
+                    logicalBaseX = Mathf.LerpUnclamped(moveXStart, moveX, eased);
                 }
+                dirty = true;
             }
 
             if (yMoving)
             {
-                if (Mathf.Abs(moveY - sprBase.transform.localPosition.y) <= 0.1f)
+                EnsureBaseStateInitialized();
+                if (moveYSpeed <= 0f || Mathf.Abs(moveY - logicalBaseY) <= 1e-4f)
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = new Vector3(sbLp.x, moveY, sbLp.z);
-                    sprBase.transform.localPosition = sbLp;
+                    logicalBaseY = moveY;
                     yMoving = false;
                 }
                 else
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = Vector3.MoveTowards(sbLp, new Vector3(sbLp.x, moveY, sbLp.z), moveYSpeed * Time.deltaTime);
-                    sprBase.transform.localPosition = sbLp;
+                    logicalBaseY = Mathf.MoveTowards(logicalBaseY, moveY, moveYSpeed * Time.deltaTime);
+                    if (Mathf.Abs(moveY - logicalBaseY) <= 1e-4f)
+                    {
+                        logicalBaseY = moveY;
+                        yMoving = false;
+                    }
                 }
+                dirty = true;
             }
 
             if (xShaking)
@@ -164,20 +286,17 @@ namespace ArisStudio.Spr
                 shakeTimeX += Time.deltaTime;
                 if (shakeTimeX * shakeXa > shakeXt)
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = new Vector3(oXPosition, sbLp.y, sbLp.z);
-                    sprBase.transform.localPosition = sbLp;
-                    shakeXa = 0;
-                    shakeXh = 0;
-                    shakeTimeX = 0;
+                    shakeOffsetX = 0f;
+                    shakeXa = 0f;
+                    shakeXh = 0f;
+                    shakeTimeX = 0f;
                     xShaking = false;
                 }
                 else
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = new Vector3(Mathf.Sin(shakeTimeX * Mathf.PI * shakeXa) * shakeXh + oXPosition, sbLp.y, sbLp.z);
-                    sprBase.transform.localPosition = sbLp;
+                    shakeOffsetX = Mathf.Sin(shakeTimeX * Mathf.PI * shakeXa) * shakeXh;
                 }
+                dirty = true;
             }
 
             if (yShaking)
@@ -185,61 +304,88 @@ namespace ArisStudio.Spr
                 shakeTimeY += Time.deltaTime;
                 if (shakeTimeY * shakeYa > shakeYt)
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = new Vector3(sbLp.x, oYPosition, sbLp.z);
-                    sprBase.transform.localPosition = sbLp;
-                    shakeYa = 0;
-                    shakeYh = 0;
-                    shakeTimeY = 0;
+                    shakeOffsetY = 0f;
+                    shakeYa = 0f;
+                    shakeYh = 0f;
+                    shakeTimeY = 0f;
                     yShaking = false;
                 }
                 else
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = new Vector3(sbLp.x, Mathf.Sin(shakeTimeY * Mathf.PI * shakeYa) * shakeYh + oYPosition, sbLp.z);
-                    sprBase.transform.localPosition = sbLp;
+                    shakeOffsetY = Mathf.Sin(shakeTimeY * Mathf.PI * shakeYa) * shakeYh;
                 }
+                dirty = true;
+            }
+
+            if (dirty)
+            {
+                ApplySynthesizedTransform();
             }
         }
 
         public float GetX()
         {
-            return GetTargetTransform().localPosition.x;
+            EnsureBaseStateInitialized();
+            return logicalBaseX;
         }
 
         /// <summary>
-        /// 排位用的有效 X：滑动/移动中返回目标点，抖动中返回抖动原点，否则返回当前 X。
+        /// 排位用的有效 X：滑动/移动中返回目标点，否则返回逻辑基准 X（自动隔离抖动与动作偏移）。
         /// </summary>
         public float GetEffectiveX()
         {
             if (slideCoroutine != null) return slideTargetX;
             if (xMoving) return moveX;
-            if (xShaking) return oXPosition;
             return GetX();
+        }
+
+        /// <summary>返回不含动作与抖动瞬时偏移的静态 Y（logicalBaseY + slotAndCloseDeltaY），供 SprAnimation 计算枢轴。</summary>
+        public float GetRestLocalY()
+        {
+            EnsureBaseStateInitialized();
+            return logicalBaseY + ComputeSlotAndCloseDeltaY();
+        }
+
+        /// <summary>由 SprAnimation 写入当前动作帧的瞬时位移与 Y 缩放，与基础坐标/槽位/特写解耦合成。</summary>
+        public void SetAnimationOffset(float offsetX, float offsetY, float scaleYFactor = 1f)
+        {
+            animOffsetX = offsetX;
+            animOffsetY = offsetY;
+            animScaleYFactor = Mathf.Abs(scaleYFactor) > 1e-5f ? scaleYFactor : 1f;
+            ApplySynthesizedTransform();
+        }
+
+        /// <summary>清除 SprAnimation 的瞬时动作偏移并重新合成 Transform。</summary>
+        public void ClearAnimationOffset()
+        {
+            animOffsetX = 0f;
+            animOffsetY = 0f;
+            animScaleYFactor = 1f;
+            ApplySynthesizedTransform();
         }
 
         public void SetX(float x)
         {
+            EnsureBaseStateInitialized();
             StopSlideCoroutine();
             xMoving = false;
-            var tf = GetTargetTransform();
-            var sbLp = tf.localPosition;
-            sbLp = new Vector3(x, sbLp.y, sbLp.z);
-            tf.localPosition = sbLp;
+            logicalBaseX = x;
+            ApplySynthesizedTransform();
         }
 
         public void SetY(float y)
         {
-            var sbLp = sprBase.transform.localPosition;
-            sbLp = new Vector3(sbLp.x, y, sbLp.z);
-            sprBase.transform.localPosition = sbLp;
+            EnsureBaseStateInitialized();
+            yMoving = false;
+            logicalBaseY = y;
+            ApplySynthesizedTransform();
         }
 
         public void SetZ(float z)
         {
-            var sbLp = sprBase.transform.localPosition;
-            sbLp = new Vector3(sbLp.x, sbLp.y, -z);
-            sprBase.transform.localPosition = sbLp;
+            EnsureBaseStateInitialized();
+            logicalBaseZ = -z;
+            ApplySynthesizedTransform();
         }
 
         /// <summary>
@@ -247,17 +393,17 @@ namespace ArisStudio.Spr
         /// </summary>
         public void Move2X(float x, float speed = 0f)
         {
+            EnsureBaseStateInitialized();
             StopSlideCoroutine();
-            var tf = GetTargetTransform();
-            var startX = tf.localPosition.x;
+            var startX = logicalBaseX;
             var dist = Mathf.Abs(x - startX);
             moveX = x;
 
             if (dist <= 1e-4f || !gameObject.activeInHierarchy)
             {
-                var pos = tf.localPosition;
-                tf.localPosition = new Vector3(x, pos.y, pos.z);
+                logicalBaseX = x;
                 xMoving = false;
+                ApplySynthesizedTransform();
                 return;
             }
 
@@ -312,21 +458,23 @@ namespace ArisStudio.Spr
         /// </summary>
         public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f)
         {
+            EnsureBaseStateInitialized();
             StopSlideCoroutine();
             xMoving = false;
 
             var startX = ResolveSlideEndpointX(true, fromRight, targetX);
-            var tf = GetTargetTransform();
-            var pos = tf.localPosition;
-            tf.localPosition = new Vector3(startX, pos.y, pos.z);
+            logicalBaseX = startX;
+            ApplySynthesizedTransform();
 
             if (!gameObject.activeInHierarchy || speed <= 0f)
             {
-                tf.localPosition = new Vector3(targetX, pos.y, pos.z);
+                logicalBaseX = targetX;
+                ApplySynthesizedTransform();
                 return;
             }
 
             slideTargetX = targetX;
+            pendingSlideOnComplete = null;
             slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(startX, targetX, OfficialSlideDuration, null));
         }
 
@@ -336,57 +484,58 @@ namespace ArisStudio.Spr
         /// </summary>
         public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f)
         {
+            EnsureBaseStateInitialized();
             StopSlideCoroutine();
             xMoving = false;
 
-            var tf = GetTargetTransform();
-            var currentX = tf.localPosition.x;
+            var currentX = logicalBaseX;
             var endX = ResolveSlideEndpointX(false, toRight, currentX);
 
             if (!gameObject.activeInHierarchy || speed <= 0f)
             {
-                var pos = tf.localPosition;
-                tf.localPosition = new Vector3(endX, pos.y, pos.z);
+                logicalBaseX = endX;
+                ApplySynthesizedTransform();
                 onComplete?.Invoke();
                 return;
             }
 
             slideTargetX = endX;
+            pendingSlideOnComplete = onComplete;
             slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(currentX, endX, OfficialSlideDuration, onComplete));
         }
 
         private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float duration, Action onComplete)
         {
-            var tf = GetTargetTransform();
             var elapsed = 0f;
             do
             {
                 yield return null;
                 elapsed += Time.deltaTime;
                 var eased = OfficialScenarioSpace.EaseOutQuad(duration > 0f ? elapsed / duration : 1f);
-                var pos = tf.localPosition;
-                tf.localPosition = new Vector3(Mathf.LerpUnclamped(startX, targetX, eased), pos.y, pos.z);
+                logicalBaseX = Mathf.LerpUnclamped(startX, targetX, eased);
+                ApplySynthesizedTransform();
             } while (elapsed < duration);
 
-            var finalPos = tf.localPosition;
-            tf.localPosition = new Vector3(targetX, finalPos.y, finalPos.z);
+            logicalBaseX = targetX;
+            ApplySynthesizedTransform();
             slideCoroutine = null;
+            pendingSlideOnComplete = null;
             onComplete?.Invoke();
         }
 
         public void Move2Y(float y, float speed)
         {
+            EnsureBaseStateInitialized();
             moveY = y;
             moveYSpeed = speed;
-            yMoving = true;
-        }
-
-        public void SetCharacterWorldHeight(float heightWorld)
-        {
-            if (heightWorld > 1f)
+            if (speed <= 0f || !gameObject.activeInHierarchy)
             {
-                characterWorldHeight = heightWorld;
+                logicalBaseY = y;
+                yMoving = false;
+                ApplySynthesizedTransform();
+                return;
             }
+            yMoving = true;
         }
 
         /// <summary>
@@ -395,20 +544,10 @@ namespace ArisStudio.Spr
         /// </summary>
         public void ApplySlotTransform(float yOffset, float scale)
         {
-            var safeScale = scale > 1e-4f ? scale : 1f;
-            if (sprBase == null)
-            {
-                slotOffsetY = yOffset;
-                slotScale = safeScale;
-                return;
-            }
-
-            var baseY = sprBase.transform.localPosition.y - appliedCompositeDeltaY;
-            compositePivotDistanceY = baseY - OfficialScenarioSpace.SlotPivotWorldY;
-
+            EnsureBaseStateInitialized();
             slotOffsetY = yOffset;
-            slotScale = safeScale;
-            ApplyCompositeTransform();
+            slotScale = scale > 1e-4f ? scale : 1f;
+            ApplySynthesizedTransform();
         }
 
         /// <summary>Closeup 特写：官方 0.7s 二次 Ease-Out，scale 1.0 -> 1.2，绕屏幕中心 (官方槽位原点) 缩放。</summary>
@@ -454,6 +593,7 @@ namespace ArisStudio.Spr
 
         private void StartCloseTween(float targetScale, bool immediate)
         {
+            EnsureBaseStateInitialized();
             if (closeCoroutine != null)
             {
                 StopCoroutine(closeCoroutine);
@@ -461,10 +601,6 @@ namespace ArisStudio.Spr
             }
 
             closeTargetScale = targetScale;
-
-            // 去除当前已叠加的槽位/特写位移后，计算基准 Y 相对官方枢轴 (屏幕中心) 的距离
-            var baseY = sprBase.transform.localPosition.y - appliedCompositeDeltaY;
-            compositePivotDistanceY = baseY - OfficialScenarioSpace.SlotPivotWorldY;
 
             if (immediate || !gameObject.activeInHierarchy || Mathf.Approximately(closeScale, targetScale))
             {
@@ -493,49 +629,58 @@ namespace ArisStudio.Spr
         private void ApplyCloseScale(float scale)
         {
             closeScale = scale;
-            ApplyCompositeTransform();
+            ApplySynthesizedTransform();
         }
 
-        private void ApplyCompositeTransform()
+        private float ComputeSlotAndCloseDeltaY()
         {
-            if (sprBase == null) return;
-            var tf = sprBase.transform;
-
-            // 乘法叠加 (slotScale * closeScale)，兼容 SprAnimation (Greeting) 同时驱动的 scale.y
-            var nextCompositeScale = slotScale * closeScale;
-            var prevScale = Mathf.Abs(appliedCompositeScale) > 1e-5f ? appliedCompositeScale : 1f;
-            var ls = tf.localScale;
-            var nextScaleX = ls.x / prevScale * nextCompositeScale;
-            var nextScaleY = ls.y / prevScale * nextCompositeScale;
-            if (Mathf.Abs(nextScaleX - nextCompositeScale) < 1e-4f) nextScaleX = nextCompositeScale;
-            if (Mathf.Abs(nextScaleY - nextCompositeScale) < 1e-4f) nextScaleY = nextCompositeScale;
-            tf.localScale = new Vector3(nextScaleX, nextScaleY, ls.z);
-
-            var nextDeltaY = (Mathf.Approximately(nextCompositeScale, 1f)
+            var compositeScale = slotScale * closeScale;
+            var pivotDistanceY = logicalBaseY - OfficialScenarioSpace.SlotPivotWorldY;
+            return (Mathf.Approximately(compositeScale, 1f)
                 ? 0f
-                : (nextCompositeScale - 1f) * compositePivotDistanceY) + slotOffsetY;
-            var pos = tf.localPosition;
-            tf.localPosition = new Vector3(pos.x, pos.y + (nextDeltaY - appliedCompositeDeltaY), pos.z);
+                : (compositeScale - 1f) * pivotDistanceY) + slotOffsetY;
+        }
 
-            appliedCompositeScale = nextCompositeScale;
-            appliedCompositeDeltaY = nextDeltaY;
+        private void ApplySynthesizedTransform()
+        {
+            var tf = GetTargetTransform();
+            if (tf == null) return;
+            EnsureBaseStateInitialized();
+
+            var compositeScale = slotScale * closeScale;
+            var slotAndCloseDeltaY = ComputeSlotAndCloseDeltaY();
+
+            tf.localPosition = new Vector3(
+                logicalBaseX + shakeOffsetX + animOffsetX,
+                logicalBaseY + slotAndCloseDeltaY + shakeOffsetY + animOffsetY,
+                logicalBaseZ);
+
+            var ls = tf.localScale;
+            tf.localScale = new Vector3(
+                compositeScale,
+                compositeScale * animScaleYFactor,
+                ls.z);
         }
 
         public void ShakeX(float xa, float xh, float xt)
         {
+            EnsureBaseStateInitialized();
             shakeXa = xa;
             shakeXh = xh * 0.2f;
             shakeXt = xt;
-            oXPosition = sprBase.transform.localPosition.x;
+            shakeTimeX = 0f;
+            shakeOffsetX = 0f;
             xShaking = true;
         }
 
         public void ShakeY(float ya, float yh, float yt)
         {
+            EnsureBaseStateInitialized();
             shakeYa = ya;
             shakeYh = yh * 0.4f;
             shakeYt = yt;
-            oYPosition = sprBase.transform.localPosition.y;
+            shakeTimeY = 0f;
+            shakeOffsetY = 0f;
             yShaking = true;
         }
     }

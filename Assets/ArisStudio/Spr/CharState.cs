@@ -42,6 +42,7 @@ namespace ArisStudio.Spr
         private static readonly int ColorFilterAmountId = Shader.PropertyToID("_ColorFilterAmount");
 
         private bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
+        public bool HasActiveTransition => showing || hiding;
 
         // Update is called once per frame
         private void Update()
@@ -95,6 +96,14 @@ namespace ArisStudio.Spr
             ownedRuntimeMaterials.Clear();
         }
 
+        private void TrackOwnedMaterial(Material mat)
+        {
+            if (mat != null && !ownedRuntimeMaterials.Contains(mat))
+            {
+                ownedRuntimeMaterials.Add(mat);
+            }
+        }
+
         public void Init(Dictionary<string, Sprite> charSpriteList, Material defMat = null, Material commMat = null)
         {
             sprState = GetComponent<SprState>();
@@ -105,16 +114,55 @@ namespace ArisStudio.Spr
             defaultMaterialInstance = null;
             commMaterialInstance = null;
             glitchMaterialInstance = null;
-            isComm = sd.material.name.StartsWith("Comm", System.StringComparison.OrdinalIgnoreCase);
-            if (isComm)
+
+            var sharedMat = sd != null ? sd.sharedMaterial : null;
+            isComm = sharedMat != null &&
+                     (sharedMat.name.StartsWith("Comm", System.StringComparison.OrdinalIgnoreCase) ||
+                      (sharedMat.shader != null && sharedMat.shader.name == "Comm"));
+
+            if (sharedMat != null && sharedMat != defMat && sharedMat != commMat)
             {
-                commMaterialInstance = sd.material;
-                SprState.BindCommNoiseTexture(commMaterialInstance);
+                if (isComm)
+                {
+                    commMaterialInstance = sharedMat;
+                    SprState.BindCommNoiseTexture(commMaterialInstance);
+                }
+                else
+                {
+                    defaultMaterialInstance = sharedMat;
+                    SprState.ConfigureStraightAlphaMode(defaultMaterialInstance, true);
+                }
+                TrackOwnedMaterial(sharedMat);
             }
-            else
+            else if (sd != null)
             {
-                defaultMaterialInstance = sd.material;
+                var instance = EnsureMaterialForMode(isComm);
+                if (instance != null)
+                {
+                    sd.sharedMaterial = instance;
+                }
+                else if (sharedMat != null)
+                {
+                    var cloned = new Material(sharedMat)
+                    {
+                        name = sharedMat.name + " (Instance)",
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    if (isComm)
+                    {
+                        commMaterialInstance = cloned;
+                        SprState.BindCommNoiseTexture(commMaterialInstance);
+                    }
+                    else
+                    {
+                        defaultMaterialInstance = cloned;
+                        SprState.ConfigureStraightAlphaMode(defaultMaterialInstance, true);
+                    }
+                    TrackOwnedMaterial(cloned);
+                    sd.sharedMaterial = cloned;
+                }
             }
+
             isSilhouette = false;
             isWhiteSilhouette = false;
             isGlitch = false;
@@ -123,7 +171,7 @@ namespace ArisStudio.Spr
             colorFilterAmount = 0f;
             currentFadeAlpha = 1f;
             fadeStartAlpha = 1f;
-            sprState.IsComm = isComm;
+            if (sprState != null) sprState.IsComm = isComm;
         }
 
         private Material EnsureMaterialForMode(bool wantComm)
@@ -138,7 +186,7 @@ namespace ArisStudio.Spr
                     hideFlags = HideFlags.HideAndDontSave
                 };
                 SprState.BindCommNoiseTexture(commMaterialInstance);
-                ownedRuntimeMaterials.Add(commMaterialInstance);
+                TrackOwnedMaterial(commMaterialInstance);
                 return commMaterialInstance;
             }
 
@@ -149,7 +197,8 @@ namespace ArisStudio.Spr
                 name = "SFill (Instance)",
                 hideFlags = HideFlags.HideAndDontSave
             };
-            ownedRuntimeMaterials.Add(defaultMaterialInstance);
+            SprState.ConfigureStraightAlphaMode(defaultMaterialInstance, true);
+            TrackOwnedMaterial(defaultMaterialInstance);
             return defaultMaterialInstance;
         }
 
@@ -168,10 +217,11 @@ namespace ArisStudio.Spr
             {
                 glitchMaterialInstance.mainTexture = sd.sharedMaterial.mainTexture;
             }
+            SprState.ConfigureStraightAlphaMode(glitchMaterialInstance, true);
             glitchMaterialInstance.SetFloat(GlitchIntensityId, 1.0f);
             glitchMaterialInstance.SetColor(Color1, Color.white);
             glitchMaterialInstance.SetColor(BlackPointId, new Color(0f, 0f, 0f, 0f));
-            ownedRuntimeMaterials.Add(glitchMaterialInstance);
+            TrackOwnedMaterial(glitchMaterialInstance);
             return glitchMaterialInstance;
         }
 
@@ -192,6 +242,7 @@ namespace ArisStudio.Spr
             glitchMaterialInstance.SetColor(Color1, new Color(rgb, rgb, rgb, alpha));
             glitchMaterialInstance.SetColor(BlackPointId, isWhiteSilhouette ? Color.white : new Color(0f, 0f, 0f, 0f));
             glitchMaterialInstance.SetFloat(GlitchIntensityId, 1.0f);
+            ApplyColorFilterToMaterial(glitchMaterialInstance);
         }
 
         private void ApplyCurrentVisualState()
@@ -211,10 +262,10 @@ namespace ArisStudio.Spr
             else if (isComm)
             {
                 var rgb = isSilhouette ? 0f : 1f;
-                var targetAlpha = (IsAnySilhouette ? 1f : currentHighlight) * alpha;
+                // 全息 (signal/Comm) 形态免疫变暗，保持亮度与完整不透明度，仅受淡入淡出 alpha 控制
                 if (mat != null)
                 {
-                    mat.SetColor(Color1, new Color(rgb, rgb, rgb, targetAlpha));
+                    mat.SetColor(Color1, new Color(rgb, rgb, rgb, alpha));
                     SprState.ApplyCommShapeParams(mat, isWhiteSilhouette, commTemplateMaterial);
                     ApplyColorFilterToMaterial(mat);
                 }
@@ -402,16 +453,45 @@ namespace ArisStudio.Spr
             gameObject.SetActive(setVisible);
         }
 
+        public void SnapTransitionToEnd()
+        {
+            if (showing)
+            {
+                showTimer = 0f;
+                showing = false;
+                currentFadeAlpha = 1f;
+                fadeStartAlpha = 1f;
+                ApplyVisualWithAlpha(1f);
+            }
+            else if (hiding)
+            {
+                hideTimer = 0f;
+                hiding = false;
+                currentFadeAlpha = 0f;
+                fadeStartAlpha = 0f;
+                ApplyVisualWithAlpha(0f);
+                gameObject.SetActive(false);
+            }
+        }
+
         public void HighLight(float f)
         {
             currentHighlight = Mathf.Clamp01(f);
-            if (IsAnySilhouette) return;
+            if (IsAnySilhouette || isComm) return;
             ApplyCurrentVisualState();
         }
 
         public void SetState(string stateName)
         {
-            sd.sprite = charState[stateName];
+            if (sd == null || charState == null || string.IsNullOrEmpty(stateName)) return;
+            if (charState.TryGetValue(stateName, out var sprite))
+            {
+                sd.sprite = sprite;
+            }
+            else
+            {
+                Debug.LogWarning($"[ArisStudio] Character state sprite not found: {stateName}");
+            }
         }
     }
 }

@@ -28,7 +28,8 @@ namespace ArisStudio.Spr
         private int colorFilterMode;
         private float colorFilterAmount;
 
-        private bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
+        public bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
+        public bool HasActiveTransition => isSpr ? (showing || hiding) : (cs != null && cs.HasActiveTransition);
 
         //EyeClose
         private bool isEyeClose;
@@ -62,6 +63,33 @@ namespace ArisStudio.Spr
         private static readonly int GlitchIntensityId = Shader.PropertyToID("_GlitchIntensity");
         private static readonly int ColorFilterModeId = Shader.PropertyToID("_ColorFilterMode");
         private static readonly int ColorFilterAmountId = Shader.PropertyToID("_ColorFilterAmount");
+        private static readonly int StraightAlphaInputId = Shader.PropertyToID("_StraightAlphaInput");
+        private const string StraightAlphaKeyword = "_STRAIGHT_ALPHA_INPUT";
+
+        public static void ConfigureStraightAlphaMode(Material mat, bool straightAlpha)
+        {
+            if (mat == null || !mat.HasProperty(StraightAlphaInputId)) return;
+            if (straightAlpha)
+            {
+                mat.SetFloat(StraightAlphaInputId, 1f);
+                mat.EnableKeyword(StraightAlphaKeyword);
+            }
+            else
+            {
+                mat.SetFloat(StraightAlphaInputId, 0f);
+                mat.DisableKeyword(StraightAlphaKeyword);
+            }
+        }
+
+        private static bool ResolveSourceStraightAlpha(Material sourceMat)
+        {
+            if (sourceMat != null && sourceMat.HasProperty(StraightAlphaInputId))
+            {
+                return sourceMat.IsKeywordEnabled(StraightAlphaKeyword) ||
+                       sourceMat.GetFloat(StraightAlphaInputId) >= 0.5f;
+            }
+            return true;
+        }
 
         // Official BA "Unlit/RGB Glitch" shader for ScenarioCharacterShapes.Glitch.
         private const string RgbGlitchShaderResource = "ArisStudioRgbGlitch";
@@ -301,7 +329,54 @@ namespace ArisStudio.Spr
                 }
             }
             CaptureInitialSlotMaterials();
+            InitializeDefaultBlink();
+        }
+
+        /// <summary>
+        /// 角色创建并初始化待机动画后立即检测默认眨眼轨道（自动尝试绑定 "01" 或对应 Eye_Close_01），
+        /// 使角色仅 show 而未显式调用 state 时也能按 3.5..4.5s 自然随机眨眼。
+        /// </summary>
+        public void InitializeDefaultBlink()
+        {
+            isEyeClose = false;
+            eyeCloseName = null;
             ResetBlinkTimer();
+
+            if (!isSpr || sa == null || sa.Skeleton == null || sa.Skeleton.Data == null)
+            {
+                return;
+            }
+
+            var resolvedBlink = ResolveEyeCloseAnimation("01");
+            if (string.IsNullOrEmpty(resolvedBlink))
+            {
+                var data = sa.Skeleton.Data;
+                var eyeClose01 = data.FindAnimation("Eye_Close_01");
+                if (eyeClose01 != null)
+                {
+                    resolvedBlink = eyeClose01.Name;
+                }
+                else if (data.Animations != null)
+                {
+                    for (var i = 0; i < data.Animations.Count; i++)
+                    {
+                        var anim = data.Animations.Items[i];
+                        if (anim == null || string.IsNullOrEmpty(anim.Name)) continue;
+                        if (anim.Name.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            anim.Name.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            resolvedBlink = anim.Name;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(resolvedBlink))
+            {
+                eyeCloseName = resolvedBlink;
+                isEyeClose = true;
+            }
         }
 
         public void CharInit(Dictionary<string, Sprite> charSpriteList, Material defMat = null, Material commMat = null)
@@ -340,6 +415,14 @@ namespace ArisStudio.Spr
             }
         }
 
+        private void TrackOwnedMaterial(Material mat)
+        {
+            if (mat != null && !ownedRuntimeMaterials.Contains(mat))
+            {
+                ownedRuntimeMaterials.Add(mat);
+            }
+        }
+
         private Material[] EnsureSlotMaterials(bool wantComm)
         {
             if (wantComm && commSlotMaterials != null) return commSlotMaterials;
@@ -365,9 +448,16 @@ namespace ArisStudio.Spr
                 {
                     mat.mainTexture = source[i].mainTexture;
                 }
-                if (wantComm) BindCommNoiseTexture(mat);
+                if (wantComm)
+                {
+                    BindCommNoiseTexture(mat);
+                }
+                else
+                {
+                    ConfigureStraightAlphaMode(mat, ResolveSourceStraightAlpha(source[i]));
+                }
                 built[i] = mat;
-                ownedRuntimeMaterials.Add(mat);
+                TrackOwnedMaterial(mat);
             }
 
             if (wantComm) commSlotMaterials = built;
@@ -401,11 +491,12 @@ namespace ArisStudio.Spr
                 {
                     mat.mainTexture = source[i].mainTexture;
                 }
+                ConfigureStraightAlphaMode(mat, ResolveSourceStraightAlpha(source[i]));
                 mat.SetFloat(GlitchIntensityId, 1.0f);
                 mat.SetColor(Color1, Color.white);
                 mat.SetColor(BlackPointId, new Color(0f, 0f, 0f, 0f));
                 built[i] = mat;
-                ownedRuntimeMaterials.Add(mat);
+                TrackOwnedMaterial(mat);
             }
 
             glitchSlotMaterials = built;
@@ -448,7 +539,22 @@ namespace ArisStudio.Spr
         private Material[] GetCommMaterials()
         {
             if (md == null) return null;
-            return commSlotMaterials ?? md.materials;
+            if (commSlotMaterials != null) return commSlotMaterials;
+
+            var ensured = EnsureSlotMaterials(true);
+            if (ensured != null) return ensured;
+
+            var cloned = md.materials;
+            if (cloned != null)
+            {
+                for (var i = 0; i < cloned.Length; i++)
+                {
+                    TrackOwnedMaterial(cloned[i]);
+                }
+                commSlotMaterials = cloned;
+            }
+
+            return commSlotMaterials;
         }
 
         private void SetCommMaterialsColor(Color color)
@@ -488,6 +594,7 @@ namespace ArisStudio.Spr
                 mat.SetColor(BlackPointId, black);
                 mat.SetFloat(GlitchIntensityId, 1.0f);
             }
+            ApplyColorFilterToMaterials(glitchSlotMaterials);
         }
 
         private void ApplyColorFilterToMaterials(Material[] mats)
@@ -525,8 +632,8 @@ namespace ArisStudio.Spr
             else if (IsComm)
             {
                 var rgb = isSilhouette ? 0f : 1f;
-                var targetAlpha = (IsAnySilhouette ? 1f : currentHighlight) * alpha;
-                SetCommMaterialsColor(new Color(rgb, rgb, rgb, targetAlpha));
+                // 全息 (signal/Comm) 形态免疫变暗，保持亮度与完整不透明度，仅受淡入淡出 alpha 控制
+                SetCommMaterialsColor(new Color(rgb, rgb, rgb, alpha));
                 ApplyCommShapeParamsToSlots();
                 ApplyColorFilterToMaterials(GetCommMaterials());
                 md.SetPropertyBlock(null);
@@ -774,15 +881,43 @@ namespace ArisStudio.Spr
             }
         }
 
+        public void SnapTransitionToEnd()
+        {
+            if (isSpr)
+            {
+                if (showing)
+                {
+                    showTimer = 0f;
+                    showing = false;
+                    currentFadeAlpha = 1f;
+                    fadeStartAlpha = 1f;
+                    ApplyVisualWithAlpha(1f);
+                }
+                else if (hiding)
+                {
+                    hideTimer = 0f;
+                    hiding = false;
+                    currentFadeAlpha = 0f;
+                    fadeStartAlpha = 0f;
+                    ApplyVisualWithAlpha(0f);
+                    (sa != null ? sa.gameObject : gameObject).SetActive(false);
+                }
+            }
+            else if (cs != null)
+            {
+                cs.SnapTransitionToEnd();
+            }
+        }
+
         public void HighLight(float f)
         {
             currentHighlight = Mathf.Clamp01(f);
             if (isSpr)
             {
-                if (IsAnySilhouette) return;
+                if (IsAnySilhouette || IsComm) return;
                 ApplyCurrentVisualState();
             }
-            else
+            else if (cs != null)
             {
                 cs.HighLight(f);
             }
@@ -790,16 +925,34 @@ namespace ArisStudio.Spr
 
         public void SetSkin(string skinName)
         {
-            if (!isSpr) return;
-            sa.skeleton.SetSkin(skinName);
-            sa.skeleton.SetSlotsToSetupPose();
+            if (!isSpr || sa == null || sa.Skeleton == null || sa.Skeleton.Data == null || string.IsNullOrEmpty(skinName))
+            {
+                return;
+            }
+
+            if (sa.Skeleton.Data.FindSkin(skinName) == null)
+            {
+                Debug.LogWarning($"[ArisStudio] Spine skin not found: {skinName}");
+                return;
+            }
+
+            sa.Skeleton.SetSkin(skinName);
+            sa.Skeleton.SetSlotsToSetupPose();
         }
 
         public void SetState(string stateName)
         {
             if (isSpr)
             {
-                if (sa == null || sa.skeleton == null || sa.AnimationState == null) return;
+                if (sa == null || sa.Skeleton == null || sa.Skeleton.Data == null || sa.AnimationState == null) return;
+                if (string.IsNullOrWhiteSpace(stateName)) return;
+
+                var targetAnim = sa.Skeleton.Data.FindAnimation(stateName);
+                if (targetAnim == null)
+                {
+                    Debug.LogWarning($"[ArisStudio] Spine state animation not found: {stateName}");
+                    return;
+                }
 
                 isEyeClose = false;
                 eyeCloseName = null;
@@ -813,7 +966,8 @@ namespace ArisStudio.Spr
                     isEyeClose = true;
                 }
 
-                sa.AnimationState.SetAnimation(1, stateName, true);
+                sa.Skeleton.SetSlotsToSetupPose();
+                sa.AnimationState.SetAnimation(1, targetAnim, true);
             }
             else if (cs != null)
             {

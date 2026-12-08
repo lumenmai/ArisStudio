@@ -13,6 +13,7 @@ namespace ArisStudio.Sound
     public static class OfflineAudioMixer
     {
         private const int OutputChannels = 2;
+        private const int MaxSeVoices = 32;
 
         private sealed class CachedClip
         {
@@ -84,12 +85,14 @@ namespace ArisStudio.Sound
         private const double BgmDuckReleaseSeconds = 0.35;
         private static bool bgmDuckEnabled;
         private static float bgmDuckFactor = 0.55f;
+        private static float bgmDuckReleaseSpan = 0.45f;
         private static float bgmDuckCurrentScale = 1f;
 
         // Independent Ambience dual-slot crossfade track (unaffected by SE stop)
         private static CachedClip ambClip;
         private static double ambFramePos;
         private static bool ambPlaying;
+        private static bool ambPaused;
         private static float ambTargetGain;
         private static float ambLastGain;
 
@@ -173,11 +176,13 @@ namespace ArisStudio.Sound
 
             bgmDuckEnabled = false;
             bgmDuckFactor = 0.55f;
+            bgmDuckReleaseSpan = 0.45f;
             bgmDuckCurrentScale = 1f;
 
             ambClip = null;
             ambFramePos = 0.0;
             ambPlaying = false;
+            ambPaused = false;
             ambTargetGain = 0f;
             ambLastGain = 0f;
 
@@ -336,13 +341,27 @@ namespace ArisStudio.Sound
             bgmTargetGain = Mathf.Clamp01(effectiveGain);
         }
 
-        public static void SetBgmDucking(bool enabled, float factor)
+        public static void SetBgmDucking(bool enabled, float factor, bool immediateReset = false)
         {
             bgmDuckEnabled = enabled;
-            bgmDuckFactor = Mathf.Clamp(factor, 0.05f, 1f);
-            if (!enabled)
+            var clampedFactor = Mathf.Clamp(factor, 0.05f, 1f);
+            if (immediateReset)
             {
+                bgmDuckFactor = clampedFactor;
+                bgmDuckReleaseSpan = Math.Max(0.01f, 1f - bgmDuckFactor);
                 bgmDuckCurrentScale = 1f;
+                return;
+            }
+
+            if (enabled)
+            {
+                bgmDuckFactor = clampedFactor;
+                bgmDuckReleaseSpan = Math.Max(0.01f, 1f - bgmDuckFactor);
+            }
+            else
+            {
+                bgmDuckReleaseSpan = Math.Max(0.01f, Math.Max(1f - bgmDuckFactor, 1f - bgmDuckCurrentScale));
+                bgmDuckFactor = clampedFactor;
             }
         }
 
@@ -369,9 +388,22 @@ namespace ArisStudio.Sound
 
             ambClip = nextClip;
             ambFramePos = 0.0;
+            ambPaused = false;
             ambTargetGain = Mathf.Clamp01(effectiveGain);
             ambLastGain = ambTargetGain;
             ambPlaying = ambClip != null;
+        }
+
+        public static void PauseAmbience()
+        {
+            if (!isRecording) return;
+            ambPaused = true;
+        }
+
+        public static void ResumeAmbience()
+        {
+            if (!isRecording) return;
+            ambPaused = false;
         }
 
         public static void SetAmbienceEffectiveGain(float effectiveGain)
@@ -397,6 +429,7 @@ namespace ArisStudio.Sound
             }
 
             ambPlaying = false;
+            ambPaused = false;
             ambClip = null;
             ambFramePos = 0.0;
             ambTargetGain = 0f;
@@ -480,10 +513,7 @@ namespace ArisStudio.Sound
                 }
             }
 
-            if (SeVoices.Count >= 32)
-            {
-                SeVoices.RemoveAt(0);
-            }
+            EnsureSeVoiceCapacity();
 
             var gain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * Mathf.Clamp01(channelVolume));
             SeVoices.Add(new SeVoice
@@ -507,10 +537,7 @@ namespace ArisStudio.Sound
             var cached = GetOrDecodeClip(clip);
             if (cached == null) return;
 
-            if (SeVoices.Count >= 32)
-            {
-                SeVoices.RemoveAt(0);
-            }
+            EnsureSeVoiceCapacity();
 
             var clampedGain = Mathf.Clamp01(effectiveGain);
             SeVoices.Add(new SeVoice
@@ -543,10 +570,7 @@ namespace ArisStudio.Sound
                 }
             }
 
-            if (SeVoices.Count >= 32)
-            {
-                SeVoices.RemoveAt(0);
-            }
+            EnsureSeVoiceCapacity();
 
             var clampedVol = Mathf.Clamp01(volume);
             var gain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * clampedVol);
@@ -564,6 +588,49 @@ namespace ArisStudio.Sound
                 IsFx = true,
                 StartOrder = ++nextSeOrder
             });
+        }
+
+        private static void EnsureSeVoiceCapacity()
+        {
+            if (SeVoices.Count < MaxSeVoices) return;
+
+            for (var i = SeVoices.Count - 1; i >= 0; i--)
+            {
+                var v = SeVoices[i];
+                if (!v.Loop && (v.Clip == null || v.FramePos >= v.Clip.Frames))
+                {
+                    SeVoices.RemoveAt(i);
+                }
+            }
+
+            while (SeVoices.Count >= MaxSeVoices)
+            {
+                var evictIndex = FindEvictionCandidate(requireNonLoop: true, requireNonFx: true);
+                if (evictIndex < 0) evictIndex = FindEvictionCandidate(requireNonLoop: true, requireNonFx: false);
+                if (evictIndex < 0) evictIndex = FindEvictionCandidate(requireNonLoop: false, requireNonFx: true);
+                if (evictIndex < 0) evictIndex = FindEvictionCandidate(requireNonLoop: false, requireNonFx: false);
+                if (evictIndex < 0) break;
+
+                SeVoices.RemoveAt(evictIndex);
+            }
+        }
+
+        private static int FindEvictionCandidate(bool requireNonLoop, bool requireNonFx)
+        {
+            var bestIndex = -1;
+            var bestOrder = int.MaxValue;
+            for (var i = 0; i < SeVoices.Count; i++)
+            {
+                var v = SeVoices[i];
+                if (requireNonLoop && v.Loop) continue;
+                if (requireNonFx && v.IsFx) continue;
+                if (v.StartOrder < bestOrder)
+                {
+                    bestOrder = v.StartOrder;
+                    bestIndex = i;
+                }
+            }
+            return bestIndex;
         }
 
         public static void StopFxAudio(string fxKey)
@@ -726,8 +793,10 @@ namespace ArisStudio.Sound
             var fadeOutAmbStep = fadeOutAmbClip != null ? (double)fadeOutAmbClip.Frequency / outputSampleRate : 0.0;
             var voiceStep = voiceClip != null ? (double)voiceClip.Frequency / outputSampleRate : 0.0;
 
-            var duckAttackStep = (float)((1.0 - bgmDuckFactor) / Math.Max(1.0, BgmDuckAttackSeconds * outputSampleRate));
-            var duckReleaseStep = (float)((1.0 - bgmDuckFactor) / Math.Max(1.0, BgmDuckReleaseSeconds * outputSampleRate));
+            var duckAttackSpan = Math.Max(0.01, 1.0 - bgmDuckFactor);
+            var duckReleaseSpan = Math.Max(0.01, bgmDuckEnabled ? (1.0 - bgmDuckFactor) : bgmDuckReleaseSpan);
+            var duckAttackStep = (float)(duckAttackSpan / Math.Max(1.0, BgmDuckAttackSeconds * outputSampleRate));
+            var duckReleaseStep = (float)(duckReleaseSpan / Math.Max(1.0, BgmDuckReleaseSeconds * outputSampleRate));
 
             var invCount = sampleCount > 1 ? 1.0f / (sampleCount - 1) : 1.0f;
 
@@ -740,21 +809,14 @@ namespace ArisStudio.Sound
 
                 var voiceActiveForDuck = voicePlaying && !voicePaused && !voiceLoop &&
                                          voiceClip != null && voiceFramePos < voiceClip.Frames;
-                if (bgmDuckEnabled)
+                var duckTarget = (bgmDuckEnabled && voiceActiveForDuck) ? bgmDuckFactor : 1f;
+                if (bgmDuckCurrentScale > duckTarget)
                 {
-                    var duckTarget = voiceActiveForDuck ? bgmDuckFactor : 1f;
-                    if (bgmDuckCurrentScale > duckTarget)
-                    {
-                        bgmDuckCurrentScale = Math.Max(duckTarget, bgmDuckCurrentScale - duckAttackStep);
-                    }
-                    else if (bgmDuckCurrentScale < duckTarget)
-                    {
-                        bgmDuckCurrentScale = Math.Min(duckTarget, bgmDuckCurrentScale + duckReleaseStep);
-                    }
+                    bgmDuckCurrentScale = Math.Max(duckTarget, bgmDuckCurrentScale - duckAttackStep);
                 }
-                else
+                else if (bgmDuckCurrentScale < duckTarget)
                 {
-                    bgmDuckCurrentScale = 1f;
+                    bgmDuckCurrentScale = Math.Min(duckTarget, bgmDuckCurrentScale + duckReleaseStep);
                 }
 
                 if (bgmPlaying && bgmClip != null)
@@ -828,7 +890,7 @@ namespace ArisStudio.Sound
                     }
                 }
 
-                if (ambPlaying && ambClip != null)
+                if (ambPlaying && !ambPaused && ambClip != null)
                 {
                     if (ambFramePos >= ambClip.Frames)
                     {
@@ -852,7 +914,7 @@ namespace ArisStudio.Sound
                     }
                 }
 
-                if (fadeOutAmbClip != null && fadeOutAmbTotalSamples > 0)
+                if (!ambPaused && fadeOutAmbClip != null && fadeOutAmbTotalSamples > 0)
                 {
                     if (fadeOutAmbElapsedSamples >= fadeOutAmbTotalSamples)
                     {

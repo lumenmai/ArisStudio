@@ -4,10 +4,7 @@ namespace ArisStudio.Spr
 {
     public class OldSprEmotion : MonoBehaviour
     {
-        // Official 2960x1665 (FitWidth) 16:9 scenario coordinate conversion:
-        // Main Camera orthoSize = 10 -> visible height = 20 wu = 1665 NGUI px.
-        private const float OfficialWuPerPx = 20f / 1665f;
-        private const float OfficialSlotPivotWorldY = 10.8f;
+        // Official 2960x1665 (FitWidth) 16:9 scenario coordinate conversion via OfficialScenarioSpace.
         private const float OfficialEmoticonOffsetPxX = -257f;
         private const float OfficialEmoticonOffsetPxY = 388f;
         private const float OfficialEmoticonLocalZ = -1f;
@@ -16,15 +13,15 @@ namespace ArisStudio.Spr
         // Front row (SlotScale=1, CloseUp=1): world = (slotX - 3.087087, 15.460661, z - 1).
         // Back row (SlotScale=0.8), CloseUp (1.2x), and SprAnimation scale/rotate around SlotPivotWorldY automatically.
         private static readonly Vector3 OfficialEmoticonLocalPos = new Vector3(
-            OfficialEmoticonOffsetPxX * OfficialWuPerPx,
-            OfficialSlotPivotWorldY + OfficialEmoticonOffsetPxY * OfficialWuPerPx,
+            OfficialEmoticonOffsetPxX * OfficialScenarioSpace.WorldUnitsPerPixel,
+            OfficialScenarioSpace.SlotPivotWorldY + OfficialEmoticonOffsetPxY * OfficialScenarioSpace.WorldUnitsPerPixel,
             OfficialEmoticonLocalZ);
 
         // Sprites are authored at 100 PPU (1 px = 0.01 local wu), so scaling Emotion by 100 * WuPerPx
         // makes 1 NGUI pixel equal exactly WuPerPx = 20 / 1665 world units.
         private static readonly Vector3 OfficialEmoticonLocalScale = new Vector3(
-            100f * OfficialWuPerPx,
-            100f * OfficialWuPerPx,
+            100f * OfficialScenarioSpace.WorldUnitsPerPixel,
+            100f * OfficialScenarioSpace.WorldUnitsPerPixel,
             1f);
 
         private GameObject emo;

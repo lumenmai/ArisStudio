@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using ArisStudio.Core;
 using ArisStudio.Spr;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -10,8 +11,11 @@ using UnityEngine.UI;
 
 namespace ArisStudio.Image
 {
-    public class ImageFactory : MonoBehaviour
+    public class ImageFactory : MonoBehaviour, ISnappableStageModule
     {
+        private const string BgAssetScope = "Image.Bg";
+        private const string CoverAssetScope = "Image.Cover";
+
         public DebugConsole debugConsole;
 
         [Header("Background")] public RawImage backgroundImage;
@@ -26,9 +30,12 @@ namespace ArisStudio.Image
         private bool bgShowing, bgHiding;
 
         private RawImage bgOverlayImage;
+        private Texture2D bgCrossfadeTargetTexture;
         private Coroutine bgCrossfadeCoroutine;
         private Coroutine bgScaleCoroutine;
         private Coroutine bgScrollCoroutine;
+        private Vector3 bgScaleTarget = Vector3.one;
+        private Vector2 bgScrollTarget = Vector2.zero;
         private Material bgFilterMaterial;
 
         private const float DefaultBgTransformDuration = 1.0f;
@@ -55,13 +62,158 @@ namespace ArisStudio.Image
         private bool coverDefaultsCaptured;
         private string primaryCoverId;
 
+        private struct CoverFadeTarget
+        {
+            public float toAlpha;
+            public Vector3 toScale;
+            public bool hideOnEnd;
+        }
+
         Dictionary<string, Texture2D> backgroundList = new Dictionary<string, Texture2D>();
         Dictionary<string, Texture2D> coverList = new Dictionary<string, Texture2D>();
         readonly Dictionary<string, RawImage> activeCovers = new Dictionary<string, RawImage>();
         readonly Dictionary<RawImage, Coroutine> coverFadeCoroutines = new Dictionary<RawImage, Coroutine>();
         readonly Dictionary<RawImage, Coroutine> coverMoveCoroutines = new Dictionary<RawImage, Coroutine>();
         readonly Dictionary<RawImage, Coroutine> coverScaleCoroutines = new Dictionary<RawImage, Coroutine>();
+        readonly Dictionary<RawImage, CoverFadeTarget> coverFadeTargets = new Dictionary<RawImage, CoverFadeTarget>();
+        readonly Dictionary<RawImage, Vector2> coverMoveTargets = new Dictionary<RawImage, Vector2>();
+        readonly Dictionary<RawImage, Vector3> coverScaleTweenTargets = new Dictionary<RawImage, Vector3>();
         readonly Dictionary<RawImage, Vector3> coverTargetScales = new Dictionary<RawImage, Vector3>();
+
+        public bool HasActiveTransition =>
+            bgShowing ||
+            bgHiding ||
+            bgCrossfadeCoroutine != null ||
+            bgScaleCoroutine != null ||
+            bgScrollCoroutine != null ||
+            (bgShake != null && bgShake.IsShaking) ||
+            coverFadeCoroutines.Count > 0 ||
+            coverMoveCoroutines.Count > 0 ||
+            coverScaleCoroutines.Count > 0;
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (bgCrossfadeCoroutine != null)
+            {
+                StopCoroutine(bgCrossfadeCoroutine);
+                bgCrossfadeCoroutine = null;
+                if (backgroundImage != null && bgCrossfadeTargetTexture != null)
+                {
+                    backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgCrossfadeTargetTexture.width, bgCrossfadeTargetTexture.height);
+                    backgroundImage.texture = bgCrossfadeTargetTexture;
+                    backgroundImage.color = Color.white;
+                }
+                bgCrossfadeTargetTexture = null;
+                if (bgOverlayImage != null)
+                {
+                    bgOverlayImage.gameObject.SetActive(false);
+                    bgOverlayImage.texture = null;
+                }
+            }
+
+            if (bgShowing)
+            {
+                bgShowing = false;
+                bgShowTimer = 0f;
+                if (backgroundImage != null)
+                {
+                    backgroundImage.color = new Color(1f, 1f, 1f, 1f);
+                }
+            }
+            else if (bgHiding)
+            {
+                bgHiding = false;
+                bgShowTimer = 0f;
+                if (backgroundImage != null)
+                {
+                    backgroundImage.color = new Color(1f, 1f, 1f, 0f);
+                }
+            }
+
+            if (bgScaleCoroutine != null)
+            {
+                StopCoroutine(bgScaleCoroutine);
+                bgScaleCoroutine = null;
+                ApplyBgScale(bgScaleTarget);
+            }
+
+            if (bgScrollCoroutine != null)
+            {
+                StopCoroutine(bgScrollCoroutine);
+                bgScrollCoroutine = null;
+                ApplyBgScrollOffset(bgScrollTarget);
+            }
+
+            if (bgShake != null && bgShake.IsShaking)
+            {
+                bgShake.StopShake();
+                wasBgShaking = false;
+                SyncBgTransformToBgSpr();
+            }
+
+            if (coverMoveCoroutines.Count > 0)
+            {
+                var moveKeys = new List<RawImage>(coverMoveCoroutines.Keys);
+                for (var i = 0; i < moveKeys.Count; i++)
+                {
+                    var target = moveKeys[i];
+                    if (coverMoveCoroutines.TryGetValue(target, out var routine) && routine != null)
+                    {
+                        StopCoroutine(routine);
+                    }
+                    if (target != null && coverMoveTargets.TryGetValue(target, out var dest))
+                    {
+                        target.rectTransform.anchoredPosition = dest;
+                    }
+                }
+                coverMoveCoroutines.Clear();
+                coverMoveTargets.Clear();
+            }
+
+            if (coverFadeCoroutines.Count > 0)
+            {
+                var fadeKeys = new List<RawImage>(coverFadeCoroutines.Keys);
+                for (var i = 0; i < fadeKeys.Count; i++)
+                {
+                    var target = fadeKeys[i];
+                    if (coverFadeCoroutines.TryGetValue(target, out var routine) && routine != null)
+                    {
+                        StopCoroutine(routine);
+                    }
+                    if (target != null && coverFadeTargets.TryGetValue(target, out var endState))
+                    {
+                        target.color = new Color(1f, 1f, 1f, endState.toAlpha);
+                        target.rectTransform.localScale = endState.toScale;
+                        if (endState.hideOnEnd)
+                        {
+                            target.gameObject.SetActive(false);
+                            target.color = Color.white;
+                        }
+                    }
+                }
+                coverFadeCoroutines.Clear();
+                coverFadeTargets.Clear();
+            }
+
+            if (coverScaleCoroutines.Count > 0)
+            {
+                var scaleKeys = new List<RawImage>(coverScaleCoroutines.Keys);
+                for (var i = 0; i < scaleKeys.Count; i++)
+                {
+                    var target = scaleKeys[i];
+                    if (coverScaleCoroutines.TryGetValue(target, out var routine) && routine != null)
+                    {
+                        StopCoroutine(routine);
+                    }
+                    if (target != null && coverScaleTweenTargets.TryGetValue(target, out var destScale))
+                    {
+                        target.rectTransform.localScale = destScale;
+                    }
+                }
+                coverScaleCoroutines.Clear();
+                coverScaleTweenTargets.Clear();
+            }
+        }
 
         private void Awake()
         {
@@ -71,6 +223,31 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
+            StopAllCoroutines();
+            bgCrossfadeCoroutine = null;
+            bgScaleCoroutine = null;
+            bgScrollCoroutine = null;
+            bgCrossfadeTargetTexture = null;
+            coverFadeCoroutines.Clear();
+            coverMoveCoroutines.Clear();
+            coverScaleCoroutines.Clear();
+            coverFadeTargets.Clear();
+            coverMoveTargets.Clear();
+            coverScaleTweenTargets.Clear();
+
+            if (backgroundImage != null) backgroundImage.texture = null;
+            if (bgOverlayImage != null) bgOverlayImage.texture = null;
+            if (coverImage != null) coverImage.texture = null;
+            foreach (var kv in activeCovers)
+            {
+                if (kv.Value != null) kv.Value.texture = null;
+            }
+
+            backgroundList.Clear();
+            coverList.Clear();
+            RuntimeAssetRegistry.Shared.ClearScope(BgAssetScope);
+            RuntimeAssetRegistry.Shared.ClearScope(CoverAssetScope);
+
             if (bgFilterMaterial != null)
             {
                 Destroy(bgFilterMaterial);
@@ -95,30 +272,29 @@ namespace ArisStudio.Image
             if (bgShowing)
             {
                 bgShowTimer += Time.deltaTime;
-                if (bgShowTimer >= BgChangeShowTime || bgShowTimer / BgChangeShowTime >= 0.95f)
+                if (bgShowTimer >= BgChangeShowTime)
                 {
-                    bgShowTimer = 0;
-                    backgroundImage.color = new Color(1, 1, 1, 1);
+                    bgShowTimer = 0f;
+                    backgroundImage.color = new Color(1f, 1f, 1f, 1f);
                     bgShowing = false;
                 }
                 else
                 {
-                    backgroundImage.color = new Color(1, 1, 1, bgShowTimer / BgChangeShowTime);
+                    backgroundImage.color = new Color(1f, 1f, 1f, Mathf.Clamp01(bgShowTimer / BgChangeShowTime));
                 }
             }
-
             else if (bgHiding)
             {
                 bgShowTimer += Time.deltaTime;
-                if (bgShowTimer >= BgChangeShowTime || bgShowTimer / BgChangeShowTime >= 0.95f)
+                if (bgShowTimer >= BgChangeShowTime)
                 {
-                    bgShowTimer = 0;
-                    backgroundImage.color = new Color(1, 1, 1, 0);
+                    bgShowTimer = 0f;
+                    backgroundImage.color = new Color(1f, 1f, 1f, 0f);
                     bgHiding = false;
                 }
                 else
                 {
-                    backgroundImage.color = new Color(1, 1, 1, 1 - bgShowTimer / BgChangeShowTime);
+                    backgroundImage.color = new Color(1f, 1f, 1f, 1f - Mathf.Clamp01(bgShowTimer / BgChangeShowTime));
                 }
             }
         }
@@ -132,6 +308,18 @@ namespace ArisStudio.Image
 
         public void Initialize()
         {
+            StopAllCoroutines();
+            bgCrossfadeCoroutine = null;
+            bgScaleCoroutine = null;
+            bgScrollCoroutine = null;
+            bgCrossfadeTargetTexture = null;
+            coverFadeCoroutines.Clear();
+            coverMoveCoroutines.Clear();
+            coverScaleCoroutines.Clear();
+            coverFadeTargets.Clear();
+            coverMoveTargets.Clear();
+            coverScaleTweenTargets.Clear();
+
             CaptureBgDefaults();
             CaptureCoverDefaults();
             StopBgCrossfade(clearOverlay: true);
@@ -141,11 +329,22 @@ namespace ArisStudio.Image
             bgHiding = false;
             bgShowTimer = 0f;
 
-            backgroundImage.color = Color.black;
-            backgroundList.Clear();
+            if (backgroundImage != null)
+            {
+                backgroundImage.texture = null;
+                backgroundImage.color = Color.black;
+            }
 
             ClearAllCovers();
+            if (coverImage != null)
+            {
+                coverImage.texture = null;
+            }
+
+            backgroundList.Clear();
             coverList.Clear();
+            RuntimeAssetRegistry.Shared.ClearScope(BgAssetScope);
+            RuntimeAssetRegistry.Shared.ClearScope(CoverAssetScope);
         }
 
         public void SetBgFilterState(float gray, float sepia, float blur, Color tintColor)
@@ -250,45 +449,121 @@ namespace ArisStudio.Image
 
         private IEnumerator LoadImage(string nameId, string imageName, string imageType)
         {
+            if (string.IsNullOrWhiteSpace(nameId) || string.IsNullOrWhiteSpace(imageName))
+            {
+                yield break;
+            }
+
+            var isBackground = string.Equals(imageType, "Background", StringComparison.Ordinal);
+            var isCover = !isBackground && string.Equals(imageType, "Cover", StringComparison.Ordinal);
+            if (!isBackground && !isCover)
+            {
+                yield break;
+            }
+
+            var scope = isBackground ? BgAssetScope : CoverAssetScope;
+            var baseDir = isBackground ? backgroundDataPath : coverDataPath;
+            var capturedScopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(scope);
+
+            if (!SafePathResolver.TryResolveUnderRoot(baseDir, imageName, out var resolvedUri, out _, out var pathError))
+            {
+                Debug.LogWarning($"[ImageFactory] Rejected {imageType} path '{imageName}': {pathError}");
+                debugConsole?.PrintLog($"<color=red>Rejected {imageType} path: {imageName} ({pathError})</color>");
+                yield break;
+            }
+
             byte[] imageData;
-            var texture = imageType == "Background"
+            using (var www = UnityWebRequest.Get(resolvedUri))
+            {
+                yield return www.SendWebRequest();
+
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion))
+                {
+                    yield break;
+                }
+
+                if (www.result != UnityWebRequest.Result.Success)
+                {
+                    debugConsole?.PrintLog($"<color=red>Failed to load {imageType}: {imageName} ({www.error})</color>");
+                    yield break;
+                }
+
+                imageData = www.downloadHandler != null ? www.downloadHandler.data : null;
+            }
+
+            if (imageData == null || imageData.Length == 0)
+            {
+                debugConsole?.PrintLog($"<color=red>Failed to load {imageType}: {imageName} (empty image data)</color>");
+                yield break;
+            }
+
+            var texture = isBackground
                 ? new Texture2D(1, 1, TextureFormat.RGBA32, true)
                 : new Texture2D(1, 1);
 
-            switch (imageType)
+            if (isBackground)
             {
-                case "Background":
+                texture.filterMode = FilterMode.Trilinear;
+            }
+
+            if (!texture.LoadImage(imageData))
+            {
+                RuntimeAssetRegistry.DestroyUnityObject(texture);
+                debugConsole?.PrintLog($"<color=red>Failed to decode {imageType}: {imageName}</color>");
+                yield break;
+            }
+
+            if (isBackground)
+            {
+                texture.Apply(true, false);
+            }
+
+            if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion))
+            {
+                RuntimeAssetRegistry.DestroyUnityObject(texture);
+                yield break;
+            }
+
+            if (isBackground)
+            {
+                if (backgroundList.TryGetValue(nameId, out var oldBgTex) && oldBgTex != null && !ReferenceEquals(oldBgTex, texture))
                 {
-                    var imagePath = Path.Combine(backgroundDataPath, imageName);
-                    var www = UnityWebRequest.Get(imagePath);
-                    yield return www.SendWebRequest();
-                    if (www.result != UnityWebRequest.Result.Success)
+                    if (backgroundImage != null && ReferenceEquals(backgroundImage.texture, oldBgTex))
                     {
-                        debugConsole?.PrintLog($"<color=red>Failed to load {imageType}: {imageName} ({www.error})</color>");
-                        yield break;
+                        backgroundImage.texture = texture;
                     }
-                    imageData = www.downloadHandler.data;
-                    texture.filterMode = FilterMode.Trilinear;
-                    texture.LoadImage(imageData);
-                    texture.Apply(true, false);
-                    backgroundList[nameId] = texture;
-                    break;
+                    if (bgOverlayImage != null && ReferenceEquals(bgOverlayImage.texture, oldBgTex))
+                    {
+                        bgOverlayImage.texture = texture;
+                    }
+                    if (ReferenceEquals(bgCrossfadeTargetTexture, oldBgTex))
+                    {
+                        bgCrossfadeTargetTexture = texture;
+                    }
                 }
-                case "Cover":
+
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(BgAssetScope, nameId, texture);
+                backgroundList[nameId] = texture;
+            }
+            else
+            {
+                if (coverList.TryGetValue(nameId, out var oldCoverTex) && oldCoverTex != null && !ReferenceEquals(oldCoverTex, texture))
                 {
-                    var imagePath = Path.Combine(coverDataPath, imageName);
-                    var www = UnityWebRequest.Get(imagePath);
-                    yield return www.SendWebRequest();
-                    if (www.result != UnityWebRequest.Result.Success)
+                    if (coverImage != null && ReferenceEquals(coverImage.texture, oldCoverTex))
                     {
-                        debugConsole?.PrintLog($"<color=red>Failed to load {imageType}: {imageName} ({www.error})</color>");
-                        yield break;
+                        coverImage.texture = texture;
                     }
-                    imageData = www.downloadHandler.data;
-                    texture.LoadImage(imageData);
-                    coverList[nameId] = texture;
-                    break;
+                    foreach (var kv in activeCovers)
+                    {
+                        if (kv.Value != null && ReferenceEquals(kv.Value.texture, oldCoverTex))
+                        {
+                            kv.Value.texture = texture;
+                        }
+                    }
                 }
+
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(CoverAssetScope, nameId, texture);
+                coverList[nameId] = texture;
             }
 
             debugConsole?.PrintLog($"Loaded {imageType}: <color=lime>{imageName}</color>");
@@ -374,14 +649,34 @@ namespace ArisStudio.Image
                             break;
 
                         case "shakeX":
+                            if (!HasRequiredArg(l, 5, "shakeX parameters (a h t)", imageCommand)) break;
+                            if (!TryParseFloat(l[2], out var xa) ||
+                                !TryParseFloat(l[3], out var xh) ||
+                                !TryParseFloat(l[4], out var xt))
+                            {
+                                break;
+                            }
                             CaptureBgDefaults();
-                            bgShake.ShakeX(float.Parse(l[2], CultureInfo.InvariantCulture), float.Parse(l[3], CultureInfo.InvariantCulture), float.Parse(l[4], CultureInfo.InvariantCulture));
-                            SyncBgTransformToBgSpr();
+                            if (bgShake != null)
+                            {
+                                bgShake.ShakeX(xa, xh, xt);
+                                SyncBgTransformToBgSpr();
+                            }
                             break;
                         case "shakeY":
+                            if (!HasRequiredArg(l, 5, "shakeY parameters (a h t)", imageCommand)) break;
+                            if (!TryParseFloat(l[2], out var ya) ||
+                                !TryParseFloat(l[3], out var yh) ||
+                                !TryParseFloat(l[4], out var yt))
+                            {
+                                break;
+                            }
                             CaptureBgDefaults();
-                            bgShake.ShakeY(float.Parse(l[2], CultureInfo.InvariantCulture), float.Parse(l[3], CultureInfo.InvariantCulture), float.Parse(l[4], CultureInfo.InvariantCulture));
-                            SyncBgTransformToBgSpr();
+                            if (bgShake != null)
+                            {
+                                bgShake.ShakeY(ya, yh, yt);
+                                SyncBgTransformToBgSpr();
+                            }
                             break;
 
                         case "scale":
@@ -506,6 +801,7 @@ namespace ArisStudio.Image
                 StopCoroutine(bgCrossfadeCoroutine);
                 bgCrossfadeCoroutine = null;
             }
+            bgCrossfadeTargetTexture = null;
 
             if (clearOverlay && bgOverlayImage != null)
             {
@@ -575,6 +871,7 @@ namespace ArisStudio.Image
                 return;
             }
 
+            bgCrossfadeTargetTexture = nextTex;
             bgCrossfadeCoroutine = StartCoroutine(CrossfadeBackgroundCoroutine(nextTex, duration));
         }
 
@@ -667,6 +964,7 @@ namespace ArisStudio.Image
 
             bgOverlayImage.gameObject.SetActive(false);
             bgOverlayImage.texture = null;
+            bgCrossfadeTargetTexture = null;
             bgCrossfadeCoroutine = null;
         }
 
@@ -734,23 +1032,64 @@ namespace ArisStudio.Image
             StartBgScaleTween(targetScale, dur);
         }
 
+        private Vector2 CompensateBgScrollForCanvas(Vector2 logicalOffset)
+        {
+            GetBackSideCanvasSize(out var refW, out var refH);
+            var scaleX = refW > 1f ? refW / 1920f : 1f;
+            var scaleY = refH > 1f ? refH / 1080f : 1f;
+            return new Vector2(logicalOffset.x * scaleX, logicalOffset.y * scaleY);
+        }
+
         private void HandleBgScroll(string[] tokens)
         {
             CaptureBgDefaults();
             if (backgroundImage == null || tokens.Length < 4) return;
-            if (!float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) ||
-                !float.TryParse(tokens[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var y))
+
+            // 支持两种语法：
+            // 1) bg scroll <fromX> <fromY> <toX> <toY> [dur] （对齐官方 ScenarioBGEffectExcel 的 ScrollFrom -> ScrollTo）
+            // 2) bg scroll <x> <y> [dur] （完全向后兼容）
+            if (tokens.Length >= 6 &&
+                TryParseFloat(tokens[2], out var fromX) &&
+                TryParseFloat(tokens[3], out var fromY) &&
+                TryParseFloat(tokens[4], out var toX) &&
+                TryParseFloat(tokens[5], out var toY))
+            {
+                var dur = DefaultBgTransformDuration;
+                if (tokens.Length >= 7 && TryParseFloat(tokens[6], out var parsedRangeDur))
+                {
+                    dur = Mathf.Max(0f, parsedRangeDur);
+                }
+
+                var compensatedFrom = CompensateBgScrollForCanvas(new Vector2(fromX, fromY));
+                var compensatedTo = CompensateBgScrollForCanvas(new Vector2(toX, toY));
+                if (bgScrollCoroutine != null)
+                {
+                    StopCoroutine(bgScrollCoroutine);
+                    bgScrollCoroutine = null;
+                }
+                ApplyBgScrollOffset(compensatedFrom);
+                StartBgScrollTween(compensatedTo, dur);
+                return;
+            }
+
+            if (!TryParseFloat(tokens[2], out var x) ||
+                !TryParseFloat(tokens[3], out var y))
             {
                 return;
             }
 
-            var dur = DefaultBgTransformDuration;
-            if (tokens.Length >= 5 && float.TryParse(tokens[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDur))
+            var singleDur = DefaultBgTransformDuration;
+            if (tokens.Length >= 5 && TryParseFloat(tokens[4], out var parsedDur))
             {
-                dur = Mathf.Max(0f, parsedDur);
+                singleDur = Mathf.Max(0f, parsedDur);
             }
 
-            StartBgScrollTween(new Vector2(x, y), dur);
+            StartBgScrollTween(CompensateBgScrollForCanvas(new Vector2(x, y)), singleDur);
+        }
+
+        private static bool TryParseFloat(string s, out float value)
+        {
+            return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
 
         private void HandleBgReset(string[] tokens)
@@ -790,6 +1129,8 @@ namespace ArisStudio.Image
                 bgScaleCoroutine = null;
             }
 
+            bgScaleTarget = targetScale;
+
             if (duration <= 0f || !gameObject.activeInHierarchy)
             {
                 ApplyBgScale(targetScale);
@@ -806,6 +1147,8 @@ namespace ArisStudio.Image
                 StopCoroutine(bgScrollCoroutine);
                 bgScrollCoroutine = null;
             }
+
+            bgScrollTarget = targetOffset;
 
             if (duration <= 0f || !gameObject.activeInHierarchy)
             {
@@ -985,12 +1328,13 @@ namespace ArisStudio.Image
             }
 
             var dest = defaultCoverAnchoredPos + new Vector2(x, y);
-            StopCoverCoroutineSlot(coverMoveCoroutines, target);
+            StopCoverCoroutineSlot(coverMoveCoroutines, coverMoveTargets, target);
             if (dur <= 0f || !target.gameObject.activeInHierarchy)
             {
                 target.rectTransform.anchoredPosition = dest;
                 return;
             }
+            coverMoveTargets[target] = dest;
             coverMoveCoroutines[target] = StartCoroutine(TweenCoverPositionCoroutine(target, dest, dur));
         }
 
@@ -1023,19 +1367,20 @@ namespace ArisStudio.Image
 
             var destScale = defaultCoverScale * Mathf.Max(0.01f, s);
             coverTargetScales[target] = destScale;
-            StopCoverCoroutineSlot(coverScaleCoroutines, target);
+            StopCoverCoroutineSlot(coverScaleCoroutines, coverScaleTweenTargets, target);
             if (dur <= 0f || !target.gameObject.activeInHierarchy)
             {
                 target.rectTransform.localScale = destScale;
                 return;
             }
+            coverScaleTweenTargets[target] = destScale;
             coverScaleCoroutines[target] = StartCoroutine(TweenCoverScaleCoroutine(target, destScale, dur));
         }
 
         private void FadeCoverIn(RawImage target, Vector3 targetScale, float duration)
         {
             if (target == null) return;
-            StopCoverCoroutineSlot(coverFadeCoroutines, target);
+            StopCoverCoroutineSlot(coverFadeCoroutines, coverFadeTargets, target);
             target.gameObject.SetActive(true);
 
             if (duration <= 0f || !gameObject.activeInHierarchy)
@@ -1047,13 +1392,19 @@ namespace ArisStudio.Image
 
             target.color = new Color(1f, 1f, 1f, 0f);
             target.rectTransform.localScale = targetScale * 0.94f;
+            coverFadeTargets[target] = new CoverFadeTarget
+            {
+                toAlpha = 1f,
+                toScale = targetScale,
+                hideOnEnd = false
+            };
             coverFadeCoroutines[target] = StartCoroutine(CoverFadeCoroutine(target, 0f, 1f, targetScale * 0.94f, targetScale, duration, hideOnEnd: false));
         }
 
         private void FadeCoverOut(RawImage target, float duration)
         {
             if (target == null) return;
-            StopCoverCoroutineSlot(coverFadeCoroutines, target);
+            StopCoverCoroutineSlot(coverFadeCoroutines, coverFadeTargets, target);
 
             if (duration <= 0f || !target.gameObject.activeInHierarchy || !gameObject.activeInHierarchy)
             {
@@ -1064,7 +1415,14 @@ namespace ArisStudio.Image
 
             var startAlpha = target.color.a;
             var curScale = target.rectTransform.localScale;
-            coverFadeCoroutines[target] = StartCoroutine(CoverFadeCoroutine(target, startAlpha, 0f, curScale, curScale * 0.97f, duration, hideOnEnd: true));
+            var endScale = curScale * 0.97f;
+            coverFadeTargets[target] = new CoverFadeTarget
+            {
+                toAlpha = 0f,
+                toScale = endScale,
+                hideOnEnd = true
+            };
+            coverFadeCoroutines[target] = StartCoroutine(CoverFadeCoroutine(target, startAlpha, 0f, curScale, endScale, duration, hideOnEnd: true));
         }
 
         private IEnumerator CoverFadeCoroutine(RawImage target, float fromAlpha, float toAlpha, Vector3 fromScale, Vector3 toScale, float duration, bool hideOnEnd)
@@ -1089,6 +1447,7 @@ namespace ArisStudio.Image
                     target.color = Color.white;
                 }
                 coverFadeCoroutines.Remove(target);
+                coverFadeTargets.Remove(target);
             }
         }
 
@@ -1107,6 +1466,7 @@ namespace ArisStudio.Image
             {
                 target.rectTransform.anchoredPosition = dest;
                 coverMoveCoroutines.Remove(target);
+                coverMoveTargets.Remove(target);
             }
         }
 
@@ -1125,10 +1485,11 @@ namespace ArisStudio.Image
             {
                 target.rectTransform.localScale = dest;
                 coverScaleCoroutines.Remove(target);
+                coverScaleTweenTargets.Remove(target);
             }
         }
 
-        private void StopCoverCoroutineSlot(Dictionary<RawImage, Coroutine> dict, RawImage target)
+        private void StopCoverCoroutineSlot<TTarget>(Dictionary<RawImage, Coroutine> dict, Dictionary<RawImage, TTarget> targets, RawImage target)
         {
             if (target == null) return;
             if (dict.TryGetValue(target, out var routine))
@@ -1136,13 +1497,14 @@ namespace ArisStudio.Image
                 if (routine != null) StopCoroutine(routine);
                 dict.Remove(target);
             }
+            targets.Remove(target);
         }
 
         private void StopCoverCoroutines(RawImage target)
         {
-            StopCoverCoroutineSlot(coverFadeCoroutines, target);
-            StopCoverCoroutineSlot(coverMoveCoroutines, target);
-            StopCoverCoroutineSlot(coverScaleCoroutines, target);
+            StopCoverCoroutineSlot(coverFadeCoroutines, coverFadeTargets, target);
+            StopCoverCoroutineSlot(coverMoveCoroutines, coverMoveTargets, target);
+            StopCoverCoroutineSlot(coverScaleCoroutines, coverScaleTweenTargets, target);
         }
 
         private void ClearAllCovers()
@@ -1172,6 +1534,9 @@ namespace ArisStudio.Image
             coverFadeCoroutines.Clear();
             coverMoveCoroutines.Clear();
             coverScaleCoroutines.Clear();
+            coverFadeTargets.Clear();
+            coverMoveTargets.Clear();
+            coverScaleTweenTargets.Clear();
             coverTargetScales.Clear();
         }
     }

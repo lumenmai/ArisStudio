@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -22,6 +23,7 @@ namespace ArisStudio.Sound
         public bool IsPaused => isPaused;
         public bool IsLooping => loopEnabled || (voice != null && voice.loop);
         public float CurrentVolume => volume;
+        public event Action OnEffectiveVolumeChanged;
 
         private void Awake()
         {
@@ -97,6 +99,24 @@ namespace ArisStudio.Sound
             OfflineAudioMixer.StopVoice();
         }
 
+        public void StopNonLoopingVoice()
+        {
+            if (!IsLooping)
+            {
+                Stop();
+            }
+        }
+
+        public void DetachClipIfMatches(AudioClip clip)
+        {
+            if (clip == null || voice == null) return;
+            if (ReferenceEquals(voice.clip, clip))
+            {
+                Stop();
+                voice.clip = null;
+            }
+        }
+
         public void Loop()
         {
             loopEnabled = true;
@@ -153,6 +173,7 @@ namespace ArisStudio.Sound
             if (voice == null) return;
             voice.volume = SoundFactory.ComputeEffectiveVoiceGain(volume);
             OfflineAudioMixer.SetVoiceEffectiveGain(voice.volume);
+            OnEffectiveVolumeChanged?.Invoke();
         }
 
         private void ApplySliderVolume(bool saveToPrefs)

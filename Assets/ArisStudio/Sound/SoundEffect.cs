@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -35,6 +36,7 @@ namespace ArisStudio.Sound
         private bool isRestoring;
 
         public float GlobalVolume => globalVolume;
+        public event Action OnVolumesApplied;
 
         private void Awake()
         {
@@ -119,9 +121,34 @@ namespace ArisStudio.Sound
         {
             EnsureInitialized();
             Stop();
+            for (var i = 0; i < channels.Count; i++)
+            {
+                if (channels[i]?.source != null)
+                {
+                    channels[i].source.clip = null;
+                }
+            }
             idVolumes.Clear();
             lastUsedChannel = null;
             ApplySliderVolume(saveToPrefs: false);
+        }
+
+        public void DetachClipIfMatches(AudioClip clip)
+        {
+            if (clip == null) return;
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var ch = channels[i];
+                if (ch?.source != null && ReferenceEquals(ch.source.clip, clip))
+                {
+                    StopChannel(ch);
+                    ch.source.clip = null;
+                    if (lastUsedChannel == ch)
+                    {
+                        lastUsedChannel = null;
+                    }
+                }
+            }
         }
 
         public void SetSoundEffect(AudioClip ac)
@@ -263,6 +290,7 @@ namespace ArisStudio.Sound
                 var ch = channels[i];
                 ch.source.volume = ComputeChannelSourceVolume(ch.channelVolume);
             }
+            OnVolumesApplied?.Invoke();
         }
 
         public void Play()

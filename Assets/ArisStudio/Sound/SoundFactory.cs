@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using ArisStudio.Core;
 using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
@@ -26,13 +27,20 @@ namespace ArisStudio.Sound
         public int LastPlayedVoiceBeatToken { get; private set; }
         public event Action<AudioClip, int> OnVoicePlayed;
 
+        private const string ScopeBgm = "Sound.Bgm";
+        private const string ScopeSe = "Sound.Se";
+        private const string ScopeVoice = "Sound.Voice";
+        private const string ScopeAmb = "Sound.Amb";
+        private const string ScopeFx = "Sound.Fx";
+
         private bool isReplayingVoiceClip;
+        private AudioSource logVoiceReplaySource;
         public bool IsReplayingVoice
         {
             get
             {
                 if (!isReplayingVoiceClip) return false;
-                var source = GetVoiceAudioSource(createIfMissing: false);
+                var source = GetLogVoiceReplaySource(createIfMissing: false);
                 if (source == null || !source.isPlaying)
                 {
                     isReplayingVoiceClip = false;
@@ -47,7 +55,7 @@ namespace ArisStudio.Sound
             get
             {
                 if (!IsReplayingVoice) return null;
-                var source = GetVoiceAudioSource(createIfMissing: false);
+                var source = GetLogVoiceReplaySource(createIfMissing: false);
                 return source != null ? source.clip : null;
             }
         }
@@ -64,11 +72,36 @@ namespace ArisStudio.Sound
             }
         }
 
+#pragma warning disable 0649
+        [Serializable]
+        private sealed class OfficialBgmLoopTableData
+        {
+            public int version;
+            public OfficialBgmLoopEntry[] entries;
+        }
+
+        [Serializable]
+        private sealed class OfficialBgmLoopEntry
+        {
+            public string stem;
+            public int id;
+            public float volume;
+            public float loopStart;
+            public float loopEnd;
+            public float loopTransition;
+            public float loopOffset;
+        }
+#pragma warning restore 0649
+
+        private static bool officialBgmLoopTableLoaded;
+        private static Dictionary<string, OfficialBgmLoopEntry> officialBgmLoopTable;
+
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> soundEffectList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> voiceList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> ambienceList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, BgmLoopRange> bgmLoopPoints = new Dictionary<string, BgmLoopRange>();
+        readonly HashSet<string> bgmManualLoopOverrides = new HashSet<string>(StringComparer.Ordinal);
 
         private bool hasSavedL2dBgm;
         private AudioClip savedL2dBgmClip;
@@ -83,12 +116,14 @@ namespace ArisStudio.Sound
         private const float BgmDuckReleaseSeconds = 0.35f;
         private bool bgmDuckEnabled;
         private float bgmDuckFactor = 0.55f;
+        private float bgmDuckReleaseSpan = 0.45f;
         private float bgmDuckCurrentScale = 1f;
 
         // Independent Ambience dual-source crossfade track (unaffected by SE stop)
         private AudioSource ambiencePrimarySource;
         private AudioSource ambienceSecondarySource;
         private int ambienceActiveSlot;
+        private bool ambiencePaused;
         private float ambienceVolume = 1f;
         private float ambienceClipVolume = 1f;
         private float ambienceFadeScale = 1f;
@@ -122,7 +157,8 @@ namespace ArisStudio.Sound
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private int fxAudioSessionVersion;
         private int fxAudioRequestCounter;
-        private float lastAppliedFxEffectiveScale = -1f;
+        private bool seVolumeHookBound;
+        private bool voiceVolumeHookBound;
         private const string MasterVolumePrefKey = "ArisStudio.MasterVolume";
         private const string MasterMutePrefKey = "ArisStudio.MasterMute";
         private const string BgmVolumePrefKey = "ArisStudio.BgmVolume";
@@ -206,6 +242,8 @@ namespace ArisStudio.Sound
         private MuteButtonUi voiceMuteButton;
 
         private const string UiClickSfxFileName = "UI_Button_Touch.wav";
+        private const float UiExpandSfxVolumeScale = 0.42f;
+        private const float UiExpandSfxPitch = 1.08f;
         private string cachedUiClickSfxDataPath;
         private bool hasCheckedUiClickSfx;
         private bool hasLocalUiClickSfx;
@@ -215,47 +253,90 @@ namespace ArisStudio.Sound
         {
             EnsureSharedAudioPrefsLoaded();
             EnsureVoice();
+            BindVolumeHooks();
         }
 
         private void Start()
         {
+            BindVolumeHooks();
             SetupSoundSettingsUI();
             RefreshAllVolumes();
+        }
+
+        private void OnDestroy()
+        {
+            UnbindVolumeHooks();
+            StopAllFxAudioInternal(destroyChannels: false);
+            fxAudioChannels.Clear();
+            fxClipCache.Clear();
+            ResetAmbienceState();
+            StopReplayVoice();
+            if (bgm != null) bgm.ReleaseClips();
+            if (se != null) se.ResetState();
+            if (voice != null) voice.ResetState();
+            bgmList.Clear();
+            soundEffectList.Clear();
+            voiceList.Clear();
+            ClearAllAudioAssetScopes();
+        }
+
+        private void BindVolumeHooks()
+        {
+            if (se != null && !seVolumeHookBound)
+            {
+                se.OnVolumesApplied += ApplyFxAudioVolumes;
+                seVolumeHookBound = true;
+            }
+
+            if (voice != null && !voiceVolumeHookBound)
+            {
+                voice.OnEffectiveVolumeChanged += ApplyLogVoiceReplayVolume;
+                voiceVolumeHookBound = true;
+            }
+        }
+
+        private void UnbindVolumeHooks()
+        {
+            if (se != null && seVolumeHookBound)
+            {
+                se.OnVolumesApplied -= ApplyFxAudioVolumes;
+            }
+            seVolumeHookBound = false;
+
+            if (voice != null && voiceVolumeHookBound)
+            {
+                voice.OnEffectiveVolumeChanged -= ApplyLogVoiceReplayVolume;
+            }
+            voiceVolumeHookBound = false;
+        }
+
+        private static void ClearAllAudioAssetScopes()
+        {
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeBgm);
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeSe);
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeVoice);
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeAmb);
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeFx);
         }
 
         private void Update()
         {
             UpdateBgmDucking();
             UpdateAmbienceFadeOut();
-
-            if (fxAudioChannels.Count == 0) return;
-
-            var effectiveScale = ComputeEffectiveFxGain(1f);
-            if (!Mathf.Approximately(effectiveScale, lastAppliedFxEffectiveScale))
-            {
-                ApplyFxAudioVolumes();
-            }
         }
 
         private void UpdateBgmDucking()
         {
             if (bgm == null) return;
 
-            if (!bgmDuckEnabled)
-            {
-                if (!Mathf.Approximately(bgmDuckCurrentScale, 1f))
-                {
-                    bgmDuckCurrentScale = 1f;
-                    bgm.SetDuckScale(1f);
-                }
-                return;
-            }
-
-            var target = IsVoiceBusy ? bgmDuckFactor : 1f;
+            var target = (bgmDuckEnabled && IsVoiceBusy) ? bgmDuckFactor : 1f;
             if (Mathf.Approximately(bgmDuckCurrentScale, target)) return;
 
-            var span = Mathf.Max(0.01f, 1f - bgmDuckFactor);
-            var duration = target < bgmDuckCurrentScale ? BgmDuckAttackSeconds : BgmDuckReleaseSeconds;
+            var isAttack = target < bgmDuckCurrentScale;
+            var span = isAttack
+                ? Mathf.Max(0.01f, 1f - bgmDuckFactor)
+                : Mathf.Max(0.01f, bgmDuckEnabled ? (1f - bgmDuckFactor) : bgmDuckReleaseSpan);
+            var duration = isAttack ? BgmDuckAttackSeconds : BgmDuckReleaseSeconds;
             var step = (span / duration) * Time.deltaTime;
             bgmDuckCurrentScale = Mathf.MoveTowards(bgmDuckCurrentScale, target, step);
             bgm.SetDuckScale(bgmDuckCurrentScale);
@@ -303,7 +384,7 @@ namespace ArisStudio.Sound
         public static float ComputeEffectiveAmbienceGain(float logicalVolume)
         {
             EnsureSharedAudioPrefsLoaded();
-            return ComputeEffectiveGain(logicalVolume, false);
+            return ComputeEffectiveGain(logicalVolume, seMuted);
         }
 
         public void RefreshAllVolumes()
@@ -311,42 +392,66 @@ namespace ArisStudio.Sound
             bgm?.ApplyEffectiveVolume();
             se?.ApplyVolumes();
             voice?.ApplyEffectiveVolume();
+            ApplyLogVoiceReplayVolume();
             ApplyAmbienceVolumes();
             ApplyFxAudioVolumes();
         }
 
         private void EnsureVoice()
         {
-            if (voice != null) return;
-            var existing = transform.Find("Voice");
-            if (existing != null)
-            {
-                voice = existing.GetComponent<Voice>();
-            }
             if (voice == null)
             {
-                var go = existing != null ? existing.gameObject : new GameObject("Voice");
-                go.transform.SetParent(transform, false);
-                voice = go.GetComponent<Voice>() ?? go.AddComponent<Voice>();
+                var existing = transform.Find("Voice");
+                if (existing != null)
+                {
+                    voice = existing.GetComponent<Voice>();
+                }
+                if (voice == null)
+                {
+                    var go = existing != null ? existing.gameObject : new GameObject("Voice");
+                    go.transform.SetParent(transform, false);
+                    voice = go.GetComponent<Voice>() ?? go.AddComponent<Voice>();
+                }
             }
+
+            BindVolumeHooks();
+        }
+
+        private static string CombineDataSubPath(string rootPath, string subDir)
+        {
+            if (string.IsNullOrWhiteSpace(rootPath)) return subDir;
+            if (SafePathResolver.IsHttpRoot(rootPath))
+            {
+                return $"{rootPath.Trim().TrimEnd('/')}/{subDir}";
+            }
+            return Path.Combine(rootPath, subDir);
         }
 
         public void SetSoundDataPath(string rootPath)
         {
-            var nextSoundEffectDataPath = Path.Combine(rootPath, "SoundEffect");
+            var nextSoundEffectDataPath = CombineDataSubPath(rootPath, "SoundEffect");
             if (!string.Equals(soundEffectDataPath, nextSoundEffectDataPath, StringComparison.Ordinal))
             {
                 cachedUiClickSfxDataPath = null;
                 hasCheckedUiClickSfx = false;
                 hasLocalUiClickSfx = false;
-                soundEffectList.Remove(UiClickSfxFileName);
+
+                if (soundEffectList.TryGetValue(UiClickSfxFileName, out var oldUiClickClip))
+                {
+                    DetachClipFromSources(oldUiClickClip);
+                    soundEffectList.Remove(UiClickSfxFileName);
+                    RuntimeAssetRegistry.Shared.ReleaseKey(ScopeSe, UiClickSfxFileName);
+                }
+
+                StopAllFxAudioInternal(destroyChannels: false);
                 fxClipCache.Clear();
+                RuntimeAssetRegistry.Shared.ClearScope(ScopeFx);
             }
 
-            bgmDataPath = Path.Combine(rootPath, "Bgm");
+            bgmDataPath = CombineDataSubPath(rootPath, "Bgm");
             soundEffectDataPath = nextSoundEffectDataPath;
-            voiceDataPath = Path.Combine(rootPath, "Voice");
-            ambienceDataPath = Path.Combine(rootPath, "Ambience");
+            voiceDataPath = CombineDataSubPath(rootPath, "Voice");
+            ambienceDataPath = CombineDataSubPath(rootPath, "Ambience");
         }
 
         public void Initialize()
@@ -357,29 +462,34 @@ namespace ArisStudio.Sound
             CancelL2dBgmState();
             CancelL2dVoiceState();
             l2dSfxSessionVersion++;
-            StopAllFxAudio();
+            StopAllFxAudioInternal(destroyChannels: true);
+            fxClipCache.Clear();
             ResetAmbienceState();
 
             bgmDuckEnabled = false;
             bgmDuckFactor = 0.55f;
+            bgmDuckReleaseSpan = 0.45f;
             bgmDuckCurrentScale = 1f;
             bgm?.SetDuckScale(1f);
-            OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor);
+            OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor, immediateReset: true);
 
             bgmList.Clear();
             bgmLoopPoints.Clear();
-            bgm.Stop();
-            bgm.ClearLoopInterval();
-            bgm.RefreshVolumeFromSlider();
+            bgmManualLoopOverrides.Clear();
+            bgm?.ReleaseClips();
+            bgm?.RefreshVolumeFromSlider();
 
             soundEffectList.Clear();
-            se.ResetState();
+            se?.ResetState();
 
             StopReplayVoice();
             LastPlayedVoiceClip = null;
             LastPlayedVoiceId = null;
             voiceList.Clear();
-            voice.ResetState();
+            voice?.ResetState();
+
+            // Destroy native AudioClip assets only after every AudioSource has been stopped and cleared.
+            ClearAllAudioAssetScopes();
         }
 
         #region Settings Sound UI
@@ -835,66 +945,235 @@ namespace ArisStudio.Sound
             return AudioType.UNKNOWN;
         }
 
-        private static string BuildSoundPath(string basePath, string relPath)
+        private static void EnsureOfficialBgmLoopTableLoaded()
         {
-            if (string.IsNullOrEmpty(basePath)) return relPath;
+            if (officialBgmLoopTableLoaded) return;
+            officialBgmLoopTableLoaded = true;
+            officialBgmLoopTable = new Dictionary<string, OfficialBgmLoopEntry>(StringComparer.OrdinalIgnoreCase);
 
-            if (basePath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                basePath.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                basePath.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            var asset = Resources.Load<TextAsset>("bgm_loop_table");
+            if (asset == null || string.IsNullOrWhiteSpace(asset.text)) return;
+
+            try
             {
-                var cleanBase = basePath.Replace('\\', '/').TrimEnd('/');
-                var cleanRel = relPath.Replace('\\', '/').TrimStart('/');
-                return $"{cleanBase}/{cleanRel}";
+                var table = JsonUtility.FromJson<OfficialBgmLoopTableData>(asset.text);
+                if (table?.entries == null) return;
+
+                for (var i = 0; i < table.entries.Length; i++)
+                {
+                    var entry = table.entries[i];
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.stem)) continue;
+
+                    var stem = Path.GetFileNameWithoutExtension(entry.stem.Trim());
+                    if (string.IsNullOrEmpty(stem)) continue;
+
+                    officialBgmLoopTable[stem] = entry;
+                    if (stem.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) && stem.Length > 4)
+                    {
+                        var withoutPrefix = stem.Substring(4);
+                        if (!officialBgmLoopTable.ContainsKey(withoutPrefix))
+                        {
+                            officialBgmLoopTable[withoutPrefix] = entry;
+                        }
+                    }
+                    else
+                    {
+                        var withPrefix = "bgm_" + stem;
+                        if (!officialBgmLoopTable.ContainsKey(withPrefix))
+                        {
+                            officialBgmLoopTable[withPrefix] = entry;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[SoundFactory] Failed to parse bgm_loop_table.json: {ex.Message}");
+            }
+        }
+
+        private static bool TryLookupOfficialBgmLoop(string fileNameOrId, out OfficialBgmLoopEntry entry)
+        {
+            EnsureOfficialBgmLoopTableLoaded();
+            entry = null;
+            if (string.IsNullOrWhiteSpace(fileNameOrId) || officialBgmLoopTable == null || officialBgmLoopTable.Count == 0)
+            {
+                return false;
             }
 
-            var normalizedRel = relPath.Replace('/', Path.DirectorySeparatorChar)
-                .Replace('\\', Path.DirectorySeparatorChar)
-                .TrimStart(Path.DirectorySeparatorChar);
-            return Path.Combine(basePath, normalizedRel);
+            var stem = Path.GetFileNameWithoutExtension(fileNameOrId.Trim());
+            if (string.IsNullOrEmpty(stem)) return false;
+
+            if (officialBgmLoopTable.TryGetValue(stem, out entry)) return true;
+
+            if (stem.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) && stem.Length > 4)
+            {
+                return officialBgmLoopTable.TryGetValue(stem.Substring(4), out entry);
+            }
+
+            return officialBgmLoopTable.TryGetValue("bgm_" + stem, out entry);
+        }
+
+        private static bool TryResolveOfficialBgmLoopRange(string fileNameOrId, AudioClip clip, out BgmLoopRange range)
+        {
+            range = default;
+            if (clip == null || !TryLookupOfficialBgmLoop(fileNameOrId, out var entry) || entry == null)
+            {
+                return false;
+            }
+
+            if (entry.loopStart < 0f || entry.loopEnd <= entry.loopStart + 0.05f)
+            {
+                return false;
+            }
+
+            var clampedEnd = Mathf.Min(entry.loopEnd, clip.length);
+            if (clampedEnd <= entry.loopStart + 0.05f)
+            {
+                return false;
+            }
+
+            range = new BgmLoopRange(entry.loopStart, clampedEnd);
+            return true;
+        }
+
+        private void ApplyOfficialBgmLoopIfApplicable(string nameId, string fileName, AudioClip clip)
+        {
+            if (string.IsNullOrEmpty(nameId) || clip == null) return;
+            if (bgmManualLoopOverrides.Contains(nameId)) return;
+
+            if (TryResolveOfficialBgmLoopRange(fileName, clip, out var range) ||
+                (!string.Equals(nameId, fileName, StringComparison.OrdinalIgnoreCase) &&
+                 TryResolveOfficialBgmLoopRange(nameId, clip, out range)))
+            {
+                bgmLoopPoints[nameId] = range;
+            }
+            else
+            {
+                bgmLoopPoints.Remove(nameId);
+            }
+        }
+
+        private void DetachClipFromSources(AudioClip clip)
+        {
+            if (clip == null) return;
+
+            bgm?.DetachClipIfMatches(clip);
+            se?.DetachClipIfMatches(clip);
+            voice?.DetachClipIfMatches(clip);
+
+            if (logVoiceReplaySource != null && ReferenceEquals(logVoiceReplaySource.clip, clip))
+            {
+                StopReplayVoice();
+            }
+
+            if (ReferenceEquals(LastPlayedVoiceClip, clip))
+            {
+                LastPlayedVoiceClip = null;
+            }
+
+            if (ReferenceEquals(savedL2dBgmClip, clip))
+            {
+                savedL2dBgmClip = null;
+                savedL2dBgmWasPlaying = false;
+            }
+
+            if (ambiencePrimarySource != null && ReferenceEquals(ambiencePrimarySource.clip, clip))
+            {
+                ambiencePrimarySource.Stop();
+                ambiencePrimarySource.clip = null;
+            }
+
+            if (ambienceSecondarySource != null && ReferenceEquals(ambienceSecondarySource.clip, clip))
+            {
+                ambienceSecondarySource.Stop();
+                ambienceSecondarySource.clip = null;
+            }
+
+            foreach (var channel in fxAudioChannels.Values)
+            {
+                if (channel?.source != null && ReferenceEquals(channel.source.clip, clip))
+                {
+                    channel.source.Stop();
+                    channel.source.loop = false;
+                    channel.source.clip = null;
+                }
+            }
         }
 
         private IEnumerator LoadSound(string nameId, string soundName, string soundType)
         {
             string basePath;
+            string scope;
             Dictionary<string, AudioClip> targetDict;
 
             switch (soundType)
             {
                 case "Bgm":
                     basePath = bgmDataPath;
+                    scope = ScopeBgm;
                     targetDict = bgmList;
                     break;
                 case "SoundEffect":
                     basePath = soundEffectDataPath;
+                    scope = ScopeSe;
                     targetDict = soundEffectList;
                     break;
                 case "Voice":
                     basePath = voiceDataPath;
+                    scope = ScopeVoice;
                     targetDict = voiceList;
                     break;
                 default:
                     yield break;
             }
 
-            var fullPath = BuildSoundPath(basePath, soundName);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(soundName)))
+            if (!SafePathResolver.TryResolveUnderRoot(basePath, soundName, out var requestUri, out _, out var pathError))
+            {
+                debugConsole?.PrintLog($"<color=red>Rejected {soundType} path: {soundName} ({pathError})</color>");
+                yield break;
+            }
+
+            var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(scope);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(soundName)))
             {
                 yield return www.SendWebRequest();
                 if (www.result != UnityWebRequest.Result.Success)
                 {
-                    debugConsole?.PrintLog($"<color=red>Failed to load {soundType}: {soundName} ({www.error})</color>");
+                    if (RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
+                    {
+                        debugConsole?.PrintLog($"<color=red>Failed to load {soundType}: {soundName} ({www.error})</color>");
+                    }
                     yield break;
                 }
 
                 var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(clip);
+                    yield break;
+                }
+
                 if (clip == null)
                 {
                     debugConsole?.PrintLog($"<color=red>Failed to decode {soundType}: {soundName}</color>");
                     yield break;
                 }
 
+                if (targetDict.TryGetValue(nameId, out var existingClip) &&
+                    existingClip != null &&
+                    !ReferenceEquals(existingClip, clip))
+                {
+                    DetachClipFromSources(existingClip);
+                }
+
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(scope, nameId, clip);
                 targetDict[nameId] = clip;
+
+                if (soundType == "Bgm")
+                {
+                    ApplyOfficialBgmLoopIfApplicable(nameId, soundName, clip);
+                }
             }
 
             debugConsole?.PrintLog($"Load {soundType}: <color=lime>{soundName}</color>");
@@ -1081,27 +1360,33 @@ namespace ArisStudio.Sound
                 {
                     bgmDuckFactor = Mathf.Clamp(parsedFactor, 0.05f, 1f);
                 }
+                bgmDuckReleaseSpan = Mathf.Max(0.01f, 1f - bgmDuckFactor);
                 bgmDuckEnabled = true;
                 OfflineAudioMixer.SetBgmDucking(true, bgmDuckFactor);
                 debugConsole?.PrintLog($"BGM Ducking: <color=lime>ON</color> (factor={bgmDuckFactor:F2})");
             }
             else if (mode == "off" || mode == "false")
             {
+                bgmDuckReleaseSpan = Mathf.Max(0.01f, Mathf.Max(1f - bgmDuckFactor, 1f - bgmDuckCurrentScale));
                 bgmDuckEnabled = false;
-                bgmDuckCurrentScale = 1f;
-                bgm?.SetDuckScale(1f);
                 OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor);
                 debugConsole?.PrintLog("BGM Ducking: <color=lime>OFF</color>");
             }
             else if (TryParseFloat(l[2], out var directFactor))
             {
-                bgmDuckFactor = Mathf.Clamp(directFactor, 0.05f, 1f);
-                bgmDuckEnabled = bgmDuckFactor < 0.999f;
-                if (!bgmDuckEnabled)
+                var clamped = Mathf.Clamp(directFactor, 0.05f, 1f);
+                var nextEnabled = clamped < 0.999f;
+                if (nextEnabled)
                 {
-                    bgmDuckCurrentScale = 1f;
-                    bgm?.SetDuckScale(1f);
+                    bgmDuckFactor = clamped;
+                    bgmDuckReleaseSpan = Mathf.Max(0.01f, 1f - bgmDuckFactor);
                 }
+                else
+                {
+                    bgmDuckReleaseSpan = Mathf.Max(0.01f, Mathf.Max(1f - bgmDuckFactor, 1f - bgmDuckCurrentScale));
+                    bgmDuckFactor = clamped;
+                }
+                bgmDuckEnabled = nextEnabled;
                 OfflineAudioMixer.SetBgmDucking(bgmDuckEnabled, bgmDuckFactor);
                 debugConsole?.PrintLog($"BGM Ducking: <color=lime>{(bgmDuckEnabled ? "ON" : "OFF")}</color> (factor={bgmDuckFactor:F2})");
             }
@@ -1185,6 +1470,7 @@ namespace ArisStudio.Sound
                 if (l[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
                     l[3].Equals("off", StringComparison.OrdinalIgnoreCase))
                 {
+                    bgmManualLoopOverrides.Add(l[2]);
                     bgmLoopPoints.Remove(l[2]);
                     if (bgm.CurrentClip != null && bgmList.TryGetValue(l[2], out var curClip) && bgm.CurrentClip == curClip)
                     {
@@ -1225,6 +1511,7 @@ namespace ArisStudio.Sound
                     return;
                 }
 
+                bgmManualLoopOverrides.Add(targetId);
                 bgmLoopPoints[targetId] = new BgmLoopRange(startSec, endSec);
                 if (bgm.CurrentClip != null && bgmList.TryGetValue(targetId, out var activeClip) && bgm.CurrentClip == activeClip)
                 {
@@ -1366,7 +1653,7 @@ namespace ArisStudio.Sound
                 case "play":
                     if (l.Length == 2)
                     {
-                        isReplayingVoiceClip = false;
+                        StopReplayVoice();
                         voice.Play();
                         break;
                     }
@@ -1389,7 +1676,7 @@ namespace ArisStudio.Sound
                     break;
 
                 case "stop":
-                    isReplayingVoiceClip = false;
+                    StopReplayVoice();
                     CancelL2dVoiceState();
                     voice.Stop();
                     break;
@@ -1633,22 +1920,40 @@ namespace ArisStudio.Sound
         {
             if (!TryGetCachedBgm(bgmIdOrFile, out var clip))
             {
-                var fileName = ResolveL2dBgmFileName(bgmIdOrFile);
-                var fullPath = BuildSoundPath(bgmDataPath, fileName);
-                using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(fileName)))
+                if (!TryResolveL2dBgmRequest(bgmIdOrFile, out var fileName, out var requestUri, out var pathError))
                 {
-                    yield return www.SendWebRequest();
-                    if (version != l2dBgmRequestVersion) yield break;
-
-                    if (www.result != UnityWebRequest.Result.Success)
+                    debugConsole?.PrintLog($"<color=red>Rejected L2D BGM path: {bgmIdOrFile} ({pathError})</color>");
+                    if (version == l2dBgmRequestVersion)
                     {
-                        debugConsole?.PrintLog($"<color=red>Failed to load L2D BGM: {fileName} ({www.error})</color>");
                         l2dBgmCoroutine = null;
                         hasL2dBgmBaselineVolume = false;
+                    }
+                    yield break;
+                }
+
+                var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeBgm);
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(fileName)))
+                {
+                    yield return www.SendWebRequest();
+                    if (www.result != UnityWebRequest.Result.Success)
+                    {
+                        if (version == l2dBgmRequestVersion && RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion))
+                        {
+                            debugConsole?.PrintLog($"<color=red>Failed to load L2D BGM: {fileName} ({www.error})</color>");
+                            l2dBgmCoroutine = null;
+                            hasL2dBgmBaselineVolume = false;
+                        }
                         yield break;
                     }
 
                     clip = DownloadHandlerAudioClip.GetContent(www);
+                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion) ||
+                        version != l2dBgmRequestVersion)
+                    {
+                        RuntimeAssetRegistry.DestroyUnityObject(clip);
+                        yield break;
+                    }
+
                     if (clip == null)
                     {
                         debugConsole?.PrintLog($"<color=red>Failed to decode L2D BGM: {fileName}</color>");
@@ -1657,7 +1962,16 @@ namespace ArisStudio.Sound
                         yield break;
                     }
 
+                    if (bgmList.TryGetValue(bgmIdOrFile, out var existingClip) &&
+                        existingClip != null &&
+                        !ReferenceEquals(existingClip, clip))
+                    {
+                        DetachClipFromSources(existingClip);
+                    }
+
+                    RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeBgm, bgmIdOrFile, clip);
                     bgmList[bgmIdOrFile] = clip;
+                    ApplyOfficialBgmLoopIfApplicable(bgmIdOrFile, fileName, clip);
                 }
             }
 
@@ -1684,7 +1998,10 @@ namespace ArisStudio.Sound
             bgm.ClearLoopInterval();
             bgm.SetVolume(0f);
             bgm.SetBgm(clip);
-            if (bgmLoopPoints.TryGetValue(bgmIdOrFile, out var presetLoop))
+            if (bgmLoopPoints.TryGetValue(bgmIdOrFile, out var presetLoop) ||
+                TryFindLoopRangeForClip(clip, out presetLoop) ||
+                (!bgmManualLoopOverrides.Contains(bgmIdOrFile) &&
+                 TryResolveOfficialBgmLoopRange(bgmIdOrFile, clip, out presetLoop)))
             {
                 bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
             }
@@ -1811,16 +2128,29 @@ namespace ArisStudio.Sound
             return false;
         }
 
-        private string ResolveL2dBgmFileName(string bgmIdOrFile)
+        private bool TryResolveL2dBgmRequest(
+            string bgmIdOrFile,
+            out string resolvedFileName,
+            out string requestUri,
+            out string error)
         {
-            if (SelectAudioType(bgmIdOrFile) != AudioType.UNKNOWN)
+            resolvedFileName = null;
+            requestUri = null;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(bgmDataPath))
             {
-                return bgmIdOrFile;
+                error = "BGM data path is not configured.";
+                return false;
             }
 
-            if (!string.IsNullOrEmpty(bgmDataPath) &&
-                !bgmDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !bgmDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            if (SelectAudioType(bgmIdOrFile) != AudioType.UNKNOWN)
+            {
+                resolvedFileName = bgmIdOrFile;
+                return SafePathResolver.TryResolveUnderRoot(bgmDataPath, bgmIdOrFile, out requestUri, out _, out error);
+            }
+
+            if (!SafePathResolver.IsHttpRoot(bgmDataPath))
             {
                 string[] candidates =
                 {
@@ -1831,38 +2161,24 @@ namespace ArisStudio.Sound
                 };
                 for (var i = 0; i < candidates.Length; i++)
                 {
-                    var localPath = ToLocalFilePath(BuildSoundPath(bgmDataPath, candidates[i]));
-                    if (File.Exists(localPath))
+                    if (!SafePathResolver.TryResolveUnderRoot(
+                            bgmDataPath, candidates[i], out var candUri, out var candLocal, out var candErr))
                     {
-                        return candidates[i];
+                        error = candErr;
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
+                    {
+                        resolvedFileName = candidates[i];
+                        requestUri = candUri;
+                        return true;
                     }
                 }
             }
 
-            return $"{bgmIdOrFile}.ogg";
-        }
-
-        private static string ToLocalFilePath(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return path;
-            if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                return Uri.TryCreate(path, UriKind.Absolute, out var uri) ? uri.LocalPath : path.Substring(7);
-            }
-            return path;
-        }
-
-        private static string ToRequestUrl(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return path;
-            if (path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                return path;
-            }
-
-            return new Uri(Path.GetFullPath(path)).AbsoluteUri;
+            resolvedFileName = $"{bgmIdOrFile}.ogg";
+            return SafePathResolver.TryResolveUnderRoot(bgmDataPath, resolvedFileName, out requestUri, out _, out error);
         }
 
         #endregion
@@ -1899,7 +2215,7 @@ namespace ArisStudio.Sound
 
         public void StopVoice()
         {
-            isReplayingVoiceClip = false;
+            StopReplayVoice();
             CancelL2dVoiceState();
             voice?.Stop();
         }
@@ -1910,12 +2226,9 @@ namespace ArisStudio.Sound
         /// </summary>
         public void StopNonLoopingVoice()
         {
-            isReplayingVoiceClip = false;
+            StopReplayVoice();
             CancelL2dVoiceState();
-            if (voice != null && !voice.IsLooping)
-            {
-                voice.Stop();
-            }
+            voice?.StopNonLoopingVoice();
         }
 
         public void StopL2dVoice()
@@ -1923,26 +2236,39 @@ namespace ArisStudio.Sound
             StopVoice();
         }
 
-        private AudioSource GetVoiceAudioSource(bool createIfMissing)
+        private AudioSource GetLogVoiceReplaySource(bool createIfMissing)
         {
-            if (createIfMissing)
+            if (logVoiceReplaySource != null) return logVoiceReplaySource;
+
+            var existing = transform.Find("LogVoiceReplaySource");
+            if (existing != null)
             {
-                EnsureVoice();
+                logVoiceReplaySource = existing.GetComponent<AudioSource>();
             }
-            if (voice == null) return null;
-            var src = voice.GetComponent<AudioSource>();
-            if (src == null && createIfMissing)
+
+            if (logVoiceReplaySource == null && createIfMissing)
             {
-                src = voice.gameObject.AddComponent<AudioSource>();
-                src.playOnAwake = false;
+                var go = existing != null ? existing.gameObject : new GameObject("LogVoiceReplaySource");
+                go.transform.SetParent(transform, false);
+                logVoiceReplaySource = go.GetComponent<AudioSource>() ?? go.AddComponent<AudioSource>();
+                logVoiceReplaySource.playOnAwake = false;
+                logVoiceReplaySource.loop = false;
+                logVoiceReplaySource.spatialBlend = 0f;
             }
-            return src;
+
+            return logVoiceReplaySource;
+        }
+
+        private void ApplyLogVoiceReplayVolume()
+        {
+            if (logVoiceReplaySource == null) return;
+            logVoiceReplaySource.volume = ComputeEffectiveVoiceGain(voice != null ? voice.CurrentVolume : 1f);
         }
 
         private void RecordPlayedVoice(AudioClip clip, string voiceId)
         {
             if (clip == null) return;
-            isReplayingVoiceClip = false;
+            StopReplayVoice();
             LastPlayedVoiceClip = clip;
             LastPlayedVoiceId = voiceId;
             LastPlayedVoiceBeatToken++;
@@ -1950,24 +2276,29 @@ namespace ArisStudio.Sound
         }
 
         /// <summary>
-        /// Replays a cached voice clip through the Voice channel for real-time audition (e.g. DialogueLog)
-        /// without writing into OfflineAudioMixer. Calling again with the currently replaying clip stops it.
+        /// Replays a cached voice clip through an isolated LogVoiceReplaySource for real-time audition (e.g. DialogueLog)
+        /// without writing into OfflineAudioMixer or mutating the primary Voice AudioSource state.
+        /// Calling again with the currently replaying clip stops it.
         /// </summary>
         public void ReplayVoiceClip(AudioClip clip)
         {
             if (clip == null) return;
 
-            var source = GetVoiceAudioSource(createIfMissing: true);
+            var source = GetLogVoiceReplaySource(createIfMissing: true);
             if (source == null) return;
 
             if (isReplayingVoiceClip && source.isPlaying && source.clip == clip)
             {
                 source.Stop();
+                source.clip = null;
                 isReplayingVoiceClip = false;
                 return;
             }
 
             CancelL2dVoiceState();
+            EnsureVoice();
+            voice?.StopNonLoopingVoice();
+
             source.Stop();
             source.clip = clip;
             source.loop = false;
@@ -1978,12 +2309,15 @@ namespace ArisStudio.Sound
 
         public void StopReplayVoice()
         {
-            if (!isReplayingVoiceClip) return;
             isReplayingVoiceClip = false;
-            var source = GetVoiceAudioSource(createIfMissing: false);
-            if (source != null && source.isPlaying)
+            var source = GetLogVoiceReplaySource(createIfMissing: false);
+            if (source != null)
             {
-                source.Stop();
+                if (source.isPlaying)
+                {
+                    source.Stop();
+                }
+                source.clip = null;
             }
         }
 
@@ -2006,26 +2340,53 @@ namespace ArisStudio.Sound
                 var spec = specs[i];
                 if (!TryGetCachedVoice(spec, out var clip))
                 {
-                    var resolvedName = ResolveL2dVoiceFileName(spec);
-                    var fullPath = BuildSoundPath(voiceDataPath, resolvedName);
-                    using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+                    if (!TryResolveL2dVoiceRequest(spec, out var resolvedName, out var requestUri, out var pathError))
+                    {
+                        debugConsole?.PrintLog($"<color=red>Rejected L2D Voice path: {spec} ({pathError})</color>");
+                        continue;
+                    }
+
+                    var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeVoice);
+                    using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                     {
                         yield return www.SendWebRequest();
-                        if (version != l2dVoiceRequestVersion) yield break;
-
                         if (www.result != UnityWebRequest.Result.Success)
                         {
-                            debugConsole?.PrintLog($"<color=red>Failed to load L2D Voice: {resolvedName} ({www.error})</color>");
+                            if (version == l2dVoiceRequestVersion &&
+                                RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion))
+                            {
+                                debugConsole?.PrintLog($"<color=red>Failed to load L2D Voice: {resolvedName} ({www.error})</color>");
+                            }
+                            if (version != l2dVoiceRequestVersion ||
+                                !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion))
+                            {
+                                yield break;
+                            }
                             continue;
                         }
 
                         clip = DownloadHandlerAudioClip.GetContent(www);
+                        if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion) ||
+                            version != l2dVoiceRequestVersion)
+                        {
+                            RuntimeAssetRegistry.DestroyUnityObject(clip);
+                            yield break;
+                        }
+
                         if (clip == null)
                         {
                             debugConsole?.PrintLog($"<color=red>Failed to decode L2D Voice: {resolvedName}</color>");
                             continue;
                         }
 
+                        if (voiceList.TryGetValue(spec, out var existingClip) &&
+                            existingClip != null &&
+                            !ReferenceEquals(existingClip, clip))
+                        {
+                            DetachClipFromSources(existingClip);
+                        }
+
+                        RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeVoice, spec, clip);
                         voiceList[spec] = clip;
                     }
                 }
@@ -2090,16 +2451,29 @@ namespace ArisStudio.Sound
             return false;
         }
 
-        private string ResolveL2dVoiceFileName(string voiceIdOrFile)
+        private bool TryResolveL2dVoiceRequest(
+            string voiceIdOrFile,
+            out string resolvedFileName,
+            out string requestUri,
+            out string error)
         {
-            if (SelectAudioType(voiceIdOrFile) != AudioType.UNKNOWN)
+            resolvedFileName = null;
+            requestUri = null;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(voiceDataPath))
             {
-                return voiceIdOrFile;
+                error = "Voice data path is not configured.";
+                return false;
             }
 
-            if (!string.IsNullOrEmpty(voiceDataPath) &&
-                !voiceDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !voiceDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            if (SelectAudioType(voiceIdOrFile) != AudioType.UNKNOWN)
+            {
+                resolvedFileName = voiceIdOrFile;
+                return SafePathResolver.TryResolveUnderRoot(voiceDataPath, voiceIdOrFile, out requestUri, out _, out error);
+            }
+
+            if (!SafePathResolver.IsHttpRoot(voiceDataPath))
             {
                 string[] candidates =
                 {
@@ -2110,15 +2484,24 @@ namespace ArisStudio.Sound
                 };
                 for (var i = 0; i < candidates.Length; i++)
                 {
-                    var localPath = ToLocalFilePath(BuildSoundPath(voiceDataPath, candidates[i]));
-                    if (File.Exists(localPath))
+                    if (!SafePathResolver.TryResolveUnderRoot(
+                            voiceDataPath, candidates[i], out var candUri, out var candLocal, out var candErr))
                     {
-                        return candidates[i];
+                        error = candErr;
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
+                    {
+                        resolvedFileName = candidates[i];
+                        requestUri = candUri;
+                        return true;
                     }
                 }
             }
 
-            return $"{voiceIdOrFile}.ogg";
+            resolvedFileName = $"{voiceIdOrFile}.ogg";
+            return SafePathResolver.TryResolveUnderRoot(voiceDataPath, resolvedFileName, out requestUri, out _, out error);
         }
 
         #endregion
@@ -2134,6 +2517,51 @@ namespace ArisStudio.Sound
             }
 
             PlayFallbackSelectSound();
+        }
+
+        public void PlayUiExpandSfx()
+        {
+            if (HasLocalUiClickSfx() && se != null)
+            {
+                PlayOneShotSeInternal(UiClickSfxFileName, UiExpandSfxVolumeScale, UiExpandSfxPitch, silentOnMissing: true);
+                return;
+            }
+
+            if (cachedSelectButton == null)
+            {
+                cachedSelectButton = FindObjectOfType<SelectButton>(true);
+            }
+
+            if (cachedSelectButton != null && cachedSelectButton.selectSound != null && cachedSelectButton.selectSound.clip != null)
+            {
+                if (se != null)
+                {
+                    se.PlayOneShotWithParams(
+                        "ui:select_open",
+                        cachedSelectButton.selectSound.clip,
+                        UiExpandSfxVolumeScale,
+                        UiExpandSfxPitch);
+                    return;
+                }
+
+                var effectiveGain = ComputeEffectiveSeGain(UiExpandSfxVolumeScale);
+                var prevPitch = cachedSelectButton.selectSound.pitch;
+                cachedSelectButton.selectSound.pitch = UiExpandSfxPitch;
+                cachedSelectButton.selectSound.volume = effectiveGain;
+                cachedSelectButton.selectSound.Play();
+                OfflineAudioMixer.PlayOneShotDirect(
+                    "ui:select_open",
+                    cachedSelectButton.selectSound.clip,
+                    effectiveGain,
+                    UiExpandSfxPitch);
+                if (Mathf.Approximately(effectiveGain, 0f))
+                {
+                    cachedSelectButton.selectSound.pitch = prevPitch;
+                }
+                return;
+            }
+
+            PlayUiClickSfx();
         }
 
         private bool HasLocalUiClickSfx()
@@ -2152,14 +2580,18 @@ namespace ArisStudio.Sound
             cachedUiClickSfxDataPath = soundEffectDataPath;
             hasCheckedUiClickSfx = true;
 
-            if (soundEffectDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                soundEffectDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            if (SafePathResolver.IsHttpRoot(soundEffectDataPath))
             {
                 hasLocalUiClickSfx = false;
                 return false;
             }
 
-            var localFilePath = ToLocalFilePath(Path.Combine(soundEffectDataPath, UiClickSfxFileName));
+            if (!SafePathResolver.TryResolveLocalFileUnderRoot(soundEffectDataPath, UiClickSfxFileName, out var localFilePath, out _))
+            {
+                hasLocalUiClickSfx = false;
+                return false;
+            }
+
             hasLocalUiClickSfx = File.Exists(localFilePath);
             return hasLocalUiClickSfx;
         }
@@ -2221,25 +2653,28 @@ namespace ArisStudio.Sound
                 yield break;
             }
 
-            var resolvedName = ResolveL2dSfxFileName(clipName);
-            if (string.IsNullOrEmpty(resolvedName))
+            if (!TryResolveSfxRequest(clipName, out var resolvedName, out var requestUri, out var pathError))
             {
-                if (!silentOnMissing)
+                if (!string.IsNullOrEmpty(pathError))
+                {
+                    debugConsole?.PrintLog($"<color=red>Rejected SFX path: {clipName} ({pathError})</color>");
+                }
+                else if (!silentOnMissing)
                 {
                     debugConsole?.PrintLog($"<color=yellow>L2D SFX not found: {clipName}</color>");
                 }
                 yield break;
             }
 
-            var fullPath = BuildSoundPath(soundEffectDataPath, resolvedName);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+            var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeSe);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
             {
                 yield return www.SendWebRequest();
-                if (sessionVersion != l2dSfxSessionVersion) yield break;
-
                 if (www.result != UnityWebRequest.Result.Success)
                 {
-                    if (!silentOnMissing)
+                    if (!silentOnMissing &&
+                        sessionVersion == l2dSfxSessionVersion &&
+                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion))
                     {
                         debugConsole?.PrintLog($"<color=yellow>Failed to load L2D SFX: {resolvedName} ({www.error})</color>");
                     }
@@ -2247,6 +2682,13 @@ namespace ArisStudio.Sound
                 }
 
                 var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion) ||
+                    sessionVersion != l2dSfxSessionVersion)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(clip);
+                    yield break;
+                }
+
                 if (clip == null)
                 {
                     if (!silentOnMissing)
@@ -2256,6 +2698,14 @@ namespace ArisStudio.Sound
                     yield break;
                 }
 
+                if (soundEffectList.TryGetValue(clipName, out var existingClip) &&
+                    existingClip != null &&
+                    !ReferenceEquals(existingClip, clip))
+                {
+                    DetachClipFromSources(existingClip);
+                }
+
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeSe, clipName, clip);
                 soundEffectList[clipName] = clip;
                 se?.PlayOneShotWithParams(clipName, clip, volume, pitch);
             }
@@ -2291,14 +2741,26 @@ namespace ArisStudio.Sound
             return false;
         }
 
-        private string ResolveL2dSfxFileName(string clipName)
+        private bool TryResolveSfxRequest(
+            string clipName,
+            out string resolvedFileName,
+            out string requestUri,
+            out string error)
         {
-            var isHttp = soundEffectDataPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                         soundEffectDataPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            resolvedFileName = null;
+            requestUri = null;
+            error = null;
 
-            if (isHttp)
+            if (string.IsNullOrWhiteSpace(soundEffectDataPath))
             {
-                return SelectAudioType(clipName) != AudioType.UNKNOWN ? clipName : $"{clipName}.wav";
+                return false;
+            }
+
+            if (SafePathResolver.IsHttpRoot(soundEffectDataPath))
+            {
+                resolvedFileName = SelectAudioType(clipName) != AudioType.UNKNOWN ? clipName : $"{clipName}.wav";
+                return SafePathResolver.TryResolveUnderRoot(
+                    soundEffectDataPath, resolvedFileName, out requestUri, out _, out error);
             }
 
             string[] candidates = SelectAudioType(clipName) != AudioType.UNKNOWN
@@ -2307,14 +2769,22 @@ namespace ArisStudio.Sound
 
             for (var i = 0; i < candidates.Length; i++)
             {
-                var localPath = ToLocalFilePath(BuildSoundPath(soundEffectDataPath, candidates[i]));
-                if (File.Exists(localPath))
+                if (!SafePathResolver.TryResolveUnderRoot(
+                        soundEffectDataPath, candidates[i], out var candUri, out var candLocal, out var candErr))
                 {
-                    return candidates[i];
+                    error = candErr;
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
+                {
+                    resolvedFileName = candidates[i];
+                    requestUri = candUri;
+                    return true;
                 }
             }
 
-            return null;
+            return false;
         }
 
         #endregion
@@ -2363,6 +2833,11 @@ namespace ArisStudio.Sound
 
         public void StopAllFxAudio()
         {
+            StopAllFxAudioInternal(destroyChannels: false);
+        }
+
+        private void StopAllFxAudioInternal(bool destroyChannels)
+        {
             fxAudioSessionVersion++;
             activeFxRequestVersions.Clear();
 
@@ -2372,6 +2847,15 @@ namespace ArisStudio.Sound
                 channel.source.Stop();
                 channel.source.loop = false;
                 channel.source.clip = null;
+                if (destroyChannels && channel.source.gameObject != null)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(channel.source.gameObject);
+                }
+            }
+
+            if (destroyChannels)
+            {
+                fxAudioChannels.Clear();
             }
 
             OfflineAudioMixer.StopAllFxAudio();
@@ -2385,7 +2869,6 @@ namespace ArisStudio.Sound
 
         private void ApplyFxAudioVolumes()
         {
-            lastAppliedFxEffectiveScale = ComputeEffectiveFxGain(1f);
             foreach (var channel in fxAudioChannels.Values)
             {
                 if (channel?.source == null) continue;
@@ -2430,7 +2913,6 @@ namespace ArisStudio.Sound
             channel.source.loop = loop;
             channel.source.pitch = 1f;
             channel.source.volume = ComputeEffectiveFxGain(channel.channelVolume);
-            lastAppliedFxEffectiveScale = ComputeEffectiveFxGain(1f);
             channel.source.Play();
 
             OfflineAudioMixer.PlayFxAudio(fxKey, clip, loop, channel.channelVolume);
@@ -2447,30 +2929,60 @@ namespace ArisStudio.Sound
         {
             if (string.IsNullOrEmpty(soundEffectDataPath)) yield break;
 
-            var resolvedName = ResolveL2dSfxFileName(clipName);
-            if (string.IsNullOrEmpty(resolvedName) && !string.IsNullOrEmpty(fallbackClipName))
+            if (!TryResolveSfxRequest(clipName, out var resolvedName, out var requestUri, out var pathError))
             {
-                resolvedName = ResolveL2dSfxFileName(fallbackClipName);
-            }
-            if (string.IsNullOrEmpty(resolvedName)) yield break;
-
-            var fullPath = BuildSoundPath(soundEffectDataPath, resolvedName);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
-            {
-                yield return www.SendWebRequest();
-                if (sessionVersion != fxAudioSessionVersion) yield break;
-                if (!activeFxRequestVersions.TryGetValue(fxKey, out var activeVersion) || activeVersion != requestVersion)
+                if (!string.IsNullOrEmpty(pathError))
                 {
+                    debugConsole?.PrintLog($"<color=red>Rejected FX audio path: {clipName} ({pathError})</color>");
                     yield break;
                 }
 
+                if (string.IsNullOrEmpty(fallbackClipName) ||
+                    !TryResolveSfxRequest(fallbackClipName, out resolvedName, out requestUri, out pathError))
+                {
+                    if (!string.IsNullOrEmpty(pathError))
+                    {
+                        debugConsole?.PrintLog($"<color=red>Rejected FX audio path: {fallbackClipName} ({pathError})</color>");
+                    }
+                    yield break;
+                }
+            }
+
+            var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeFx);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
+            {
+                yield return www.SendWebRequest();
                 if (www.result != UnityWebRequest.Result.Success) yield break;
 
                 var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeFx, scopeVersion) ||
+                    sessionVersion != fxAudioSessionVersion ||
+                    !activeFxRequestVersions.TryGetValue(fxKey, out var activeVersion) ||
+                    activeVersion != requestVersion)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(clip);
+                    yield break;
+                }
+
                 if (clip == null) yield break;
 
-                fxClipCache[clipName] = clip;
                 var stem = Path.GetFileNameWithoutExtension(resolvedName);
+                var registryKey = !string.IsNullOrEmpty(stem) ? stem : clipName;
+                if (fxClipCache.TryGetValue(registryKey, out var existingClip) &&
+                    existingClip != null &&
+                    !ReferenceEquals(existingClip, clip))
+                {
+                    DetachClipFromSources(existingClip);
+                }
+                else if (fxClipCache.TryGetValue(clipName, out var existingNamedClip) &&
+                         existingNamedClip != null &&
+                         !ReferenceEquals(existingNamedClip, clip))
+                {
+                    DetachClipFromSources(existingNamedClip);
+                }
+
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeFx, registryKey, clip);
+                fxClipCache[clipName] = clip;
                 if (!string.IsNullOrEmpty(stem))
                 {
                     fxClipCache[stem] = clip;
@@ -2552,6 +3064,7 @@ namespace ArisStudio.Sound
             }
 
             ambienceIsFadingOut = false;
+            ambiencePaused = false;
             ambienceFadeOutElapsed = 0f;
             ambienceFadeOutDuration = 0f;
             ambienceFadeOutStartScale = 0f;
@@ -2595,6 +3108,11 @@ namespace ArisStudio.Sound
                 case "play":
                 case "set":
                 {
+                    if (l.Length == 2 && l[1].Equals("play", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ResumeAmbience();
+                        break;
+                    }
                     if (l.Length < 3) break;
                     var id = l[2];
                     var fadeSec = 0.5f;
@@ -2610,6 +3128,14 @@ namespace ArisStudio.Sound
                     PlayAmbience(id, fadeSec, clipVol);
                     break;
                 }
+
+                case "pause":
+                    PauseAmbience();
+                    break;
+
+                case "resume":
+                    ResumeAmbience();
+                    break;
 
                 case "crossfade":
                 {
@@ -2718,6 +3244,49 @@ namespace ArisStudio.Sound
             ambienceFadeCoroutine = StartCoroutine(AmbienceStopFadeCoroutine(ambienceFadeScale, fadeSec, version));
         }
 
+        public void PauseAmbience()
+        {
+            if (ambiencePaused) return;
+            EnsureAmbienceSources();
+            var active = AmbienceActiveSource;
+            var fadeOut = AmbienceFadeOutSource;
+            var hasActive = active != null && active.isPlaying;
+            var hasFadeOut = ambienceIsFadingOut && fadeOut != null && fadeOut.isPlaying;
+            if (!hasActive && !hasFadeOut) return;
+
+            ambiencePaused = true;
+            if (hasActive) active.Pause();
+            if (hasFadeOut) fadeOut.Pause();
+            OfflineAudioMixer.PauseAmbience();
+            debugConsole?.PrintLog("Pause Ambience");
+        }
+
+        public void ResumeAmbience()
+        {
+            if (!ambiencePaused) return;
+            EnsureAmbienceSources();
+            ambiencePaused = false;
+
+            var active = AmbienceActiveSource;
+            if (active != null && active.clip != null)
+            {
+                active.UnPause();
+            }
+
+            if (ambienceIsFadingOut)
+            {
+                var fadeOut = AmbienceFadeOutSource;
+                if (fadeOut != null && fadeOut.clip != null)
+                {
+                    fadeOut.UnPause();
+                }
+            }
+
+            ApplyAmbienceVolumes();
+            OfflineAudioMixer.ResumeAmbience();
+            debugConsole?.PrintLog("Resume Ambience");
+        }
+
         public void SetAmbienceVolume(float targetVol, float fadeSec = 0.3f)
         {
             ambienceVolVersion++;
@@ -2771,6 +3340,7 @@ namespace ArisStudio.Sound
                 StopAmbienceFadeOutSlot();
             }
 
+            ambiencePaused = false;
             ambienceClipVolume = clampedClipVol;
             var nextSource = AmbienceActiveSource;
             nextSource.Stop();
@@ -2816,6 +3386,7 @@ namespace ArisStudio.Sound
 
         private void StopAmbienceImmediate()
         {
+            ambiencePaused = false;
             StopAmbienceFadeOutSlot();
             var active = AmbienceActiveSource;
             if (active != null)
@@ -2829,7 +3400,7 @@ namespace ArisStudio.Sound
 
         private void UpdateAmbienceFadeOut()
         {
-            if (!ambienceIsFadingOut) return;
+            if (!ambienceIsFadingOut || ambiencePaused) return;
             var fadeOut = AmbienceFadeOutSource;
             if (fadeOut == null || !fadeOut.isPlaying)
             {
@@ -2850,7 +3421,7 @@ namespace ArisStudio.Sound
         {
             var active = ambiencePrimarySource != null || ambienceSecondarySource != null ? AmbienceActiveSource : null;
             var activeGain = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceClipVolume * ambienceFadeScale);
-            if (active != null && active.isPlaying)
+            if (active != null && (active.isPlaying || (ambiencePaused && active.clip != null)))
             {
                 active.volume = activeGain;
                 OfflineAudioMixer.SetAmbienceEffectiveGain(activeGain);
@@ -2859,7 +3430,7 @@ namespace ArisStudio.Sound
             if (ambienceIsFadingOut)
             {
                 var fadeOut = AmbienceFadeOutSource;
-                if (fadeOut != null && fadeOut.isPlaying)
+                if (fadeOut != null && (fadeOut.isPlaying || (ambiencePaused && fadeOut.clip != null)))
                 {
                     var t = ambienceFadeOutDuration > 0f ? Mathf.Clamp01(ambienceFadeOutElapsed / ambienceFadeOutDuration) : 1f;
                     fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));
@@ -2873,6 +3444,11 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 if (version != ambienceRequestVersion) yield break;
+                if (ambiencePaused)
+                {
+                    yield return null;
+                    continue;
+                }
                 elapsed += Time.deltaTime;
                 ambienceFadeScale = Mathf.Clamp01(elapsed / duration);
                 ApplyAmbienceVolumes();
@@ -2891,6 +3467,11 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 if (version != ambienceRequestVersion) yield break;
+                if (ambiencePaused)
+                {
+                    yield return null;
+                    continue;
+                }
                 elapsed += Time.deltaTime;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ambienceFadeScale = Mathf.Lerp(startScale, 0f, t);
@@ -2909,6 +3490,11 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 if (version != ambienceVolVersion) yield break;
+                if (ambiencePaused)
+                {
+                    yield return null;
+                    continue;
+                }
                 elapsed += Time.deltaTime;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ambienceVolume = Mathf.Lerp(startVol, targetVol, t);
@@ -2941,9 +3527,16 @@ namespace ArisStudio.Sound
             return false;
         }
 
-        private string ResolveAmbienceFullPath(string fileName, out string resolvedFileName)
+        private bool TryResolveAmbienceRequest(
+            string fileName,
+            out string resolvedFileName,
+            out string requestUri,
+            out string error)
         {
-            resolvedFileName = fileName;
+            resolvedFileName = null;
+            requestUri = null;
+            error = null;
+
             string[] roots = { ambienceDataPath, soundEffectDataPath, bgmDataPath };
             string[] candidates = SelectAudioType(fileName) != AudioType.UNKNOWN
                 ? new[] { fileName }
@@ -2954,54 +3547,78 @@ namespace ArisStudio.Sound
                 var root = roots[r];
                 if (string.IsNullOrEmpty(root)) continue;
 
-                var isHttp = root.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                             root.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-                if (isHttp)
+                if (SafePathResolver.IsHttpRoot(root))
                 {
-                    resolvedFileName = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
-                    return BuildSoundPath(root, resolvedFileName);
+                    var cand = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
+                    if (SafePathResolver.TryResolveUnderRoot(root, cand, out requestUri, out _, out error))
+                    {
+                        resolvedFileName = cand;
+                        return true;
+                    }
+                    return false;
                 }
 
                 for (var c = 0; c < candidates.Length; c++)
                 {
-                    var fullPath = BuildSoundPath(root, candidates[c]);
-                    if (File.Exists(ToLocalFilePath(fullPath)))
+                    if (!SafePathResolver.TryResolveUnderRoot(
+                            root, candidates[c], out var candUri, out var candLocal, out var candErr))
+                    {
+                        error = candErr;
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
                     {
                         resolvedFileName = candidates[c];
-                        return fullPath;
+                        requestUri = candUri;
+                        return true;
                     }
                 }
             }
 
             var fallbackRoot = !string.IsNullOrEmpty(ambienceDataPath) ? ambienceDataPath : soundEffectDataPath;
-            if (string.IsNullOrEmpty(fallbackRoot)) return null;
+            if (string.IsNullOrEmpty(fallbackRoot))
+            {
+                error = "Ambience path not configured.";
+                return false;
+            }
+
             resolvedFileName = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
-            return BuildSoundPath(fallbackRoot, resolvedFileName);
+            return SafePathResolver.TryResolveUnderRoot(fallbackRoot, resolvedFileName, out requestUri, out _, out error);
         }
 
         private IEnumerator LoadAmbienceClipCoroutine(string nameId, string fileName, int sessionVersion, Action<AudioClip> onLoaded)
         {
-            var fullPath = ResolveAmbienceFullPath(fileName, out var resolvedName);
-            if (string.IsNullOrEmpty(fullPath))
+            if (!TryResolveAmbienceRequest(fileName, out var resolvedName, out var requestUri, out var pathError))
             {
-                debugConsole?.PrintLog($"<color=red>Ambience path not configured: {fileName}</color>");
+                debugConsole?.PrintLog($"<color=red>Rejected Ambience path: {fileName} ({pathError})</color>");
                 onLoaded?.Invoke(null);
                 yield break;
             }
 
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+            var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeAmb);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
             {
                 yield return www.SendWebRequest();
-                if (sessionVersion != ambienceSessionVersion) yield break;
-
                 if (www.result != UnityWebRequest.Result.Success)
                 {
-                    debugConsole?.PrintLog($"<color=red>Failed to load Ambience: {resolvedName} ({www.error})</color>");
-                    onLoaded?.Invoke(null);
+                    if (sessionVersion == ambienceSessionVersion &&
+                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion))
+                    {
+                        debugConsole?.PrintLog($"<color=red>Failed to load Ambience: {resolvedName} ({www.error})</color>");
+                        onLoaded?.Invoke(null);
+                    }
                     yield break;
                 }
 
                 var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion) ||
+                    sessionVersion != ambienceSessionVersion)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(clip);
+                    yield break;
+                }
+
                 if (clip == null)
                 {
                     debugConsole?.PrintLog($"<color=red>Failed to decode Ambience: {resolvedName}</color>");
@@ -3009,6 +3626,14 @@ namespace ArisStudio.Sound
                     yield break;
                 }
 
+                if (ambienceList.TryGetValue(nameId, out var existingClip) &&
+                    existingClip != null &&
+                    !ReferenceEquals(existingClip, clip))
+                {
+                    DetachClipFromSources(existingClip);
+                }
+
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeAmb, nameId, clip);
                 ambienceList[nameId] = clip;
                 debugConsole?.PrintLog($"Load Ambience: <color=lime>{resolvedName}</color>");
                 onLoaded?.Invoke(clip);

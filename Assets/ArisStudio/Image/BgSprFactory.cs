@@ -3,10 +3,13 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Text;
+using ArisStudio.Core;
 using Spine;
 using Spine.Unity;
 using UnityEngine;
+using UnityEngine.Networking;
 
 namespace ArisStudio.Image
 {
@@ -40,8 +43,16 @@ namespace ArisStudio.Image
         public float pitch = 1f;
     }
 
-    public class BgSprFactory : MonoBehaviour
+    public class BgSprFactory : MonoBehaviour, ISnappableStageModule
     {
+        private const string BgSprAssetScope = "BgSpr";
+        private const float CompanionBgZOffset = 0.1f;
+        private const float CompanionSceneBaseZOffset = -0.1f;
+        private const float CompanionSceneLayerZStep = 0.02f;
+
+        private static readonly MethodInfo SkeletonDataAssetInitWithDataMethod =
+            typeof(SkeletonDataAsset).GetMethod("InitializeWithData", BindingFlags.Instance | BindingFlags.NonPublic);
+
         public DebugConsole debugConsole;
         public Spr.SprFactory sprFactory;
 
@@ -83,6 +94,60 @@ namespace ArisStudio.Image
         private static readonly string[] DefaultIdleCandidates = { "Idle_01", "Start_Idle_01", "Idle", "00" };
         private static readonly string[] DefaultSpineBgIdleCandidates = { "Idle_01", "Idle_00", "Idle", "00" };
 
+        private sealed class CompositeBgSprHandle : IDisposable
+        {
+            public readonly List<SpineAssetHandle> SkeletonHandles = new List<SpineAssetHandle>();
+            public readonly List<UnityEngine.Object> ExtraObjects = new List<UnityEngine.Object>();
+            public Action BeforeDispose;
+            private bool disposed;
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+
+                try
+                {
+                    BeforeDispose?.Invoke();
+                }
+                catch
+                {
+                    // Ignore teardown callback exceptions while releasing resources.
+                }
+                BeforeDispose = null;
+
+                for (var i = 0; i < SkeletonHandles.Count; i++)
+                {
+                    SkeletonHandles[i]?.Dispose();
+                }
+                SkeletonHandles.Clear();
+
+                for (var i = 0; i < ExtraObjects.Count; i++)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(ExtraObjects[i]);
+                }
+                ExtraObjects.Clear();
+            }
+        }
+
+        private sealed class CompanionSkeleton
+        {
+            public string stem;
+            public GameObject gameObject;
+            public SkeletonAnimation skeletonAnimation;
+            public string defaultAnim;
+            public string entryAnim;
+            public float zOffset;
+        }
+
+        private sealed class CachedVoiceDirFiles
+        {
+            public readonly Dictionary<string, string> BestRelPathByStem =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, SortedDictionary<int, string>> MultiPartsByPrefix =
+                new Dictionary<string, SortedDictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
+        }
+
         private sealed class BgSprEntry
         {
             public GameObject gameObject;
@@ -90,8 +155,14 @@ namespace ArisStudio.Image
             public GameObject introSceneGo;
             public SkeletonAnimation introSceneAnimation;
             public string introSceneAnim;
+            public CompanionSkeleton bgLayer;
+            public readonly List<CompanionSkeleton> sceneLayers = new List<CompanionSkeleton>();
+            public CompositeBgSprHandle assetHandle;
+            public Spine.AnimationState.TrackEntryEventDelegate spineEventHandler;
             public Vector3 baseLocalPosition;
             public Vector3 baseLocalScale;
+            public Vector3 moveTargetLocalPos;
+            public Vector3 scaleTargetLocalScale = Vector3.one;
             public bool autoFrame;
             public Vector2 boundsSize;
             public Vector3 localCenterOffset;
@@ -126,6 +197,68 @@ namespace ArisStudio.Image
         private readonly Dictionary<string, string> bgmMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private string activeL2dId;
 
+        private string cachedVoiceRoot;
+        private Dictionary<string, string> cachedVoiceSubdirs;
+        private Dictionary<string, string> cachedVocJpSubdirs;
+        private readonly Dictionary<string, CachedVoiceDirFiles> cachedVoiceDirFiles =
+            new Dictionary<string, CachedVoiceDirFiles>(StringComparer.OrdinalIgnoreCase);
+
+        public bool HasActiveTransition
+        {
+            get
+            {
+                foreach (var kv in bgSprList)
+                {
+                    var entry = kv.Value;
+                    if (entry == null) continue;
+                    if (entry.moveCoroutine != null ||
+                        entry.scaleCoroutine != null ||
+                        entry.timelinePlaying ||
+                        entry.introCoroutine != null)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry == null) continue;
+
+                if (entry.moveCoroutine != null)
+                {
+                    StopCoroutine(entry.moveCoroutine);
+                    entry.moveCoroutine = null;
+                    if (entry.gameObject != null)
+                    {
+                        ApplyEntryPosition(entry, entry.moveTargetLocalPos);
+                    }
+                }
+
+                if (entry.scaleCoroutine != null)
+                {
+                    StopCoroutine(entry.scaleCoroutine);
+                    entry.scaleCoroutine = null;
+                    if (entry.gameObject != null)
+                    {
+                        ApplyEntryScale(entry, entry.scaleTargetLocalScale);
+                    }
+                }
+
+                if (entry.timelinePlaying || entry.introCoroutine != null)
+                {
+                    SkipTimelineForEntry(entry);
+                }
+            }
+
+            SyncBackdropVisibility();
+        }
+
         public void Configure(DebugConsole console, Spr.SprFactory spr, Sound.SoundFactory sound = null)
         {
             debugConsole = console;
@@ -144,6 +277,7 @@ namespace ArisStudio.Image
             l2dDataPath = BuildPath(rootPath, "L2D");
             spineBgDataPath = BuildPath(l2dDataPath, "SpineBG");
             sprDataPath = BuildPath(rootPath, "Spr");
+            InvalidateVoiceDirectoryCache();
             LoadBgmMap();
         }
 
@@ -163,18 +297,19 @@ namespace ArisStudio.Image
                     kv.Value.allowSpineVoiceEvents = false;
                     kv.Value.activeVoicePartFilter = null;
                     kv.Value.timelinePlaying = false;
-                    if (kv.Value.gameObject != null)
+                    kv.Value.moveCoroutine = null;
+                    kv.Value.scaleCoroutine = null;
+                    kv.Value.introCoroutine = null;
+                    UnbindEntrySpineEvents(kv.Value);
+                    if (kv.Value.assetHandle == null)
                     {
-                        Destroy(kv.Value.gameObject);
-                    }
-                    if (kv.Value.introSceneGo != null)
-                    {
-                        Destroy(kv.Value.introSceneGo);
+                        DestroyUnmanagedEntryObjects(kv.Value);
                     }
                 }
             }
 
             bgSprList.Clear();
+            RuntimeAssetRegistry.Shared.ClearScope(BgSprAssetScope);
             SetBgTransformOffset(Vector2.zero, 1f);
             SyncBackdropVisibility();
         }
@@ -202,17 +337,13 @@ namespace ArisStudio.Image
 
                 if (entry.gameObject != null)
                 {
-                    entry.gameObject.transform.localPosition = entry.baseLocalPosition;
-                    entry.gameObject.transform.localScale = entry.baseLocalScale;
+                    ApplyEntryPosition(entry, entry.baseLocalPosition);
+                    ApplyEntryScale(entry, entry.baseLocalScale);
                     entry.gameObject.SetActive(false);
                 }
 
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition + new Vector3(0f, 0f, -0.1f);
-                    entry.introSceneGo.transform.localScale = entry.baseLocalScale;
-                    entry.introSceneGo.SetActive(false);
-                }
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
             }
 
             activeL2dId = null;
@@ -290,27 +421,189 @@ namespace ArisStudio.Image
             if (entry.moveCoroutine == null)
             {
                 var targetPos = entry.baseLocalPosition + new Vector3(entry.userOffset.x, entry.userOffset.y, 0f);
-                if (entry.gameObject != null)
-                {
-                    entry.gameObject.transform.localPosition = targetPos;
-                }
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localPosition = targetPos + new Vector3(0f, 0f, -0.1f);
-                }
+                entry.moveTargetLocalPos = targetPos;
+                ApplyEntryPosition(entry, targetPos);
             }
 
             if (entry.scaleCoroutine == null)
             {
                 var targetScale = entry.baseLocalScale * entry.userScale;
-                if (entry.gameObject != null)
+                entry.scaleTargetLocalScale = targetScale;
+                ApplyEntryScale(entry, targetScale);
+            }
+        }
+
+        private static void ApplyEntryPosition(BgSprEntry entry, Vector3 mainLocalPos)
+        {
+            if (entry == null) return;
+            if (entry.gameObject != null)
+            {
+                entry.gameObject.transform.localPosition = mainLocalPos;
+            }
+            if (entry.bgLayer != null && entry.bgLayer.gameObject != null)
+            {
+                entry.bgLayer.gameObject.transform.localPosition = mainLocalPos + new Vector3(0f, 0f, entry.bgLayer.zOffset);
+            }
+            for (var i = 0; i < entry.sceneLayers.Count; i++)
+            {
+                var scene = entry.sceneLayers[i];
+                if (scene != null && scene.gameObject != null)
                 {
-                    entry.gameObject.transform.localScale = targetScale;
+                    scene.gameObject.transform.localPosition = mainLocalPos + new Vector3(0f, 0f, scene.zOffset);
                 }
-                if (entry.introSceneGo != null)
+            }
+        }
+
+        private static void ApplyEntryScale(BgSprEntry entry, Vector3 mainLocalScale)
+        {
+            if (entry == null) return;
+            if (entry.gameObject != null)
+            {
+                entry.gameObject.transform.localScale = mainLocalScale;
+            }
+            if (entry.bgLayer != null && entry.bgLayer.gameObject != null)
+            {
+                entry.bgLayer.gameObject.transform.localScale = mainLocalScale;
+            }
+            for (var i = 0; i < entry.sceneLayers.Count; i++)
+            {
+                var scene = entry.sceneLayers[i];
+                if (scene != null && scene.gameObject != null)
                 {
-                    entry.introSceneGo.transform.localScale = targetScale;
+                    scene.gameObject.transform.localScale = mainLocalScale;
                 }
+            }
+        }
+
+        private static void SetBgLayerActive(BgSprEntry entry, bool active)
+        {
+            if (entry?.bgLayer?.gameObject != null && entry.bgLayer.gameObject.activeSelf != active)
+            {
+                entry.bgLayer.gameObject.SetActive(active);
+            }
+        }
+
+        private static void ActivateBgLayerForEntry(BgSprEntry entry, bool playIntro)
+        {
+            var bg = entry?.bgLayer;
+            if (bg == null || bg.gameObject == null || bg.skeletonAnimation == null) return;
+
+            if (entry.gameObject != null)
+            {
+                bg.gameObject.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, bg.zOffset);
+                bg.gameObject.transform.localScale = entry.gameObject.transform.localScale;
+            }
+
+            var state = bg.skeletonAnimation.AnimationState;
+            if (state != null)
+            {
+                state.ClearTracks();
+                bg.skeletonAnimation.Skeleton?.SetToSetupPose();
+                if (playIntro && !string.IsNullOrEmpty(bg.entryAnim))
+                {
+                    if (!string.IsNullOrEmpty(bg.defaultAnim) &&
+                        !string.Equals(bg.entryAnim, bg.defaultAnim, StringComparison.OrdinalIgnoreCase))
+                    {
+                        state.SetAnimation(0, bg.entryAnim, false);
+                        state.AddAnimation(0, bg.defaultAnim, true, 0f);
+                    }
+                    else
+                    {
+                        state.SetAnimation(0, bg.entryAnim, true);
+                    }
+                }
+                else if (!string.IsNullOrEmpty(bg.defaultAnim))
+                {
+                    state.SetAnimation(0, bg.defaultAnim, true);
+                }
+
+                bg.skeletonAnimation.Update(0f);
+                bg.skeletonAnimation.LateUpdate();
+            }
+
+            bg.gameObject.SetActive(true);
+        }
+
+        private static void SetAllSceneLayersActive(BgSprEntry entry, bool active)
+        {
+            if (entry == null) return;
+            for (var i = 0; i < entry.sceneLayers.Count; i++)
+            {
+                var scene = entry.sceneLayers[i];
+                if (scene != null && scene.gameObject != null && scene.gameObject.activeSelf != active)
+                {
+                    scene.gameObject.SetActive(active);
+                }
+            }
+            if (entry.introSceneGo != null && entry.introSceneGo.activeSelf != active)
+            {
+                entry.introSceneGo.SetActive(active);
+            }
+        }
+
+        private static bool IsAnySceneLayerActive(BgSprEntry entry)
+        {
+            if (entry == null) return false;
+            for (var i = 0; i < entry.sceneLayers.Count; i++)
+            {
+                var scene = entry.sceneLayers[i];
+                if (scene != null && scene.gameObject != null && scene.gameObject.activeSelf)
+                {
+                    return true;
+                }
+            }
+            return entry.introSceneGo != null && entry.introSceneGo.activeSelf;
+        }
+
+        private static void UnbindEntrySpineEvents(BgSprEntry entry)
+        {
+            if (entry == null || entry.spineEventHandler == null) return;
+
+            if (entry.skeletonAnimation != null && entry.skeletonAnimation.AnimationState != null)
+            {
+                entry.skeletonAnimation.AnimationState.Event -= entry.spineEventHandler;
+            }
+            if (entry.bgLayer != null && entry.bgLayer.skeletonAnimation != null && entry.bgLayer.skeletonAnimation.AnimationState != null)
+            {
+                entry.bgLayer.skeletonAnimation.AnimationState.Event -= entry.spineEventHandler;
+            }
+            for (var i = 0; i < entry.sceneLayers.Count; i++)
+            {
+                var scene = entry.sceneLayers[i];
+                if (scene != null && scene.skeletonAnimation != null && scene.skeletonAnimation.AnimationState != null)
+                {
+                    scene.skeletonAnimation.AnimationState.Event -= entry.spineEventHandler;
+                }
+            }
+            entry.spineEventHandler = null;
+        }
+
+        private static void DestroyUnmanagedEntryObjects(BgSprEntry entry)
+        {
+            if (entry == null) return;
+            if (entry.gameObject != null)
+            {
+                RuntimeAssetRegistry.DestroyUnityObject(entry.gameObject);
+                entry.gameObject = null;
+            }
+            if (entry.bgLayer != null && entry.bgLayer.gameObject != null)
+            {
+                RuntimeAssetRegistry.DestroyUnityObject(entry.bgLayer.gameObject);
+                entry.bgLayer.gameObject = null;
+            }
+            for (var i = 0; i < entry.sceneLayers.Count; i++)
+            {
+                var scene = entry.sceneLayers[i];
+                if (scene != null && scene.gameObject != null)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(scene.gameObject);
+                    scene.gameObject = null;
+                }
+            }
+            if (entry.introSceneGo != null)
+            {
+                RuntimeAssetRegistry.DestroyUnityObject(entry.introSceneGo);
+                entry.introSceneGo = null;
             }
         }
 
@@ -396,7 +689,8 @@ namespace ArisStudio.Image
                 var entry = kv.Value;
                 if (entry == null) continue;
                 if ((entry.gameObject != null && entry.gameObject.activeSelf) ||
-                    (entry.introSceneGo != null && entry.introSceneGo.activeSelf) ||
+                    (entry.bgLayer != null && entry.bgLayer.gameObject != null && entry.bgLayer.gameObject.activeSelf) ||
+                    IsAnySceneLayerActive(entry) ||
                     entry.timelinePlaying)
                 {
                     return true;
@@ -448,13 +742,13 @@ namespace ArisStudio.Image
                 lastCamOrthoSize = fitOrtho;
                 RefreshAllEntriesForViewport();
                 UpdateBackdropScale();
+                SyncBackdropVisibility();
             }
         }
 
         private void Update()
         {
             CheckViewportChange();
-            SyncBackdropVisibility();
 
             if (bgSprList.Count == 0) return;
 
@@ -565,6 +859,18 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
+            sessionVersion++;
+            StopAllCoroutines();
+            foreach (var kv in bgSprList)
+            {
+                if (kv.Value != null)
+                {
+                    UnbindEntrySpineEvents(kv.Value);
+                }
+            }
+            bgSprList.Clear();
+            RuntimeAssetRegistry.Shared.ClearScope(BgSprAssetScope);
+
             if (bgSprTemplateMaterial != null)
             {
                 Destroy(bgSprTemplateMaterial);
@@ -598,6 +904,214 @@ namespace ArisStudio.Image
             return bgSprTemplateMaterial != null ? bgSprTemplateMaterial : sprFactory.defMaterial;
         }
 
+        private static IEnumerator LoadManagedSkeletonAssetCoroutine(
+            string baseDirOrUrl,
+            string relativeAssetNoExt,
+            string skeletonName,
+            Material stateMaterial,
+            float scale,
+            Action<SkeletonDataAsset, SpineAssetHandle, TextAsset> onLoaded,
+            DebugConsole console = null)
+        {
+            if (string.IsNullOrWhiteSpace(baseDirOrUrl) || string.IsNullOrWhiteSpace(relativeAssetNoExt))
+            {
+                yield break;
+            }
+
+            var normalizedRel = NormalizeRelativeAssetNoExt(relativeAssetNoExt);
+            if (string.IsNullOrEmpty(normalizedRel))
+            {
+                yield break;
+            }
+
+            if (!SafePathResolver.TryResolveUnderRoot(baseDirOrUrl, normalizedRel + ".atlas", out var atlasUri, out _, out var atlasPathErr))
+            {
+                Debug.LogWarning($"[BgSprFactory] Rejected atlas path '{normalizedRel}.atlas': {atlasPathErr}");
+                console?.PrintLog($"<color=red>Rejected atlas path: {normalizedRel}.atlas ({atlasPathErr})</color>");
+                yield break;
+            }
+
+            if (!SafePathResolver.TryResolveUnderRoot(baseDirOrUrl, normalizedRel + ".skel", out var skelUri, out _, out var skelPathErr))
+            {
+                Debug.LogWarning($"[BgSprFactory] Rejected skel path '{normalizedRel}.skel': {skelPathErr}");
+                console?.PrintLog($"<color=red>Rejected skel path: {normalizedRel}.skel ({skelPathErr})</color>");
+                yield break;
+            }
+
+            string atlasTxt;
+            using (var uwr = UnityWebRequest.Get(atlasUri))
+            {
+                yield return uwr.SendWebRequest();
+                if (uwr.result != UnityWebRequest.Result.Success)
+                {
+                    var msg = $"Failed to load {normalizedRel}.atlas: {uwr.error}";
+                    if (console != null)
+                    {
+                        Debug.LogError(msg);
+                        console.PrintLog($"<color=red>{msg}</color>");
+                    }
+                    yield break;
+                }
+                atlasTxt = uwr.downloadHandler != null ? uwr.downloadHandler.text : null;
+            }
+
+            if (string.IsNullOrEmpty(atlasTxt))
+            {
+                yield break;
+            }
+
+            var pageFiles = Spr.SprFactory.ParseAtlasPageFiles(atlasTxt);
+            if (pageFiles.Count == 0)
+            {
+                pageFiles.Add($"{Path.GetFileName(normalizedRel)}.png");
+            }
+
+            var relDir = GetRelativeDirectoryPrefix(normalizedRel);
+            var handle = new SpineAssetHandle();
+            var textures = new Texture2D[pageFiles.Count];
+
+            for (var i = 0; i < pageFiles.Count; i++)
+            {
+                var pageFile = pageFiles[i];
+                var pageRel = CombineRelativeAssetPath(relDir, pageFile);
+                if (!SafePathResolver.TryResolveUnderRoot(baseDirOrUrl, pageRel, out var pageUri, out _, out var pagePathErr))
+                {
+                    Debug.LogWarning($"[BgSprFactory] Rejected atlas page path '{pageRel}': {pagePathErr}");
+                    console?.PrintLog($"<color=red>Rejected atlas page path: {pageRel} ({pagePathErr})</color>");
+                    handle.Dispose();
+                    yield break;
+                }
+
+                byte[] imageData;
+                using (var uwr = UnityWebRequest.Get(pageUri))
+                {
+                    yield return uwr.SendWebRequest();
+                    if (uwr.result != UnityWebRequest.Result.Success)
+                    {
+                        var msg = $"Failed to load {pageRel}: {uwr.error}";
+                        if (console != null)
+                        {
+                            Debug.LogError(msg);
+                            console.PrintLog($"<color=red>{msg}</color>");
+                        }
+                        handle.Dispose();
+                        yield break;
+                    }
+                    imageData = uwr.downloadHandler != null ? uwr.downloadHandler.data : null;
+                }
+
+                if (imageData == null || imageData.Length == 0)
+                {
+                    handle.Dispose();
+                    yield break;
+                }
+
+                var texture = new Texture2D(1, 1);
+                if (!texture.LoadImage(imageData))
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(texture);
+                    handle.Dispose();
+                    yield break;
+                }
+                texture.name = Path.GetFileNameWithoutExtension(pageFile);
+                textures[i] = texture;
+                handle.Textures.Add(texture);
+            }
+
+            byte[] skelData;
+            using (var uwr = UnityWebRequest.Get(skelUri))
+            {
+                yield return uwr.SendWebRequest();
+                if (uwr.result != UnityWebRequest.Result.Success)
+                {
+                    var msg = $"Failed to load {normalizedRel}.skel: {uwr.error}";
+                    if (console != null)
+                    {
+                        Debug.LogError(msg);
+                        console.PrintLog($"<color=red>{msg}</color>");
+                    }
+                    handle.Dispose();
+                    yield break;
+                }
+                skelData = uwr.downloadHandler != null ? uwr.downloadHandler.data : null;
+            }
+
+            if (skelData == null || skelData.Length == 0)
+            {
+                handle.Dispose();
+                yield break;
+            }
+
+            TextAsset atlasTextAsset = null;
+            SkeletonDataAsset skeletonDataAsset = null;
+            try
+            {
+                atlasTextAsset = new TextAsset(atlasTxt);
+                var materials = new Material[textures.Length];
+                for (var i = 0; i < textures.Length; i++)
+                {
+                    var mat = new Material(stateMaterial)
+                    {
+                        mainTexture = textures[i]
+                    };
+                    materials[i] = mat;
+                    handle.Materials.Add(mat);
+                }
+
+                var sprAtlasAsset = SpineAtlasAsset.CreateRuntimeInstance(atlasTextAsset, materials, true);
+                handle.AtlasAsset = sprAtlasAsset;
+
+                var attachmentLoader = new AtlasAttachmentLoader(sprAtlasAsset.GetAtlas());
+                var binary = new SkeletonBinary(attachmentLoader)
+                {
+                    Scale = scale
+                };
+
+                SkeletonData skeletonData;
+                using (var stream = new MemoryStream(skelData))
+                {
+                    skeletonData = binary.ReadSkeletonData(stream);
+                }
+
+                skeletonData.Name = Path.GetFileNameWithoutExtension(skeletonName);
+
+                skeletonDataAsset = ScriptableObject.CreateInstance<SkeletonDataAsset>();
+                handle.SkeletonDataAsset = skeletonDataAsset;
+                skeletonDataAsset.Clear();
+                skeletonDataAsset.atlasAssets = new AtlasAssetBase[] { sprAtlasAsset };
+                skeletonDataAsset.scale = scale;
+
+                var placeholderSkelAsset = new TextAsset(string.Empty)
+                {
+                    name = skeletonName
+                };
+                handle.SkelTextAsset = placeholderSkelAsset;
+                skeletonDataAsset.skeletonJSON = placeholderSkelAsset;
+
+                if (SkeletonDataAssetInitWithDataMethod == null)
+                {
+                    throw new MissingMethodException(typeof(SkeletonDataAsset).FullName, "InitializeWithData");
+                }
+                SkeletonDataAssetInitWithDataMethod.Invoke(skeletonDataAsset, new object[] { skeletonData });
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[BgSprFactory] Failed to initialize Spine asset '{normalizedRel}': {ex.Message}");
+                console?.PrintLog($"<color=red>Failed to initialize Spine asset '{normalizedRel}': {ex.Message}</color>");
+                RuntimeAssetRegistry.DestroyUnityObject(atlasTextAsset);
+                handle.Dispose();
+                yield break;
+            }
+
+            onLoaded?.Invoke(skeletonDataAsset, handle, atlasTextAsset);
+        }
+
+        private bool IsLoadStillValid(int loadVersion, int capturedScopeVersion)
+        {
+            return loadVersion == sessionVersion &&
+                   RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(BgSprAssetScope, capturedScopeVersion);
+        }
+
         private IEnumerator LoadAndCreateBgSprCoroutine(string id, string name, float requestedScale, string requestedAnim, string boundBgm, int loadVersion)
         {
             if (sprFactory == null)
@@ -606,55 +1120,165 @@ namespace ArisStudio.Image
                 yield break;
             }
 
+            var capturedScopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(BgSprAssetScope);
             var autoFrame = requestedScale <= 0f;
             var loadScale = autoFrame ? AutoFrameRefScale : requestedScale;
             var skeletonName = Path.GetFileName(name);
             var bgMaterial = GetBgSprMaterial();
 
-            SkeletonDataAsset skeletonDataAsset = null;
-            var resolvedPath = ResolveAssetPath(name);
+            if (!TryResolveL2dAssetLocation(name, out var resolvedBaseDir, out var resolvedRelNoExt, out var resolvedLocalNoExt))
+            {
+                Debug.LogWarning($"[BgSprFactory] Rejected L2D path: {name}");
+                debugConsole?.PrintLog($"<color=red>Rejected L2D path: {name}</color>");
+                yield break;
+            }
 
-            yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
-                resolvedPath,
+            var compositeHandle = new CompositeBgSprHandle();
+            SkeletonDataAsset skeletonDataAsset = null;
+            SpineAssetHandle mainHandle = null;
+
+            yield return LoadManagedSkeletonAssetCoroutine(
+                resolvedBaseDir,
+                resolvedRelNoExt,
                 skeletonName,
                 bgMaterial,
                 loadScale,
-                asset => skeletonDataAsset = asset,
-                IsHttpUrl(l2dDataPath) ? null : debugConsole);
+                (asset, h, atlasTxt) =>
+                {
+                    skeletonDataAsset = asset;
+                    mainHandle = h;
+                    if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                    if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                },
+                SafePathResolver.IsHttpRoot(resolvedBaseDir) ? null : debugConsole);
 
-            if (skeletonDataAsset == null && IsHttpUrl(l2dDataPath))
+            if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
             {
-                var fallbackPath = BuildPath(sprDataPath, name);
-                yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
-                    fallbackPath,
-                    skeletonName,
-                    bgMaterial,
-                    loadScale,
-                    asset => skeletonDataAsset = asset,
-                    debugConsole);
+                compositeHandle.Dispose();
+                yield break;
             }
 
-            if (loadVersion != sessionVersion || skeletonDataAsset == null) yield break;
+            if (skeletonDataAsset == null && SafePathResolver.IsHttpRoot(l2dDataPath) && !string.IsNullOrEmpty(sprDataPath))
+            {
+                var fallbackRel = NormalizeRelativeAssetNoExt(name);
+                if (!string.IsNullOrEmpty(fallbackRel))
+                {
+                    yield return LoadManagedSkeletonAssetCoroutine(
+                        sprDataPath,
+                        fallbackRel,
+                        skeletonName,
+                        bgMaterial,
+                        loadScale,
+                        (asset, h, atlasTxt) =>
+                        {
+                            skeletonDataAsset = asset;
+                            mainHandle = h;
+                            if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                            if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                        },
+                        debugConsole);
+
+                    if (skeletonDataAsset != null)
+                    {
+                        resolvedBaseDir = sprDataPath;
+                        resolvedRelNoExt = fallbackRel;
+                        resolvedLocalNoExt = null;
+                    }
+                }
+            }
+
+            if (!IsLoadStillValid(loadVersion, capturedScopeVersion) || skeletonDataAsset == null || mainHandle == null)
+            {
+                compositeHandle.Dispose();
+                yield break;
+            }
 
             var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
             var assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem;
 
-            SkeletonDataAsset sceneSkeletonDataAsset = null;
-            if (assetKey.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && !IsHttpUrl(resolvedPath))
-            {
-                var scenePath = ResolveSiblingScenePath(resolvedPath);
-                if (!string.IsNullOrEmpty(scenePath))
-                {
-                    yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
-                        scenePath,
-                        Path.GetFileName(scenePath),
-                        bgMaterial,
-                        loadScale,
-                        asset => sceneSkeletonDataAsset = asset,
-                        debugConsole);
+            // 发现并加载伴随骨架：伴随背景 (*_bg / *_home_background) 以及过场骨架 (*_scene / *_Scene_0 / *_00 / *_01)。
+            DiscoverCompanionSkeletons(
+                resolvedBaseDir,
+                resolvedRelNoExt,
+                resolvedLocalNoExt,
+                out var bgCompanionRel,
+                out var sceneCompanionRels);
 
-                    if (loadVersion != sessionVersion) yield break;
+            SkeletonDataAsset bgCompanionAsset = null;
+            SpineAssetHandle bgCompanionHandle = null;
+            string bgCompanionStem = null;
+            if (!string.IsNullOrEmpty(bgCompanionRel))
+            {
+                bgCompanionStem = Path.GetFileName(bgCompanionRel);
+                yield return LoadManagedSkeletonAssetCoroutine(
+                    resolvedBaseDir,
+                    bgCompanionRel,
+                    bgCompanionStem,
+                    bgMaterial,
+                    loadScale,
+                    (asset, h, atlasTxt) =>
+                    {
+                        bgCompanionAsset = asset;
+                        bgCompanionHandle = h;
+                        if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                        if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                    },
+                    debugConsole);
+
+                if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+                {
+                    compositeHandle.Dispose();
+                    yield break;
                 }
+            }
+
+            var loadedScenes = new List<(string stem, SkeletonDataAsset asset, SpineAssetHandle handle)>();
+            for (var i = 0; i < sceneCompanionRels.Count; i++)
+            {
+                var sceneRel = sceneCompanionRels[i];
+                var sceneStem = Path.GetFileName(sceneRel);
+                SkeletonDataAsset loadedSceneAsset = null;
+                SpineAssetHandle loadedSceneHandle = null;
+
+                yield return LoadManagedSkeletonAssetCoroutine(
+                    resolvedBaseDir,
+                    sceneRel,
+                    sceneStem,
+                    bgMaterial,
+                    loadScale,
+                    (asset, h, atlasTxt) =>
+                    {
+                        loadedSceneAsset = asset;
+                        loadedSceneHandle = h;
+                        if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                        if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                    },
+                    debugConsole);
+
+                if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+                {
+                    compositeHandle.Dispose();
+                    yield break;
+                }
+
+                if (loadedSceneAsset != null && loadedSceneHandle != null)
+                {
+                    loadedScenes.Add((sceneStem, loadedSceneAsset, loadedSceneHandle));
+                }
+            }
+
+            L2dTimelineData loadedTimeline = null;
+            yield return LoadTimelineCoroutine(
+                resolvedBaseDir,
+                resolvedRelNoExt,
+                resolvedLocalNoExt,
+                id,
+                tl => loadedTimeline = tl);
+
+            if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+            {
+                compositeHandle.Dispose();
+                yield break;
             }
 
             EnsureBgSprBase();
@@ -662,19 +1286,19 @@ namespace ArisStudio.Image
             if (bgSprList.TryGetValue(id, out var existing) && existing != null)
             {
                 existing.animVersion++;
+                existing.allowSpineVoiceEvents = false;
+                existing.activeVoicePartFilter = null;
                 StopEntryCoroutines(existing);
-                if (existing.gameObject != null)
+                UnbindEntrySpineEvents(existing);
+                if (existing.assetHandle == null)
                 {
-                    Destroy(existing.gameObject);
-                }
-                if (existing.introSceneGo != null)
-                {
-                    Destroy(existing.introSceneGo);
+                    DestroyUnmanagedEntryObjects(existing);
                 }
                 bgSprList.Remove(id);
             }
 
             var go = new GameObject(id);
+            mainHandle.RootObject = go;
             go.transform.SetParent(bgSprBase.transform, false);
             go.transform.localPosition = Vector3.zero;
             go.transform.localScale = Vector3.one;
@@ -763,8 +1387,11 @@ namespace ArisStudio.Image
             {
                 gameObject = go,
                 skeletonAnimation = skeletonAnimation,
+                assetHandle = compositeHandle,
                 baseLocalPosition = go.transform.localPosition,
                 baseLocalScale = go.transform.localScale,
+                moveTargetLocalPos = go.transform.localPosition,
+                scaleTargetLocalScale = go.transform.localScale,
                 autoFrame = autoFrame,
                 boundsSize = boundsSize,
                 localCenterOffset = localCenterOffset,
@@ -775,22 +1402,81 @@ namespace ArisStudio.Image
                 hasExplicitLoadAnim = hasExplicitLoadAnim,
                 assetKey = assetKey,
                 boundBgm = boundBgm,
-                timelineData = LoadTimelineForEntry(resolvedPath, assetKey, id)
+                timelineData = loadedTimeline
             };
+
+            entry.spineEventHandler = (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
+            compositeHandle.BeforeDispose = () => UnbindEntrySpineEvents(entry);
 
             if (skeletonAnimation.AnimationState != null)
             {
-                skeletonAnimation.AnimationState.Event += (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
+                skeletonAnimation.AnimationState.Event += entry.spineEventHandler;
             }
 
-            if (sceneSkeletonDataAsset != null)
+            var parentTransform = (bgSprTransformPivot != null ? bgSprTransformPivot : bgSprBase).transform;
+
+            if (bgCompanionAsset != null && bgCompanionHandle != null)
             {
-                var sceneGo = new GameObject(id + "_scene");
-                sceneGo.transform.SetParent((bgSprTransformPivot != null ? bgSprTransformPivot : bgSprBase).transform, false);
-                sceneGo.transform.localPosition = entry.baseLocalPosition;
+                var bgGo = new GameObject($"{id}_bg");
+                bgCompanionHandle.RootObject = bgGo;
+                bgGo.transform.SetParent(parentTransform, false);
+                bgGo.transform.localPosition = entry.baseLocalPosition + new Vector3(0f, 0f, CompanionBgZOffset);
+                bgGo.transform.localScale = entry.baseLocalScale;
+
+                var bgAnimComp = SkeletonAnimation.AddToGameObject(bgGo, bgCompanionAsset);
+                bgAnimComp.Initialize(false);
+                if (bgAnimComp.AnimationState?.Data != null)
+                {
+                    bgAnimComp.AnimationState.Data.DefaultMix = 0.2f;
+                }
+                bgAnimComp.Skeleton.SetSlotsToSetupPose();
+
+                var bgSkelData = bgAnimComp.Skeleton?.Data ?? bgCompanionAsset.GetSkeletonData(false);
+                var bgDefaultAnim = SelectAnimationName(bgSkelData, null);
+                var bgEntryAnim = FindAnimationExactIgnoreCase(bgSkelData, "Start_Idle_01");
+                if (!string.IsNullOrEmpty(bgDefaultAnim))
+                {
+                    bgAnimComp.AnimationState.SetAnimation(0, bgDefaultAnim, true);
+                }
+                bgAnimComp.Update(0f);
+                bgAnimComp.LateUpdate();
+
+                if (bgAnimComp.AnimationState != null)
+                {
+                    bgAnimComp.AnimationState.Event += entry.spineEventHandler;
+                }
+
+                var bgMr = bgGo.GetComponent<MeshRenderer>();
+                if (bgMr != null)
+                {
+                    bgMr.sortingOrder = 0;
+                }
+
+                bgGo.SetActive(false);
+                entry.bgLayer = new CompanionSkeleton
+                {
+                    stem = bgCompanionStem,
+                    gameObject = bgGo,
+                    skeletonAnimation = bgAnimComp,
+                    defaultAnim = bgDefaultAnim,
+                    entryAnim = bgEntryAnim,
+                    zOffset = CompanionBgZOffset
+                };
+            }
+
+            for (var i = 0; i < loadedScenes.Count; i++)
+            {
+                var sceneItem = loadedScenes[i];
+                // 多个连续过场骨架（如 Shigure_00 -> Shigure_01）按顺序排布深度：靠前者位于更前方，淡出时自然露出后段。
+                var zOffset = CompanionSceneBaseZOffset - (loadedScenes.Count - 1 - i) * CompanionSceneLayerZStep;
+
+                var sceneGo = new GameObject(loadedScenes.Count == 1 ? id + "_scene" : $"{id}_scene_{i}");
+                sceneItem.handle.RootObject = sceneGo;
+                sceneGo.transform.SetParent(parentTransform, false);
+                sceneGo.transform.localPosition = entry.baseLocalPosition + new Vector3(0f, 0f, zOffset);
                 sceneGo.transform.localScale = entry.baseLocalScale;
 
-                var sceneAnimComp = SkeletonAnimation.AddToGameObject(sceneGo, sceneSkeletonDataAsset);
+                var sceneAnimComp = SkeletonAnimation.AddToGameObject(sceneGo, sceneItem.asset);
                 sceneAnimComp.Initialize(false);
                 if (sceneAnimComp.AnimationState?.Data != null)
                 {
@@ -798,7 +1484,7 @@ namespace ArisStudio.Image
                 }
                 sceneAnimComp.Skeleton.SetSlotsToSetupPose();
 
-                var sceneSkeletonData = sceneAnimComp.Skeleton?.Data ?? sceneSkeletonDataAsset.GetSkeletonData(false);
+                var sceneSkeletonData = sceneAnimComp.Skeleton?.Data ?? sceneItem.asset.GetSkeletonData(false);
                 var introSceneAnim = SelectSceneIntroAnimationName(sceneSkeletonData);
                 if (!string.IsNullOrEmpty(introSceneAnim))
                 {
@@ -809,7 +1495,7 @@ namespace ArisStudio.Image
 
                 if (sceneAnimComp.AnimationState != null)
                 {
-                    sceneAnimComp.AnimationState.Event += (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
+                    sceneAnimComp.AnimationState.Event += entry.spineEventHandler;
                 }
 
                 var sceneMeshRenderer = sceneGo.GetComponent<MeshRenderer>();
@@ -819,11 +1505,26 @@ namespace ArisStudio.Image
                 }
 
                 sceneGo.SetActive(false);
-                entry.introSceneGo = sceneGo;
-                entry.introSceneAnimation = sceneAnimComp;
-                entry.introSceneAnim = introSceneAnim;
+                var companion = new CompanionSkeleton
+                {
+                    stem = sceneItem.stem,
+                    gameObject = sceneGo,
+                    skeletonAnimation = sceneAnimComp,
+                    defaultAnim = introSceneAnim,
+                    entryAnim = introSceneAnim,
+                    zOffset = zOffset
+                };
+                entry.sceneLayers.Add(companion);
+
+                if (i == 0)
+                {
+                    entry.introSceneGo = sceneGo;
+                    entry.introSceneAnimation = sceneAnimComp;
+                    entry.introSceneAnim = introSceneAnim;
+                }
             }
 
+            RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(BgSprAssetScope, id, compositeHandle);
             bgSprList[id] = entry;
             go.SetActive(false);
 
@@ -838,47 +1539,96 @@ namespace ArisStudio.Image
                 yield break;
             }
 
+            var capturedScopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(BgSprAssetScope);
             var autoFrame = requestedScale <= 0f;
             var loadScale = autoFrame ? AutoFrameRefScale : requestedScale;
             var skeletonName = Path.GetFileName(name);
             var bgMaterial = GetBgSprMaterial();
 
-            SkeletonDataAsset skeletonDataAsset = null;
-            var resolvedPath = ResolveSpineBgAssetPath(name);
+            if (!TryResolveSpineBgAssetLocation(name, out var resolvedBaseDir, out var resolvedRelNoExt, out _))
+            {
+                Debug.LogWarning($"[BgSprFactory] Rejected SpineBG path: {name}");
+                debugConsole?.PrintLog($"<color=red>Rejected SpineBG path: {name}</color>");
+                yield break;
+            }
 
-            yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
-                resolvedPath,
+            var compositeHandle = new CompositeBgSprHandle();
+            SkeletonDataAsset skeletonDataAsset = null;
+            SpineAssetHandle mainHandle = null;
+
+            yield return LoadManagedSkeletonAssetCoroutine(
+                resolvedBaseDir,
+                resolvedRelNoExt,
                 skeletonName,
                 bgMaterial,
                 loadScale,
-                asset => skeletonDataAsset = asset,
-                IsHttpUrl(spineBgDataPath) ? null : debugConsole);
-
-            if (skeletonDataAsset == null && IsHttpUrl(spineBgDataPath))
-            {
-                var l2dFallbackPath = ResolveAssetPath(name);
-                yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
-                    l2dFallbackPath,
-                    skeletonName,
-                    bgMaterial,
-                    loadScale,
-                    asset => skeletonDataAsset = asset,
-                    IsHttpUrl(l2dDataPath) ? null : debugConsole);
-
-                if (skeletonDataAsset == null && IsHttpUrl(l2dDataPath))
+                (asset, h, atlasTxt) =>
                 {
-                    var sprFallbackPath = BuildPath(sprDataPath, name);
-                    yield return Spr.SprFactory.LoadRuntimeSkeletonDataAsset(
-                        sprFallbackPath,
+                    skeletonDataAsset = asset;
+                    mainHandle = h;
+                    if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                    if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                },
+                SafePathResolver.IsHttpRoot(resolvedBaseDir) ? null : debugConsole);
+
+            if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+            {
+                compositeHandle.Dispose();
+                yield break;
+            }
+
+            if (skeletonDataAsset == null && SafePathResolver.IsHttpRoot(spineBgDataPath))
+            {
+                var fallbackRel = NormalizeRelativeAssetNoExt(name);
+                if (!string.IsNullOrEmpty(fallbackRel) && !string.IsNullOrEmpty(l2dDataPath))
+                {
+                    yield return LoadManagedSkeletonAssetCoroutine(
+                        l2dDataPath,
+                        fallbackRel,
                         skeletonName,
                         bgMaterial,
                         loadScale,
-                        asset => skeletonDataAsset = asset,
+                        (asset, h, atlasTxt) =>
+                        {
+                            skeletonDataAsset = asset;
+                            mainHandle = h;
+                            if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                            if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                        },
+                        SafePathResolver.IsHttpRoot(l2dDataPath) ? null : debugConsole);
+                }
+
+                if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+                {
+                    compositeHandle.Dispose();
+                    yield break;
+                }
+
+                if (skeletonDataAsset == null && SafePathResolver.IsHttpRoot(l2dDataPath) &&
+                    !string.IsNullOrEmpty(fallbackRel) && !string.IsNullOrEmpty(sprDataPath))
+                {
+                    yield return LoadManagedSkeletonAssetCoroutine(
+                        sprDataPath,
+                        fallbackRel,
+                        skeletonName,
+                        bgMaterial,
+                        loadScale,
+                        (asset, h, atlasTxt) =>
+                        {
+                            skeletonDataAsset = asset;
+                            mainHandle = h;
+                            if (h != null) compositeHandle.SkeletonHandles.Add(h);
+                            if (atlasTxt != null) compositeHandle.ExtraObjects.Add(atlasTxt);
+                        },
                         debugConsole);
                 }
             }
 
-            if (loadVersion != sessionVersion || skeletonDataAsset == null) yield break;
+            if (!IsLoadStillValid(loadVersion, capturedScopeVersion) || skeletonDataAsset == null || mainHandle == null)
+            {
+                compositeHandle.Dispose();
+                yield break;
+            }
 
             var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
             var assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem;
@@ -891,18 +1641,16 @@ namespace ArisStudio.Image
                 existing.allowSpineVoiceEvents = false;
                 existing.activeVoicePartFilter = null;
                 StopEntryCoroutines(existing);
-                if (existing.gameObject != null)
+                UnbindEntrySpineEvents(existing);
+                if (existing.assetHandle == null)
                 {
-                    Destroy(existing.gameObject);
-                }
-                if (existing.introSceneGo != null)
-                {
-                    Destroy(existing.introSceneGo);
+                    DestroyUnmanagedEntryObjects(existing);
                 }
                 bgSprList.Remove(id);
             }
 
             var go = new GameObject(id);
+            mainHandle.RootObject = go;
             go.transform.SetParent(bgSprBase.transform, false);
             go.transform.localPosition = Vector3.zero;
             go.transform.localScale = Vector3.one;
@@ -990,8 +1738,11 @@ namespace ArisStudio.Image
             {
                 gameObject = go,
                 skeletonAnimation = skeletonAnimation,
+                assetHandle = compositeHandle,
                 baseLocalPosition = go.transform.localPosition,
                 baseLocalScale = go.transform.localScale,
+                moveTargetLocalPos = go.transform.localPosition,
+                scaleTargetLocalScale = go.transform.localScale,
                 autoFrame = autoFrame,
                 boundsSize = boundsSize,
                 localCenterOffset = localCenterOffset,
@@ -1007,6 +1758,14 @@ namespace ArisStudio.Image
                 allowSpineVoiceEvents = false
             };
 
+            entry.spineEventHandler = (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
+            compositeHandle.BeforeDispose = () => UnbindEntrySpineEvents(entry);
+            if (skeletonAnimation.AnimationState != null)
+            {
+                skeletonAnimation.AnimationState.Event += entry.spineEventHandler;
+            }
+
+            RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(BgSprAssetScope, id, compositeHandle);
             bgSprList[id] = entry;
             go.SetActive(false);
 
@@ -1100,7 +1859,8 @@ namespace ArisStudio.Image
                 if (entry == null) continue;
 
                 var wasActive = (entry.gameObject != null && entry.gameObject.activeSelf) ||
-                                (entry.introSceneGo != null && entry.introSceneGo.activeSelf) ||
+                                (entry.bgLayer != null && entry.bgLayer.gameObject != null && entry.bgLayer.gameObject.activeSelf) ||
+                                IsAnySceneLayerActive(entry) ||
                                 entry.timelinePlaying;
                 if (!wasActive) continue;
 
@@ -1119,10 +1879,8 @@ namespace ArisStudio.Image
                 {
                     entry.gameObject.SetActive(false);
                 }
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.SetActive(false);
-                }
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
             }
 
             activeL2dId = null;
@@ -1191,13 +1949,11 @@ namespace ArisStudio.Image
 
             StopEntryCoroutines(entry);
             entry.animVersion++;
-            entry.allowSpineVoiceEvents = false;
+            entry.allowSpineVoiceEvents = autoVoiceEnabled;
             entry.activeVoicePartFilter = null;
             entry.timelinePlaying = false;
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
+            SetBgLayerActive(entry, false);
+            SetAllSceneLayersActive(entry, false);
 
             entry.userOffset = Vector2.zero;
             entry.userScale = 1f;
@@ -1285,13 +2041,11 @@ namespace ArisStudio.Image
             var wasActive = entry.gameObject.activeSelf;
             StopEntryCoroutines(entry);
             entry.animVersion++;
-            entry.allowSpineVoiceEvents = false;
+            entry.allowSpineVoiceEvents = autoVoiceEnabled;
             entry.activeVoicePartFilter = null;
             entry.timelinePlaying = false;
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
+            SetBgLayerActive(entry, false);
+            SetAllSceneLayersActive(entry, false);
 
             var state = entry.skeletonAnimation != null ? entry.skeletonAnimation.AnimationState : null;
             if (state != null)
@@ -1415,7 +2169,8 @@ namespace ArisStudio.Image
         {
             if (entry == null || entry.isSpineBg) return false;
             return (entry.gameObject != null && entry.gameObject.activeSelf)
-                || (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
+                || (entry.bgLayer != null && entry.bgLayer.gameObject != null && entry.bgLayer.gameObject.activeSelf)
+                || IsAnySceneLayerActive(entry)
                 || entry.timelinePlaying;
         }
 
@@ -1505,10 +2260,8 @@ namespace ArisStudio.Image
                     {
                         kv.Value.gameObject.SetActive(false);
                     }
-                    if (kv.Value.introSceneGo != null)
-                    {
-                        kv.Value.introSceneGo.SetActive(false);
-                    }
+                    SetBgLayerActive(kv.Value, false);
+                    SetAllSceneLayersActive(kv.Value, false);
                 }
             }
 
@@ -1517,10 +2270,8 @@ namespace ArisStudio.Image
             entry.allowSpineVoiceEvents = false;
             entry.activeVoicePartFilter = null;
             entry.timelinePlaying = false;
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
+            SetBgLayerActive(entry, false);
+            SetAllSceneLayersActive(entry, false);
 
             var hideUi = false;
             var skipIntro = false;
@@ -1631,12 +2382,10 @@ namespace ArisStudio.Image
             if (shouldPlayIntro && entry.timelineData != null)
             {
                 entry.timelinePlaying = true;
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
-                    entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
-                    entry.introSceneGo.SetActive(false);
-                }
+                ApplyEntryPosition(entry, entry.gameObject.transform.localPosition);
+                ApplyEntryScale(entry, entry.gameObject.transform.localScale);
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
                 entry.gameObject.SetActive(false);
                 SyncBackdropVisibility();
                 soundFactory?.StopL2dVoice();
@@ -1647,9 +2396,16 @@ namespace ArisStudio.Image
 
             if (hasIntroScene)
             {
-                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
-                entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                ApplyEntryPosition(entry, entry.gameObject.transform.localPosition);
+                ApplyEntryScale(entry, entry.gameObject.transform.localScale);
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
                 entry.gameObject.SetActive(false);
+                if (entry.introSceneAnimation != null)
+                {
+                    entry.introSceneAnimation.Update(0f);
+                    entry.introSceneAnimation.LateUpdate();
+                }
                 entry.introSceneGo.SetActive(true);
                 SyncBackdropVisibility();
 
@@ -1688,7 +2444,9 @@ namespace ArisStudio.Image
             }
 
             entry.skeletonAnimation.Update(0f);
+            entry.skeletonAnimation.LateUpdate();
             entry.gameObject.SetActive(true);
+            ActivateBgLayerForEntry(entry, shouldPlayIntro);
             SyncBackdropVisibility();
 
             if (skipVoice)
@@ -1750,12 +2508,10 @@ namespace ArisStudio.Image
             if (entry.timelineData != null)
             {
                 entry.timelinePlaying = true;
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
-                    entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
-                    entry.introSceneGo.SetActive(false);
-                }
+                ApplyEntryPosition(entry, entry.gameObject.transform.localPosition);
+                ApplyEntryScale(entry, entry.gameObject.transform.localScale);
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
                 entry.gameObject.SetActive(false);
                 SyncBackdropVisibility();
                 soundFactory?.StopL2dVoice();
@@ -1766,9 +2522,16 @@ namespace ArisStudio.Image
 
             if (entry.introSceneGo != null && !string.IsNullOrEmpty(entry.introSceneAnim))
             {
-                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
-                entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
+                ApplyEntryPosition(entry, entry.gameObject.transform.localPosition);
+                ApplyEntryScale(entry, entry.gameObject.transform.localScale);
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
                 entry.gameObject.SetActive(false);
+                if (entry.introSceneAnimation != null)
+                {
+                    entry.introSceneAnimation.Update(0f);
+                    entry.introSceneAnimation.LateUpdate();
+                }
                 entry.introSceneGo.SetActive(true);
                 SyncBackdropVisibility();
 
@@ -1791,12 +2554,6 @@ namespace ArisStudio.Image
                     PlayIntroSceneThenHomeCoroutine(entry, pendingEntryVoices, entry.animVersion, useSpineEventsForIntro));
                 return;
             }
-
-            if (entry.gameObject != null && !entry.gameObject.activeSelf)
-            {
-                entry.gameObject.SetActive(true);
-            }
-            SyncBackdropVisibility();
 
             var state = entry.skeletonAnimation.AnimationState;
             state.ClearTracks();
@@ -1825,6 +2582,13 @@ namespace ArisStudio.Image
             }
 
             entry.skeletonAnimation.Update(0f);
+            entry.skeletonAnimation.LateUpdate();
+            if (entry.gameObject != null && !entry.gameObject.activeSelf)
+            {
+                entry.gameObject.SetActive(true);
+            }
+            ActivateBgLayerForEntry(entry, hasEntryAnim);
+            SyncBackdropVisibility();
 
             DispatchStartVoice(entry, GetSkeletonData(entry), skipVoice, inlineVoices, forceVoice, hasEntryAnim);
         }
@@ -2055,14 +2819,10 @@ namespace ArisStudio.Image
             entry.activeVoicePartFilter = null;
             entry.timelinePlaying = false;
 
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
+            SetAllSceneLayersActive(entry, false);
 
             if (entry.gameObject != null)
             {
-                entry.gameObject.SetActive(true);
                 if (entry.skeletonAnimation != null && !string.IsNullOrEmpty(entry.defaultIdleAnim))
                 {
                     var state = entry.skeletonAnimation.AnimationState;
@@ -2075,7 +2835,11 @@ namespace ArisStudio.Image
                         entry.skeletonAnimation.LateUpdate();
                     }
                 }
+                entry.gameObject.SetActive(true);
             }
+
+            ActivateBgLayerForEntry(entry, playIntro: false);
+            SyncBackdropVisibility();
 
             if (!entry.timelineHideUiPermanent)
             {
@@ -2123,10 +2887,8 @@ namespace ArisStudio.Image
                 StopPatMotion(entry);
                 StopEntryCoroutines(entry);
                 entry.gameObject.SetActive(false);
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.SetActive(false);
-                }
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
                 if (string.Equals(activeL2dId, targetId, StringComparison.OrdinalIgnoreCase))
                 {
                     activeL2dId = FindAnyActiveL2dId(excludeId: targetId);
@@ -2717,13 +3479,10 @@ namespace ArisStudio.Image
 
             entry.userOffset = new Vector2(x, y);
             var targetPos = entry.baseLocalPosition + new Vector3(x, y, 0f);
+            entry.moveTargetLocalPos = targetPos;
             if (dur <= 0f)
             {
-                entry.gameObject.transform.localPosition = targetPos;
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localPosition = targetPos + new Vector3(0f, 0f, -0.1f);
-                }
+                ApplyEntryPosition(entry, targetPos);
                 return;
             }
 
@@ -2746,13 +3505,10 @@ namespace ArisStudio.Image
 
             entry.userScale = scale;
             var targetScale = entry.baseLocalScale * scale;
+            entry.scaleTargetLocalScale = targetScale;
             if (dur <= 0f)
             {
-                entry.gameObject.transform.localScale = targetScale;
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localScale = targetScale;
-                }
+                ApplyEntryScale(entry, targetScale);
                 return;
             }
 
@@ -2899,16 +3655,12 @@ namespace ArisStudio.Image
                 StopEntryCoroutines(entry);
                 if (entry.gameObject != null)
                 {
-                    entry.gameObject.transform.localPosition = entry.baseLocalPosition;
-                    entry.gameObject.transform.localScale = entry.baseLocalScale;
+                    ApplyEntryPosition(entry, entry.baseLocalPosition);
+                    ApplyEntryScale(entry, entry.baseLocalScale);
                     entry.gameObject.SetActive(false);
                 }
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.transform.localPosition = entry.baseLocalPosition + new Vector3(0f, 0f, -0.1f);
-                    entry.introSceneGo.transform.localScale = entry.baseLocalScale;
-                    entry.introSceneGo.SetActive(false);
-                }
+                SetBgLayerActive(entry, false);
+                SetAllSceneLayersActive(entry, false);
             }
 
             activeL2dId = null;
@@ -3121,6 +3873,144 @@ namespace ArisStudio.Image
             return false;
         }
 
+        private void InvalidateVoiceDirectoryCache()
+        {
+            cachedVoiceRoot = null;
+            cachedVoiceSubdirs = null;
+            cachedVocJpSubdirs = null;
+            cachedVoiceDirFiles.Clear();
+        }
+
+        private void EnsureVoiceSubdirCache(string voiceRoot)
+        {
+            if (string.Equals(cachedVoiceRoot, voiceRoot, StringComparison.OrdinalIgnoreCase) &&
+                cachedVoiceSubdirs != null)
+            {
+                return;
+            }
+
+            cachedVoiceRoot = voiceRoot;
+            cachedVoiceSubdirs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            cachedVocJpSubdirs = null;
+            cachedVoiceDirFiles.Clear();
+
+            if (string.IsNullOrEmpty(voiceRoot) || !Directory.Exists(voiceRoot))
+            {
+                return;
+            }
+
+            var dirs = Directory.GetDirectories(voiceRoot);
+            for (var i = 0; i < dirs.Length; i++)
+            {
+                var name = Path.GetFileName(dirs[i]);
+                if (!string.IsNullOrEmpty(name) && !cachedVoiceSubdirs.ContainsKey(name))
+                {
+                    cachedVoiceSubdirs[name] = dirs[i];
+                }
+            }
+        }
+
+        private string FindCachedVoiceSubdirectory(string voiceRoot, string targetName)
+        {
+            if (string.IsNullOrEmpty(voiceRoot) || string.IsNullOrEmpty(targetName)) return null;
+            EnsureVoiceSubdirCache(voiceRoot);
+            return cachedVoiceSubdirs != null && cachedVoiceSubdirs.TryGetValue(targetName, out var found) ? found : null;
+        }
+
+        private string FindCachedVocJpSubdirectory(string voiceRoot, string targetName)
+        {
+            if (string.IsNullOrEmpty(voiceRoot) || string.IsNullOrEmpty(targetName)) return null;
+            EnsureVoiceSubdirCache(voiceRoot);
+            if (cachedVocJpSubdirs == null)
+            {
+                cachedVocJpSubdirs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (cachedVoiceSubdirs != null &&
+                    cachedVoiceSubdirs.TryGetValue("VOC_JP", out var vocJpDir) &&
+                    Directory.Exists(vocJpDir))
+                {
+                    var dirs = Directory.GetDirectories(vocJpDir);
+                    for (var i = 0; i < dirs.Length; i++)
+                    {
+                        var name = Path.GetFileName(dirs[i]);
+                        if (!string.IsNullOrEmpty(name) && !cachedVocJpSubdirs.ContainsKey(name))
+                        {
+                            cachedVocJpSubdirs[name] = dirs[i];
+                        }
+                    }
+                }
+            }
+
+            return cachedVocJpSubdirs.TryGetValue(targetName, out var found) ? found : null;
+        }
+
+        private CachedVoiceDirFiles GetOrBuildVoiceDirCache(string voiceRoot, string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            EnsureVoiceSubdirCache(voiceRoot);
+
+            if (cachedVoiceDirFiles.TryGetValue(dir, out var cached))
+            {
+                return cached;
+            }
+
+            var entryCache = new CachedVoiceDirFiles();
+            cachedVoiceDirFiles[dir] = entryCache;
+
+            if (!Directory.Exists(dir))
+            {
+                return entryCache;
+            }
+
+            var files = Directory.GetFiles(dir);
+            var stemBestRanks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var multiPartRanks = new Dictionary<string, Dictionary<int, int>>(StringComparer.OrdinalIgnoreCase);
+
+            for (var f = 0; f < files.Length; f++)
+            {
+                var filePath = files[f];
+                var extRank = GetAudioExtensionRank(Path.GetExtension(filePath));
+                if (extRank < 0) continue;
+
+                var fileStem = Path.GetFileNameWithoutExtension(filePath);
+                if (string.IsNullOrEmpty(fileStem)) continue;
+
+                var relUnix = MakeRelativeUnixPath(voiceRoot, filePath);
+                if (!stemBestRanks.TryGetValue(fileStem, out var prevStemRank) || extRank < prevStemRank)
+                {
+                    stemBestRanks[fileStem] = extRank;
+                    entryCache.BestRelPathByStem[fileStem] = relUnix;
+                }
+
+                // 为 <prefix>_<partNum>（如 Aris_MemorialLobby_1_2）建立 O(1) 多段语音索引。
+                var lastUnderscore = fileStem.LastIndexOf('_');
+                if (lastUnderscore > 0 && lastUnderscore < fileStem.Length - 1)
+                {
+                    var partStr = fileStem.Substring(lastUnderscore + 1);
+                    if (IsDigitsOnly(partStr) &&
+                        int.TryParse(partStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var partNum) &&
+                        partNum > 0)
+                    {
+                        var prefix = fileStem.Substring(0, lastUnderscore);
+                        if (!entryCache.MultiPartsByPrefix.TryGetValue(prefix, out var partsDict))
+                        {
+                            partsDict = new SortedDictionary<int, string>();
+                            entryCache.MultiPartsByPrefix[prefix] = partsDict;
+                            multiPartRanks[prefix] = new Dictionary<int, int>();
+                        }
+
+                        var partRankMap = multiPartRanks[prefix];
+                        if (!partRankMap.TryGetValue(partNum, out var prevPartRank) || extRank < prevPartRank)
+                        {
+                            partRankMap[partNum] = extRank;
+                            partsDict[partNum] = relUnix;
+                        }
+                    }
+                }
+            }
+
+            return entryCache;
+        }
+
         private List<string> ResolveAutoVoiceSequence(BgSprEntry entry, int slotIndex, int? partNumber = null)
         {
             if (soundFactory == null || entry == null || string.IsNullOrEmpty(entry.assetKey) || slotIndex < 0)
@@ -3129,7 +4019,7 @@ namespace ArisStudio.Image
             }
 
             var rawVoicePath = soundFactory.VoiceDataPath;
-            if (string.IsNullOrEmpty(rawVoicePath) || IsHttpUrl(rawVoicePath))
+            if (string.IsNullOrEmpty(rawVoicePath) || SafePathResolver.IsHttpRoot(rawVoicePath))
             {
                 return null;
             }
@@ -3146,12 +4036,11 @@ namespace ArisStudio.Image
                 charStem = charStem.Substring(0, charStem.Length - 5);
             }
 
-            var vocJpDir = FindSubdirectoryIgnoreCase(voiceRoot, "VOC_JP");
             string[] candidateDirs =
             {
-                FindSubdirectoryIgnoreCase(voiceRoot, $"JP_{charStem}"),
-                FindSubdirectoryIgnoreCase(voiceRoot, charStem),
-                FindSubdirectoryIgnoreCase(vocJpDir, $"JP_{charStem}"),
+                FindCachedVoiceSubdirectory(voiceRoot, $"JP_{charStem}"),
+                FindCachedVoiceSubdirectory(voiceRoot, charStem),
+                FindCachedVocJpSubdirectory(voiceRoot, $"JP_{charStem}"),
                 voiceRoot
             };
 
@@ -3159,65 +4048,31 @@ namespace ArisStudio.Image
             for (var d = 0; d < candidateDirs.Length; d++)
             {
                 var dir = candidateDirs[d];
-                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                if (string.IsNullOrEmpty(dir)) continue;
 
-                var files = Directory.GetFiles(dir);
-                string singleFile = null;
-                var singleRank = int.MaxValue;
-                var multiParts = new SortedDictionary<int, string>();
-                var multiPartRanks = new Dictionary<int, int>();
+                var dirCache = GetOrBuildVoiceDirCache(voiceRoot, dir);
+                if (dirCache == null) continue;
 
-                for (var f = 0; f < files.Length; f++)
-                {
-                    var filePath = files[f];
-                    var extRank = GetAudioExtensionRank(Path.GetExtension(filePath));
-                    if (extRank < 0) continue;
-
-                    var fileStem = Path.GetFileNameWithoutExtension(filePath);
-                    if (string.Equals(fileStem, targetPrefix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (extRank < singleRank)
-                        {
-                            singleRank = extRank;
-                            singleFile = filePath;
-                        }
-                        continue;
-                    }
-
-                    if (fileStem.Length > targetPrefix.Length + 1 &&
-                        fileStem.StartsWith(targetPrefix + "_", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var partStr = fileStem.Substring(targetPrefix.Length + 1);
-                        if (IsDigitsOnly(partStr) &&
-                            int.TryParse(partStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var partNum) &&
-                            partNum > 0)
-                        {
-                            if (!multiPartRanks.TryGetValue(partNum, out var prevRank) || extRank < prevRank)
-                            {
-                                multiPartRanks[partNum] = extRank;
-                                multiParts[partNum] = filePath;
-                            }
-                        }
-                    }
-                }
+                dirCache.BestRelPathByStem.TryGetValue(targetPrefix, out var singleRelPath);
+                dirCache.MultiPartsByPrefix.TryGetValue(targetPrefix, out var multiParts);
 
                 if (partNumber.HasValue)
                 {
-                    if (multiParts.Count > 0)
+                    if (multiParts != null && multiParts.Count > 0)
                     {
-                        if (multiParts.TryGetValue(partNumber.Value, out var exactPartPath))
+                        if (multiParts.TryGetValue(partNumber.Value, out var exactPartRel))
                         {
-                            return new List<string> { MakeRelativeUnixPath(voiceRoot, exactPartPath) };
+                            return new List<string> { exactPartRel };
                         }
                         debugConsole?.PrintLog($"<color=yellow>L2D voice part={partNumber.Value} not found for slot {slotIndex}</color>");
                         return null;
                     }
 
-                    if (!string.IsNullOrEmpty(singleFile))
+                    if (!string.IsNullOrEmpty(singleRelPath))
                     {
                         if (partNumber.Value == 1)
                         {
-                            return new List<string> { MakeRelativeUnixPath(voiceRoot, singleFile) };
+                            return new List<string> { singleRelPath };
                         }
                         debugConsole?.PrintLog($"<color=yellow>L2D voice part={partNumber.Value} not found for slot {slotIndex}</color>");
                         return null;
@@ -3226,38 +4081,19 @@ namespace ArisStudio.Image
                     continue;
                 }
 
-                if (multiParts.Count > 0)
+                if (multiParts != null && multiParts.Count > 0)
                 {
                     var result = new List<string>(multiParts.Count);
                     foreach (var kv in multiParts)
                     {
-                        result.Add(MakeRelativeUnixPath(voiceRoot, kv.Value));
+                        result.Add(kv.Value);
                     }
                     return result;
                 }
 
-                if (!string.IsNullOrEmpty(singleFile))
+                if (!string.IsNullOrEmpty(singleRelPath))
                 {
-                    return new List<string> { MakeRelativeUnixPath(voiceRoot, singleFile) };
-                }
-            }
-
-            return null;
-        }
-
-        private static string FindSubdirectoryIgnoreCase(string parentDir, string targetName)
-        {
-            if (string.IsNullOrEmpty(parentDir) || string.IsNullOrEmpty(targetName) || !Directory.Exists(parentDir))
-            {
-                return null;
-            }
-
-            var dirs = Directory.GetDirectories(parentDir);
-            for (var i = 0; i < dirs.Length; i++)
-            {
-                if (string.Equals(Path.GetFileName(dirs[i]), targetName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return dirs[i];
+                    return new List<string> { singleRelPath };
                 }
             }
 
@@ -3310,10 +4146,13 @@ namespace ArisStudio.Image
         private void LoadBgmMap()
         {
             bgmMap.Clear();
-            if (string.IsNullOrEmpty(l2dDataPath) || IsHttpUrl(l2dDataPath)) return;
+            if (string.IsNullOrEmpty(l2dDataPath) || SafePathResolver.IsHttpRoot(l2dDataPath)) return;
 
-            var mapPath = Path.Combine(ToLocalFilePath(l2dDataPath), "l2d_bgm_map.json");
-            if (!File.Exists(mapPath)) return;
+            if (!SafePathResolver.TryResolveLocalFileUnderRoot(l2dDataPath, "l2d_bgm_map.json", out var mapPath, out _) ||
+                !File.Exists(mapPath))
+            {
+                return;
+            }
 
             try
             {
@@ -3457,12 +4296,267 @@ namespace ArisStudio.Image
                 if (kv.Value != null &&
                     !kv.Value.isSpineBg &&
                     ((kv.Value.gameObject != null && kv.Value.gameObject.activeSelf) ||
-                     (kv.Value.introSceneGo != null && kv.Value.introSceneGo.activeSelf)))
+                     (kv.Value.bgLayer != null && kv.Value.bgLayer.gameObject != null && kv.Value.bgLayer.gameObject.activeSelf) ||
+                     IsAnySceneLayerActive(kv.Value)))
                 {
                     return true;
                 }
             }
 
+            return false;
+        }
+
+        private enum TimelineClipTargetKind
+        {
+            Home,
+            BgLayer,
+            SceneLayer
+        }
+
+        private struct ResolvedTimelineClipTarget
+        {
+            public TimelineClipTargetKind Kind;
+            public CompanionSkeleton Companion;
+        }
+
+        /// <summary>
+        /// 将官方 AudioData.Pitch (序列化范围 [-3, 3]) 规整为 Unity AudioSource.pitch 播放倍率：
+        /// - 0 视为未配置默认值，映射为原速 1.0；
+        /// - 负值 [-3, 0)、极小正偏移 (0, 0.5) 与高偏移 (> 1.75) 按半音偏移 2^(pitch/12) 换算，
+        ///   避免负值或 0 被 SoundEffect.Clamp(0.25, 3.0) 压成 0.25x 极慢失真怪声或 3x 尖刺声；
+        /// - [0.5, 1.75] 区间（含 1.0 原速与 0.8/1.3 等常见倍率）保持直通。
+        /// </summary>
+        private static float NormalizeTimelineSfxPitch(float rawPitch)
+        {
+            if (float.IsNaN(rawPitch) || float.IsInfinity(rawPitch))
+            {
+                return 1f;
+            }
+
+            if (Mathf.Abs(rawPitch) < 0.001f)
+            {
+                return 1f;
+            }
+
+            if (rawPitch < 0f)
+            {
+                return Mathf.Clamp(Mathf.Pow(2f, Mathf.Clamp(rawPitch, -12f, 0f) / 12f), 0.5f, 2f);
+            }
+
+            if (rawPitch < 0.5f || rawPitch > 1.75f)
+            {
+                return Mathf.Clamp(Mathf.Pow(2f, Mathf.Clamp(rawPitch, 0f, 12f) / 12f), 0.5f, 2f);
+            }
+
+            return rawPitch;
+        }
+
+        private static SkeletonData GetCompanionSkeletonData(CompanionSkeleton companion)
+        {
+            if (companion == null || companion.skeletonAnimation == null) return null;
+            return companion.skeletonAnimation.Skeleton?.Data
+                ?? companion.skeletonAnimation.skeletonDataAsset?.GetSkeletonData(false);
+        }
+
+        private static float GetAnimationDurationOrNegative(SkeletonData data, string animName)
+        {
+            if (data == null || string.IsNullOrEmpty(animName)) return -1f;
+            var matched = FindAnimationExactIgnoreCase(data, animName);
+            if (string.IsNullOrEmpty(matched)) return -1f;
+            var anim = data.FindAnimation(matched);
+            return anim != null ? anim.Duration : -1f;
+        }
+
+        private static ResolvedTimelineClipTarget[] ResolveTimelineClipTargets(BgSprEntry entry, List<L2dSpineClipData> spineClips)
+        {
+            var result = new ResolvedTimelineClipTarget[spineClips.Count];
+            var homeData = GetSkeletonData(entry);
+            var bgData = GetCompanionSkeletonData(entry.bgLayer);
+            var usedSceneLayers = new HashSet<CompanionSkeleton>();
+
+            // 第一遍：分配显式 target="scene" 及主骨架不存在该动画但伴随过场骨架存在的 Clip（如 Shigure_00 的 Start_Idle_00）。
+            for (var i = 0; i < spineClips.Count; i++)
+            {
+                var clip = spineClips[i];
+                if (clip == null)
+                {
+                    result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.Home };
+                    continue;
+                }
+
+                var explicitScene = string.Equals(clip.target, "scene", StringComparison.OrdinalIgnoreCase);
+                if (explicitScene)
+                {
+                    var chosen = PickBestSceneLayerForClip(entry.sceneLayers, usedSceneLayers, clip, preferUnused: false);
+                    if (chosen != null)
+                    {
+                        usedSceneLayers.Add(chosen);
+                        result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.SceneLayer, Companion = chosen };
+                    }
+                    else
+                    {
+                        result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.Home };
+                    }
+                    continue;
+                }
+
+                var homeHasAnim = !string.IsNullOrEmpty(FindAnimationExactIgnoreCase(homeData, clip.anim));
+                if (!homeHasAnim && entry.sceneLayers.Count > 0)
+                {
+                    var chosen = PickBestSceneLayerForClip(entry.sceneLayers, usedSceneLayers, clip, preferUnused: true);
+                    if (chosen != null)
+                    {
+                        usedSceneLayers.Add(chosen);
+                        result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.SceneLayer, Companion = chosen };
+                        continue;
+                    }
+                }
+
+                result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.Home };
+            }
+
+            // 第二遍：存在尚未分配的过场骨架（如 Shigure_01、CH0184_00）时，将与后续 Home 片段在时间上重叠的非循环前导 Clip 路由到该过场骨架，
+            // 防止过场 Clip 错误打到主 _home 的 Track 0 上导致动画覆盖。
+            if (entry.sceneLayers.Count > usedSceneLayers.Count)
+            {
+                for (var i = 0; i < spineClips.Count && entry.sceneLayers.Count > usedSceneLayers.Count; i++)
+                {
+                    if (result[i].Kind != TimelineClipTargetKind.Home) continue;
+                    var clip = spineClips[i];
+                    if (clip == null || clip.loop || clip.duration <= 0f) continue;
+
+                    var overlapsLaterHome = false;
+                    var clipEnd = clip.start + clip.duration;
+                    for (var j = i + 1; j < spineClips.Count; j++)
+                    {
+                        if (result[j].Kind != TimelineClipTargetKind.Home) continue;
+                        var later = spineClips[j];
+                        if (later == null) continue;
+                        // 同起点的并行 Clip 属于 bgLayer（下一遍处理），此处仅检测错峰交叠的接力过场（如 4.83..10.17 与 9.0、0..6.67 与 4.0）。
+                        if (later.start > clip.start + 0.05f && later.start < clipEnd - 0.05f)
+                        {
+                            overlapsLaterHome = true;
+                            break;
+                        }
+                    }
+
+                    if (!overlapsLaterHome) continue;
+
+                    var chosen = PickBestSceneLayerForClip(entry.sceneLayers, usedSceneLayers, clip, preferUnused: true);
+                    if (chosen != null && !usedSceneLayers.Contains(chosen))
+                    {
+                        usedSceneLayers.Add(chosen);
+                        result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.SceneLayer, Companion = chosen };
+                    }
+                }
+            }
+
+            // 第三遍：存在伴随背景骨架（如 akari_bg、yuzu_bg）时，将同起点、同动画名的双轨并行 Home Clip 拆分路由至 Home 与 BgLayer。
+            if (entry.bgLayer != null && bgData != null)
+            {
+                for (var i = 0; i < spineClips.Count; i++)
+                {
+                    if (result[i].Kind != TimelineClipTargetKind.Home) continue;
+                    var clipA = spineClips[i];
+                    if (clipA == null) continue;
+
+                    for (var j = i + 1; j < spineClips.Count; j++)
+                    {
+                        if (result[j].Kind != TimelineClipTargetKind.Home) continue;
+                        var clipB = spineClips[j];
+                        if (clipB == null) continue;
+
+                        if (Mathf.Abs(clipA.start - clipB.start) <= 0.05f &&
+                            string.Equals(clipA.anim, clipB.anim, StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrEmpty(FindAnimationExactIgnoreCase(bgData, clipA.anim)))
+                        {
+                            var bgAnimDur = GetAnimationDurationOrNegative(bgData, clipA.anim);
+                            var homeAnimDur = GetAnimationDurationOrNegative(homeData, clipA.anim);
+                            var aCloserToBg = bgAnimDur > 0f && homeAnimDur > 0f &&
+                                              Mathf.Abs(clipA.duration - clipB.duration) > 0.1f &&
+                                              Mathf.Abs(clipA.duration - bgAnimDur) < Mathf.Abs(clipB.duration - bgAnimDur);
+
+                            if (aCloserToBg)
+                            {
+                                result[i] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.BgLayer, Companion = entry.bgLayer };
+                            }
+                            else
+                            {
+                                result[j] = new ResolvedTimelineClipTarget { Kind = TimelineClipTargetKind.BgLayer, Companion = entry.bgLayer };
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private static CompanionSkeleton PickBestSceneLayerForClip(
+            List<CompanionSkeleton> sceneLayers,
+            HashSet<CompanionSkeleton> usedSceneLayers,
+            L2dSpineClipData clip,
+            bool preferUnused)
+        {
+            if (sceneLayers == null || sceneLayers.Count == 0 || clip == null) return null;
+
+            CompanionSkeleton best = null;
+            var bestScore = float.MaxValue;
+
+            for (var i = 0; i < sceneLayers.Count; i++)
+            {
+                var candidate = sceneLayers[i];
+                if (candidate == null) continue;
+                var isUsed = usedSceneLayers != null && usedSceneLayers.Contains(candidate);
+                if (preferUnused && isUsed) continue;
+
+                var data = GetCompanionSkeletonData(candidate);
+                var animDur = GetAnimationDurationOrNegative(data, clip.anim);
+                if (animDur < 0f) continue;
+
+                var durDiff = clip.duration > 0f ? Mathf.Abs(animDur - clip.duration) : 0f;
+                // 优先未占用且时长最匹配的过场骨架，同分时保持文件序号先后顺序。
+                var score = durDiff + (isUsed ? 1000f : 0f) + i * 0.001f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = candidate;
+                }
+            }
+
+            if (best != null) return best;
+            return preferUnused ? null : sceneLayers[0];
+        }
+
+        private static bool HasOtherActiveClipForScene(
+            List<L2dSpineClipData> spineClips,
+            ResolvedTimelineClipTarget[] clipTargets,
+            bool[] spineStarted,
+            bool[] spineEnded,
+            CompanionSkeleton targetScene,
+            int finishedIndex,
+            float currentTime)
+        {
+            for (var j = 0; j < spineClips.Count; j++)
+            {
+                if (j == finishedIndex) continue;
+                if (clipTargets[j].Kind != TimelineClipTargetKind.SceneLayer ||
+                    !ReferenceEquals(clipTargets[j].Companion, targetScene))
+                {
+                    continue;
+                }
+
+                var other = spineClips[j];
+                if (other == null) continue;
+                if (spineStarted[j] && !spineEnded[j])
+                {
+                    if (other.duration <= 0f || currentTime < other.start + other.duration)
+                    {
+                        return true;
+                    }
+                }
+            }
             return false;
         }
 
@@ -3497,22 +4591,13 @@ namespace ArisStudio.Image
 
             if (entry.animVersion != myVersion)
             {
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.SetActive(false);
-                }
+                SetAllSceneLayersActive(entry, false);
+                SyncBackdropVisibility();
                 yield break;
             }
 
             entry.introCoroutine = null;
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
-            if (entry.gameObject != null)
-            {
-                entry.gameObject.SetActive(true);
-            }
+            SetAllSceneLayersActive(entry, false);
 
             if (enableSpineVoiceOnHome)
             {
@@ -3546,6 +4631,13 @@ namespace ArisStudio.Image
                 entry.skeletonAnimation.LateUpdate();
             }
 
+            if (entry.gameObject != null)
+            {
+                entry.gameObject.SetActive(true);
+            }
+            ActivateBgLayerForEntry(entry, playIntro: !string.IsNullOrEmpty(entry.entryAnim));
+            SyncBackdropVisibility();
+
             if (pendingEntryVoices != null && pendingEntryVoices.Count > 0)
             {
                 soundFactory?.PlayL2dVoiceSequence(pendingEntryVoices);
@@ -3564,6 +4656,7 @@ namespace ArisStudio.Image
             if (entry == null || tl == null)
             {
                 if (entry != null) entry.timelinePlaying = false;
+                SyncBackdropVisibility();
                 yield break;
             }
 
@@ -3572,36 +4665,44 @@ namespace ArisStudio.Image
 
             var spineClips = tl.spineClips ?? new List<L2dSpineClipData>();
             var sfxClips = tl.sfxClips ?? new List<L2dSfxClipData>();
+            var clipTargets = ResolveTimelineClipTargets(entry, spineClips);
 
             var spineStarted = new bool[spineClips.Count];
             var spineEnded = new bool[spineClips.Count];
             var sfxFired = new bool[sfxClips.Count];
             var uiHideFired = tl.uiHideAt < 0f;
             var uiShowFired = tl.uiShowAt < 0f;
-            var sceneInitialized = false;
+            var initializedCompanions = new HashSet<CompanionSkeleton>();
             var homeInitialized = false;
             var homeVoiceDispatched = false;
 
             var maxNonLoopSpineEnd = 0f;
             var maxLoopSpineStart = 0f;
             var lastHomeClipIndex = -1;
+            var lastBgClipIndex = -1;
             for (var i = 0; i < spineClips.Count; i++)
             {
                 var c = spineClips[i];
                 if (c == null) continue;
-                var isScene = string.Equals(c.target, "scene", StringComparison.OrdinalIgnoreCase);
-                if (!isScene)
+                var kind = clipTargets[i].Kind;
+                if (kind == TimelineClipTargetKind.Home)
                 {
                     lastHomeClipIndex = i;
                 }
-                if (c.loop)
+                else if (kind == TimelineClipTargetKind.BgLayer)
                 {
-                    if (c.start > maxLoopSpineStart) maxLoopSpineStart = c.start;
+                    lastBgClipIndex = i;
                 }
-                else
+
+                // 过场骨架即使 loop==true 也严格在 [start, start+duration] 区间结束，需计入时间轴结束时刻。
+                if (kind == TimelineClipTargetKind.SceneLayer || !c.loop)
                 {
                     var end = c.start + Mathf.Max(0f, c.duration);
                     if (end > maxNonLoopSpineEnd) maxNonLoopSpineEnd = end;
+                }
+                else
+                {
+                    if (c.start > maxLoopSpineStart) maxLoopSpineStart = c.start;
                 }
             }
 
@@ -3635,40 +4736,77 @@ namespace ArisStudio.Image
                 {
                     var clip = spineClips[i];
                     if (clip == null) continue;
-                    var isScene = string.Equals(clip.target, "scene", StringComparison.OrdinalIgnoreCase);
+                    var clipTarget = clipTargets[i];
 
                     if (!spineStarted[i] && t >= clip.start)
                     {
                         spineStarted[i] = true;
-                        if (isScene)
+                        if (clipTarget.Kind == TimelineClipTargetKind.SceneLayer)
                         {
-                            if (entry.introSceneGo != null && entry.introSceneAnimation != null)
+                            var scene = clipTarget.Companion;
+                            if (scene != null && scene.gameObject != null && scene.skeletonAnimation != null)
                             {
-                                entry.introSceneGo.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, -0.1f);
-                                entry.introSceneGo.transform.localScale = entry.gameObject.transform.localScale;
-                                entry.introSceneGo.SetActive(true);
-                                var sceneState = entry.introSceneAnimation.AnimationState;
-                                if (!sceneInitialized)
+                                if (entry.gameObject != null)
                                 {
-                                    sceneInitialized = true;
-                                    sceneState.ClearTracks();
-                                    entry.introSceneAnimation.Skeleton.SetToSetupPose();
+                                    scene.gameObject.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, scene.zOffset);
+                                    scene.gameObject.transform.localScale = entry.gameObject.transform.localScale;
                                 }
-                                var sceneData = entry.introSceneAnimation.Skeleton?.Data ?? entry.introSceneAnimation.skeletonDataAsset?.GetSkeletonData(false);
-                                var animName = FindAnimationExactIgnoreCase(sceneData, clip.anim) ?? entry.introSceneAnim;
+                                var sceneState = scene.skeletonAnimation.AnimationState;
+                                if (!initializedCompanions.Contains(scene))
+                                {
+                                    initializedCompanions.Add(scene);
+                                    sceneState.ClearTracks();
+                                    scene.skeletonAnimation.Skeleton.SetToSetupPose();
+                                }
+                                var sceneData = GetCompanionSkeletonData(scene);
+                                var animName = FindAnimationExactIgnoreCase(sceneData, clip.anim) ?? scene.defaultAnim;
                                 if (!string.IsNullOrEmpty(animName))
                                 {
                                     sceneState.SetAnimation(0, animName, clip.loop);
                                 }
-                                entry.introSceneAnimation.Update(0f);
-                                entry.introSceneAnimation.LateUpdate();
+                                scene.skeletonAnimation.Update(0f);
+                                scene.skeletonAnimation.LateUpdate();
+                                scene.gameObject.SetActive(true);
+                                SyncBackdropVisibility();
+                            }
+                        }
+                        else if (clipTarget.Kind == TimelineClipTargetKind.BgLayer)
+                        {
+                            var bg = clipTarget.Companion;
+                            if (bg != null && bg.gameObject != null && bg.skeletonAnimation != null)
+                            {
+                                if (entry.gameObject != null)
+                                {
+                                    bg.gameObject.transform.localPosition = entry.gameObject.transform.localPosition + new Vector3(0f, 0f, bg.zOffset);
+                                    bg.gameObject.transform.localScale = entry.gameObject.transform.localScale;
+                                }
+                                var bgState = bg.skeletonAnimation.AnimationState;
+                                if (!initializedCompanions.Contains(bg))
+                                {
+                                    initializedCompanions.Add(bg);
+                                    bgState.ClearTracks();
+                                    bg.skeletonAnimation.Skeleton.SetToSetupPose();
+                                }
+                                var bgData = GetCompanionSkeletonData(bg);
+                                var animName = FindAnimationExactIgnoreCase(bgData, clip.anim) ?? bg.defaultAnim;
+                                if (!string.IsNullOrEmpty(animName))
+                                {
+                                    bgState.SetAnimation(0, animName, clip.loop);
+                                    if (!clip.loop && i == lastBgClipIndex && !string.IsNullOrEmpty(bg.defaultAnim))
+                                    {
+                                        bgState.AddAnimation(0, bg.defaultAnim, true, 0f);
+                                    }
+                                }
+                                bg.skeletonAnimation.Update(0f);
+                                bg.skeletonAnimation.LateUpdate();
+                                bg.gameObject.SetActive(true);
+                                SyncBackdropVisibility();
                             }
                         }
                         else
                         {
                             if (entry.gameObject != null && entry.skeletonAnimation != null)
                             {
-                                entry.gameObject.SetActive(true);
                                 var homeState = entry.skeletonAnimation.AnimationState;
                                 if (!homeInitialized)
                                 {
@@ -3692,6 +4830,16 @@ namespace ArisStudio.Image
                                 }
                                 entry.skeletonAnimation.Update(0f);
                                 entry.skeletonAnimation.LateUpdate();
+                                entry.gameObject.SetActive(true);
+
+                                // 对于无独立 bg 轨道的伴随背景（如 Hoshino_home_background），随主骨架首次激活同步显现并循环 Idle_01。
+                                if (entry.bgLayer != null && lastBgClipIndex < 0 && !initializedCompanions.Contains(entry.bgLayer))
+                                {
+                                    initializedCompanions.Add(entry.bgLayer);
+                                    ActivateBgLayerForEntry(entry, playIntro: false);
+                                }
+
+                                SyncBackdropVisibility();
 
                                 if (!homeVoiceDispatched &&
                                     (string.IsNullOrEmpty(entry.entryAnim) ||
@@ -3704,12 +4852,22 @@ namespace ArisStudio.Image
                         }
                     }
 
-                    if (spineStarted[i] && !spineEnded[i] && !clip.loop && isScene && clip.duration > 0f && t >= clip.start + clip.duration)
+                    // 官方 Unity Timeline 中 AnimationPlayableAsset.loop 仅代表在 Clip 时间窗 [start, start+duration] 内循环，
+                    // 到达结束时间后（若无同一过场骨架的其他活跃 Clip）必须立即隐藏，修复 Fuuka_Scene 循环过场遮挡主骨架问题。
+                    if (spineStarted[i] &&
+                        !spineEnded[i] &&
+                        clipTarget.Kind == TimelineClipTargetKind.SceneLayer &&
+                        clip.duration > 0f &&
+                        t >= clip.start + clip.duration)
                     {
                         spineEnded[i] = true;
-                        if (entry.introSceneGo != null)
+                        var scene = clipTarget.Companion;
+                        if (scene != null &&
+                            scene.gameObject != null &&
+                            !HasOtherActiveClipForScene(spineClips, clipTargets, spineStarted, spineEnded, scene, i, t))
                         {
-                            entry.introSceneGo.SetActive(false);
+                            scene.gameObject.SetActive(false);
+                            SyncBackdropVisibility();
                         }
                     }
                 }
@@ -3722,7 +4880,8 @@ namespace ArisStudio.Image
                         var sfx = sfxClips[i];
                         if (!string.IsNullOrEmpty(sfx.clip))
                         {
-                            soundFactory?.PlayL2dSfx(sfx.clip, sfx.volume, sfx.pitch);
+                            var normalizedPitch = NormalizeTimelineSfxPitch(sfx.pitch);
+                            soundFactory?.PlayL2dSfx(sfx.clip, sfx.volume, normalizedPitch);
                         }
                     }
                 }
@@ -3748,24 +4907,18 @@ namespace ArisStudio.Image
             if (entry.animVersion != myVersion)
             {
                 entry.timelinePlaying = false;
-                if (entry.introSceneGo != null)
-                {
-                    entry.introSceneGo.SetActive(false);
-                }
+                SetAllSceneLayersActive(entry, false);
+                SyncBackdropVisibility();
                 yield break;
             }
 
             entry.timelinePlaying = false;
             entry.introCoroutine = null;
 
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
+            SetAllSceneLayersActive(entry, false);
 
             if (entry.gameObject != null)
             {
-                entry.gameObject.SetActive(true);
                 if (entry.skeletonAnimation != null && !string.IsNullOrEmpty(entry.defaultIdleAnim))
                 {
                     var state = entry.skeletonAnimation.AnimationState;
@@ -3777,10 +4930,36 @@ namespace ArisStudio.Image
                             !cur.Loop)
                         {
                             state.SetAnimation(0, entry.defaultIdleAnim, true);
+                            entry.skeletonAnimation.Update(0f);
+                            entry.skeletonAnimation.LateUpdate();
                         }
                     }
                 }
+                entry.gameObject.SetActive(true);
             }
+
+            if (entry.bgLayer != null && entry.bgLayer.gameObject != null)
+            {
+                if (!entry.bgLayer.gameObject.activeSelf)
+                {
+                    ActivateBgLayerForEntry(entry, playIntro: false);
+                }
+                else if (entry.bgLayer.skeletonAnimation != null && !string.IsNullOrEmpty(entry.bgLayer.defaultAnim))
+                {
+                    var bgState = entry.bgLayer.skeletonAnimation.AnimationState;
+                    var curBg = bgState != null ? bgState.GetCurrent(0) : null;
+                    if (bgState != null && (curBg == null || curBg.Animation == null ||
+                        !string.Equals(curBg.Animation.Name, entry.bgLayer.defaultAnim, StringComparison.OrdinalIgnoreCase) ||
+                        !curBg.Loop))
+                    {
+                        bgState.SetAnimation(0, entry.bgLayer.defaultAnim, true);
+                        entry.bgLayer.skeletonAnimation.Update(0f);
+                        entry.bgLayer.skeletonAnimation.LateUpdate();
+                    }
+                }
+            }
+
+            SyncBackdropVisibility();
 
             if (!uiShowFired && tl.uiShowAt >= 0f && !entry.timelineHideUiPermanent)
             {
@@ -4000,7 +5179,7 @@ namespace ArisStudio.Image
             if (soundFactory == null || string.IsNullOrEmpty(token)) return null;
 
             var rawVoicePath = soundFactory.VoiceDataPath;
-            if (string.IsNullOrEmpty(rawVoicePath) || IsHttpUrl(rawVoicePath))
+            if (string.IsNullOrEmpty(rawVoicePath) || SafePathResolver.IsHttpRoot(rawVoicePath))
             {
                 return null;
             }
@@ -4025,13 +5204,12 @@ namespace ArisStudio.Image
                 candidateStems.Add(token.Substring(0, token.Length - 1));
             }
 
-            var vocJpDir = FindSubdirectoryIgnoreCase(voiceRoot, "VOC_JP");
             var candidateDirs = new List<string>(4);
             if (!string.IsNullOrEmpty(charStem))
             {
-                candidateDirs.Add(FindSubdirectoryIgnoreCase(voiceRoot, $"JP_{charStem}"));
-                candidateDirs.Add(FindSubdirectoryIgnoreCase(voiceRoot, charStem));
-                candidateDirs.Add(FindSubdirectoryIgnoreCase(vocJpDir, $"JP_{charStem}"));
+                candidateDirs.Add(FindCachedVoiceSubdirectory(voiceRoot, $"JP_{charStem}"));
+                candidateDirs.Add(FindCachedVoiceSubdirectory(voiceRoot, charStem));
+                candidateDirs.Add(FindCachedVocJpSubdirectory(voiceRoot, $"JP_{charStem}"));
             }
             candidateDirs.Add(voiceRoot);
 
@@ -4041,28 +5219,14 @@ namespace ArisStudio.Image
                 for (var d = 0; d < candidateDirs.Count; d++)
                 {
                     var dir = candidateDirs[d];
-                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                    if (string.IsNullOrEmpty(dir)) continue;
 
-                    var files = Directory.GetFiles(dir);
-                    string bestFile = null;
-                    var bestRank = int.MaxValue;
-                    for (var f = 0; f < files.Length; f++)
+                    var dirCache = GetOrBuildVoiceDirCache(voiceRoot, dir);
+                    if (dirCache != null &&
+                        dirCache.BestRelPathByStem.TryGetValue(targetStem, out var relUnix) &&
+                        !string.IsNullOrEmpty(relUnix))
                     {
-                        var filePath = files[f];
-                        var extRank = GetAudioExtensionRank(Path.GetExtension(filePath));
-                        if (extRank < 0) continue;
-
-                        var fileStem = Path.GetFileNameWithoutExtension(filePath);
-                        if (string.Equals(fileStem, targetStem, StringComparison.OrdinalIgnoreCase) && extRank < bestRank)
-                        {
-                            bestRank = extRank;
-                            bestFile = filePath;
-                        }
-                    }
-
-                    if (!string.IsNullOrEmpty(bestFile))
-                    {
-                        return MakeRelativeUnixPath(voiceRoot, bestFile);
+                        return relUnix;
                     }
                 }
             }
@@ -4070,44 +5234,84 @@ namespace ArisStudio.Image
             return null;
         }
 
-        private L2dTimelineData LoadTimelineForEntry(string resolvedPath, string assetKey, string id)
+        private IEnumerator LoadTimelineCoroutine(
+            string baseDirOrUrl,
+            string relMainAssetNoExt,
+            string localMainAssetNoExt,
+            string id,
+            Action<L2dTimelineData> onLoaded)
         {
-            if (string.IsNullOrEmpty(resolvedPath) || IsHttpUrl(resolvedPath))
+            if (string.IsNullOrEmpty(baseDirOrUrl) || string.IsNullOrEmpty(relMainAssetNoExt))
             {
-                return null;
+                yield break;
             }
 
-            var localBase = ToLocalFilePath(resolvedPath);
-            var candidates = new List<string>(2) { localBase + "_timeline.json" };
-            if (localBase.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && localBase.Length > 5)
+            var candidateRelPaths = new List<string>(2) { relMainAssetNoExt + "_timeline.json" };
+            if (relMainAssetNoExt.EndsWith("_home", StringComparison.OrdinalIgnoreCase) && relMainAssetNoExt.Length > 5)
             {
-                candidates.Add(localBase.Substring(0, localBase.Length - 5) + "_timeline.json");
+                candidateRelPaths.Add(relMainAssetNoExt.Substring(0, relMainAssetNoExt.Length - 5) + "_timeline.json");
             }
 
-            string foundPath = null;
-            for (var i = 0; i < candidates.Count; i++)
+            if (SafePathResolver.IsHttpRoot(baseDirOrUrl))
             {
-                if (File.Exists(candidates[i]))
+                for (var i = 0; i < candidateRelPaths.Count; i++)
                 {
-                    foundPath = candidates[i];
+                    if (!SafePathResolver.TryResolveUnderRoot(baseDirOrUrl, candidateRelPaths[i], out var uri, out _, out _))
+                    {
+                        continue;
+                    }
+
+                    using (var uwr = UnityWebRequest.Get(uri))
+                    {
+                        yield return uwr.SendWebRequest();
+                        if (uwr.result != UnityWebRequest.Result.Success)
+                        {
+                            continue;
+                        }
+
+                        var json = uwr.downloadHandler != null ? uwr.downloadHandler.text : null;
+                        if (string.IsNullOrEmpty(json)) continue;
+                        var parsed = TryParseTimelineJson(json, id, uri);
+                        if (parsed != null)
+                        {
+                            onLoaded?.Invoke(parsed);
+                            yield break;
+                        }
+                    }
+                }
+                yield break;
+            }
+
+            string foundLocalPath = null;
+            for (var i = 0; i < candidateRelPaths.Count; i++)
+            {
+                if (SafePathResolver.TryResolveLocalFileUnderRoot(baseDirOrUrl, candidateRelPaths[i], out var candidateLocal, out _) &&
+                    File.Exists(candidateLocal))
+                {
+                    foundLocalPath = candidateLocal;
                     break;
                 }
             }
 
-            if (string.IsNullOrEmpty(foundPath))
+            if (string.IsNullOrEmpty(foundLocalPath) && !string.IsNullOrEmpty(localMainAssetNoExt))
             {
-                var dir = Path.GetDirectoryName(localBase);
+                var dir = Path.GetDirectoryName(localMainAssetNoExt);
                 if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
                 {
                     var files = Directory.GetFiles(dir, "*_timeline.json");
-                    for (var i = 0; i < candidates.Count && string.IsNullOrEmpty(foundPath); i++)
+                    for (var i = 0; i < candidateRelPaths.Count && string.IsNullOrEmpty(foundLocalPath); i++)
                     {
-                        var targetFile = Path.GetFileName(candidates[i]);
+                        var targetFile = Path.GetFileName(candidateRelPaths[i]);
                         for (var f = 0; f < files.Length; f++)
                         {
                             if (string.Equals(Path.GetFileName(files[f]), targetFile, StringComparison.OrdinalIgnoreCase))
                             {
-                                foundPath = files[f];
+                                var relDir = GetRelativeDirectoryPrefix(relMainAssetNoExt);
+                                var matchedRel = CombineRelativeAssetPath(relDir, Path.GetFileName(files[f]));
+                                if (SafePathResolver.TryResolveLocalFileUnderRoot(baseDirOrUrl, matchedRel, out var validatedPath, out _))
+                                {
+                                    foundLocalPath = validatedPath;
+                                }
                                 break;
                             }
                         }
@@ -4115,12 +5319,30 @@ namespace ArisStudio.Image
                 }
             }
 
-            if (string.IsNullOrEmpty(foundPath)) return null;
+            if (string.IsNullOrEmpty(foundLocalPath)) yield break;
 
             try
             {
-                var json = File.ReadAllText(foundPath, Encoding.UTF8);
-                if (string.IsNullOrEmpty(json)) return null;
+                var json = File.ReadAllText(foundLocalPath, Encoding.UTF8);
+                if (!string.IsNullOrEmpty(json))
+                {
+                    var parsed = TryParseTimelineJson(json, id, foundLocalPath);
+                    if (parsed != null)
+                    {
+                        onLoaded?.Invoke(parsed);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                debugConsole?.PrintLog($"<color=yellow>Failed to load L2D Timeline ({foundLocalPath}): {ex.Message}</color>");
+            }
+        }
+
+        private L2dTimelineData TryParseTimelineJson(string json, string id, string sourceLabel)
+        {
+            try
+            {
                 var data = JsonUtility.FromJson<L2dTimelineData>(json);
                 if (data != null)
                 {
@@ -4130,7 +5352,7 @@ namespace ArisStudio.Image
             }
             catch (Exception ex)
             {
-                debugConsole?.PrintLog($"<color=yellow>Failed to load L2D Timeline ({foundPath}): {ex.Message}</color>");
+                debugConsole?.PrintLog($"<color=yellow>Failed to parse L2D Timeline ({sourceLabel}): {ex.Message}</color>");
                 return null;
             }
         }
@@ -4166,14 +5388,21 @@ namespace ArisStudio.Image
                 StopCoroutine(entry.introCoroutine);
                 entry.introCoroutine = null;
             }
-            if (entry.introSceneGo != null)
-            {
-                entry.introSceneGo.SetActive(false);
-            }
+            SetAllSceneLayersActive(entry, false);
             if (activateMain && entry.gameObject != null && !entry.gameObject.activeSelf)
             {
+                if (entry.skeletonAnimation != null)
+                {
+                    entry.skeletonAnimation.Update(0f);
+                    entry.skeletonAnimation.LateUpdate();
+                }
                 entry.gameObject.SetActive(true);
+                if (entry.bgLayer != null && entry.bgLayer.gameObject != null && !entry.bgLayer.gameObject.activeSelf)
+                {
+                    ActivateBgLayerForEntry(entry, playIntro: false);
+                }
             }
+            SyncBackdropVisibility();
         }
 
         private IEnumerator MoveEntryCoroutine(BgSprEntry entry, Vector3 targetPos, float duration)
@@ -4187,21 +5416,14 @@ namespace ArisStudio.Image
                 if (tr == null) yield break;
                 elapsed += Time.deltaTime;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
-                tr.localPosition = Vector3.LerpUnclamped(startPos, targetPos, t);
-                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
-                {
-                    entry.introSceneGo.transform.localPosition = tr.localPosition + new Vector3(0f, 0f, -0.1f);
-                }
+                var nextPos = Vector3.LerpUnclamped(startPos, targetPos, t);
+                ApplyEntryPosition(entry, nextPos);
                 yield return null;
             }
 
             if (tr != null)
             {
-                tr.localPosition = targetPos;
-                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
-                {
-                    entry.introSceneGo.transform.localPosition = targetPos + new Vector3(0f, 0f, -0.1f);
-                }
+                ApplyEntryPosition(entry, targetPos);
             }
             entry.moveCoroutine = null;
         }
@@ -4217,21 +5439,14 @@ namespace ArisStudio.Image
                 if (tr == null) yield break;
                 elapsed += Time.deltaTime;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
-                tr.localScale = Vector3.LerpUnclamped(startScale, targetScale, t);
-                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
-                {
-                    entry.introSceneGo.transform.localScale = tr.localScale;
-                }
+                var nextScale = Vector3.LerpUnclamped(startScale, targetScale, t);
+                ApplyEntryScale(entry, nextScale);
                 yield return null;
             }
 
             if (tr != null)
             {
-                tr.localScale = targetScale;
-                if (entry.introSceneGo != null && entry.introSceneGo.activeSelf)
-                {
-                    entry.introSceneGo.transform.localScale = targetScale;
-                }
+                ApplyEntryScale(entry, targetScale);
             }
             entry.scaleCoroutine = null;
         }
@@ -4295,66 +5510,318 @@ namespace ArisStudio.Image
             EnsureL2dBackdrop();
         }
 
-        private string ResolveSpineBgAssetPath(string name)
+        private static string NormalizeRelativeAssetNoExt(string rawRel)
         {
+            if (string.IsNullOrWhiteSpace(rawRel)) return null;
+            var cleaned = rawRel.Trim().Trim('"').Replace('\\', '/');
+            if (cleaned.EndsWith(".skel", StringComparison.OrdinalIgnoreCase))
+            {
+                cleaned = cleaned.Substring(0, cleaned.Length - 5);
+            }
+            else if (cleaned.EndsWith(".atlas", StringComparison.OrdinalIgnoreCase))
+            {
+                cleaned = cleaned.Substring(0, cleaned.Length - 6);
+            }
+            return cleaned;
+        }
+
+        private static string GetRelativeDirectoryPrefix(string relPath)
+        {
+            if (string.IsNullOrEmpty(relPath)) return string.Empty;
+            var normalized = relPath.Replace('\\', '/');
+            var slash = normalized.LastIndexOf('/');
+            return slash > 0 ? normalized.Substring(0, slash) : string.Empty;
+        }
+
+        private static string CombineRelativeAssetPath(string relDir, string fileName)
+        {
+            if (string.IsNullOrEmpty(relDir)) return fileName;
+            return $"{relDir.TrimEnd('/')}/{fileName.TrimStart('/')}";
+        }
+
+        private static bool TryValidateAssetCandidate(
+            string baseDirOrUrl,
+            string relAssetNoExt,
+            bool requireLocalExists,
+            out string resolvedLocalNoExt)
+        {
+            resolvedLocalNoExt = null;
+            if (string.IsNullOrWhiteSpace(baseDirOrUrl) || string.IsNullOrWhiteSpace(relAssetNoExt))
+            {
+                return false;
+            }
+
+            if (!SafePathResolver.TryResolveUnderRoot(baseDirOrUrl, relAssetNoExt + ".skel", out _, out var localSkelPath, out _))
+            {
+                return false;
+            }
+
+            if (SafePathResolver.IsHttpRoot(baseDirOrUrl))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(localSkelPath))
+            {
+                return false;
+            }
+
+            if (requireLocalExists && !File.Exists(localSkelPath))
+            {
+                return false;
+            }
+
+            resolvedLocalNoExt = localSkelPath.EndsWith(".skel", StringComparison.OrdinalIgnoreCase)
+                ? localSkelPath.Substring(0, localSkelPath.Length - 5)
+                : localSkelPath;
+            return true;
+        }
+
+        private bool TryResolveSpineBgAssetLocation(
+            string name,
+            out string baseDirOrUrl,
+            out string relAssetNoExt,
+            out string localAssetNoExt)
+        {
+            baseDirOrUrl = null;
+            relAssetNoExt = null;
+            localAssetNoExt = null;
+
+            var normalized = NormalizeRelativeAssetNoExt(name);
+            if (string.IsNullOrEmpty(normalized)) return false;
+
             if (!string.IsNullOrEmpty(spineBgDataPath))
             {
-                var spineBgCandidate = BuildPath(spineBgDataPath, name);
-                if (IsHttpUrl(spineBgDataPath)) return spineBgCandidate;
-
-                if (File.Exists(ToLocalFilePath(spineBgCandidate) + ".skel"))
+                if (SafePathResolver.IsHttpRoot(spineBgDataPath))
                 {
-                    return spineBgCandidate;
+                    if (TryValidateAssetCandidate(spineBgDataPath, normalized, requireLocalExists: false, out _))
+                    {
+                        baseDirOrUrl = spineBgDataPath;
+                        relAssetNoExt = normalized;
+                        return true;
+                    }
+                    return false;
                 }
 
-                if (!name.Contains("/") && !name.Contains("\\"))
+                if (TryValidateAssetCandidate(spineBgDataPath, normalized, requireLocalExists: true, out localAssetNoExt))
                 {
-                    var spineBgNested = BuildPath(spineBgDataPath, $"{name}/{name}");
-                    if (File.Exists(ToLocalFilePath(spineBgNested) + ".skel"))
+                    baseDirOrUrl = spineBgDataPath;
+                    relAssetNoExt = normalized;
+                    return true;
+                }
+
+                if (normalized.IndexOf('/') < 0)
+                {
+                    var nested = $"{normalized}/{normalized}";
+                    if (TryValidateAssetCandidate(spineBgDataPath, nested, requireLocalExists: true, out localAssetNoExt))
                     {
-                        return spineBgNested;
+                        baseDirOrUrl = spineBgDataPath;
+                        relAssetNoExt = nested;
+                        return true;
                     }
                 }
             }
 
-            return ResolveAssetPath(name);
+            return TryResolveL2dAssetLocation(name, out baseDirOrUrl, out relAssetNoExt, out localAssetNoExt);
         }
 
-        private string ResolveAssetPath(string name)
+        private bool TryResolveL2dAssetLocation(
+            string name,
+            out string baseDirOrUrl,
+            out string relAssetNoExt,
+            out string localAssetNoExt)
         {
-            var l2dCandidate = BuildPath(l2dDataPath, name);
-            if (IsHttpUrl(l2dDataPath)) return l2dCandidate;
+            baseDirOrUrl = null;
+            relAssetNoExt = null;
+            localAssetNoExt = null;
 
-            if (File.Exists(ToLocalFilePath(l2dCandidate) + ".skel"))
-            {
-                return l2dCandidate;
-            }
+            var normalized = NormalizeRelativeAssetNoExt(name);
+            if (string.IsNullOrEmpty(normalized)) return false;
 
-            if (!name.Contains("/") && !name.Contains("\\"))
+            if (!string.IsNullOrEmpty(l2dDataPath))
             {
-                var l2dNested = BuildPath(l2dDataPath, $"{name}/{name}");
-                if (File.Exists(ToLocalFilePath(l2dNested) + ".skel"))
+                if (SafePathResolver.IsHttpRoot(l2dDataPath))
                 {
-                    return l2dNested;
+                    if (TryValidateAssetCandidate(l2dDataPath, normalized, requireLocalExists: false, out _))
+                    {
+                        baseDirOrUrl = l2dDataPath;
+                        relAssetNoExt = normalized;
+                        return true;
+                    }
+                    return false;
+                }
+
+                if (TryValidateAssetCandidate(l2dDataPath, normalized, requireLocalExists: true, out localAssetNoExt))
+                {
+                    baseDirOrUrl = l2dDataPath;
+                    relAssetNoExt = normalized;
+                    return true;
+                }
+
+                if (normalized.IndexOf('/') < 0)
+                {
+                    var nested = $"{normalized}/{normalized}";
+                    if (TryValidateAssetCandidate(l2dDataPath, nested, requireLocalExists: true, out localAssetNoExt))
+                    {
+                        baseDirOrUrl = l2dDataPath;
+                        relAssetNoExt = nested;
+                        return true;
+                    }
                 }
             }
 
-            var sprCandidate = BuildPath(sprDataPath, name);
-            if (File.Exists(ToLocalFilePath(sprCandidate) + ".skel"))
+            if (!string.IsNullOrEmpty(sprDataPath) && !SafePathResolver.IsHttpRoot(sprDataPath))
             {
-                return sprCandidate;
-            }
-
-            if (!name.Contains("/") && !name.Contains("\\"))
-            {
-                var sprNested = BuildPath(sprDataPath, $"{name}/{name}");
-                if (File.Exists(ToLocalFilePath(sprNested) + ".skel"))
+                if (TryValidateAssetCandidate(sprDataPath, normalized, requireLocalExists: true, out localAssetNoExt))
                 {
-                    return sprNested;
+                    baseDirOrUrl = sprDataPath;
+                    relAssetNoExt = normalized;
+                    return true;
+                }
+
+                if (normalized.IndexOf('/') < 0)
+                {
+                    var nested = $"{normalized}/{normalized}";
+                    if (TryValidateAssetCandidate(sprDataPath, nested, requireLocalExists: true, out localAssetNoExt))
+                    {
+                        baseDirOrUrl = sprDataPath;
+                        relAssetNoExt = nested;
+                        return true;
+                    }
                 }
             }
 
-            return l2dCandidate;
+            // 文件尚未存在时仍进行安全边界校验，便于外层统一报告缺失而非跳过 SafePathResolver。
+            if (!string.IsNullOrEmpty(l2dDataPath) &&
+                TryValidateAssetCandidate(l2dDataPath, normalized, requireLocalExists: false, out localAssetNoExt))
+            {
+                baseDirOrUrl = l2dDataPath;
+                relAssetNoExt = normalized;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void DiscoverCompanionSkeletons(
+            string baseDirOrUrl,
+            string relMainAssetNoExt,
+            string localMainAssetNoExt,
+            out string bgRelAssetNoExt,
+            out List<string> sceneRelAssetsNoExt)
+        {
+            bgRelAssetNoExt = null;
+            sceneRelAssetsNoExt = new List<string>();
+
+            if (string.IsNullOrEmpty(baseDirOrUrl) ||
+                SafePathResolver.IsHttpRoot(baseDirOrUrl) ||
+                string.IsNullOrEmpty(localMainAssetNoExt))
+            {
+                return;
+            }
+
+            var mainStem = Path.GetFileName(localMainAssetNoExt);
+            if (string.IsNullOrEmpty(mainStem) ||
+                !mainStem.EndsWith("_home", StringComparison.OrdinalIgnoreCase) ||
+                mainStem.Length <= 5)
+            {
+                return;
+            }
+
+            var dir = Path.GetDirectoryName(localMainAssetNoExt);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                return;
+            }
+
+            var prefix = mainStem.Substring(0, mainStem.Length - 5);
+            var relDir = GetRelativeDirectoryPrefix(relMainAssetNoExt);
+            var files = Directory.GetFiles(dir, "*.skel");
+
+            string bgExactBackground = null;
+            string bgPrefixBg = null;
+            string bgStemBg = null;
+            var sceneCandidates = new List<(int order, string stem, string relPath)>();
+
+            for (var i = 0; i < files.Length; i++)
+            {
+                var stem = Path.GetFileNameWithoutExtension(files[i]);
+                if (string.IsNullOrEmpty(stem) || string.Equals(stem, mainStem, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var candidateRel = CombineRelativeAssetPath(relDir, stem);
+                if (!SafePathResolver.TryResolveLocalFileUnderRoot(baseDirOrUrl, candidateRel + ".skel", out _, out _))
+                {
+                    continue;
+                }
+
+                // 1) 伴随背景骨架：*_home_background（如 Hoshino_home_background）、<prefix>_bg（如 akari_bg / yuzu_bg）、<stem>_bg。
+                if (string.Equals(stem, mainStem + "_background", StringComparison.OrdinalIgnoreCase))
+                {
+                    bgExactBackground = candidateRel;
+                    continue;
+                }
+                if (string.Equals(stem, prefix + "_bg", StringComparison.OrdinalIgnoreCase))
+                {
+                    bgPrefixBg = candidateRel;
+                    continue;
+                }
+                if (string.Equals(stem, mainStem + "_bg", StringComparison.OrdinalIgnoreCase))
+                {
+                    bgStemBg = candidateRel;
+                    continue;
+                }
+
+                // 2) 过场骨架：<prefix>_scene（如 Aru_scene / Fuuka_Scene / akari_scene）、
+                //    <prefix>_scene_<digits>（如 Wakamo_Scene_0）、<prefix>_<digits>（如 Shigure_00 / Shigure_01 / CH0184_00）。
+                if (string.Equals(stem, prefix + "_scene", StringComparison.OrdinalIgnoreCase))
+                {
+                    sceneCandidates.Add((-1, stem, candidateRel));
+                    continue;
+                }
+
+                var scenePrefix = prefix + "_scene_";
+                if (stem.Length > scenePrefix.Length &&
+                    stem.StartsWith(scenePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var tail = stem.Substring(scenePrefix.Length);
+                    if (IsDigitsOnly(tail) &&
+                        int.TryParse(tail, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sceneIdx))
+                    {
+                        sceneCandidates.Add((sceneIdx, stem, candidateRel));
+                        continue;
+                    }
+                }
+
+                var numericPrefix = prefix + "_";
+                if (stem.Length > numericPrefix.Length &&
+                    stem.StartsWith(numericPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var tail = stem.Substring(numericPrefix.Length);
+                    if (IsDigitsOnly(tail) &&
+                        int.TryParse(tail, NumberStyles.Integer, CultureInfo.InvariantCulture, out var partIdx))
+                    {
+                        sceneCandidates.Add((partIdx, stem, candidateRel));
+                    }
+                }
+            }
+
+            bgRelAssetNoExt = bgExactBackground ?? bgPrefixBg ?? bgStemBg;
+
+            if (sceneCandidates.Count > 0)
+            {
+                sceneCandidates.Sort((a, b) =>
+                {
+                    var cmp = a.order.CompareTo(b.order);
+                    return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.stem, b.stem);
+                });
+                for (var i = 0; i < sceneCandidates.Count; i++)
+                {
+                    sceneRelAssetsNoExt.Add(sceneCandidates[i].relPath);
+                }
+            }
         }
 
         private static SkeletonData GetSkeletonData(BgSprEntry entry)
@@ -4484,58 +5951,9 @@ namespace ArisStudio.Image
             return skeletonData.Animations.Count > 0 ? skeletonData.Animations.Items[0].Name : null;
         }
 
-        private static string ResolveSiblingScenePath(string resolvedPath)
-        {
-            var localResolved = ToLocalFilePath(resolvedPath);
-            if (string.IsNullOrEmpty(localResolved)) return null;
-
-            var dir = Path.GetDirectoryName(localResolved);
-            var fileStem = Path.GetFileName(localResolved);
-            if (string.IsNullOrEmpty(fileStem) ||
-                !fileStem.EndsWith("_home", StringComparison.OrdinalIgnoreCase) ||
-                fileStem.Length <= 5)
-            {
-                return null;
-            }
-
-            var sceneStem = fileStem.Substring(0, fileStem.Length - 5) + "_scene";
-            var directCandidate = string.IsNullOrEmpty(dir) ? sceneStem : Path.Combine(dir, sceneStem);
-            if (File.Exists(directCandidate + ".skel"))
-            {
-                return directCandidate;
-            }
-
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-            {
-                var files = Directory.GetFiles(dir, "*.skel");
-                for (var i = 0; i < files.Length; i++)
-                {
-                    var stem = Path.GetFileNameWithoutExtension(files[i]);
-                    if (string.Equals(stem, sceneStem, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return Path.Combine(dir, stem);
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        private static bool IsHttpUrl(string path)
-        {
-            return !string.IsNullOrEmpty(path) &&
-                   (path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                    path.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-        }
-
         private static string ToLocalFilePath(string path)
         {
-            if (string.IsNullOrEmpty(path)) return path;
-            if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                return Uri.TryCreate(path, UriKind.Absolute, out var uri) ? uri.LocalPath : path.Substring(7);
-            }
-            return path;
+            return SafePathResolver.StripFileUriPrefix(path);
         }
 
         private static string BuildPath(string basePath, string relPath)

@@ -3,8 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Reflection;
+using ArisStudio.Core;
 using Spine;
 using Spine.Unity;
 using UnityEngine;
@@ -12,8 +12,10 @@ using UnityEngine.Networking;
 
 namespace ArisStudio.Spr
 {
-    public class SprFactory : MonoBehaviour
+    public class SprFactory : MonoBehaviour, ISnappableStageModule
     {
+        private const string AssetRegistryScope = "Spr";
+
         public DebugConsole debugConsole;
         public Material defMaterial, commMaterial;
 
@@ -33,7 +35,6 @@ namespace ArisStudio.Spr
         Dictionary<string, GameObject> ssList = new Dictionary<string, GameObject>();
         private readonly Dictionary<string, string> idToAssetName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> spriteSortingOrders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private int nextCharacterSortingOrder = 1;
         private int nextBackRowSortingOrder = BackRowSortingOrderMin;
         private int nextFrontRowSortingOrder = FrontRowSortingOrderMin;
         private bool frontSideSortingEnsured;
@@ -75,25 +76,108 @@ namespace ArisStudio.Spr
             EnsureFrontSideCanvasAboveCharacters();
         }
 
+        private void OnDestroy()
+        {
+            StopAllCoroutines();
+            RuntimeAssetRegistry.Shared.ClearScope(AssetRegistryScope);
+        }
+
+        public bool HasActiveTransition
+        {
+            get
+            {
+                foreach (var kv in ssList)
+                {
+                    var sprGo = kv.Value;
+                    if (sprGo == null) continue;
+
+                    var sprState = sprGo.GetComponent<SprState>();
+                    if (sprState != null && sprState.HasActiveTransition) return true;
+
+                    var sprMove = sprGo.GetComponent<SprMove>();
+                    if (sprMove != null && sprMove.HasActiveTransition) return true;
+
+                    var sprAnim = sprGo.GetComponent<SprAnimation>();
+                    if (sprAnim != null && sprAnim.HasActiveTransition) return true;
+                }
+
+                return false;
+            }
+        }
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            var snapshot = new List<GameObject>(ssList.Count);
+            foreach (var kv in ssList)
+            {
+                if (kv.Value != null)
+                {
+                    snapshot.Add(kv.Value);
+                }
+            }
+
+            for (var i = 0; i < snapshot.Count; i++)
+            {
+                var sprGo = snapshot[i];
+                if (sprGo == null) continue;
+
+                // 先收口动作（含 falldown 自动隐藏结算），再收口移动/侧滑/特写，最后收口淡入淡出
+                var sprAnim = sprGo.GetComponent<SprAnimation>();
+                if (sprAnim != null && sprAnim.HasActiveTransition)
+                {
+                    sprAnim.SnapAnimationToEnd();
+                }
+
+                var sprMove = sprGo.GetComponent<SprMove>();
+                if (sprMove != null && sprMove.HasActiveTransition)
+                {
+                    sprMove.SnapTransitionsToEnd();
+                }
+
+                var sprState = sprGo.GetComponent<SprState>();
+                if (sprState != null && sprState.HasActiveTransition)
+                {
+                    sprState.SnapTransitionToEnd();
+                }
+            }
+        }
+
         public void SetSprDataPath(string rootPath)
         {
-            sprDataPath = Path.Combine(rootPath, "Spr");
-            charDataPath = Path.Combine(rootPath, "Character");
+            if (SafePathResolver.IsHttpRoot(rootPath))
+            {
+                var trimmed = rootPath.Trim().TrimEnd('/');
+                sprDataPath = $"{trimmed}/Spr";
+                charDataPath = $"{trimmed}/Character";
+            }
+            else
+            {
+                var localRoot = SafePathResolver.StripFileUriPrefix(rootPath);
+                sprDataPath = Path.Combine(localRoot, "Spr");
+                charDataPath = Path.Combine(localRoot, "Character");
+            }
+
             OldEmoticonScript.SetEmoticonDataPath(rootPath);
         }
 
         // ReSharper disable Unity.PerformanceAnalysis
         public void Initialize()
         {
+            StopAllCoroutines();
+            RuntimeAssetRegistry.Shared.ClearScope(AssetRegistryScope);
+
             foreach (var sprName in ssList)
             {
-                Destroy(GameObject.Find(sprName.Key));
+                if (sprName.Value == null) continue;
+                var root = sprName.Value.transform.parent != null
+                    ? sprName.Value.transform.parent.gameObject
+                    : sprName.Value;
+                RuntimeAssetRegistry.DestroyUnityObject(root);
             }
 
             ssList.Clear();
             idToAssetName.Clear();
             spriteSortingOrders.Clear();
-            nextCharacterSortingOrder = 1;
             nextBackRowSortingOrder = BackRowSortingOrderMin;
             nextFrontRowSortingOrder = FrontRowSortingOrderMin;
             showList.Clear();
@@ -145,7 +229,6 @@ namespace ArisStudio.Spr
                     CompactRowSortingOrders(true);
                 }
                 var order = Mathf.Clamp(nextBackRowSortingOrder++, BackRowSortingOrderMin, BackRowSortingOrderMax);
-                nextCharacterSortingOrder++;
                 spriteSortingOrders[id] = order;
                 sprGo.GetComponent<SprState>()?.SetSortingOrder(order);
             }
@@ -156,7 +239,6 @@ namespace ArisStudio.Spr
                     CompactRowSortingOrders(false);
                 }
                 var order = Mathf.Clamp(nextFrontRowSortingOrder++, FrontRowSortingOrderMin, FrontRowSortingOrderMax);
-                nextCharacterSortingOrder++;
                 spriteSortingOrders[id] = order;
                 sprGo.GetComponent<SprState>()?.SetSortingOrder(order);
             }
@@ -224,19 +306,92 @@ namespace ArisStudio.Spr
             return !string.IsNullOrEmpty(id) && ssList.TryGetValue(id, out var go) && go != null;
         }
 
-        private void RegisterLoadedSpr(string nameId, GameObject sprGo)
+        private void RegisterLoadedSpr(string nameId, GameObject sprGo, IDisposable assetHandle)
         {
             if (ssList.TryGetValue(nameId, out var existingGo) && existingGo != null && existingGo != sprGo)
             {
-                var oldRoot = existingGo.transform.parent != null ? existingGo.transform.parent.gameObject : existingGo;
                 showList.Remove(nameId);
                 positionedSprites.Remove(nameId);
                 spriteSortingOrders.Remove(nameId);
-                Destroy(oldRoot);
+                if (assetHandle == null)
+                {
+                    var oldRoot = existingGo.transform.parent != null ? existingGo.transform.parent.gameObject : existingGo;
+                    RuntimeAssetRegistry.DestroyUnityObject(oldRoot);
+                }
+            }
+
+            if (assetHandle != null)
+            {
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(AssetRegistryScope, nameId, assetHandle);
             }
 
             ssList[nameId] = sprGo;
             EnsureCharacterSortingOrderMatchesRow(nameId, sprGo);
+        }
+
+        private static Spine.Animation ResolveInitialIdleAnimation(SkeletonData skeletonData, string preferredIdle = null)
+        {
+            if (skeletonData == null) return null;
+
+            if (!string.IsNullOrEmpty(preferredIdle))
+            {
+                var preferred = skeletonData.FindAnimation(preferredIdle);
+                if (preferred != null) return preferred;
+            }
+
+            return skeletonData.FindAnimation("Idle_01")
+                ?? skeletonData.FindAnimation("00")
+                ?? (skeletonData.Animations != null && skeletonData.Animations.Count > 0
+                    ? skeletonData.Animations.Items[0]
+                    : null);
+        }
+
+        private static bool TryResolveAssetUri(
+            string baseDirOrUrl,
+            string relativeSubPath,
+            out string requestUri,
+            DebugConsole console)
+        {
+            if (SafePathResolver.TryResolveUnderRoot(baseDirOrUrl, relativeSubPath, out requestUri, out _, out var pathError))
+            {
+                return true;
+            }
+
+            var msg = $"Blocked unsafe asset path '{relativeSubPath}': {pathError}";
+            Debug.LogError(msg);
+            console?.PrintLog($"<color=red>{msg}</color>");
+            return false;
+        }
+
+        private static void DestroyTemporaryTextures(IList<Texture2D> textures)
+        {
+            if (textures == null) return;
+            for (var i = 0; i < textures.Count; i++)
+            {
+                RuntimeAssetRegistry.DestroyUnityObject(textures[i]);
+                textures[i] = null;
+            }
+        }
+
+        private static void DestroyTemporarySpritesAndTextures(List<Sprite> sprites, List<Texture2D> textures)
+        {
+            if (sprites != null)
+            {
+                for (var i = 0; i < sprites.Count; i++)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(sprites[i]);
+                }
+                sprites.Clear();
+            }
+
+            if (textures != null)
+            {
+                for (var i = 0; i < textures.Count; i++)
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(textures[i]);
+                }
+                textures.Clear();
+            }
         }
 
         public bool TryGetCharacterAssetName(string id, out string assetName)
@@ -275,44 +430,161 @@ namespace ArisStudio.Spr
         // ReSharper disable Unity.PerformanceAnalysis
         private IEnumerator LoadAndCreateSprGameObject(string nameId, string sprName, Material stateMaterial)
         {
-            var sprPath = Path.Combine(sprDataPath, sprName);
-            SkeletonDataAsset sprSkeletonDataAsset = null;
-            yield return LoadRuntimeSkeletonDataAsset(
-                sprPath,
-                sprName,
-                stateMaterial,
-                SprScale,
-                asset => sprSkeletonDataAsset = asset,
-                debugConsole);
+            var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
+            var trimmedSprName = (sprName ?? string.Empty).Trim();
+            if (!TryResolveAssetUri(sprDataPath, $"{trimmedSprName}.atlas", out var atlasUri, debugConsole) ||
+                !TryResolveAssetUri(sprDataPath, $"{trimmedSprName}.skel", out var skelUri, debugConsole))
+            {
+                yield break;
+            }
 
-            if (sprSkeletonDataAsset == null) yield break;
+            string atlasTxt;
+            using (var uwr = UnityWebRequest.Get(atlasUri))
+            {
+                yield return uwr.SendWebRequest();
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion)) yield break;
+                if (!CheckWebRequestSuccess(uwr, atlasUri, debugConsole)) yield break;
+                atlasTxt = uwr.downloadHandler.text;
+            }
+
+            var normalizedSprName = trimmedSprName.Replace('\\', '/');
+            var lastSlash = normalizedSprName.LastIndexOf('/');
+            var relDir = lastSlash >= 0 ? normalizedSprName.Substring(0, lastSlash) : string.Empty;
+            var defaultPngFile = (lastSlash >= 0 ? normalizedSprName.Substring(lastSlash + 1) : normalizedSprName) + ".png";
+
+            var pageFiles = ParseAtlasPageFiles(atlasTxt);
+            if (pageFiles.Count == 0)
+            {
+                pageFiles.Add(defaultPngFile);
+            }
+
+            var textures = new Texture2D[pageFiles.Count];
+            for (var i = 0; i < pageFiles.Count; i++)
+            {
+                var pageFile = pageFiles[i];
+                var pageRelPath = string.IsNullOrEmpty(relDir) ? pageFile : $"{relDir}/{pageFile}";
+                if (!TryResolveAssetUri(sprDataPath, pageRelPath, out var imgUri, debugConsole))
+                {
+                    DestroyTemporaryTextures(textures);
+                    yield break;
+                }
+
+                byte[] imageData;
+                using (var uwr = UnityWebRequest.Get(imgUri))
+                {
+                    yield return uwr.SendWebRequest();
+                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+                    {
+                        DestroyTemporaryTextures(textures);
+                        yield break;
+                    }
+                    if (!CheckWebRequestSuccess(uwr, imgUri, debugConsole))
+                    {
+                        DestroyTemporaryTextures(textures);
+                        yield break;
+                    }
+                    imageData = uwr.downloadHandler.data;
+                }
+
+                var texture = new Texture2D(1, 1);
+                if (!texture.LoadImage(imageData))
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(texture);
+                    DestroyTemporaryTextures(textures);
+                    var msg = $"Failed to decode texture image: {imgUri}";
+                    Debug.LogError(msg);
+                    debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                    yield break;
+                }
+                texture.name = Path.GetFileNameWithoutExtension(pageFile);
+                textures[i] = texture;
+            }
+
+            byte[] skelData;
+            using (var uwr = UnityWebRequest.Get(skelUri))
+            {
+                yield return uwr.SendWebRequest();
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+                {
+                    DestroyTemporaryTextures(textures);
+                    yield break;
+                }
+                if (!CheckWebRequestSuccess(uwr, skelUri, debugConsole))
+                {
+                    DestroyTemporaryTextures(textures);
+                    yield break;
+                }
+                skelData = uwr.downloadHandler.data;
+            }
+
+            SkeletonDataAsset sprSkeletonDataAsset;
+            SpineAssetHandle assetHandle = null;
+            TextAsset atlasTextAsset = null;
+            try
+            {
+                sprSkeletonDataAsset = CreateRuntimeSkeletonDataAsset(
+                    trimmedSprName,
+                    atlasTxt,
+                    textures,
+                    skelData,
+                    stateMaterial,
+                    SprScale,
+                    out assetHandle,
+                    out atlasTextAsset);
+            }
+            catch (Exception ex)
+            {
+                if (assetHandle != null)
+                {
+                    assetHandle.Dispose();
+                }
+                else
+                {
+                    DestroyTemporaryTextures(textures);
+                }
+                RuntimeAssetRegistry.DestroyUnityObject(atlasTextAsset);
+                var msg = $"Failed to parse Spine skeleton '{trimmedSprName}': {ex.Message}";
+                Debug.LogError(msg);
+                debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                yield break;
+            }
+
+            if (sprSkeletonDataAsset == null ||
+                !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+            {
+                assetHandle?.Dispose();
+                RuntimeAssetRegistry.DestroyUnityObject(atlasTextAsset);
+                yield break;
+            }
+
+            if (atlasTextAsset != null)
+            {
+                RuntimeAssetRegistry.Shared.RegisterTransientObject(AssetRegistryScope, atlasTextAsset);
+            }
 
             var sprBaseClone = Instantiate(sprBaseGo);
             sprBaseClone.name = nameId;
+            assetHandle.RootObject = sprBaseClone;
             var sprGo = sprBaseClone.transform.Find("SprObject").gameObject;
 
             var skeletonAnimation = SkeletonAnimation.AddToGameObject(sprGo, sprSkeletonDataAsset);
-
             skeletonAnimation.Initialize(false);
             skeletonAnimation.Skeleton.SetSlotsToSetupPose();
 
-            try
+            var defaultIdle = ResolveInitialIdleAnimation(skeletonAnimation.Skeleton?.Data);
+            if (defaultIdle != null)
             {
-                skeletonAnimation.AnimationState.SetAnimation(0, "Idle_01", true);
-            }
-            catch
-            {
-                skeletonAnimation.AnimationState.SetAnimation(0, "00", true);
+                skeletonAnimation.AnimationState.SetAnimation(0, defaultIdle, true);
             }
 
-            ApplyCharacterVerticalCalibration(sprGo, sprSkeletonDataAsset, skeletonAnimation, SprScale);
+            ApplyCharacterVerticalCalibration(sprGo);
 
             sprGo.GetComponent<SprState>().SprInit(defMaterial, commMaterial);
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
-            RegisterLoadedSpr(nameId, sprGo);
+            RegisterLoadedSpr(nameId, sprGo, assetHandle);
 
-            debugConsole.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
+            debugConsole?.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
 
             sprGo.SetActive(false);
         }
@@ -333,107 +605,171 @@ namespace ArisStudio.Spr
         private IEnumerator LoadAndCreateCustomGameObject(string nameId, float scale, string idle, string customName, string[] imgList,
             Material stateMaterial)
         {
-            var sprPath = Path.Combine(sprDataPath, customName);
-            var atlasPath = $"{sprPath}.atlas";
-            var skelPath = $"{sprPath}.skel";
+            var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
+            var trimmedCustomName = (customName ?? string.Empty).Trim();
+            if (!TryResolveAssetUri(sprDataPath, $"{trimmedCustomName}.atlas", out var atlasUri, debugConsole) ||
+                !TryResolveAssetUri(sprDataPath, $"{trimmedCustomName}.skel", out var skelUri, debugConsole))
+            {
+                yield break;
+            }
 
             string atlasTxt;
-            using (var uwr = UnityWebRequest.Get(atlasPath))
+            using (var uwr = UnityWebRequest.Get(atlasUri))
             {
                 yield return uwr.SendWebRequest();
-                if (!CheckWebRequestSuccess(uwr, atlasPath, debugConsole)) yield break;
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion)) yield break;
+                if (!CheckWebRequestSuccess(uwr, atlasUri, debugConsole)) yield break;
                 atlasTxt = uwr.downloadHandler.text;
             }
 
-            var textures = new Texture2D[imgList.Length];
-            for (var i = 0; i < imgList.Length; i++)
+            var textureList = new List<Texture2D>();
+            if (imgList != null)
             {
-                byte[] imageData;
-                var imgPath = Path.Combine(sprDataPath, imgList[i].Trim());
-                using (var uwr = UnityWebRequest.Get(imgPath))
+                for (var i = 0; i < imgList.Length; i++)
                 {
-                    yield return uwr.SendWebRequest();
-                    if (!CheckWebRequestSuccess(uwr, imgPath, debugConsole)) yield break;
-                    imageData = uwr.downloadHandler.data;
-                }
+                    var imgRel = imgList[i]?.Trim();
+                    if (string.IsNullOrEmpty(imgRel)) continue;
 
-                var texture = new Texture2D(1, 1);
-                texture.LoadImage(imageData);
-                texture.name = Path.GetFileNameWithoutExtension(imgPath);
-                textures[i] = texture;
+                    if (!TryResolveAssetUri(sprDataPath, imgRel, out var imgUri, debugConsole))
+                    {
+                        DestroyTemporaryTextures(textureList);
+                        yield break;
+                    }
+
+                    byte[] imageData;
+                    using (var uwr = UnityWebRequest.Get(imgUri))
+                    {
+                        yield return uwr.SendWebRequest();
+                        if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+                        {
+                            DestroyTemporaryTextures(textureList);
+                            yield break;
+                        }
+                        if (!CheckWebRequestSuccess(uwr, imgUri, debugConsole))
+                        {
+                            DestroyTemporaryTextures(textureList);
+                            yield break;
+                        }
+                        imageData = uwr.downloadHandler.data;
+                    }
+
+                    var texture = new Texture2D(1, 1);
+                    if (!texture.LoadImage(imageData))
+                    {
+                        RuntimeAssetRegistry.DestroyUnityObject(texture);
+                        DestroyTemporaryTextures(textureList);
+                        var msg = $"Failed to decode custom texture image: {imgUri}";
+                        Debug.LogError(msg);
+                        debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                        yield break;
+                    }
+                    texture.name = Path.GetFileNameWithoutExtension(imgRel);
+                    textureList.Add(texture);
+                }
             }
 
+            if (textureList.Count == 0)
+            {
+                var msg = $"Custom Spine '{nameId}' has no valid texture images.";
+                Debug.LogError(msg);
+                debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                yield break;
+            }
+
+            var textures = textureList.ToArray();
+
             byte[] skelData;
-            using (var uwr = UnityWebRequest.Get(skelPath))
+            using (var uwr = UnityWebRequest.Get(skelUri))
             {
                 yield return uwr.SendWebRequest();
-                if (!CheckWebRequestSuccess(uwr, skelPath, debugConsole)) yield break;
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+                {
+                    DestroyTemporaryTextures(textures);
+                    yield break;
+                }
+                if (!CheckWebRequestSuccess(uwr, skelUri, debugConsole))
+                {
+                    DestroyTemporaryTextures(textures);
+                    yield break;
+                }
                 skelData = uwr.downloadHandler.data;
             }
 
             var appliedScale = SprScale * scale;
-            var sprSkeletonDataAsset = CreateRuntimeSkeletonDataAsset(
-                customName,
-                atlasTxt,
-                textures,
-                skelData,
-                stateMaterial,
-                appliedScale);
+            SkeletonDataAsset sprSkeletonDataAsset;
+            SpineAssetHandle assetHandle = null;
+            TextAsset atlasTextAsset = null;
+            try
+            {
+                sprSkeletonDataAsset = CreateRuntimeSkeletonDataAsset(
+                    trimmedCustomName,
+                    atlasTxt,
+                    textures,
+                    skelData,
+                    stateMaterial,
+                    appliedScale,
+                    out assetHandle,
+                    out atlasTextAsset);
+            }
+            catch (Exception ex)
+            {
+                if (assetHandle != null)
+                {
+                    assetHandle.Dispose();
+                }
+                else
+                {
+                    DestroyTemporaryTextures(textures);
+                }
+                RuntimeAssetRegistry.DestroyUnityObject(atlasTextAsset);
+                var msg = $"Failed to parse custom Spine skeleton '{trimmedCustomName}': {ex.Message}";
+                Debug.LogError(msg);
+                debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                yield break;
+            }
+
+            if (sprSkeletonDataAsset == null ||
+                !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+            {
+                assetHandle?.Dispose();
+                RuntimeAssetRegistry.DestroyUnityObject(atlasTextAsset);
+                yield break;
+            }
+
+            if (atlasTextAsset != null)
+            {
+                RuntimeAssetRegistry.Shared.RegisterTransientObject(AssetRegistryScope, atlasTextAsset);
+            }
 
             var sprBaseClone = Instantiate(sprBaseGo);
             sprBaseClone.name = nameId;
+            assetHandle.RootObject = sprBaseClone;
             var sprGo = sprBaseClone.transform.Find("SprObject").gameObject;
 
             var skeletonAnimation = SkeletonAnimation.AddToGameObject(sprGo, sprSkeletonDataAsset);
-
             skeletonAnimation.Initialize(false);
             skeletonAnimation.Skeleton.SetSlotsToSetupPose();
 
-            skeletonAnimation.AnimationState.SetAnimation(0, idle, true);
+            var idleAnim = ResolveInitialIdleAnimation(skeletonAnimation.Skeleton?.Data, idle);
+            if (idleAnim != null)
+            {
+                skeletonAnimation.AnimationState.SetAnimation(0, idleAnim, true);
+            }
 
-            ApplyCharacterVerticalCalibration(sprGo, sprSkeletonDataAsset, skeletonAnimation, appliedScale);
+            ApplyCharacterVerticalCalibration(sprGo);
 
             sprGo.GetComponent<SprState>().SprInit(defMaterial, commMaterial);
             sprGo.GetComponent<OldSprEmotion>().InitEmoticon();
 
-            RegisterLoadedSpr(nameId, sprGo);
+            RegisterLoadedSpr(nameId, sprGo, assetHandle);
 
-            debugConsole.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
+            debugConsole?.PrintLog($"Load Spr: <color=lime>{nameId}</color>");
 
             sprGo.SetActive(false);
         }
 
-        private static void ApplyCharacterVerticalCalibration(
-            GameObject sprGo,
-            SkeletonDataAsset skeletonDataAsset,
-            SkeletonAnimation skeletonAnimation,
-            float appliedScale)
+        private static void ApplyCharacterVerticalCalibration(GameObject sprGo)
         {
-            var heightWorld = 0f;
-            var skeletonData = skeletonAnimation != null && skeletonAnimation.Skeleton != null
-                ? skeletonAnimation.Skeleton.Data
-                : (skeletonDataAsset != null ? skeletonDataAsset.GetSkeletonData(true) : null);
-
-            if (skeletonData != null && skeletonData.Height > 100f)
-            {
-                heightWorld = skeletonData.Height * appliedScale;
-            }
-            else if (skeletonAnimation != null && skeletonAnimation.Skeleton != null)
-            {
-                skeletonAnimation.Update(0f);
-                float[] tempBuf = null;
-                skeletonAnimation.Skeleton.GetBounds(out _, out _, out _, out var bh, ref tempBuf);
-                if (bh > 1f)
-                {
-                    heightWorld = bh;
-                }
-            }
-
-            if (heightWorld <= 1f)
-            {
-                heightWorld = 2436.6f * appliedScale;
-            }
-
             // 官方固定 Char_Pos = (-33, -880) px 相对 Slot_*/TweenController 原点 (SlotPivotWorldY)，不再随骨架高度浮动
             const float officialCharPosX = -33f;
             const float officialCharPosY = -880f;
@@ -442,18 +778,6 @@ namespace ArisStudio.Spr
                 officialCharPosX * wuPerPx,
                 OfficialScenarioSpace.SlotPivotWorldY + officialCharPosY * wuPerPx,
                 0f);
-
-            var sprMove = sprGo.GetComponent<SprMove>();
-            if (sprMove != null)
-            {
-                sprMove.SetCharacterWorldHeight(heightWorld);
-            }
-
-            var sprAnim = sprGo.GetComponent<SprAnimation>();
-            if (sprAnim != null)
-            {
-                sprAnim.SetCharacterWorldHeight(heightWorld);
-            }
         }
 
         public static IEnumerator LoadRuntimeSkeletonDataAsset(
@@ -490,12 +814,24 @@ namespace ArisStudio.Spr
                 using (var uwr = UnityWebRequest.Get(imgPath))
                 {
                     yield return uwr.SendWebRequest();
-                    if (!CheckWebRequestSuccess(uwr, imgPath, console)) yield break;
+                    if (!CheckWebRequestSuccess(uwr, imgPath, console))
+                    {
+                        DestroyTemporaryTextures(textures);
+                        yield break;
+                    }
                     imageData = uwr.downloadHandler.data;
                 }
 
                 var texture = new Texture2D(1, 1);
-                texture.LoadImage(imageData);
+                if (!texture.LoadImage(imageData))
+                {
+                    RuntimeAssetRegistry.DestroyUnityObject(texture);
+                    DestroyTemporaryTextures(textures);
+                    var msg = $"Failed to decode texture image: {imgPath}";
+                    Debug.LogError(msg);
+                    console?.PrintLog($"<color=red>{msg}</color>");
+                    yield break;
+                }
                 texture.name = Path.GetFileNameWithoutExtension(pageFile);
                 textures[i] = texture;
             }
@@ -504,7 +840,11 @@ namespace ArisStudio.Spr
             using (var uwr = UnityWebRequest.Get(skelPath))
             {
                 yield return uwr.SendWebRequest();
-                if (!CheckWebRequestSuccess(uwr, skelPath, console)) yield break;
+                if (!CheckWebRequestSuccess(uwr, skelPath, console))
+                {
+                    DestroyTemporaryTextures(textures);
+                    yield break;
+                }
                 skelData = uwr.downloadHandler.data;
             }
 
@@ -525,18 +865,66 @@ namespace ArisStudio.Spr
             Material stateMaterial,
             float scale)
         {
-            var atlasTextAsset = new TextAsset(atlasText);
+            return CreateRuntimeSkeletonDataAsset(
+                skeletonName,
+                atlasText,
+                textures,
+                skelData,
+                stateMaterial,
+                scale,
+                out _,
+                out _);
+        }
+
+        private static SkeletonDataAsset CreateRuntimeSkeletonDataAsset(
+            string skeletonName,
+            string atlasText,
+            Texture2D[] textures,
+            byte[] skelData,
+            Material stateMaterial,
+            float scale,
+            out SpineAssetHandle assetHandle,
+            out TextAsset atlasTextAsset)
+        {
+            assetHandle = new SpineAssetHandle();
+            if (textures != null)
+            {
+                for (var i = 0; i < textures.Length; i++)
+                {
+                    if (textures[i] != null) assetHandle.Textures.Add(textures[i]);
+                }
+            }
+
+            atlasTextAsset = new TextAsset(atlasText);
             var materials = new Material[textures.Length];
             for (var i = 0; i < textures.Length; i++)
             {
-                materials[i] = new Material(stateMaterial)
+                var mat = new Material(stateMaterial)
                 {
                     mainTexture = textures[i]
                 };
+                SprState.ConfigureStraightAlphaMode(mat, true);
+                materials[i] = mat;
+                assetHandle.Materials.Add(mat);
             }
 
             var sprAtlasAsset = SpineAtlasAsset.CreateRuntimeInstance(atlasTextAsset, materials, true);
-            var attachmentLoader = new AtlasAttachmentLoader(sprAtlasAsset.GetAtlas());
+            assetHandle.AtlasAsset = sprAtlasAsset;
+
+            var atlas = sprAtlasAsset.GetAtlas();
+            if (atlas != null && atlas.Pages != null)
+            {
+                for (var i = 0; i < atlas.Pages.Count; i++)
+                {
+                    var page = atlas.Pages[i];
+                    if (page != null && page.rendererObject is Material pageMat)
+                    {
+                        SprState.ConfigureStraightAlphaMode(pageMat, !page.pma);
+                    }
+                }
+            }
+
+            var attachmentLoader = new AtlasAttachmentLoader(atlas);
             var binary = new SkeletonBinary(attachmentLoader)
             {
                 Scale = scale
@@ -551,14 +939,17 @@ namespace ArisStudio.Spr
             skeletonData.Name = Path.GetFileNameWithoutExtension(skeletonName);
 
             var sprSkeletonDataAsset = ScriptableObject.CreateInstance<SkeletonDataAsset>();
+            assetHandle.SkeletonDataAsset = sprSkeletonDataAsset;
             sprSkeletonDataAsset.Clear();
             sprSkeletonDataAsset.atlasAssets = new AtlasAssetBase[] { sprAtlasAsset };
             sprSkeletonDataAsset.scale = scale;
             // SkeletonDataAsset.GetSkeletonData() rejects null skeletonJSON even when skeletonData is populated.
-            sprSkeletonDataAsset.skeletonJSON = new TextAsset(string.Empty)
+            var skelTextAsset = new TextAsset(string.Empty)
             {
                 name = skeletonName
             };
+            sprSkeletonDataAsset.skeletonJSON = skelTextAsset;
+            assetHandle.SkelTextAsset = skelTextAsset;
 
             var initMethod = typeof(SkeletonDataAsset).GetMethod(
                 "InitializeWithData",
@@ -632,46 +1023,137 @@ namespace ArisStudio.Spr
         private IEnumerator LoadAndCreateCharacterGameObject(string nameId, float scale, string charFolder, string[] charImgList,
             Material stateMaterial)
         {
+            var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
             var charSpriteDic = new Dictionary<string, Sprite>();
-            var charPath = Path.Combine(charDataPath, charFolder);
+            var createdTextures = new List<Texture2D>();
+            var createdSprites = new List<Sprite>();
+            Sprite firstSprite = null;
+            var trimmedFolder = (charFolder ?? string.Empty).Trim();
+
+            if (charImgList != null)
+            {
+                foreach (var i in charImgList)
+                {
+                    var sImg = i?.Trim();
+                    if (string.IsNullOrEmpty(sImg)) continue;
+
+                    var relSubPath = string.IsNullOrEmpty(trimmedFolder) ? sImg : $"{trimmedFolder}/{sImg}";
+                    if (!TryResolveAssetUri(charDataPath, relSubPath, out var imgUri, debugConsole))
+                    {
+                        DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
+                        yield break;
+                    }
+
+                    byte[] imageData;
+                    using (var uwr = UnityWebRequest.Get(imgUri))
+                    {
+                        yield return uwr.SendWebRequest();
+                        if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+                        {
+                            DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
+                            yield break;
+                        }
+                        if (!CheckWebRequestSuccess(uwr, imgUri, debugConsole))
+                        {
+                            DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
+                            yield break;
+                        }
+                        imageData = uwr.downloadHandler.data;
+                    }
+
+                    var texture = new Texture2D(1, 1);
+                    if (!texture.LoadImage(imageData))
+                    {
+                        RuntimeAssetRegistry.DestroyUnityObject(texture);
+                        DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
+                        var msg = $"Failed to decode character image: {imgUri}";
+                        Debug.LogError(msg);
+                        debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                        yield break;
+                    }
+
+                    var spriteKey = Path.GetFileNameWithoutExtension(sImg);
+                    texture.name = spriteKey;
+                    createdTextures.Add(texture);
+
+                    var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.4f));
+                    sprite.name = spriteKey;
+                    createdSprites.Add(sprite);
+
+                    charSpriteDic[spriteKey] = sprite;
+                    if (firstSprite == null)
+                    {
+                        firstSprite = sprite;
+                    }
+                }
+            }
+
+            if (charSpriteDic.Count == 0 || firstSprite == null)
+            {
+                DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
+                var msg = $"Failed to load character '{nameId}': no valid sprites loaded from '{trimmedFolder}'.";
+                Debug.LogError(msg);
+                debugConsole?.PrintLog($"<color=red>{msg}</color>");
+                yield break;
+            }
+
+            if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AssetRegistryScope, expectedVersion))
+            {
+                DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
+                yield break;
+            }
 
             var charBaseClone = Instantiate(sprBaseGo);
             charBaseClone.name = nameId;
             var charGo = charBaseClone.transform.Find("SprObject").gameObject;
             charGo.transform.localScale = new Vector3(scale, scale, 1);
 
-            var charSprite = charGo.AddComponent(typeof(SpriteRenderer)) as SpriteRenderer;
-
-            foreach (var i in charImgList)
+            var handle = new SpriteSetHandle
             {
-                var sImg = i.Trim();
-                if (sImg == string.Empty) continue;
+                RootObject = charBaseClone
+            };
+            handle.Sprites.AddRange(createdSprites);
+            handle.Textures.AddRange(createdTextures);
 
-                byte[] imageData;
-                using (var uwr = UnityWebRequest.Get($"{charPath}/{sImg}"))
+            Material initialMat = null;
+            if (stateMaterial != null)
+            {
+                initialMat = new Material(stateMaterial)
                 {
-                    yield return uwr.SendWebRequest();
-                    imageData = uwr.downloadHandler.data;
-                }
-
-                var texture = new Texture2D(1, 1);
-                texture.LoadImage(imageData);
-                charSpriteDic.Add(
-                    sImg.Trim().Split('.')[0],
-                    Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.4f)));
+                    name = stateMaterial.name + " (Instance)",
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                SprState.ConfigureStraightAlphaMode(initialMat, true);
+                handle.Materials.Add(initialMat);
             }
 
+            var charSprite = charGo.AddComponent(typeof(SpriteRenderer)) as SpriteRenderer;
             if (charSprite != null)
             {
-                charSprite.sprite = charSpriteDic.First().Value;
-                charSprite.material = stateMaterial;
+                charSprite.sprite = firstSprite;
+                if (initialMat != null)
+                {
+                    charSprite.sharedMaterial = initialMat;
+                }
             }
 
             charGo.GetComponent<SprState>().CharInit(charSpriteDic, defMaterial, commMaterial);
             charGo.GetComponent<OldSprEmotion>().InitEmoticon(scale);
 
-            RegisterLoadedSpr(nameId, charGo);
+            RegisterLoadedSpr(nameId, charGo, handle);
             charGo.SetActive(false);
+        }
+
+        public void DimAllActiveCharacters()
+        {
+            for (var i = 0; i < showList.Count; i++)
+            {
+                var s = showList[i];
+                if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
+                var sprState = sprGo.GetComponent<SprState>();
+                if (sprState == null || sprState.IsComm || sprState.IsAnySilhouette) continue;
+                sprState.HighLight(0.7f);
+            }
         }
 
         public void TextWithHl(string nameId)
@@ -1474,15 +1956,18 @@ namespace ArisStudio.Spr
                 case "x":
                 {
                     if (l.Length >= 4 &&
-                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out var defaultZ, out var slotScale))
                     {
                         var sprMove = sprGo.GetComponent<SprMove>();
                         if (sprMove != null)
                         {
                             sprMove.SetX(targetX);
-                            sprMove.ApplySlotTransform(slotY, slotScale);
-                            ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
-                            EnsureCharacterSortingOrderMatchesRow(id, sprGo);
+                            if (isNamedSlot)
+                            {
+                                sprMove.ApplySlotTransform(slotY, slotScale);
+                                ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
+                                EnsureCharacterSortingOrderMatchesRow(id, sprGo);
+                            }
                         }
                         positionedSprites.Add(id);
                     }
@@ -1508,7 +1993,7 @@ namespace ArisStudio.Spr
                 case "movex":
                 {
                     if (l.Length >= 4 &&
-                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out var defaultZ, out var slotScale))
                     {
                         var speed = 0f;
                         if (l.Length >= 5 && !TryParseFloat(l[4], out speed))
@@ -1519,9 +2004,12 @@ namespace ArisStudio.Spr
                         var sprMove = sprGo.GetComponent<SprMove>();
                         if (sprMove != null)
                         {
-                            sprMove.ApplySlotTransform(slotY, slotScale);
-                            ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
-                            EnsureCharacterSortingOrderMatchesRow(id, sprGo);
+                            if (isNamedSlot)
+                            {
+                                sprMove.ApplySlotTransform(slotY, slotScale);
+                                ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
+                                EnsureCharacterSortingOrderMatchesRow(id, sprGo);
+                            }
                             sprMove.Move2X(targetX, speed);
                         }
                         positionedSprites.Add(id);

@@ -1,13 +1,14 @@
 using System;
 using System.Collections;
 using System.Globalization;
+using ArisStudio.Core;
 using ArisStudio.Image;
 using ArisStudio.Spr;
 using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
 {
-    public class CameraController : MonoBehaviour
+    public class CameraController : MonoBehaviour, ISnappableStageModule
     {
         public DebugConsole debugConsole;
         public ImageFactory imageFactory;
@@ -24,6 +25,8 @@ namespace ArisStudio.ScreenEffect
         private float currentZoom = 1f;
         private Vector2 currentOffset = Vector2.zero;
         private Vector2 shakeOffset = Vector2.zero;
+        private float pendingTargetZoom = 1f;
+        private Vector2 pendingTargetOffset = Vector2.zero;
         private bool needsIdentitySync;
 
         private Coroutine zoomCoroutine;
@@ -62,6 +65,44 @@ namespace ArisStudio.ScreenEffect
             currentZoom = 1f;
             currentOffset = Vector2.zero;
             shakeOffset = Vector2.zero;
+            pendingTargetZoom = 1f;
+            pendingTargetOffset = Vector2.zero;
+            needsIdentitySync = true;
+            ApplyLockstepTransform();
+        }
+
+        public bool HasActiveTransition =>
+            zoomCoroutine != null ||
+            moveCoroutine != null ||
+            shakeCoroutine != null ||
+            resetCoroutine != null;
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (!HasActiveTransition) return;
+
+            var hadReset = resetCoroutine != null;
+            var hadZoom = zoomCoroutine != null;
+            var hadMove = moveCoroutine != null;
+            var hadShake = shakeCoroutine != null;
+
+            StopAllCameraCoroutines();
+
+            if (hadReset)
+            {
+                currentZoom = 1f;
+                currentOffset = Vector2.zero;
+                shakeOffset = Vector2.zero;
+                pendingTargetZoom = 1f;
+                pendingTargetOffset = Vector2.zero;
+            }
+            else
+            {
+                if (hadZoom) currentZoom = pendingTargetZoom;
+                if (hadMove) currentOffset = pendingTargetOffset;
+                if (hadShake) shakeOffset = Vector2.zero;
+            }
+
             needsIdentitySync = true;
             ApplyLockstepTransform();
         }
@@ -87,11 +128,20 @@ namespace ArisStudio.ScreenEffect
 
         /// <summary>
         /// 官方 5 锚点 ZMC (Zoom/Move Camera)：
-        /// anchor 支持 Center / LeftTop / LeftBottom / RightTop / RightBottom；
+        /// anchor 支持 Center (zmc/#zmc) / LeftTop (zmlt/#zmlt) / LeftBottom (zmlb/#zmlb) /
+        /// RightTop (zmrt/#zmrt) / RightBottom (zmrb/#zmrb)；
         /// sizeX1440 相对官方基准宽 2960 计算缩放 zoom = 2960 / sizeX1440；
-        /// posX1440 / posY1440 以官方 1440p 像素为单位换算为世界坐标偏移。
+        /// posX1440 / posY1440 以官方 1440p 像素为单位换算为世界坐标偏移；
+        /// slide 默认使用官方 UIScenarioBgControl 的 Linear 缓动，smooth=true 时使用 EaseOutQuad。
         /// </summary>
-        public void ApplyZmc(string anchor, bool instant, float duration, float posX1440, float posY1440, float sizeX1440)
+        public void ApplyZmc(
+            string anchor,
+            bool instant,
+            float duration,
+            float posX1440,
+            float posY1440,
+            float sizeX1440 = OfficialScenarioSpace.ReferenceDesignWidth,
+            bool smooth = false)
         {
             EnsureCameraAndStage();
             SyncAspectOrthoSize();
@@ -112,29 +162,42 @@ namespace ArisStudio.ScreenEffect
                 var normalized = anchor.Trim().ToLowerInvariant();
                 switch (normalized)
                 {
+                    case "zmlt":
+                    case "#zmlt":
                     case "lefttop":
                     case "topleft":
                     case "lt":
                         anchorOffsetX = -halfW * spanFactor;
                         anchorOffsetY = halfH * spanFactor;
                         break;
+                    case "zmlb":
+                    case "#zmlb":
                     case "leftbottom":
                     case "bottomleft":
                     case "lb":
                         anchorOffsetX = -halfW * spanFactor;
                         anchorOffsetY = -halfH * spanFactor;
                         break;
+                    case "zmrt":
+                    case "#zmrt":
                     case "righttop":
                     case "topright":
                     case "rt":
                         anchorOffsetX = halfW * spanFactor;
                         anchorOffsetY = halfH * spanFactor;
                         break;
+                    case "zmrb":
+                    case "#zmrb":
                     case "rightbottom":
                     case "bottomright":
                     case "rb":
                         anchorOffsetX = halfW * spanFactor;
                         anchorOffsetY = -halfH * spanFactor;
+                        break;
+                    case "zmc":
+                    case "#zmc":
+                    case "center":
+                    case "c":
                         break;
                 }
             }
@@ -144,8 +207,9 @@ namespace ArisStudio.ScreenEffect
                 anchorOffsetY + posY1440 * OfficialScenarioSpace.WorldUnitsPerPixel);
 
             var effectiveDuration = instant ? 0f : Mathf.Max(0f, duration);
-            ZoomTo(targetZoom, effectiveDuration, EaseMode.EaseOutQuad);
-            MoveTo(targetOffset, effectiveDuration, EaseMode.EaseOutQuad);
+            var easeMode = smooth ? EaseMode.EaseOutQuad : EaseMode.Linear;
+            ZoomTo(targetZoom, effectiveDuration, easeMode);
+            MoveTo(targetOffset, effectiveDuration, easeMode);
         }
 
         public void ShakeOfficial(float intensity = 1f, float duration = ImageShake.OfficialDuration)
@@ -216,10 +280,24 @@ namespace ArisStudio.ScreenEffect
                         var zmcAnchor = tokens[2];
                         var zmcInstant = tokens[3].Equals("instant", StringComparison.OrdinalIgnoreCase) ||
                                          tokens[3].Equals("true", StringComparison.OrdinalIgnoreCase);
-                        var zmcSizeX = tokens.Length >= 8 && TryParseFloat(tokens[7], out var parsedSizeX)
-                            ? parsedSizeX
-                            : OfficialScenarioSpace.ReferenceDesignWidth;
-                        ApplyZmc(zmcAnchor, zmcInstant, zmcDur, zmcX, zmcY, zmcSizeX);
+                        var zmcSizeX = OfficialScenarioSpace.ReferenceDesignWidth;
+                        var zmcSmooth = false;
+                        for (var i = 7; i < tokens.Length; i++)
+                        {
+                            var tok = tokens[i];
+                            if (tok.Equals("smooth", StringComparison.OrdinalIgnoreCase) ||
+                                tok.Equals("smoothstep", StringComparison.OrdinalIgnoreCase) ||
+                                tok.Equals("easeout", StringComparison.OrdinalIgnoreCase) ||
+                                tok.Equals("easeoutquad", StringComparison.OrdinalIgnoreCase))
+                            {
+                                zmcSmooth = true;
+                            }
+                            else if (i == 7 && TryParseFloat(tok, out var parsedSizeX))
+                            {
+                                zmcSizeX = parsedSizeX;
+                            }
+                        }
+                        ApplyZmc(zmcAnchor, zmcInstant, zmcDur, zmcX, zmcY, zmcSizeX, zmcSmooth);
                     }
                     break;
 
@@ -277,6 +355,7 @@ namespace ArisStudio.ScreenEffect
         {
             StopCoroutineSafe(ref resetCoroutine);
             StopCoroutineSafe(ref zoomCoroutine);
+            pendingTargetZoom = targetZoom;
             needsIdentitySync = true;
 
             if (duration <= 0f)
@@ -293,6 +372,7 @@ namespace ArisStudio.ScreenEffect
         {
             StopCoroutineSafe(ref resetCoroutine);
             StopCoroutineSafe(ref moveCoroutine);
+            pendingTargetOffset = targetOffset;
             needsIdentitySync = true;
 
             if (duration <= 0f)
@@ -341,6 +421,8 @@ namespace ArisStudio.ScreenEffect
         {
             StopAllCameraCoroutines();
             shakeOffset = Vector2.zero;
+            pendingTargetZoom = 1f;
+            pendingTargetOffset = Vector2.zero;
             needsIdentitySync = true;
             imageFactory?.ResetBgTransform(duration);
 

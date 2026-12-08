@@ -29,26 +29,31 @@ namespace ArisStudio.ScreenEffect
 
             if (slTimer < slSeconds) return;
 
-            slTimer = 0;
-            speedLine.enabled = false;
+            slTimer = 0f;
+            if (speedLine != null) speedLine.enabled = false;
             sl = false;
         }
 
         public void Initialize()
         {
-            curtain.HideD();
-            speedLine.enabled = false;
-            smokeFront.SetActive(false);
-            smokeBack.SetActive(false);
-            dust.SetActive(false);
-            snow.SetActive(false);
-            rain.SetActive(false);
-            shot.SetActive(false);
+            sl = false;
+            slTimer = 0f;
+            if (curtain != null) curtain.HideD();
+            if (speedLine != null) speedLine.enabled = false;
+            if (smokeFront != null) smokeFront.SetActive(false);
+            if (smokeBack != null) smokeBack.SetActive(false);
+            if (dust != null) dust.SetActive(false);
+            if (snow != null) snow.SetActive(false);
+            if (rain != null) rain.SetActive(false);
+            if (shot != null) shot.SetActive(false);
         }
 
         public void ScreenEffectCommand(string sec)
         {
-            var l = sec.Split(' ');
+            if (string.IsNullOrWhiteSpace(sec)) return;
+            var l = sec.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (l.Length < 2) return;
+
             switch (l[0])
             {
                 #region Old ScreenEffect Command
@@ -57,12 +62,12 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "show":
-                            smokeBack.SetActive(true);
-                            smokeFront.SetActive(true);
+                            if (smokeBack != null) smokeBack.SetActive(true);
+                            if (smokeFront != null) smokeFront.SetActive(true);
                             break;
                         case "hide":
-                            smokeBack.SetActive(false);
-                            smokeFront.SetActive(false);
+                            if (smokeBack != null) smokeBack.SetActive(false);
+                            if (smokeFront != null) smokeFront.SetActive(false);
                             break;
                     }
 
@@ -72,10 +77,10 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "show":
-                            dust.SetActive(true);
+                            if (dust != null) dust.SetActive(true);
                             break;
                         case "hide":
-                            dust.SetActive(false);
+                            if (dust != null) dust.SetActive(false);
                             break;
                     }
 
@@ -85,10 +90,10 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "show":
-                            snow.SetActive(true);
+                            if (snow != null) snow.SetActive(true);
                             break;
                         case "hide":
-                            snow.SetActive(false);
+                            if (snow != null) snow.SetActive(false);
                             break;
                     }
 
@@ -98,16 +103,17 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "show":
-                            rain.SetActive(true);
+                            if (rain != null) rain.SetActive(true);
                             break;
                         case "hide":
-                            rain.SetActive(false);
+                            if (rain != null) rain.SetActive(false);
                             break;
                     }
 
                     break;
 
                 case "speedline":
+                    if (speedLine == null) break;
                     switch (l[1])
                     {
                         case "show":
@@ -115,12 +121,16 @@ namespace ArisStudio.ScreenEffect
                             break;
                         case "hide":
                             speedLine.enabled = false;
+                            sl = false;
                             break;
                         case "s":
-                            slTimer = 0;
-                            slSeconds = float.Parse(l[2]);
-                            speedLine.enabled = true;
-                            sl = true;
+                            if (l.Length >= 3 && TryParseFloat(l[2], out var parsedSlSec))
+                            {
+                                slTimer = 0f;
+                                slSeconds = parsedSlSec;
+                                speedLine.enabled = true;
+                                sl = true;
+                            }
                             break;
                     }
 
@@ -129,11 +139,11 @@ namespace ArisStudio.ScreenEffect
                 #endregion
 
                 case "curtain":
+                    if (curtain == null) break;
                     switch (l[1])
                     {
                         case "show":
-                            if (l.Length >= 3 &&
-                                float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var showSec))
+                            if (l.Length >= 3 && TryParseFloat(l[2], out var showSec))
                             {
                                 curtain.Show(showSec);
                             }
@@ -143,8 +153,7 @@ namespace ArisStudio.ScreenEffect
                             }
                             break;
                         case "hide":
-                            if (l.Length >= 3 &&
-                                float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var hideSec))
+                            if (l.Length >= 3 && TryParseFloat(l[2], out var hideSec))
                             {
                                 curtain.Hide(hideSec);
                             }
@@ -160,7 +169,10 @@ namespace ArisStudio.ScreenEffect
                             curtain.HideD();
                             break;
                         case "a":
-                            curtain.Alpha(float.Parse(l[2]));
+                            if (l.Length >= 3 && TryParseFloat(l[2], out var alpha))
+                            {
+                                curtain.Alpha(alpha);
+                            }
                             break;
                         case "black":
                             curtain.Black();
@@ -172,7 +184,10 @@ namespace ArisStudio.ScreenEffect
                             curtain.Red();
                             break;
                         case "color":
-                            curtain.SetColor(l[2]);
+                            if (l.Length >= 3)
+                            {
+                                curtain.SetColor(l[2]);
+                            }
                             break;
                     }
 
@@ -182,65 +197,73 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "shot":
-                            shot.SetActive(false);
-                            shot.SetActive(true);
+                            if (shot != null)
+                            {
+                                shot.SetActive(false);
+                                shot.SetActive(true);
+                            }
                             break;
 
                         case "smoke":
+                            if (l.Length < 3) break;
                             switch (l[2])
                             {
                                 case "show":
-                                    smokeBack.SetActive(true);
-                                    smokeFront.SetActive(true);
+                                    if (smokeBack != null) smokeBack.SetActive(true);
+                                    if (smokeFront != null) smokeFront.SetActive(true);
                                     break;
                                 case "hide":
-                                    smokeBack.SetActive(false);
-                                    smokeFront.SetActive(false);
+                                    if (smokeBack != null) smokeBack.SetActive(false);
+                                    if (smokeFront != null) smokeFront.SetActive(false);
                                     break;
                             }
 
                             break;
 
                         case "dust":
+                            if (l.Length < 3) break;
                             switch (l[2])
                             {
                                 case "show":
-                                    dust.SetActive(true);
+                                    if (dust != null) dust.SetActive(true);
                                     break;
                                 case "hide":
-                                    dust.SetActive(false);
+                                    if (dust != null) dust.SetActive(false);
                                     break;
                             }
 
                             break;
 
                         case "snow":
+                            if (l.Length < 3) break;
                             switch (l[2])
                             {
                                 case "show":
-                                    snow.SetActive(true);
+                                    if (snow != null) snow.SetActive(true);
                                     break;
                                 case "hide":
-                                    snow.SetActive(false);
+                                    if (snow != null) snow.SetActive(false);
                                     break;
                             }
 
                             break;
 
                         case "rain":
+                            if (l.Length < 3) break;
                             switch (l[2])
                             {
                                 case "show":
-                                    rain.SetActive(true);
+                                    if (rain != null) rain.SetActive(true);
                                     break;
                                 case "hide":
-                                    rain.SetActive(false);
+                                    if (rain != null) rain.SetActive(false);
                                     break;
                             }
 
                             break;
 
                         case "speedline":
+                            if (l.Length < 3 || speedLine == null) break;
                             switch (l[2])
                             {
                                 case "show":
@@ -248,12 +271,16 @@ namespace ArisStudio.ScreenEffect
                                     break;
                                 case "hide":
                                     speedLine.enabled = false;
+                                    sl = false;
                                     break;
                                 case "s":
-                                    slTimer = 0;
-                                    slSeconds = float.Parse(l[3]);
-                                    speedLine.enabled = true;
-                                    sl = true;
+                                    if (l.Length >= 4 && TryParseFloat(l[3], out var screenSlSec))
+                                    {
+                                        slTimer = 0f;
+                                        slSeconds = screenSlSec;
+                                        speedLine.enabled = true;
+                                        sl = true;
+                                    }
                                     break;
                             }
 
@@ -262,6 +289,11 @@ namespace ArisStudio.ScreenEffect
 
                     break;
             }
+        }
+
+        private static bool TryParseFloat(string token, out float value)
+        {
+            return float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
     }
 }
