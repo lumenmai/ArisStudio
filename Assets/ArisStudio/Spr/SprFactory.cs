@@ -20,11 +20,23 @@ namespace ArisStudio.Spr
         private GameObject sprBaseGo;
 
         private string sprDataPath, charDataPath;
-        private const float SprScale = 0.01236364f;
+        // 官方 Spine 缩放：0.01 * 111 * WorldUnitsPerPixel = 1 / 75 = 0.013333333f
+        private const float SprScale = 0.01f * 111f * OfficialScenarioSpace.WorldUnitsPerPixel;
 
+        // 官方动态说话/出场置顶层级段（后排 1..99，前排 100..999，严格低于情绪气泡层与 FrontSide >= 2000）
+        private const int BackRowSortingOrderMin = 1;
+        private const int BackRowSortingOrderMax = 99;
+        private const int FrontRowSortingOrderMin = 100;
+        private const int FrontRowSortingOrderMax = 999;
+        private const int FrontSideMinSortingOrder = 2000;
 
         Dictionary<string, GameObject> ssList = new Dictionary<string, GameObject>();
         private readonly Dictionary<string, string> idToAssetName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> spriteSortingOrders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private int nextCharacterSortingOrder = 1;
+        private int nextBackRowSortingOrder = BackRowSortingOrderMin;
+        private int nextFrontRowSortingOrder = FrontRowSortingOrderMin;
+        private bool frontSideSortingEnsured;
         // Dictionary<string, GameObject> charList = new Dictionary<string, GameObject>();
 
         List<string> showList = new List<string>();
@@ -33,7 +45,7 @@ namespace ArisStudio.Spr
         private bool autoLayoutEnabled = false;
         private float autoLayoutSpeed = 0f;
 
-        // 官方 UIScenarioNew 槽位坐标 (1440p NGUI px * WorldUnitsPerPixel = 1/72)
+        // 官方 UIScenarioNew 槽位坐标 (2960x1440 Constraint.Fit -> 16:9 1665px * WorldUnitsPerPixel = 20/1665)
         private const float SlotF1X = -925f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotF2X = -435f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotF3X = 0f;
@@ -45,20 +57,22 @@ namespace ArisStudio.Spr
         private const float SlotBackY = 185f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotBackScale = 0.8f;
 
+        // SFill/Comm/Glitch 均为 ZWrite Off，统一 z=0 配合 sortingOrder 排序可彻底消除深度拦截与 Z-fighting
         private static readonly float[] Layout1X = { SlotF3X };
-        private static readonly float[] Layout1Z = { 0.3f };
+        private static readonly float[] Layout1Z = { 0f };
         private static readonly float[] Layout2X = { SlotF2X, SlotF4X };
-        private static readonly float[] Layout2Z = { 0.2f, 0.2f };
+        private static readonly float[] Layout2Z = { 0f, 0f };
         private static readonly float[] Layout3X = { SlotF1X, SlotF3X, SlotF5X };
-        private static readonly float[] Layout3Z = { 0.1f, 0.3f, 0.1f };
+        private static readonly float[] Layout3Z = { 0f, 0f, 0f };
         private static readonly float[] Layout4X = { SlotF1X, SlotF2X, SlotF4X, SlotF5X };
-        private static readonly float[] Layout4Z = { 0.1f, 0.2f, 0.2f, 0.1f };
+        private static readonly float[] Layout4Z = { 0f, 0f, 0f, 0f };
         private static readonly float[] Layout5X = { SlotF1X, SlotF2X, SlotF3X, SlotF4X, SlotF5X };
-        private static readonly float[] Layout5Z = { 0.1f, 0.2f, 0.3f, 0.2f, 0.1f };
+        private static readonly float[] Layout5Z = { 0f, 0f, 0f, 0f, 0f };
 
         private void Start()
         {
             sprBaseGo = GameObject.Find("SprBase").gameObject;
+            EnsureFrontSideCanvasAboveCharacters();
         }
 
         public void SetSprDataPath(string rootPath)
@@ -78,10 +92,131 @@ namespace ArisStudio.Spr
 
             ssList.Clear();
             idToAssetName.Clear();
+            spriteSortingOrders.Clear();
+            nextCharacterSortingOrder = 1;
+            nextBackRowSortingOrder = BackRowSortingOrderMin;
+            nextFrontRowSortingOrder = FrontRowSortingOrderMin;
             showList.Clear();
             positionedSprites.Clear();
             autoLayoutEnabled = false;
             autoLayoutSpeed = 0f;
+        }
+
+        private void EnsureFrontSideCanvasAboveCharacters()
+        {
+            if (frontSideSortingEnsured) return;
+            var frontSideGo = GameObject.Find("FrontSide");
+            if (frontSideGo == null) return;
+
+            var frontCanvas = frontSideGo.GetComponent<Canvas>();
+            if (frontCanvas != null && frontCanvas.sortingOrder < FrontSideMinSortingOrder)
+            {
+                frontCanvas.sortingOrder = FrontSideMinSortingOrder;
+            }
+            frontSideSortingEnsured = true;
+        }
+
+        private void PromoteCharacterSortingOrder(string id, GameObject sprGo)
+        {
+            if (string.IsNullOrEmpty(id) || sprGo == null) return;
+            EnsureFrontSideCanvasAboveCharacters();
+
+            var sprMove = sprGo.GetComponent<SprMove>();
+            var isBackRow = sprMove != null && sprMove.IsBackRow;
+            var bandMin = isBackRow ? BackRowSortingOrderMin : FrontRowSortingOrderMin;
+            var bandMax = isBackRow ? BackRowSortingOrderMax : FrontRowSortingOrderMax;
+
+            // 若该角色已处于目标排的最高层级，无需重复递增计数器
+            if (spriteSortingOrders.TryGetValue(id, out var existingOrder) &&
+                existingOrder >= bandMin && existingOrder <= bandMax)
+            {
+                var currentTop = (isBackRow ? nextBackRowSortingOrder : nextFrontRowSortingOrder) - 1;
+                if (existingOrder == currentTop)
+                {
+                    sprGo.GetComponent<SprState>()?.SetSortingOrder(existingOrder);
+                    return;
+                }
+            }
+
+            if (isBackRow)
+            {
+                if (nextBackRowSortingOrder > BackRowSortingOrderMax)
+                {
+                    CompactRowSortingOrders(true);
+                }
+                var order = Mathf.Clamp(nextBackRowSortingOrder++, BackRowSortingOrderMin, BackRowSortingOrderMax);
+                nextCharacterSortingOrder++;
+                spriteSortingOrders[id] = order;
+                sprGo.GetComponent<SprState>()?.SetSortingOrder(order);
+            }
+            else
+            {
+                if (nextFrontRowSortingOrder > FrontRowSortingOrderMax)
+                {
+                    CompactRowSortingOrders(false);
+                }
+                var order = Mathf.Clamp(nextFrontRowSortingOrder++, FrontRowSortingOrderMin, FrontRowSortingOrderMax);
+                nextCharacterSortingOrder++;
+                spriteSortingOrders[id] = order;
+                sprGo.GetComponent<SprState>()?.SetSortingOrder(order);
+            }
+        }
+
+        private void EnsureCharacterSortingOrderMatchesRow(string id, GameObject sprGo)
+        {
+            if (string.IsNullOrEmpty(id) || sprGo == null) return;
+            var sprMove = sprGo.GetComponent<SprMove>();
+            var isBackRow = sprMove != null && sprMove.IsBackRow;
+            var bandMin = isBackRow ? BackRowSortingOrderMin : FrontRowSortingOrderMin;
+            var bandMax = isBackRow ? BackRowSortingOrderMax : FrontRowSortingOrderMax;
+
+            if (!spriteSortingOrders.TryGetValue(id, out var currentOrder) ||
+                currentOrder < bandMin || currentOrder > bandMax)
+            {
+                PromoteCharacterSortingOrder(id, sprGo);
+            }
+            else
+            {
+                sprGo.GetComponent<SprState>()?.SetSortingOrder(currentOrder);
+            }
+        }
+
+        private void CompactRowSortingOrders(bool isBackRow)
+        {
+            var bandMin = isBackRow ? BackRowSortingOrderMin : FrontRowSortingOrderMin;
+            var bandMax = isBackRow ? BackRowSortingOrderMax : FrontRowSortingOrderMax;
+
+            var rowEntries = new List<(string id, GameObject go, int order)>();
+            foreach (var kv in ssList)
+            {
+                if (kv.Value == null) continue;
+                var sprMove = kv.Value.GetComponent<SprMove>();
+                var entryBackRow = sprMove != null && sprMove.IsBackRow;
+                if (entryBackRow != isBackRow) continue;
+
+                var existing = spriteSortingOrders.TryGetValue(kv.Key, out var o) ? o : bandMin;
+                rowEntries.Add((kv.Key, kv.Value, existing));
+            }
+
+            rowEntries.Sort((a, b) => a.order.CompareTo(b.order));
+
+            var cursor = bandMin;
+            for (var i = 0; i < rowEntries.Count; i++)
+            {
+                var assigned = Mathf.Min(cursor, bandMax - 1);
+                spriteSortingOrders[rowEntries[i].id] = assigned;
+                rowEntries[i].go.GetComponent<SprState>()?.SetSortingOrder(assigned);
+                if (cursor < bandMax - 1) cursor++;
+            }
+
+            if (isBackRow)
+            {
+                nextBackRowSortingOrder = cursor;
+            }
+            else
+            {
+                nextFrontRowSortingOrder = cursor;
+            }
         }
 
         public bool HasLoadedSpr(string id)
@@ -96,10 +231,12 @@ namespace ArisStudio.Spr
                 var oldRoot = existingGo.transform.parent != null ? existingGo.transform.parent.gameObject : existingGo;
                 showList.Remove(nameId);
                 positionedSprites.Remove(nameId);
+                spriteSortingOrders.Remove(nameId);
                 Destroy(oldRoot);
             }
 
             ssList[nameId] = sprGo;
+            EnsureCharacterSortingOrderMatchesRow(nameId, sprGo);
         }
 
         public bool TryGetCharacterAssetName(string id, out string assetName)
@@ -297,7 +434,14 @@ namespace ArisStudio.Spr
                 heightWorld = 2436.6f * appliedScale;
             }
 
-            sprGo.transform.localPosition = new Vector3(0f, 0.8f + 0.01f * heightWorld, 0f);
+            // 官方固定 Char_Pos = (-33, -880) px 相对 Slot_*/TweenController 原点 (SlotPivotWorldY)，不再随骨架高度浮动
+            const float officialCharPosX = -33f;
+            const float officialCharPosY = -880f;
+            var wuPerPx = OfficialScenarioSpace.WorldUnitsPerPixel;
+            sprGo.transform.localPosition = new Vector3(
+                officialCharPosX * wuPerPx,
+                OfficialScenarioSpace.SlotPivotWorldY + officialCharPosY * wuPerPx,
+                0f);
 
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove != null)
@@ -535,9 +679,15 @@ namespace ArisStudio.Spr
             foreach (var s in showList)
             {
                 if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
+                var isSpeaker = s == nameId;
+                if (isSpeaker)
+                {
+                    PromoteCharacterSortingOrder(s, sprGo);
+                }
+
                 var sprState = sprGo.GetComponent<SprState>();
                 if (sprState == null || sprState.IsComm) continue;
-                if (s == nameId)
+                if (isSpeaker)
                 {
                     sprState.HighLight(1);
                 }
@@ -571,40 +721,40 @@ namespace ArisStudio.Spr
             {
                 case "f1":
                     x = SlotF1X;
-                    defaultZ = 0.1f;
+                    defaultZ = 0f;
                     return true;
                 case "f2":
                     x = SlotF2X;
-                    defaultZ = 0.2f;
+                    defaultZ = 0f;
                     return true;
                 case "f3":
                     x = SlotF3X;
-                    defaultZ = 0.3f;
+                    defaultZ = 0f;
                     return true;
                 case "f4":
                     x = SlotF4X;
-                    defaultZ = 0.2f;
+                    defaultZ = 0f;
                     return true;
                 case "f5":
                     x = SlotF5X;
-                    defaultZ = 0.1f;
+                    defaultZ = 0f;
                     return true;
                 case "b1":
                     x = SlotB1X;
                     y = SlotBackY;
-                    defaultZ = 0.0f;
+                    defaultZ = 0f;
                     slotScale = SlotBackScale;
                     return true;
                 case "b2":
                     x = SlotB2X;
                     y = SlotBackY;
-                    defaultZ = 0.0f;
+                    defaultZ = 0f;
                     slotScale = SlotBackScale;
                     return true;
                 case "b3":
                     x = SlotB3X;
                     y = SlotBackY;
-                    defaultZ = 0.0f;
+                    defaultZ = 0f;
                     slotScale = SlotBackScale;
                     return true;
                 default:
@@ -737,6 +887,7 @@ namespace ArisStudio.Spr
             sprMove.SetX(targetX);
             sprMove.ApplySlotTransform(slotY, slotScale);
             ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+            EnsureCharacterSortingOrderMatchesRow(id, sprGo);
             positionedSprites.Add(id);
         }
 
@@ -764,6 +915,7 @@ namespace ArisStudio.Spr
             }
 
             AddToShowList(id);
+            PromoteCharacterSortingOrder(id, sprGo);
             SetSpriteVisibilityDirect(sprGo, true);
             sprMove.SlideInFromSide(fromRight, targetX);
         }
@@ -780,16 +932,49 @@ namespace ArisStudio.Spr
             });
         }
 
-        private void FallDownSprite(string id, GameObject sprGo, bool toRight)
+        private static bool TryParseFallDownAutoHideArg(string token, out bool autoHide)
+        {
+            autoHide = true;
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            switch (token.Trim().ToLowerInvariant())
+            {
+                case "keep":
+                case "nohide":
+                case "stay":
+                case "false":
+                case "0":
+                    autoHide = false;
+                    return true;
+                case "auto":
+                case "autohide":
+                case "hide":
+                case "true":
+                case "1":
+                    autoHide = true;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private void FallDownSprite(string id, GameObject sprGo, bool toRight, bool autoHide)
         {
             var sprAnim = sprGo.GetComponent<SprAnimation>();
             if (sprAnim == null) return;
 
-            sprAnim.FallDown(toRight, () =>
+            if (autoHide)
             {
-                SetSpriteVisibilityDirect(sprGo, false);
-                RemoveFromShowList(id);
-            });
+                sprAnim.FallDown(toRight, () =>
+                {
+                    SetSpriteVisibilityDirect(sprGo, false);
+                    RemoveFromShowList(id);
+                }, restoreBaselineOnComplete: true);
+            }
+            else
+            {
+                sprAnim.FallDown(toRight, null, restoreBaselineOnComplete: false);
+            }
         }
 
         private void AddToShowList(string id)
@@ -862,7 +1047,7 @@ namespace ArisStudio.Spr
                     default:
                         var t = (float)i / (count - 1);
                         targetX = Mathf.Lerp(SlotF1X, SlotF5X, t);
-                        targetZ = 0.1f + 0.2f * (1f - Mathf.Abs(2f * t - 1f));
+                        targetZ = 0f;
                         break;
                 }
 
@@ -991,18 +1176,21 @@ namespace ArisStudio.Spr
                 return;
             }
 
-            if ((l[1] == "hide" || l[1] == "hideD") && l[2].Equals("all", StringComparison.OrdinalIgnoreCase))
+            if ((l[1].Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                 l[1].Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
+                !ssList.ContainsKey(l[1]) &&
+                TryIsBatchTargetToken(l[2]))
             {
-                var direct = l[1] == "hideD";
-                if (ssList.TryGetValue(l[2], out var allSprGo) && allSprGo != null)
+                var direct = l[1].Equals("hideD", StringComparison.OrdinalIgnoreCase);
+                if (ssList.TryGetValue(l[2], out var namedSprGo) && namedSprGo != null)
                 {
                     if (direct)
                     {
-                        SetSpriteVisibilityDirect(allSprGo, false);
+                        SetSpriteVisibilityDirect(namedSprGo, false);
                     }
                     else
                     {
-                        var sprState = allSprGo.GetComponent<SprState>();
+                        var sprState = namedSprGo.GetComponent<SprState>();
                         if (sprState != null) sprState.Hide();
                     }
                     RemoveFromShowList(l[2]);
@@ -1010,7 +1198,7 @@ namespace ArisStudio.Spr
                 }
                 else
                 {
-                    HideAllSprites(direct);
+                    ExecuteSpriteCommand(l[2], direct ? "hideD" : "hide", l, sCommand);
                 }
 
                 return;
@@ -1052,14 +1240,95 @@ namespace ArisStudio.Spr
             }
         }
 
+        private static bool TryIsBatchTargetToken(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            switch (token.Trim().ToLowerInvariant())
+            {
+                case "all":
+                case "#all":
+                case "front":
+                case "all_front":
+                case "back":
+                case "all_back":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryResolveBatchTargets(string id, out List<string> targets, out bool isAllSelector)
+        {
+            targets = null;
+            isAllSelector = false;
+            if (string.IsNullOrWhiteSpace(id) || ssList.ContainsKey(id)) return false;
+
+            var normalizedId = id.Trim().ToLowerInvariant();
+            bool wantFront;
+            bool wantBack;
+            switch (normalizedId)
+            {
+                case "all":
+                case "#all":
+                    isAllSelector = true;
+                    wantFront = true;
+                    wantBack = true;
+                    break;
+                case "front":
+                case "all_front":
+                    wantFront = true;
+                    wantBack = false;
+                    break;
+                case "back":
+                case "all_back":
+                    wantFront = false;
+                    wantBack = true;
+                    break;
+                default:
+                    return false;
+            }
+
+            targets = new List<string>(showList.Count);
+            for (var i = 0; i < showList.Count; i++)
+            {
+                var candidateId = showList[i];
+                if (!ssList.TryGetValue(candidateId, out var candidateGo) || candidateGo == null) continue;
+                var sprMove = candidateGo.GetComponent<SprMove>();
+                var isBackRow = sprMove != null && sprMove.IsBackRow;
+                if ((isBackRow && wantBack) || (!isBackRow && wantFront))
+                {
+                    targets.Add(candidateId);
+                }
+            }
+
+            return true;
+        }
+
         private void ExecuteSpriteCommand(string id, string verb, string[] l, string sprCommand)
         {
             var normalizedVerb = (verb ?? string.Empty).Trim().ToLowerInvariant();
-            if ((normalizedVerb == "hide" || normalizedVerb == "hided") &&
-                id.Equals("all", StringComparison.OrdinalIgnoreCase) &&
-                !ssList.ContainsKey(id))
+            if (TryResolveBatchTargets(id, out var batchTargets, out var isAllSelector))
             {
-                HideAllSprites(normalizedVerb == "hided");
+                if (isAllSelector && (normalizedVerb == "hide" || normalizedVerb == "hided"))
+                {
+                    HideAllSprites(normalizedVerb == "hided");
+                    return;
+                }
+
+                for (var i = 0; i < batchTargets.Count; i++)
+                {
+                    var targetId = batchTargets[i];
+                    if (ssList.TryGetValue(targetId, out var targetGo) && targetGo != null)
+                    {
+                        ExecuteSingleSpriteCommand(targetId, targetGo, normalizedVerb, l, suppressAutoLayout: true);
+                    }
+                }
+
+                if ((normalizedVerb == "hide" || normalizedVerb == "hided") &&
+                    autoLayoutEnabled && showList.Count > 0)
+                {
+                    ApplyLayout(autoLayoutSpeed);
+                }
                 return;
             }
 
@@ -1072,6 +1341,16 @@ namespace ArisStudio.Spr
                 return;
             }
 
+            ExecuteSingleSpriteCommand(id, sprGo, normalizedVerb, l, suppressAutoLayout: false);
+        }
+
+        private void ExecuteSingleSpriteCommand(
+            string id,
+            GameObject sprGo,
+            string normalizedVerb,
+            string[] l,
+            bool suppressAutoLayout)
+        {
             switch (normalizedVerb)
             {
                 // SprState
@@ -1094,6 +1373,8 @@ namespace ArisStudio.Spr
                         sprMove.SetX(sprMove.GetX());
                     }
 
+                    PromoteCharacterSortingOrder(id, sprGo);
+
                     if (normalizedVerb == "showd")
                     {
                         SetSpriteVisibilityDirect(sprGo, true);
@@ -1104,7 +1385,7 @@ namespace ArisStudio.Spr
                     }
 
                     AddToShowList(id);
-                    if (!hasExplicitPos && autoLayoutEnabled)
+                    if (!suppressAutoLayout && !hasExplicitPos && autoLayoutEnabled)
                     {
                         ApplyLayout(autoLayoutSpeed);
                     }
@@ -1115,14 +1396,14 @@ namespace ArisStudio.Spr
                 {
                     sprGo.GetComponent<SprState>().Hide();
                     RemoveFromShowList(id);
-                    if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
+                    if (!suppressAutoLayout && autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
                 case "hided":
                 {
                     SetSpriteVisibilityDirect(sprGo, false);
                     RemoveFromShowList(id);
-                    if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
+                    if (!suppressAutoLayout && autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
                 case "hl":
@@ -1201,6 +1482,7 @@ namespace ArisStudio.Spr
                             sprMove.SetX(targetX);
                             sprMove.ApplySlotTransform(slotY, slotScale);
                             ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+                            EnsureCharacterSortingOrderMatchesRow(id, sprGo);
                         }
                         positionedSprites.Add(id);
                     }
@@ -1225,15 +1507,21 @@ namespace ArisStudio.Spr
                 case "move":
                 case "movex":
                 {
-                    if (l.Length >= 5 &&
-                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale) &&
-                        TryParseFloat(l[4], out var speed))
+                    if (l.Length >= 4 &&
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
                     {
+                        var speed = 0f;
+                        if (l.Length >= 5 && !TryParseFloat(l[4], out speed))
+                        {
+                            break;
+                        }
+
                         var sprMove = sprGo.GetComponent<SprMove>();
                         if (sprMove != null)
                         {
                             sprMove.ApplySlotTransform(slotY, slotScale);
                             ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
+                            EnsureCharacterSortingOrderMatchesRow(id, sprGo);
                             sprMove.Move2X(targetX, speed);
                         }
                         positionedSprites.Add(id);
@@ -1299,10 +1587,28 @@ namespace ArisStudio.Spr
                             SlideSpriteOut(id, sprGo, true);
                             break;
                         case "falldownl":
-                            FallDownSprite(id, sprGo, false);
+                        {
+                            var autoHide = l.Length < 4 || !TryParseFallDownAutoHideArg(l[3], out var parsedAutoHide) || parsedAutoHide;
+                            FallDownSprite(id, sprGo, false, autoHide);
                             break;
+                        }
                         case "falldownr":
-                            FallDownSprite(id, sprGo, true);
+                        {
+                            var autoHide = l.Length < 4 || !TryParseFallDownAutoHideArg(l[3], out var parsedAutoHide) || parsedAutoHide;
+                            FallDownSprite(id, sprGo, true, autoHide);
+                            break;
+                        }
+                        case "falldownlauto":
+                            FallDownSprite(id, sprGo, false, true);
+                            break;
+                        case "falldownrauto":
+                            FallDownSprite(id, sprGo, true, true);
+                            break;
+                        case "falldownlkeep":
+                            FallDownSprite(id, sprGo, false, false);
+                            break;
+                        case "falldownrkeep":
+                            FallDownSprite(id, sprGo, true, false);
                             break;
                         case "stiff":
                             sprGo.GetComponent<SprAnimation>()?.Stiff();
@@ -1336,6 +1642,17 @@ namespace ArisStudio.Spr
                         {
                             var enabled = l.Length < 4 || !TryParseAutoLayoutToggle(l[3], out var parsedToggle) || parsedToggle;
                             sprGo.GetComponent<SprState>()?.SetGlitch(enabled);
+                            break;
+                        }
+                        case "filter":
+                        {
+                            var mode = l.Length >= 4 ? l[3] : "none";
+                            var amount = 1f;
+                            if (l.Length >= 5 && TryParseFloat(l[4], out var parsedAmount))
+                            {
+                                amount = Mathf.Clamp01(parsedAmount);
+                            }
+                            sprGo.GetComponent<SprState>()?.SetColorFilter(mode, amount);
                             break;
                         }
                         case "closed":

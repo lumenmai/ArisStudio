@@ -107,7 +107,7 @@ namespace ArisStudio
             "Heart", "Respond", "Music", "Twinkle", "Upset",
             "Sweat", "Dot", "Chat", "Exclaim", "Surprise",
             "Question", "Shy", "Angry", "Steam", "Sigh",
-            "Sad", "Bulb", "Anxiety", "Think", "Zzz"
+            "Sad", "Bulb", "Tear", "Anxiety", "Think", "Zzz"
         };
 
         private static readonly HashSet<string> KnownActionVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

@@ -9,8 +9,9 @@ namespace ArisStudio.Spr
         public GameObject sprBase;
 
         //Move
-        private float moveX, moveY, distanceX;
-        private float moveXSpeed, moveYSpeed;
+        private float moveX, moveY;
+        private float moveXStart, moveXDuration, moveXElapsed;
+        private float moveYSpeed;
         private bool xMoving, yMoving;
 
         //Shake
@@ -31,15 +32,52 @@ namespace ArisStudio.Spr
         private float closeTargetScale = 1f;
         private Coroutine closeCoroutine;
 
-        //Slot transform (前排 F1..F5: offsetY=0, scale=1; 后排 B1..B3: offsetY=+185/72, scale=0.8)
+        //Slot transform (前排 F1..F5: offsetY=0, scale=1; 后排 B1..B3: offsetY=+185*wuPerPx, scale=0.8)
         private float slotOffsetY;
         private float slotScale = 1f;
         private float appliedCompositeScale = 1f;
         private float appliedCompositeDeltaY;
         private float compositePivotDistanceY = -OfficialScenarioSpace.SlotPivotWorldY;
 
-        //Slide (官方 Slot TweenPosition：0.6s 定长二次 Ease-Out)
+        //Slide (官方 Slot TweenPosition：0.6s 定长二次 Ease-Out，全部 8 槽位起终点像素值来自 UIScenarioNew.prefab)
         public const float OfficialSlideDuration = 0.6f;
+        private const float DefaultSlideEndpointPx = 3000f;
+        private const float SlotMatchToleranceWorld = 0.5f;
+
+        private readonly struct OfficialSlotSlideSpec
+        {
+            public readonly float SlotPx;
+            public readonly float AppearFromRightPx; // al
+            public readonly float AppearFromLeftPx;  // ar
+            public readonly float DisappearLeftPx;   // dl
+            public readonly float DisappearRightPx;  // dr
+
+            public OfficialSlotSlideSpec(float slotPx, float alPx, float arPx, float dlPx, float drPx)
+            {
+                SlotPx = slotPx;
+                AppearFromRightPx = alPx;
+                AppearFromLeftPx = arPx;
+                DisappearLeftPx = dlPx;
+                DisappearRightPx = drPx;
+            }
+        }
+
+        private static readonly OfficialSlotSlideSpec[] FrontSlotSlideSpecs =
+        {
+            new OfficialSlotSlideSpec(-925f, 3500f, -2500f, -3000f, 3500f), // F1
+            new OfficialSlotSlideSpec(-435f, 3200f, -2333f, -3000f, 3200f), // F2
+            new OfficialSlotSlideSpec(   0f, 2331f, -3000f, -3000f, 3000f), // F3
+            new OfficialSlotSlideSpec( 435f, 3000f, -3000f, -3000f, 3200f), // F4
+            new OfficialSlotSlideSpec( 925f, 3000f, -3000f, -3000f, 3200f), // F5
+        };
+
+        private static readonly OfficialSlotSlideSpec[] BackSlotSlideSpecs =
+        {
+            new OfficialSlotSlideSpec(-535f, 3200f, -2333f, -3000f, 3200f), // B1
+            new OfficialSlotSlideSpec(   0f, 3000f, -3000f, -3000f, 3000f), // B2
+            new OfficialSlotSlideSpec( 535f, 3000f, -3000f, -3000f, 3200f), // B3
+        };
+
         private Coroutine slideCoroutine;
         private float slideTargetX;
 
@@ -61,7 +99,13 @@ namespace ArisStudio.Spr
             }
 
             CompleteCloseUpTween();
-            xMoving = false;
+            if (xMoving)
+            {
+                var tf = GetTargetTransform();
+                var pos = tf.localPosition;
+                tf.localPosition = new Vector3(moveX, pos.y, pos.z);
+                xMoving = false;
+            }
         }
 
         private Transform GetTargetTransform()
@@ -82,19 +126,19 @@ namespace ArisStudio.Spr
         {
             if (xMoving)
             {
-                if (Mathf.Abs(moveX - sprBase.transform.localPosition.x) <= 0.1f)
+                var tf = GetTargetTransform();
+                moveXElapsed += Time.deltaTime;
+                if (moveXDuration <= 0f || moveXElapsed >= moveXDuration)
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = new Vector3(moveX, sbLp.y, sbLp.z);
-                    sprBase.transform.localPosition = sbLp;
+                    var sbLp = tf.localPosition;
+                    tf.localPosition = new Vector3(moveX, sbLp.y, sbLp.z);
                     xMoving = false;
                 }
                 else
                 {
-                    var sbLp = sprBase.transform.localPosition;
-                    sbLp = Vector3.MoveTowards(sbLp, new Vector3(moveX, sbLp.y, sbLp.z),
-                        moveXSpeed * Mathf.Sin(Time.deltaTime * Mathf.PI * Mathf.Abs(moveX - sbLp.x) / distanceX));
-                    sprBase.transform.localPosition = sbLp;
+                    var eased = OfficialScenarioSpace.EaseOutQuad(moveXElapsed / moveXDuration);
+                    var sbLp = tf.localPosition;
+                    tf.localPosition = new Vector3(Mathf.LerpUnclamped(moveXStart, moveX, eased), sbLp.y, sbLp.z);
                 }
             }
 
@@ -198,24 +242,80 @@ namespace ArisStudio.Spr
             sprBase.transform.localPosition = sbLp;
         }
 
-        public void Move2X(float x, float speed)
+        /// <summary>
+        /// 槽位间水平移动：默认走官方 0.6s 帧率无关二次 Ease-Out；若指定正数 speed 则按 distance/speed 计算时长同样走 Ease-Out。
+        /// </summary>
+        public void Move2X(float x, float speed = 0f)
         {
             StopSlideCoroutine();
+            var tf = GetTargetTransform();
+            var startX = tf.localPosition.x;
+            var dist = Mathf.Abs(x - startX);
             moveX = x;
-            distanceX = Mathf.Abs(moveX - GetTargetTransform().localPosition.x);
-            moveXSpeed = speed;
+
+            if (dist <= 1e-4f || !gameObject.activeInHierarchy)
+            {
+                var pos = tf.localPosition;
+                tf.localPosition = new Vector3(x, pos.y, pos.z);
+                xMoving = false;
+                return;
+            }
+
+            moveXStart = startX;
+            moveXElapsed = 0f;
+            moveXDuration = speed > 0f
+                ? Mathf.Max(0.05f, dist / speed)
+                : OfficialSlideDuration;
             xMoving = true;
         }
 
+        private float ResolveSlideEndpointX(bool isSlideIn, bool isRightDirection, float referenceX)
+        {
+            var wuPerPx = OfficialScenarioSpace.WorldUnitsPerPixel;
+            var specs = IsBackRow ? BackSlotSlideSpecs : FrontSlotSlideSpecs;
+            var bestIndex = -1;
+            var bestDist = float.MaxValue;
+            for (var i = 0; i < specs.Length; i++)
+            {
+                var dist = Mathf.Abs(referenceX - specs[i].SlotPx * wuPerPx);
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    bestIndex = i;
+                }
+            }
+
+            float endpointPx;
+            if (bestIndex >= 0 && bestDist <= SlotMatchToleranceWorld)
+            {
+                var spec = specs[bestIndex];
+                if (isSlideIn)
+                {
+                    endpointPx = isRightDirection ? spec.AppearFromRightPx : spec.AppearFromLeftPx;
+                }
+                else
+                {
+                    endpointPx = isRightDirection ? spec.DisappearRightPx : spec.DisappearLeftPx;
+                }
+            }
+            else
+            {
+                endpointPx = isRightDirection ? DefaultSlideEndpointPx : -DefaultSlideEndpointPx;
+            }
+
+            return endpointPx * wuPerPx;
+        }
+
         /// <summary>
-        /// 侧滑入场 (ar/al)：官方 0.6s 定长二次 Ease-Out。speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
+        /// 侧滑入场 (ar/al)：官方 0.6s 定长二次 Ease-Out，起点按官方 UIScenarioNew 8 槽位像素值换算。
+        /// speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
         /// </summary>
         public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f)
         {
             StopSlideCoroutine();
             xMoving = false;
 
-            var startX = fromRight ? 22f : -22f;
+            var startX = ResolveSlideEndpointX(true, fromRight, targetX);
             var tf = GetTargetTransform();
             var pos = tf.localPosition;
             tf.localPosition = new Vector3(startX, pos.y, pos.z);
@@ -231,15 +331,17 @@ namespace ArisStudio.Spr
         }
 
         /// <summary>
-        /// 侧滑退场 (dl/dr)：官方 0.6s 定长二次 Ease-Out。speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
+        /// 侧滑退场 (dl/dr)：官方 0.6s 定长二次 Ease-Out，终点按官方 UIScenarioNew 8 槽位像素值换算。
+        /// speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
         /// </summary>
         public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f)
         {
             StopSlideCoroutine();
             xMoving = false;
 
-            var endX = toRight ? 22f : -22f;
             var tf = GetTargetTransform();
+            var currentX = tf.localPosition.x;
+            var endX = ResolveSlideEndpointX(false, toRight, currentX);
 
             if (!gameObject.activeInHierarchy || speed <= 0f)
             {
@@ -250,7 +352,7 @@ namespace ArisStudio.Spr
             }
 
             slideTargetX = endX;
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(tf.localPosition.x, endX, OfficialSlideDuration, onComplete));
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(currentX, endX, OfficialSlideDuration, onComplete));
         }
 
         private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float duration, Action onComplete)

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using Spine;
 using Spine.Unity;
 using UnityEngine;
 
@@ -24,6 +25,8 @@ namespace ArisStudio.Spr
         private bool isWhiteSilhouette;
         private bool isGlitch;
         private float currentHighlight = 1f;
+        private int colorFilterMode;
+        private float colorFilterAmount;
 
         private bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
 
@@ -36,13 +39,16 @@ namespace ArisStudio.Spr
         private const float MaxBlinkInterval = 4.5f;
         private const float DoubleBlinkChance = 0.35f;
         private const float DoubleBlinkGap = 0.05f;
+        private const int EyeBlinkTrackIndex = 2;
 
         //Show, Hide
         private float showTimer, hideTimer;
-        private const float ChangeShowTime = 1.0f;
-        private const float ChangeHideTime = 0.6f;
+        private const float ChangeShowTime = 0.35f;
+        private const float ChangeHideTime = 0.35f;
 
         private bool showing, hiding;
+        private float currentFadeAlpha = 1f;
+        private float fadeStartAlpha = 1f;
 
         private bool isSpr;
 
@@ -54,6 +60,8 @@ namespace ArisStudio.Spr
 
         private static readonly int BlackPointId = Shader.PropertyToID("_Black");
         private static readonly int GlitchIntensityId = Shader.PropertyToID("_GlitchIntensity");
+        private static readonly int ColorFilterModeId = Shader.PropertyToID("_ColorFilterMode");
+        private static readonly int ColorFilterAmountId = Shader.PropertyToID("_ColorFilterAmount");
 
         // Official BA "Unlit/RGB Glitch" shader for ScenarioCharacterShapes.Glitch.
         private const string RgbGlitchShaderResource = "ArisStudioRgbGlitch";
@@ -150,22 +158,58 @@ namespace ArisStudio.Spr
             return template != null && template.HasProperty(FillColorId) ? template.GetColor(FillColorId) : Color.black;
         }
 
+        /// <summary>解析单角色滤镜模式：0=None, 1=Gray, 2=Sepia。</summary>
+        public static bool TryParseColorFilterMode(string mode, out int filterMode)
+        {
+            filterMode = 0;
+            if (string.IsNullOrWhiteSpace(mode))
+            {
+                return true;
+            }
+
+            switch (mode.Trim().ToLowerInvariant())
+            {
+                case "none":
+                case "off":
+                case "clear":
+                case "reset":
+                case "normal":
+                case "0":
+                    filterMode = 0;
+                    return true;
+                case "gray":
+                case "grey":
+                case "grayscale":
+                case "1":
+                    filterMode = 1;
+                    return true;
+                case "sepia":
+                case "nostalgia":
+                case "2":
+                    filterMode = 2;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         // Update is called once per frame
         private void Update()
         {
-            if (isEyeClose)
+            if (isEyeClose && sa != null && sa.AnimationState != null && !string.IsNullOrEmpty(eyeCloseName))
             {
                 closeTimer += Time.deltaTime;
                 if (closeTimer >= nextBlinkInterval)
                 {
-                    var firstBlink = sa.AnimationState.AddAnimation(1, eyeCloseName, false, 0);
+                    var firstBlink = sa.AnimationState.SetAnimation(EyeBlinkTrackIndex, eyeCloseName, false);
                     if (UnityEngine.Random.value < DoubleBlinkChance)
                     {
                         float secondDelay = firstBlink?.Animation != null
                             ? firstBlink.Animation.Duration + DoubleBlinkGap
                             : DoubleBlinkGap;
-                        sa.AnimationState.AddAnimation(1, eyeCloseName, false, secondDelay);
+                        sa.AnimationState.AddAnimation(EyeBlinkTrackIndex, eyeCloseName, false, secondDelay);
                     }
+                    sa.AnimationState.AddEmptyAnimation(EyeBlinkTrackIndex, 0f, 0f);
 
                     ResetBlinkTimer();
                 }
@@ -176,87 +220,34 @@ namespace ArisStudio.Spr
                 showTimer += Time.deltaTime;
                 if (showTimer >= ChangeShowTime)
                 {
-                    showTimer = 0;
+                    showTimer = 0f;
                     showing = false;
-                    ApplyCurrentVisualState();
+                    currentFadeAlpha = 1f;
+                    ApplyVisualWithAlpha(1f);
                 }
                 else
                 {
                     var progress = Mathf.Clamp01(showTimer / ChangeShowTime);
-                    if (isGlitch)
-                    {
-                        ApplyGlitchMaterialsVisual(progress);
-                    }
-                    else if (IsComm)
-                    {
-                        var rgb = isSilhouette ? 0f : 1f;
-                        SetCommMaterialsColor(new Color(rgb, rgb, rgb, progress));
-                    }
-                    else if (isWhiteSilhouette)
-                    {
-                        // 纯白剪影入场：保持全填充，填充色由默认黑渐变到白
-                        mpb.SetFloat(FillPhase, 1f);
-                        mpb.SetColor(FillColorId, Color.Lerp(GetDefaultFillColor(defaultTemplateMaterial), Color.white, progress));
-                        md.SetPropertyBlock(mpb);
-                    }
-                    else
-                    {
-                        var targetFill = isSilhouette ? 1f : (1f - currentHighlight);
-                        mpb.SetFloat(FillPhase, Mathf.Lerp(1f, targetFill, progress));
-                        md.SetPropertyBlock(mpb);
-                    }
+                    currentFadeAlpha = Mathf.Lerp(fadeStartAlpha, 1f, progress);
+                    ApplyVisualWithAlpha(currentFadeAlpha);
                 }
             }
-
             else if (hiding)
             {
                 hideTimer += Time.deltaTime;
                 if (hideTimer >= ChangeHideTime)
                 {
-                    hideTimer = 0;
-                    if (isGlitch)
-                    {
-                        ApplyGlitchMaterialsVisual(0f);
-                    }
-                    else if (IsComm)
-                    {
-                        var rgb = isSilhouette ? 0f : 1f;
-                        SetCommMaterialsColor(new Color(rgb, rgb, rgb, 0f));
-                    }
-                    else
-                    {
-                        mpb.Clear();
-                        mpb.SetFloat(FillPhase, 1f);
-                        md.SetPropertyBlock(mpb);
-                    }
-
+                    hideTimer = 0f;
                     hiding = false;
-                    sa.gameObject.SetActive(false);
+                    currentFadeAlpha = 0f;
+                    ApplyVisualWithAlpha(0f);
+                    (sa != null ? sa.gameObject : gameObject).SetActive(false);
                 }
                 else
                 {
                     var progress = Mathf.Clamp01(hideTimer / ChangeHideTime);
-                    if (isGlitch)
-                    {
-                        ApplyGlitchMaterialsVisual(1f - progress);
-                    }
-                    else if (IsComm)
-                    {
-                        var rgb = isSilhouette ? 0f : 1f;
-                        SetCommMaterialsColor(new Color(rgb, rgb, rgb, 1f - progress));
-                    }
-                    else if (isWhiteSilhouette)
-                    {
-                        mpb.SetFloat(FillPhase, 1f);
-                        mpb.SetColor(FillColorId, Color.Lerp(Color.white, GetDefaultFillColor(defaultTemplateMaterial), progress));
-                        md.SetPropertyBlock(mpb);
-                    }
-                    else
-                    {
-                        var startFill = isSilhouette ? 1f : (1f - currentHighlight);
-                        mpb.SetFloat(FillPhase, Mathf.Lerp(startFill, 1f, progress));
-                        md.SetPropertyBlock(mpb);
-                    }
+                    currentFadeAlpha = Mathf.Lerp(fadeStartAlpha, 0f, progress);
+                    ApplyVisualWithAlpha(currentFadeAlpha);
                 }
             }
         }
@@ -293,6 +284,10 @@ namespace ArisStudio.Spr
             isWhiteSilhouette = false;
             isGlitch = false;
             currentHighlight = 1f;
+            colorFilterMode = 0;
+            colorFilterAmount = 0f;
+            currentFadeAlpha = 1f;
+            fadeStartAlpha = 1f;
             initialAtlasMaterials = null;
             defaultSlotMaterials = null;
             commSlotMaterials = null;
@@ -320,6 +315,10 @@ namespace ArisStudio.Spr
             isWhiteSilhouette = false;
             isGlitch = false;
             currentHighlight = 1f;
+            colorFilterMode = 0;
+            colorFilterAmount = 0f;
+            currentFadeAlpha = 1f;
+            fadeStartAlpha = 1f;
         }
 
         private void CaptureInitialSlotMaterials()
@@ -491,26 +490,54 @@ namespace ArisStudio.Spr
             }
         }
 
+        private void ApplyColorFilterToMaterials(Material[] mats)
+        {
+            if (mats == null) return;
+            for (var i = 0; i < mats.Length; i++)
+            {
+                var mat = mats[i];
+                if (mat == null) continue;
+                if (mat.HasProperty(ColorFilterModeId))
+                {
+                    mat.SetFloat(ColorFilterModeId, colorFilterMode);
+                }
+                if (mat.HasProperty(ColorFilterAmountId))
+                {
+                    mat.SetFloat(ColorFilterAmountId, colorFilterAmount);
+                }
+            }
+        }
+
         private void ApplyCurrentVisualState()
         {
+            ApplyVisualWithAlpha(currentFadeAlpha);
+        }
+
+        private void ApplyVisualWithAlpha(float fadeAlpha)
+        {
             if (md == null) return;
+            var alpha = Mathf.Clamp01(fadeAlpha);
             if (isGlitch)
             {
-                ApplyGlitchMaterialsVisual(1f);
+                ApplyGlitchMaterialsVisual(alpha);
                 md.SetPropertyBlock(null);
             }
             else if (IsComm)
             {
                 var rgb = isSilhouette ? 0f : 1f;
-                var alpha = IsAnySilhouette ? 1f : currentHighlight;
-                SetCommMaterialsColor(new Color(rgb, rgb, rgb, alpha));
+                var targetAlpha = (IsAnySilhouette ? 1f : currentHighlight) * alpha;
+                SetCommMaterialsColor(new Color(rgb, rgb, rgb, targetAlpha));
                 ApplyCommShapeParamsToSlots();
+                ApplyColorFilterToMaterials(GetCommMaterials());
                 md.SetPropertyBlock(null);
             }
             else
             {
                 if (mpb == null) mpb = new MaterialPropertyBlock();
                 mpb.Clear();
+                mpb.SetColor(Color1, new Color(1f, 1f, 1f, alpha));
+                mpb.SetFloat(ColorFilterModeId, colorFilterMode);
+                mpb.SetFloat(ColorFilterAmountId, colorFilterAmount);
                 if (isWhiteSilhouette)
                 {
                     mpb.SetColor(FillColorId, Color.white);
@@ -518,11 +545,67 @@ namespace ArisStudio.Spr
                 }
                 else
                 {
+                    mpb.SetColor(FillColorId, GetDefaultFillColor(defaultTemplateMaterial));
                     var fillPhase = isSilhouette ? 1f : Mathf.Clamp01(1f - currentHighlight);
                     mpb.SetFloat(FillPhase, fillPhase);
                 }
                 md.SetPropertyBlock(mpb);
             }
+        }
+
+        /// <summary>单角色独立滤镜：mode 支持 none|gray|sepia，amount 为 0..1 强度。</summary>
+        public void SetColorFilter(string mode, float amount = 1f)
+        {
+            if (!TryParseColorFilterMode(mode, out var parsedMode))
+            {
+                Debug.LogWarning($"[ArisStudio] Unknown character color filter mode: {mode}");
+                return;
+            }
+
+            var clampedAmount = parsedMode == 0 ? 0f : Mathf.Clamp01(amount);
+            if (clampedAmount <= 0f)
+            {
+                parsedMode = 0;
+            }
+
+            colorFilterMode = parsedMode;
+            colorFilterAmount = clampedAmount;
+
+            if (isSpr)
+            {
+                ApplyCurrentVisualState();
+            }
+            else if (cs != null)
+            {
+                cs.SetColorFilter(mode, amount);
+            }
+        }
+
+        public void SetSortingOrder(int order)
+        {
+            if (isSpr)
+            {
+                if (md == null) md = GetComponent<MeshRenderer>();
+                if (md != null)
+                {
+                    md.sortingOrder = order;
+                }
+            }
+            else if (cs != null)
+            {
+                cs.SetSortingOrder(order);
+            }
+        }
+
+        public int GetSortingOrder()
+        {
+            if (isSpr)
+            {
+                if (md == null) md = GetComponent<MeshRenderer>();
+                return md != null ? md.sortingOrder : 0;
+            }
+
+            return cs != null ? cs.GetSortingOrder() : 0;
         }
 
         public void SetSignal(bool enabled)
@@ -618,31 +701,18 @@ namespace ArisStudio.Spr
             if (isSpr)
             {
                 if (mpb == null) mpb = new MaterialPropertyBlock();
+                var targetGo = sa != null ? sa.gameObject : gameObject;
+                var startAlpha = targetGo.activeSelf && hiding ? currentFadeAlpha : 0f;
                 hiding = false;
                 hideTimer = 0f;
                 showTimer = 0f;
+                fadeStartAlpha = startAlpha;
+                currentFadeAlpha = startAlpha;
                 showing = true;
-                if (isGlitch)
-                {
-                    ApplyGlitchMaterialsVisual(0f);
-                    if (md != null) md.SetPropertyBlock(null);
-                }
-                else if (IsComm)
-                {
-                    var rgb = isSilhouette ? 0f : 1f;
-                    SetCommMaterialsColor(new Color(rgb, rgb, rgb, 0f));
-                    ApplyCommShapeParamsToSlots();
-                }
-                else if (md != null)
-                {
-                    mpb.Clear();
-                    mpb.SetFloat(FillPhase, 1f);
-                    md.SetPropertyBlock(mpb);
-                }
-
-                (sa != null ? sa.gameObject : gameObject).SetActive(true);
+                ApplyVisualWithAlpha(currentFadeAlpha);
+                targetGo.SetActive(true);
             }
-            else
+            else if (cs != null)
             {
                 cs.Show();
             }
@@ -652,13 +722,25 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
+                var targetGo = sa != null ? sa.gameObject : gameObject;
+                if (!targetGo.activeSelf)
+                {
+                    showing = false;
+                    hiding = false;
+                    currentFadeAlpha = 0f;
+                    return;
+                }
+
                 if (mpb == null) mpb = new MaterialPropertyBlock();
+                var startAlpha = showing ? currentFadeAlpha : 1f;
                 showing = false;
                 showTimer = 0f;
                 hideTimer = 0f;
+                fadeStartAlpha = startAlpha;
+                currentFadeAlpha = startAlpha;
                 hiding = true;
             }
-            else
+            else if (cs != null)
             {
                 cs.Hide();
             }
@@ -672,6 +754,8 @@ namespace ArisStudio.Spr
                 hiding = false;
                 showTimer = 0f;
                 hideTimer = 0f;
+                currentFadeAlpha = setVisible ? 1f : 0f;
+                fadeStartAlpha = currentFadeAlpha;
 
                 if (setVisible && md != null)
                 {
@@ -715,28 +799,184 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                if (stateName.EndsWith("01"))
+                if (sa == null || sa.skeleton == null || sa.AnimationState == null) return;
+
+                isEyeClose = false;
+                eyeCloseName = null;
+                ResetBlinkTimer();
+                sa.AnimationState.ClearTrack(EyeBlinkTrackIndex);
+
+                var resolvedBlink = ResolveEyeCloseAnimation(stateName);
+                if (!string.IsNullOrEmpty(resolvedBlink))
                 {
-                    isEyeClose = false;
-                    ResetBlinkTimer();
-                    foreach (var a in sa.skeleton.Data.Animations.Where(a => a.Name.EndsWith("lose_" + stateName)))
-                    {
-                        eyeCloseName = a.Name;
-                        isEyeClose = true;
-                    }
-                }
-                else
-                {
-                    isEyeClose = false;
-                    ResetBlinkTimer();
+                    eyeCloseName = resolvedBlink;
+                    isEyeClose = true;
                 }
 
                 sa.AnimationState.SetAnimation(1, stateName, true);
             }
-            else
+            else if (cs != null)
             {
                 cs.SetState(stateName);
             }
+        }
+
+        private string ResolveEyeCloseAnimation(string stateName)
+        {
+            if (string.IsNullOrWhiteSpace(stateName) || sa == null || sa.skeleton == null || sa.skeleton.Data == null)
+            {
+                return null;
+            }
+
+            if (IsClosedEyeStateName(stateName))
+            {
+                return null;
+            }
+
+            var data = sa.skeleton.Data;
+            var animations = data.Animations;
+            if (animations == null || animations.Count == 0)
+            {
+                return null;
+            }
+
+            var eyeCloseCandidates = new List<Spine.Animation>();
+            Spine.Animation exactMatch = null;
+            Spine.Animation default01Match = null;
+
+            for (var i = 0; i < animations.Count; i++)
+            {
+                var anim = animations.Items[i];
+                if (anim == null || string.IsNullOrEmpty(anim.Name)) continue;
+                var name = anim.Name;
+                var isEyeCloseAnim = name.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     name.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!isEyeCloseAnim) continue;
+
+                eyeCloseCandidates.Add(anim);
+
+                if (name.Equals("Eye_Close_" + stateName, StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith("lose_" + stateName, StringComparison.OrdinalIgnoreCase))
+                {
+                    exactMatch = anim;
+                }
+
+                if (name.Equals("Eye_Close_01", StringComparison.OrdinalIgnoreCase))
+                {
+                    default01Match = anim;
+                }
+            }
+
+            if (exactMatch != null && !exactMatch.Name.Equals(stateName, StringComparison.OrdinalIgnoreCase))
+            {
+                return exactMatch.Name;
+            }
+
+            Spine.Animation fallback = default01Match;
+            if (fallback == null && eyeCloseCandidates.Count == 1)
+            {
+                fallback = eyeCloseCandidates[0];
+            }
+
+            if (fallback == null || fallback.Name.Equals(stateName, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            var stateAnim = data.FindAnimation(stateName);
+            if (IsClosedEyeExpressionAnimation(data, stateAnim, fallback))
+            {
+                return null;
+            }
+
+            return fallback.Name;
+        }
+
+        private static bool IsClosedEyeStateName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return true;
+            return name.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("close_eye", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("closeeye", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("wink", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("sleep", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("closed", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// 检测表情动画本身是否已将眼部切换为闭眼/隐藏睁眼图层，避免在闭眼类表情上错误叠加 Eye_Close 眨眼。
+        /// </summary>
+        private static bool IsClosedEyeExpressionAnimation(
+            SkeletonData data,
+            Spine.Animation stateAnim,
+            Spine.Animation eyeCloseAnim)
+        {
+            if (data == null || stateAnim == null || stateAnim.Timelines == null)
+            {
+                return false;
+            }
+
+            HashSet<int> blinkSlotIndices = null;
+            if (eyeCloseAnim != null && eyeCloseAnim.Timelines != null)
+            {
+                for (var i = 0; i < eyeCloseAnim.Timelines.Count; i++)
+                {
+                    if (eyeCloseAnim.Timelines.Items[i] is AttachmentTimeline blinkTl)
+                    {
+                        if (blinkSlotIndices == null) blinkSlotIndices = new HashSet<int>();
+                        blinkSlotIndices.Add(blinkTl.SlotIndex);
+                    }
+                }
+            }
+
+            var slots = data.Slots;
+            var timelines = stateAnim.Timelines;
+            for (var i = 0; i < timelines.Count; i++)
+            {
+                if (!(timelines.Items[i] is AttachmentTimeline attTl)) continue;
+
+                var slotIdx = attTl.SlotIndex;
+                var slotName = slots != null && slotIdx >= 0 && slotIdx < slots.Count && slots.Items[slotIdx] != null
+                    ? slots.Items[slotIdx].Name ?? string.Empty
+                    : string.Empty;
+                var isBlinkSlot = blinkSlotIndices != null && blinkSlotIndices.Contains(slotIdx);
+                var isEyeSlot = isBlinkSlot || slotName.IndexOf("eye", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                var attNames = attTl.AttachmentNames;
+                if (attNames == null) continue;
+                for (var j = 0; j < attNames.Length; j++)
+                {
+                    var attName = attNames[j];
+                    if (string.IsNullOrEmpty(attName))
+                    {
+                        // 表情隐藏了眨眼目标眼部槽位（常见于切换到独立闭眼图层），视为闭眼类表情
+                        if (isBlinkSlot)
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+
+                    if (attName.IndexOf("eye_close", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        attName.IndexOf("eyeclose", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        attName.IndexOf("close_eye", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        attName.IndexOf("wink", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        attName.IndexOf("sleep", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return true;
+                    }
+
+                    if (isEyeSlot &&
+                        (attName.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         attName.IndexOf("shut", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
     }
 }

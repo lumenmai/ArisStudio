@@ -12,16 +12,20 @@ namespace ArisStudio.Spr
 
         //Show, Hide
         private float showTimer, hideTimer;
-        private const float ChangeShowTime = 0.4f;
-        private const float ChangeHideTime = 0.4f;
+        private const float ChangeShowTime = 0.35f;
+        private const float ChangeHideTime = 0.35f;
 
         private bool showing, hiding;
+        private float currentFadeAlpha = 1f;
+        private float fadeStartAlpha = 1f;
 
         private bool isComm;
         private bool isSilhouette;
         private bool isWhiteSilhouette;
         private bool isGlitch;
         private float currentHighlight = 1f;
+        private int colorFilterMode;
+        private float colorFilterAmount;
         private Material defTemplateMaterial;
         private Material commTemplateMaterial;
         private Material defaultMaterialInstance;
@@ -34,6 +38,8 @@ namespace ArisStudio.Spr
         private static readonly int FillColorId = Shader.PropertyToID("_FillColor");
         private static readonly int BlackPointId = Shader.PropertyToID("_Black");
         private static readonly int GlitchIntensityId = Shader.PropertyToID("_GlitchIntensity");
+        private static readonly int ColorFilterModeId = Shader.PropertyToID("_ColorFilterMode");
+        private static readonly int ColorFilterAmountId = Shader.PropertyToID("_ColorFilterAmount");
 
         private bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
 
@@ -43,91 +49,36 @@ namespace ArisStudio.Spr
             if (showing)
             {
                 showTimer += Time.deltaTime;
-                if (showTimer >= ChangeShowTime || showTimer / ChangeShowTime >= 0.95f)
+                if (showTimer >= ChangeShowTime)
                 {
-                    showTimer = 0;
+                    showTimer = 0f;
                     showing = false;
-                    ApplyCurrentVisualState();
+                    currentFadeAlpha = 1f;
+                    ApplyVisualWithAlpha(1f);
                 }
                 else
                 {
                     var progress = Mathf.Clamp01(showTimer / ChangeShowTime);
-                    if (isGlitch)
-                    {
-                        ApplyGlitchVisual(progress);
-                    }
-                    else if (isComm)
-                    {
-                        var rgb = isSilhouette ? 0f : 1f;
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetColor(Color1, new Color(rgb, rgb, rgb, progress));
-                    }
-                    else if (isWhiteSilhouette)
-                    {
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetFloat(FillPhase, 1f);
-                        SetFillColor(Color.Lerp(SprState.GetDefaultFillColor(defTemplateMaterial), Color.white, progress));
-                    }
-                    else
-                    {
-                        var targetFill = isSilhouette ? 1f : (1f - currentHighlight);
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetFloat(FillPhase, Mathf.Lerp(1f, targetFill, progress));
-                    }
+                    currentFadeAlpha = Mathf.Lerp(fadeStartAlpha, 1f, progress);
+                    ApplyVisualWithAlpha(currentFadeAlpha);
                 }
             }
-
             else if (hiding)
             {
                 hideTimer += Time.deltaTime;
-                if (hideTimer >= ChangeHideTime || hideTimer / ChangeHideTime >= 0.95f)
+                if (hideTimer >= ChangeHideTime)
                 {
-                    hideTimer = 0;
-                    if (isGlitch)
-                    {
-                        ApplyGlitchVisual(0f);
-                    }
-                    else if (isComm)
-                    {
-                        var rgb = isSilhouette ? 0f : 1f;
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetColor(Color1, new Color(rgb, rgb, rgb, 0f));
-                    }
-                    else
-                    {
-                        SetFillColor(SprState.GetDefaultFillColor(defTemplateMaterial));
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetFloat(FillPhase, 1f);
-                    }
-
+                    hideTimer = 0f;
                     hiding = false;
+                    currentFadeAlpha = 0f;
+                    ApplyVisualWithAlpha(0f);
                     gameObject.SetActive(false);
                 }
                 else
                 {
                     var progress = Mathf.Clamp01(hideTimer / ChangeHideTime);
-                    if (isGlitch)
-                    {
-                        ApplyGlitchVisual(1f - progress);
-                    }
-                    else if (isComm)
-                    {
-                        var rgb = isSilhouette ? 0f : 1f;
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetColor(Color1, new Color(rgb, rgb, rgb, 1f - progress));
-                    }
-                    else if (isWhiteSilhouette)
-                    {
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetFloat(FillPhase, 1f);
-                        SetFillColor(Color.Lerp(Color.white, SprState.GetDefaultFillColor(defTemplateMaterial), progress));
-                    }
-                    else
-                    {
-                        var startFill = isSilhouette ? 1f : (1f - currentHighlight);
-                        var mat = sd.sharedMaterial;
-                        if (mat != null) mat.SetFloat(FillPhase, Mathf.Lerp(startFill, 1f, progress));
-                    }
+                    currentFadeAlpha = Mathf.Lerp(fadeStartAlpha, 0f, progress);
+                    ApplyVisualWithAlpha(currentFadeAlpha);
                 }
             }
         }
@@ -168,6 +119,10 @@ namespace ArisStudio.Spr
             isWhiteSilhouette = false;
             isGlitch = false;
             currentHighlight = 1f;
+            colorFilterMode = 0;
+            colorFilterAmount = 0f;
+            currentFadeAlpha = 1f;
+            fadeStartAlpha = 1f;
             sprState.IsComm = isComm;
         }
 
@@ -241,32 +196,99 @@ namespace ArisStudio.Spr
 
         private void ApplyCurrentVisualState()
         {
+            ApplyVisualWithAlpha(currentFadeAlpha);
+        }
+
+        private void ApplyVisualWithAlpha(float fadeAlpha)
+        {
             if (sd == null) return;
+            var alpha = Mathf.Clamp01(fadeAlpha);
             var mat = sd.sharedMaterial;
             if (isGlitch)
             {
-                ApplyGlitchVisual(1f);
+                ApplyGlitchVisual(alpha);
             }
             else if (isComm)
             {
                 var rgb = isSilhouette ? 0f : 1f;
-                var alpha = IsAnySilhouette ? 1f : currentHighlight;
+                var targetAlpha = (IsAnySilhouette ? 1f : currentHighlight) * alpha;
                 if (mat != null)
                 {
-                    mat.SetColor(Color1, new Color(rgb, rgb, rgb, alpha));
+                    mat.SetColor(Color1, new Color(rgb, rgb, rgb, targetAlpha));
                     SprState.ApplyCommShapeParams(mat, isWhiteSilhouette, commTemplateMaterial);
+                    ApplyColorFilterToMaterial(mat);
                 }
-            }
-            else if (isWhiteSilhouette)
-            {
-                SetFillColor(Color.white);
-                if (mat != null) mat.SetFloat(FillPhase, 1f);
             }
             else
             {
-                SetFillColor(SprState.GetDefaultFillColor(defTemplateMaterial));
-                if (mat != null) mat.SetFloat(FillPhase, isSilhouette ? 1f : Mathf.Clamp01(1f - currentHighlight));
+                if (mat != null)
+                {
+                    if (mat.HasProperty(Color1))
+                    {
+                        mat.SetColor(Color1, new Color(1f, 1f, 1f, alpha));
+                    }
+
+                    if (isWhiteSilhouette)
+                    {
+                        SetFillColor(Color.white);
+                        mat.SetFloat(FillPhase, 1f);
+                    }
+                    else
+                    {
+                        SetFillColor(SprState.GetDefaultFillColor(defTemplateMaterial));
+                        mat.SetFloat(FillPhase, isSilhouette ? 1f : Mathf.Clamp01(1f - currentHighlight));
+                    }
+
+                    ApplyColorFilterToMaterial(mat);
+                }
             }
+        }
+
+        private void ApplyColorFilterToMaterial(Material mat)
+        {
+            if (mat == null) return;
+            if (mat.HasProperty(ColorFilterModeId))
+            {
+                mat.SetFloat(ColorFilterModeId, colorFilterMode);
+            }
+            if (mat.HasProperty(ColorFilterAmountId))
+            {
+                mat.SetFloat(ColorFilterAmountId, colorFilterAmount);
+            }
+        }
+
+        public void SetColorFilter(string mode, float amount = 1f)
+        {
+            if (!SprState.TryParseColorFilterMode(mode, out var parsedMode))
+            {
+                Debug.LogWarning($"[ArisStudio] Unknown character color filter mode: {mode}");
+                return;
+            }
+
+            var clampedAmount = parsedMode == 0 ? 0f : Mathf.Clamp01(amount);
+            if (clampedAmount <= 0f)
+            {
+                parsedMode = 0;
+            }
+
+            colorFilterMode = parsedMode;
+            colorFilterAmount = clampedAmount;
+            ApplyCurrentVisualState();
+        }
+
+        public void SetSortingOrder(int order)
+        {
+            if (sd == null) sd = GetComponent<SpriteRenderer>();
+            if (sd != null)
+            {
+                sd.sortingOrder = order;
+            }
+        }
+
+        public int GetSortingOrder()
+        {
+            if (sd == null) sd = GetComponent<SpriteRenderer>();
+            return sd != null ? sd.sortingOrder : 0;
         }
 
         private void SetFillColor(Color color)
@@ -333,22 +355,33 @@ namespace ArisStudio.Spr
 
         public void Show()
         {
+            var startAlpha = gameObject.activeSelf && hiding ? currentFadeAlpha : 0f;
             hiding = false;
             hideTimer = 0f;
             showTimer = 0f;
+            fadeStartAlpha = startAlpha;
+            currentFadeAlpha = startAlpha;
             showing = true;
-            if (isGlitch)
-            {
-                ApplyGlitchVisual(0f);
-            }
+            ApplyVisualWithAlpha(currentFadeAlpha);
             gameObject.SetActive(true);
         }
 
         public void Hide()
         {
+            if (!gameObject.activeSelf)
+            {
+                showing = false;
+                hiding = false;
+                currentFadeAlpha = 0f;
+                return;
+            }
+
+            var startAlpha = showing ? currentFadeAlpha : 1f;
             showing = false;
             showTimer = 0f;
             hideTimer = 0f;
+            fadeStartAlpha = startAlpha;
+            currentFadeAlpha = startAlpha;
             hiding = true;
         }
 
@@ -358,6 +391,8 @@ namespace ArisStudio.Spr
             hiding = false;
             showTimer = 0f;
             hideTimer = 0f;
+            currentFadeAlpha = setVisible ? 1f : 0f;
+            fadeStartAlpha = currentFadeAlpha;
 
             if (setVisible && sd != null)
             {
