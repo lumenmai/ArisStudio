@@ -1446,6 +1446,8 @@ namespace ArisStudio
             }
 
             autoSeconds = Mathf.Clamp(targetAutoSeconds, 0.2f, 15f);
+            SyncTextAreaAutoSecondsUi(autoSeconds);
+            textArea?.SetTypingIntervalForExport(0.04f);
             autoWaitVoice = waitVoice;
             hasReachedEndCommand = false;
             videoExportLoadFailed = false;
@@ -1812,6 +1814,12 @@ namespace ArisStudio
                         }
                         else if (autoTokens.Length >= 2)
                         {
+                            if (VideoExportController.IsActive)
+                            {
+                                debugConsole?.PrintLog($"Export pacing locked ({autoSeconds:F2}s); skipping script '{autoTokens[1]}'");
+                                break;
+                            }
+
                             var preset = autoTokens[1].ToLowerInvariant();
                             var updatedSeconds = false;
                             if (preset == "long")
