@@ -45,6 +45,7 @@ namespace ArisStudio
         private DialogueLog dialogueLog;
         private SubtitleOverlay subtitleOverlay;
         private GameObject settingAreaGo;
+        private OfficialSettingAreaSkin settingAreaSkin;
         private enum DialogueDisplayMode
         {
             Auto,
@@ -247,6 +248,10 @@ namespace ArisStudio
             }
 
             InitializeScriptPicker();
+
+            // The script picker builds its browse button / popup after the initial skin pass,
+            // so re-run the official styling once those controls exist.
+            settingAreaSkin?.RefreshStyles();
         }
 
         private void ApplyOfficialMenuLayout()
@@ -305,6 +310,7 @@ namespace ArisStudio
                     dialogueLog?.SetFont(f);
                     subtitleOverlay?.SetFont(f);
                     topBarPopup?.SetFont(f);
+                    settingAreaSkin?.SetFont(f);
                 };
                 textArea.OnDialogueDisplayed += (n, g, c) => dialogueLog?.AddDialogue(pendingSpeakerId, n, g, c);
                 textArea.OnAutoSecondsChanged += sec => autoSeconds = sec;
@@ -332,12 +338,30 @@ namespace ArisStudio
                 topBarPopup.Initialize(settingMenu, settingAreaGo, this);
             }
 
+            EnsureSettingAreaSkin(settingMenu);
+
             ScreenSetting.KeepCursorVisiblePredicate = () =>
                 (settingAreaGo != null && settingAreaGo.activeSelf) ||
                 (debugConsole != null && debugConsole.gameObject.activeSelf) ||
                 isSelecting ||
                 IsDialogueLogOpen ||
                 IsTopBarPopupOpen;
+        }
+
+        private void EnsureSettingAreaSkin(SettingMenu settingMenu)
+        {
+            if (settingAreaGo == null)
+            {
+                return;
+            }
+
+            if (settingAreaSkin == null)
+            {
+                settingAreaSkin = settingAreaGo.GetComponent<OfficialSettingAreaSkin>()
+                                  ?? settingAreaGo.AddComponent<OfficialSettingAreaSkin>();
+            }
+
+            settingAreaSkin.Initialize(this, settingMenu, textArea != null ? textArea.ActiveFont : null);
         }
 
         private void SetupLogSidebarButton(GameObject settingArea)
