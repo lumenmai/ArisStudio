@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using ArisStudio.Core;
 
 namespace ArisStudio
 {
@@ -31,97 +32,21 @@ namespace ArisStudio
         private static readonly string[] BgmExtensions = { ".ogg", ".wav", ".mp3" };
         private static readonly string[] SeExtensions = { ".wav", ".ogg", ".mp3" };
         private static readonly string[] VoiceExtensions = { ".ogg", ".wav", ".mp3" };
+        private static readonly string[] AmbExtensions = { ".ogg", ".wav", ".mp3" };
         private static readonly string[] SprExtensions = { ".skel", ".atlas" };
 
-        private static readonly HashSet<string> KnownBgVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "set", "change", "crossfade", "fade", "show", "hide", "showD", "hideD", "shakeX", "shakeY", "spine",
-            "scale", "scroll", "reset"
-        };
-
-        private static readonly HashSet<string> KnownCoverVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "set", "add", "show", "hide", "clear", "scale", "pos", "move"
-        };
-
-        private static readonly HashSet<string> KnownBgmVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "set", "play", "stop", "pause", "v", "vol", "loop", "fade", "once", "down"
-        };
-
-        private static readonly HashSet<string> KnownSeVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "set", "play", "loop", "stop", "pause", "v", "vol", "once", "down"
-        };
-
-        private static readonly HashSet<string> KnownVoiceVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "set", "play", "stop", "pause", "v", "vol", "loop", "once"
-        };
-
-        private static readonly HashSet<string> KnownL2dVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "show", "start", "hide", "clear", "talk", "act", "pat", "idle", "anim", "state",
-            "trackclear", "cleartrack", "anims", "list", "skin",
-            "move", "scale", "wait", "skip", "bind", "unbind",
-            "autobgm", "nobgm", "bindvoice", "unbindvoice", "autovoice", "novoice",
-            "bgm", "voice"
-        };
-
-        private static readonly HashSet<string> KnownSprVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "show", "showD", "hide", "hideD", "hl", "skin", "state",
-            "signal", "comm", "hologram", "silhouette", "black", "whitesilhouette", "white", "glitch",
-            "emo", "emoInit",
-            "empty", "jump", "hophop", "greeting",
-            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "close", "back", "closeD", "backD", "shake", "shakeX", "shakeY",
-            "layout", "autolayout",
-            "al", "ar", "dl", "dr", "falldownl", "falldownr", "stiff"
-        };
-
-        private static readonly HashSet<string> BuiltInCommandKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "t", "th", "tc", "txt", "text", "st", "stm",
-            "button", "buttonS", "label", "banner", "banner2", "nextepisode",
-            "wait", "auto", "jump", "end",
-            "cam", "camera", "filter", "fx", "bgfx", "transition", "trans",
-            "video", "ui", "screen", "curtain",
-            "speedline", "smoke", "dust", "snow", "rain",
-            "ChangeTxt", "load", "char", "say", "sensei", "target", "at", "delay", "bgS",
-            "show", "hide", "choice", "endchoice"
-        };
-
-        private static readonly HashSet<string> ReservedColonKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "choice", "load", "bg", "bgm", "se", "voice", "l2d", "bgs", "spr", "s",
-            "st", "stm", "label", "banner", "banner2", "nextepisode", "button", "buttons", "text",
-            "wait", "auto", "at", "delay", "target", "jump", "end", "ui",
-            "cam", "camera", "filter", "fx", "bgfx", "transition", "trans",
-            "video", "screen", "curtain", "show", "hide", "char", "say",
-            "t", "th", "tc", "txt", "changetxt", "spinebg", "cover",
-            "speedline", "smoke", "dust", "snow", "rain", "endchoice"
-        };
-
-        private static readonly HashSet<string> KnownEmotionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "Heart", "Respond", "Music", "Twinkle", "Upset",
-            "Sweat", "Dot", "Chat", "Exclaim", "Surprise",
-            "Question", "Shy", "Angry", "Steam", "Sigh",
-            "Sad", "Bulb", "Tear", "Anxiety", "Think", "Zzz"
-        };
-
-        private static readonly HashSet<string> KnownActionVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "jump", "hophop", "greeting", "stiff", "empty",
-            "close", "back", "shake", "shakeX", "shakeY",
-            "al", "ar", "dl", "dr", "falldownL", "falldownR"
-        };
-
-        private static readonly HashSet<string> KnownSlotNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "f1", "f2", "f3", "f4", "f5",
-            "b1", "b2", "b3"
-        };
+        private static HashSet<string> KnownBgVerbs => ScenarioVocabulary.KnownBgVerbs;
+        private static HashSet<string> KnownCoverVerbs => ScenarioVocabulary.KnownCoverVerbs;
+        private static HashSet<string> KnownBgmVerbs => ScenarioVocabulary.KnownBgmVerbs;
+        private static HashSet<string> KnownSeVerbs => ScenarioVocabulary.KnownSeVerbs;
+        private static HashSet<string> KnownVoiceVerbs => ScenarioVocabulary.KnownVoiceVerbs;
+        private static HashSet<string> KnownAmbVerbs => ScenarioVocabulary.KnownAmbVerbs;
+        private static HashSet<string> KnownL2dVerbs => ScenarioVocabulary.KnownL2dVerbs;
+        private static HashSet<string> KnownSprVerbs => ScenarioVocabulary.KnownSprVerbs;
+        private static HashSet<string> BuiltInCommandKeywords => ScenarioVocabulary.BuiltInCommandKeywords;
+        private static HashSet<string> ReservedColonKeywords => ScenarioVocabulary.ReservedColonKeywords;
+        private static HashSet<string> KnownActionVerbs => ScenarioVocabulary.KnownActionVerbs;
+        private static HashSet<string> KnownSlotNames => ScenarioVocabulary.KnownSlotNames;
 
         private struct CharProfile
         {
@@ -153,6 +78,7 @@ namespace ArisStudio
         private sealed class ChoiceBlockState
         {
             public int OpenSourceLine;
+            public int CloseSourceLine;
             public bool HasHighlight;
             public int HighlightIndex;
             public readonly List<ChoiceOptionState> Options = new List<ChoiceOptionState>();
@@ -190,6 +116,8 @@ namespace ArisStudio
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, string> KnownVoiceIds =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, string> KnownAmbIds =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, string> KnownL2dIds =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, string> KnownSpineBgIds =
@@ -203,6 +131,7 @@ namespace ArisStudio
             public readonly HashSet<string> ImplicitBgmIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> ImplicitSeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> ImplicitVoiceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> ImplicitAmbIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> ImplicitL2dIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> ImplicitSpineBgIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -298,11 +227,10 @@ namespace ArisStudio
 
                 if (!StartsWithKeyword(line, "load")) continue;
 
-                var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
-                if (tokens.Length < 3) continue;
-                if (tokens[1].Equals("end", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!TryTokenizeRespectingQuotes(line, out var tokens, out _) || tokens.Count < 3) continue;
+                if (tokens[1].Value.Equals("end", StringComparison.OrdinalIgnoreCase)) continue;
 
-                RegisterExplicitLoad(ctx, tokens[1], tokens[2]);
+                RegisterExplicitLoad(ctx, tokens[1].Value, tokens[2].Value);
             }
         }
 
@@ -339,6 +267,7 @@ namespace ArisStudio
                     if (IsEndChoiceLine(line))
                     {
                         var completed = activeChoice;
+                        completed.CloseSourceLine = sourceLine;
                         activeChoice = null;
                         CompileChoiceBlock(ctx, completed);
                         continue;
@@ -560,6 +489,10 @@ namespace ArisStudio
                     break;
                 case "voice":
                     RegisterCanonicalId(ctx.KnownVoiceIds, id);
+                    break;
+                case "amb":
+                case "ambience":
+                    RegisterCanonicalId(ctx.KnownAmbIds, id);
                     break;
                 case "l2d":
                 case "bgs":
@@ -809,12 +742,15 @@ namespace ArisStudio
 
             try
             {
-                var sprDir = Path.Combine(fsRoot, "Spr");
-                if (!Directory.Exists(sprDir)) return false;
+                if (!SafePathResolver.TryResolveUnderRoot(fsRoot, "Spr", out var sprDir) || !Directory.Exists(sprDir))
+                {
+                    return false;
+                }
 
                 for (var e = 0; e < SprExtensions.Length; e++)
                 {
-                    if (File.Exists(Path.Combine(sprDir, candidate + SprExtensions[e])))
+                    if (SafePathResolver.TryResolveUnderRoot(sprDir, candidate + SprExtensions[e], out var candidatePath) &&
+                        File.Exists(candidatePath))
                     {
                         matchedName = candidate;
                         return true;
@@ -1087,26 +1023,33 @@ namespace ArisStudio
             if (string.IsNullOrEmpty(actionVerb)) return;
 
             var trimmed = actionVerb.Trim();
-            if (trimmed.Equals("shake", StringComparison.OrdinalIgnoreCase))
-            {
-                outLines.Add("s " + canonicalCharId + " shakeX 22 0.2 3");
-                return;
-            }
-
             if (trimmed.Equals("al", StringComparison.OrdinalIgnoreCase) ||
                 trimmed.Equals("ar", StringComparison.OrdinalIgnoreCase))
             {
                 ctx.ShownSprIds.Add(canonicalCharId);
             }
-            else if (trimmed.Equals("dl", StringComparison.OrdinalIgnoreCase) ||
-                     trimmed.Equals("dr", StringComparison.OrdinalIgnoreCase) ||
-                     trimmed.Equals("falldownl", StringComparison.OrdinalIgnoreCase) ||
-                     trimmed.Equals("falldownr", StringComparison.OrdinalIgnoreCase))
+            else if (IsDisappearingSpriteVerb(trimmed))
             {
                 ctx.ShownSprIds.Remove(canonicalCharId);
             }
 
             outLines.Add("s " + canonicalCharId + " " + trimmed);
+        }
+
+        private static bool IsDisappearingSpriteVerb(string verb)
+        {
+            return verb.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("hideD", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("dl", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("dr", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownl", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownr", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownleft", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownright", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownlauto", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownrauto", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownleftauto", StringComparison.OrdinalIgnoreCase) ||
+                   verb.Equals("falldownrightauto", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void ParseModifiersFromList(string spec, DialogueModifiers mods)
@@ -1188,9 +1131,7 @@ namespace ArisStudio
 
         private static bool IsKnownEmotionName(string item)
         {
-            if (KnownEmotionNames.Contains(item)) return true;
-            return item.StartsWith("Motion_", StringComparison.OrdinalIgnoreCase) ||
-                   item.StartsWith("SFX_Emoticon_Motion_", StringComparison.OrdinalIgnoreCase);
+            return ScenarioVocabulary.IsKnownEmotion(item);
         }
 
         private static void HandleSenseiCommand(
@@ -1562,22 +1503,39 @@ namespace ArisStudio
 
             ctx.EmitLine(btnSb.ToString(), block.OpenSourceLine);
 
+            var lastEmittedLine = block.OpenSourceLine;
             for (var i = 0; i < block.Options.Count; i++)
             {
+                var opt = block.Options[i];
+                var optHeaderLine = opt.HeaderSourceLine > 0 ? opt.HeaderSourceLine : lastEmittedLine;
+                if (optHeaderLine > lastEmittedLine) lastEmittedLine = optHeaderLine;
+
                 if (!optHasBody[i]) continue;
 
-                ctx.EmitLine("target " + optTargets[i], 0);
+                ctx.EmitLine("target " + optTargets[i], optHeaderLine);
                 var startIdx = ctx.Result.ExpandedLines.Count;
-                ProcessLineSequence(ctx, block.Options[i].BodyLines);
+                ProcessLineSequence(ctx, opt.BodyLines);
+
+                var optEndLine = optHeaderLine;
+                for (var b = opt.BodyLines.Count - 1; b >= 0; b--)
+                {
+                    if (opt.BodyLines[b].SourceLine > optEndLine)
+                    {
+                        optEndLine = opt.BodyLines[b].SourceLine;
+                        break;
+                    }
+                }
+                if (optEndLine > lastEmittedLine) lastEmittedLine = optEndLine;
 
                 var lastCmd = FindLastNonEmptyCommand(ctx.Result.ExpandedLines, startIdx);
                 if (!StartsWithKeyword(lastCmd, "jump") && !StartsWithKeyword(lastCmd, "end"))
                 {
-                    ctx.EmitLine("jump " + endTarget, 0);
+                    ctx.EmitLine("jump " + endTarget, optEndLine);
                 }
             }
 
-            ctx.EmitLine("target " + endTarget, 0);
+            var endSourceLine = block.CloseSourceLine > 0 ? block.CloseSourceLine : lastEmittedLine;
+            ctx.EmitLine("target " + endTarget, endSourceLine);
         }
 
         private static bool HasExecutableBodyLines(List<SourceLineEntry> bodyLines)
@@ -1686,10 +1644,20 @@ namespace ArisStudio
         {
             if (string.IsNullOrEmpty(line)) return line;
 
-            var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length == 0) return line;
+            if (!TryTokenizeRespectingQuotes(line, out var parsedTokens, out _) || parsedTokens.Count == 0)
+            {
+                return line;
+            }
 
-            var cmd = tokens[0].ToLowerInvariant();
+            var tokens = new string[parsedTokens.Count];
+            for (var t = 0; t < parsedTokens.Count; t++)
+            {
+                tokens[t] = parsedTokens[t].IsFullyQuoted
+                    ? "`" + SanitizeBackticks(parsedTokens[t].Value) + "`"
+                    : parsedTokens[t].Value;
+            }
+
+            var cmd = parsedTokens[0].Value.ToLowerInvariant();
             switch (cmd)
             {
                 case "label":
@@ -1708,6 +1676,7 @@ namespace ArisStudio
                     return NormalizeButtonCommand(line, true, sourceLine, ctx.Result.Diagnostics);
                 case "st":
                 case "stm":
+                case "str":
                     return NormalizeSubtitleCommandLine(line, sourceLine, ctx.Result.Diagnostics);
                 case "spr":
                     return tokens.Length >= 2 ? ProcessSprCommand(ctx, line, tokens) : line;
@@ -1725,18 +1694,22 @@ namespace ArisStudio
                     return tokens.Length >= 2 ? ProcessSeCommand(ctx, line, tokens) : line;
                 case "voice":
                     return tokens.Length >= 2 ? ProcessVoiceCommand(ctx, line, tokens) : line;
+                case "amb":
+                case "ambience":
+                    return tokens.Length >= 2 ? ProcessAmbCommand(ctx, line, tokens) : line;
                 case "l2d":
                 case "bgs":
                     return tokens.Length >= 2 ? ProcessL2dCommand(ctx, line, tokens) : line;
                 default:
                     if (tokens.Length >= 2 &&
-                        !BuiltInCommandKeywords.Contains(tokens[0]) &&
-                        KnownSprVerbs.Contains(tokens[1]))
+                        !BuiltInCommandKeywords.Contains(parsedTokens[0].Value) &&
+                        KnownSprVerbs.Contains(parsedTokens[1].Value))
                     {
-                        var hasCanonical = ctx.KnownSprIds.TryGetValue(tokens[0], out var canonicalSprId);
-                        var targetId = hasCanonical ? canonicalSprId : tokens[0];
-                        TrackSpriteVisibility(ctx, tokens[1], targetId);
-                        if (hasCanonical && !string.Equals(tokens[0], canonicalSprId, StringComparison.Ordinal))
+                        var rawHead = parsedTokens[0].Value;
+                        var hasCanonical = ctx.KnownSprIds.TryGetValue(rawHead, out var canonicalSprId);
+                        var targetId = hasCanonical ? canonicalSprId : rawHead;
+                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId);
+                        if (hasCanonical && !string.Equals(rawHead, canonicalSprId, StringComparison.Ordinal))
                         {
                             return ReplaceTokenIfChanged(line, tokens, 0, canonicalSprId);
                         }
@@ -1839,6 +1812,13 @@ namespace ArisStudio
             return sb.ToString();
         }
 
+        private static bool IsEndOptionFlag(string token)
+        {
+            return token.Equals("keepbgm", StringComparison.OrdinalIgnoreCase) ||
+                   token.Equals("mute", StringComparison.OrdinalIgnoreCase) ||
+                   token.Equals("official", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string NormalizeEndCommand(string line, int sourceLine, List<string> diagnostics)
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
@@ -1852,11 +1832,32 @@ namespace ArisStudio
                 return line;
             }
 
-            var sb = new StringBuilder("end finish `");
-            sb.Append(SanitizeBackticks(tokens[2].Value)).Append('`');
-            for (var i = 3; i < tokens.Count; i++)
+            var titleIdx = -1;
+            for (var i = 2; i < tokens.Count; i++)
             {
-                sb.Append(' ').Append(tokens[i].Value);
+                if (tokens[i].IsFullyQuoted || !IsEndOptionFlag(tokens[i].Value))
+                {
+                    titleIdx = i;
+                    break;
+                }
+            }
+
+            if (titleIdx < 0)
+            {
+                return line;
+            }
+
+            var sb = new StringBuilder("end finish");
+            for (var i = 2; i < tokens.Count; i++)
+            {
+                if (i == titleIdx)
+                {
+                    sb.Append(" `").Append(SanitizeBackticks(tokens[i].Value)).Append('`');
+                }
+                else
+                {
+                    sb.Append(' ').Append(tokens[i].Value);
+                }
             }
 
             return sb.ToString();
@@ -1953,7 +1954,7 @@ namespace ArisStudio
 
         private static string ProcessSprCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("autolayout", StringComparison.OrdinalIgnoreCase))
             {
@@ -1962,14 +1963,15 @@ namespace ArisStudio
 
             if (tokens.Length < 3) return line;
 
+            var targetArg = UnwrapBackticks(tokens[2]);
             if ((action.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
                  action.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
-                tokens[2].Equals("all", StringComparison.OrdinalIgnoreCase))
+                targetArg.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
-                if (ctx.KnownSprIds.TryGetValue(tokens[2], out var allCanonicalId))
+                if (ctx.KnownSprIds.TryGetValue(targetArg, out var allCanonicalId))
                 {
                     ctx.ShownSprIds.Remove(allCanonicalId);
-                    return ReplaceTokenIfChanged(line, tokens, 2, allCanonicalId);
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(allCanonicalId));
                 }
 
                 ctx.ShownSprIds.Clear();
@@ -1978,12 +1980,12 @@ namespace ArisStudio
 
             if (KnownSprVerbs.Contains(action))
             {
-                var hasCanonical = ctx.KnownSprIds.TryGetValue(tokens[2], out var canonicalId);
-                var targetId = hasCanonical ? canonicalId : tokens[2];
+                var hasCanonical = ctx.KnownSprIds.TryGetValue(targetArg, out var canonicalId);
+                var targetId = hasCanonical ? canonicalId : targetArg;
                 TrackSpriteVisibility(ctx, action, targetId);
                 if (hasCanonical)
                 {
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
             }
 
@@ -1992,7 +1994,7 @@ namespace ArisStudio
 
         private static string ProcessSCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var second = tokens[1];
+            var second = UnwrapBackticks(tokens[1]);
             if (second.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
                 second.Equals("autolayout", StringComparison.OrdinalIgnoreCase))
             {
@@ -2001,28 +2003,29 @@ namespace ArisStudio
 
             if (tokens.Length < 3) return line;
 
+            var third = UnwrapBackticks(tokens[2]);
             if ((second.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
                  second.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
-                tokens[2].Equals("all", StringComparison.OrdinalIgnoreCase))
+                third.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
-                if (ctx.KnownSprIds.TryGetValue(tokens[2], out var allCanonicalId))
+                if (ctx.KnownSprIds.TryGetValue(third, out var allCanonicalId))
                 {
                     ctx.ShownSprIds.Remove(allCanonicalId);
-                    return ReplaceTokenIfChanged(line, tokens, 2, allCanonicalId);
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(allCanonicalId));
                 }
 
                 ctx.ShownSprIds.Clear();
                 return line;
             }
 
-            if (KnownSprVerbs.Contains(tokens[2]))
+            if (KnownSprVerbs.Contains(third))
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(second, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : second;
-                TrackSpriteVisibility(ctx, tokens[2], targetId);
+                TrackSpriteVisibility(ctx, third, targetId);
                 if (hasCanonical)
                 {
-                    return ReplaceTokenIfChanged(line, tokens, 1, canonicalId);
+                    return ReplaceTokenIfChanged(line, tokens, 1, FormatPreloadPathArg(canonicalId));
                 }
             }
 
@@ -2040,12 +2043,7 @@ namespace ArisStudio
             {
                 ctx.ShownSprIds.Add(id);
             }
-            else if (verb.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
-                     verb.Equals("hideD", StringComparison.OrdinalIgnoreCase) ||
-                     verb.Equals("dl", StringComparison.OrdinalIgnoreCase) ||
-                     verb.Equals("dr", StringComparison.OrdinalIgnoreCase) ||
-                     verb.Equals("falldownl", StringComparison.OrdinalIgnoreCase) ||
-                     verb.Equals("falldownr", StringComparison.OrdinalIgnoreCase))
+            else if (IsDisappearingSpriteVerb(verb))
             {
                 if (id.Equals("all", StringComparison.OrdinalIgnoreCase) && !ctx.KnownSprIds.ContainsKey("all"))
                 {
@@ -2069,9 +2067,31 @@ namespace ArisStudio
             return string.Join(" ", tokens);
         }
 
+        private static string UnwrapBackticks(string token)
+        {
+            if (!string.IsNullOrEmpty(token) && token.Length >= 2 && token[0] == '`' && token[token.Length - 1] == '`')
+            {
+                return token.Substring(1, token.Length - 2);
+            }
+            return token;
+        }
+
+        private static string FormatPreloadPathArg(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (char.IsWhiteSpace(value[i]))
+                {
+                    return "`" + SanitizeBackticks(value) + "`";
+                }
+            }
+            return value;
+        }
+
         private static string ProcessBgCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("spine", StringComparison.OrdinalIgnoreCase))
             {
                 return ProcessSpineBgTokens(ctx, line, tokens, 2);
@@ -2084,15 +2104,15 @@ namespace ArisStudio
             {
                 if (tokens.Length >= 3)
                 {
-                    var canonicalId = EnsureImplicitBg(ctx, tokens[2]);
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    var canonicalId = EnsureImplicitBg(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
 
             if (!KnownBgVerbs.Contains(action))
             {
-                tokens[1] = EnsureImplicitBg(ctx, action);
+                tokens[1] = FormatPreloadPathArg(EnsureImplicitBg(ctx, action));
                 return "bg set " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
 
@@ -2103,15 +2123,15 @@ namespace ArisStudio
         {
             if (tokens.Length <= startIndex) return line;
 
-            var sub = tokens[startIndex];
+            var sub = UnwrapBackticks(tokens[startIndex]);
             if (sub.Equals("show", StringComparison.OrdinalIgnoreCase) ||
                 sub.Equals("anim", StringComparison.OrdinalIgnoreCase) ||
                 sub.Equals("anims", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length > startIndex + 1)
                 {
-                    var canonicalId = EnsureImplicitSpineBg(ctx, tokens[startIndex + 1]);
-                    return ReplaceTokenIfChanged(line, tokens, startIndex + 1, canonicalId);
+                    var canonicalId = EnsureImplicitSpineBg(ctx, UnwrapBackticks(tokens[startIndex + 1]));
+                    return ReplaceTokenIfChanged(line, tokens, startIndex + 1, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
@@ -2119,42 +2139,46 @@ namespace ArisStudio
             if (sub.Equals("hide", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length > startIndex + 1 &&
-                    ctx.KnownSpineBgIds.TryGetValue(tokens[startIndex + 1], out var hideCanonicalId))
+                    ctx.KnownSpineBgIds.TryGetValue(UnwrapBackticks(tokens[startIndex + 1]), out var hideCanonicalId))
                 {
-                    return ReplaceTokenIfChanged(line, tokens, startIndex + 1, hideCanonicalId);
+                    return ReplaceTokenIfChanged(line, tokens, startIndex + 1, FormatPreloadPathArg(hideCanonicalId));
                 }
                 return line;
             }
 
             var canonicalShorthandId = EnsureImplicitSpineBg(ctx, sub);
-            return ReplaceTokenIfChanged(line, tokens, startIndex, canonicalShorthandId);
+            return ReplaceTokenIfChanged(line, tokens, startIndex, FormatPreloadPathArg(canonicalShorthandId));
         }
 
         private static string ProcessCoverCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("setD", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("add", StringComparison.OrdinalIgnoreCase) ||
-                action.Equals("show", StringComparison.OrdinalIgnoreCase))
+                action.Equals("addD", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("showD", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 3)
                 {
-                    var canonicalId = EnsureImplicitCover(ctx, tokens[2]);
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    var canonicalId = EnsureImplicitCover(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
 
-            if (action.Equals("hide", StringComparison.OrdinalIgnoreCase) &&
+            if ((action.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                 action.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
                 tokens.Length >= 3 &&
-                ctx.KnownCoverIds.TryGetValue(tokens[2], out var hideCanonicalId))
+                ctx.KnownCoverIds.TryGetValue(UnwrapBackticks(tokens[2]), out var hideCanonicalId))
             {
-                return ReplaceTokenIfChanged(line, tokens, 2, hideCanonicalId);
+                return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(hideCanonicalId));
             }
 
             if (!KnownCoverVerbs.Contains(action))
             {
-                tokens[1] = EnsureImplicitCover(ctx, action);
+                tokens[1] = FormatPreloadPathArg(EnsureImplicitCover(ctx, action));
                 return "cover set " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
 
@@ -2163,18 +2187,19 @@ namespace ArisStudio
 
         private static string ProcessBgmCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("stop", StringComparison.OrdinalIgnoreCase))
             {
                 return line;
             }
 
-            if (action.Equals("set", StringComparison.OrdinalIgnoreCase))
+            if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("crossfade", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 3)
                 {
-                    var canonicalId = EnsureImplicitBgm(ctx, tokens[2]);
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    var canonicalId = EnsureImplicitBgm(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
@@ -2183,7 +2208,7 @@ namespace ArisStudio
             {
                 if (tokens.Length >= 3)
                 {
-                    tokens[2] = EnsureImplicitBgm(ctx, tokens[2]);
+                    tokens[2] = FormatPreloadPathArg(EnsureImplicitBgm(ctx, UnwrapBackticks(tokens[2])));
                     return "bgm set " + string.Join(" ", tokens, 2, tokens.Length - 2);
                 }
                 return line;
@@ -2193,15 +2218,39 @@ namespace ArisStudio
                 ((tokens.Length == 4 && (tokens[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
                                         tokens[3].Equals("off", StringComparison.OrdinalIgnoreCase))) ||
                  tokens.Length >= 5) &&
-                ctx.KnownBgmIds.TryGetValue(tokens[2], out var loopCanonicalId))
+                ctx.KnownBgmIds.TryGetValue(UnwrapBackticks(tokens[2]), out var loopCanonicalId))
             {
-                return ReplaceTokenIfChanged(line, tokens, 2, loopCanonicalId);
+                return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(loopCanonicalId));
             }
 
             if (!KnownBgmVerbs.Contains(action))
             {
-                tokens[1] = EnsureImplicitBgm(ctx, action);
+                tokens[1] = FormatPreloadPathArg(EnsureImplicitBgm(ctx, action));
                 return "bgm set " + string.Join(" ", tokens, 1, tokens.Length - 1);
+            }
+
+            return line;
+        }
+
+        private static string ProcessAmbCommand(PreprocessContext ctx, string line, string[] tokens)
+        {
+            var action = UnwrapBackticks(tokens[1]);
+            if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("play", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("crossfade", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tokens.Length >= 3)
+                {
+                    var canonicalId = EnsureImplicitAmb(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
+                }
+                return line;
+            }
+
+            if (!KnownAmbVerbs.Contains(action))
+            {
+                tokens[1] = FormatPreloadPathArg(EnsureImplicitAmb(ctx, action));
+                return "amb play " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
 
             return line;
@@ -2209,15 +2258,15 @@ namespace ArisStudio
 
         private static string ProcessSeCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("loop", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 3)
                 {
-                    var canonicalId = EnsureImplicitSe(ctx, tokens[2]);
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    var canonicalId = EnsureImplicitSe(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
@@ -2228,16 +2277,16 @@ namespace ArisStudio
                 ((action.Equals("v", StringComparison.OrdinalIgnoreCase) ||
                   action.Equals("vol", StringComparison.OrdinalIgnoreCase)) && tokens.Length >= 4))
             {
-                if (ctx.KnownSeIds.TryGetValue(tokens[2], out var canonicalSeId))
+                if (ctx.KnownSeIds.TryGetValue(UnwrapBackticks(tokens[2]), out var canonicalSeId))
                 {
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalSeId);
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalSeId));
                 }
                 return line;
             }
 
             if (!KnownSeVerbs.Contains(action))
             {
-                tokens[1] = EnsureImplicitSe(ctx, action);
+                tokens[1] = FormatPreloadPathArg(EnsureImplicitSe(ctx, action));
                 return "se play " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
 
@@ -2246,21 +2295,21 @@ namespace ArisStudio
 
         private static string ProcessVoiceCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("play", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 3)
                 {
-                    var canonicalId = RegisterImplicitVoice(ctx, tokens[2]);
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    var canonicalId = RegisterImplicitVoice(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
 
             if (!KnownVoiceVerbs.Contains(action))
             {
-                tokens[1] = RegisterImplicitVoice(ctx, action);
+                tokens[1] = FormatPreloadPathArg(RegisterImplicitVoice(ctx, action));
                 return "voice play " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
 
@@ -2269,21 +2318,21 @@ namespace ArisStudio
 
         private static string ProcessL2dCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = tokens[1];
+            var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("show", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("start", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 3)
                 {
-                    var canonicalId = EnsureImplicitL2d(ctx, tokens[2]);
-                    return ReplaceTokenIfChanged(line, tokens, 2, canonicalId);
+                    var canonicalId = EnsureImplicitL2d(ctx, UnwrapBackticks(tokens[2]));
+                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;
             }
 
             if (!KnownL2dVerbs.Contains(action))
             {
-                tokens[1] = EnsureImplicitL2d(ctx, action);
+                tokens[1] = FormatPreloadPathArg(EnsureImplicitL2d(ctx, action));
                 return "l2d show " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
 
@@ -2296,9 +2345,9 @@ namespace ArisStudio
                 !action.Equals("clear", StringComparison.OrdinalIgnoreCase) &&
                 !action.Equals("bgm", StringComparison.OrdinalIgnoreCase) &&
                 !action.Equals("voice", StringComparison.OrdinalIgnoreCase) &&
-                ctx.KnownL2dIds.TryGetValue(tokens[2], out var canonicalL2dId))
+                ctx.KnownL2dIds.TryGetValue(UnwrapBackticks(tokens[2]), out var canonicalL2dId))
             {
-                return ReplaceTokenIfChanged(line, tokens, 2, canonicalL2dId);
+                return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalL2dId));
             }
 
             return line;
@@ -2315,7 +2364,7 @@ namespace ArisStudio
 
             ctx.KnownSprIds[id] = id;
             ctx.ImplicitSprIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add((isComm ? "load sprC " : "load spr ") + id + " " + sprAsset);
+            ctx.Result.ImplicitPreloadCommands.Add((isComm ? "load sprC " : "load spr ") + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(sprAsset));
             return id;
         }
 
@@ -2330,7 +2379,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, Path.Combine("Image", "Background"), id, BgExtensions);
             ctx.KnownBgIds[id] = id;
             ctx.ImplicitBgIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add("load bg " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load bg " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(resolved));
             return id;
         }
 
@@ -2345,7 +2394,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, Path.Combine("Image", "Cover"), id, CoverExtensions);
             ctx.KnownCoverIds[id] = id;
             ctx.ImplicitCoverIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add("load cover " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load cover " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(resolved));
             return id;
         }
 
@@ -2360,7 +2409,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, "Bgm", id, BgmExtensions);
             ctx.KnownBgmIds[id] = id;
             ctx.ImplicitBgmIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add("load bgm " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load bgm " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(resolved));
             return id;
         }
 
@@ -2375,7 +2424,7 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, "SoundEffect", id, SeExtensions);
             ctx.KnownSeIds[id] = id;
             ctx.ImplicitSeIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add("load se " + id + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load se " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(resolved));
             return id;
         }
 
@@ -2392,8 +2441,26 @@ namespace ArisStudio
             var resolved = ResolveLocalFile(ctx.LocalDataRoot, "Voice", voiceSpec, VoiceExtensions);
             ctx.KnownVoiceIds[voiceId] = voiceId;
             ctx.ImplicitVoiceIds.Add(voiceId);
-            ctx.Result.ImplicitPreloadCommands.Add("load voice " + voiceId + " " + resolved);
+            ctx.Result.ImplicitPreloadCommands.Add("load voice " + FormatPreloadPathArg(voiceId) + " " + FormatPreloadPathArg(resolved));
             return voiceId;
+        }
+
+        private static string EnsureImplicitAmb(PreprocessContext ctx, string id)
+        {
+            if (string.IsNullOrEmpty(id)) return string.Empty;
+            if (ctx.KnownAmbIds.TryGetValue(id, out var canonicalId))
+            {
+                return canonicalId;
+            }
+
+            // Probe SoundEffect first, then Bgm (matching SoundFactory.LoadAmbience search order)
+            var resolved = ResolveExistingLocalFileOrNull(ctx.LocalDataRoot, "SoundEffect", id, AmbExtensions)
+                           ?? ResolveExistingLocalFileOrNull(ctx.LocalDataRoot, "Bgm", id, AmbExtensions)
+                           ?? ResolveLocalFile(ctx.LocalDataRoot, "SoundEffect", id, AmbExtensions);
+            ctx.KnownAmbIds[id] = id;
+            ctx.ImplicitAmbIds.Add(id);
+            ctx.Result.ImplicitPreloadCommands.Add("load amb " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(resolved));
+            return id;
         }
 
         private static string EnsureImplicitL2d(PreprocessContext ctx, string id)
@@ -2503,50 +2570,68 @@ namespace ArisStudio
             return current;
         }
 
+        private static string ResolveExistingLocalFileOrNull(string localDataRoot, string subDir, string name, string[] extensions)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(localDataRoot) || IsHttpUrl(localDataRoot))
+            {
+                return null;
+            }
+
+            if (!SafePathResolver.IsSafeRelativeSubpath(name))
+            {
+                return null;
+            }
+
+            var fsRoot = NormalizeLocalRoot(localDataRoot);
+            if (string.IsNullOrEmpty(fsRoot)) return null;
+
+            try
+            {
+                string baseDir;
+                if (string.IsNullOrEmpty(subDir))
+                {
+                    baseDir = Path.GetFullPath(fsRoot);
+                }
+                else if (!SafePathResolver.TryResolveUnderRoot(fsRoot, subDir, out baseDir))
+                {
+                    return null;
+                }
+
+                if (!Directory.Exists(baseDir)) return null;
+
+                if (SafePathResolver.TryResolveUnderRoot(baseDir, name, out var exactPath) && File.Exists(exactPath))
+                {
+                    return name;
+                }
+
+                if (extensions != null)
+                {
+                    for (var i = 0; i < extensions.Length; i++)
+                    {
+                        var candidate = name + extensions[i];
+                        if (SafePathResolver.TryResolveUnderRoot(baseDir, candidate, out var candPath) && File.Exists(candPath))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+
+                return FindFileCaseInsensitive(baseDir, name, extensions);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static string ResolveLocalFile(string localDataRoot, string subDir, string name, string[] extensions)
         {
             if (string.IsNullOrEmpty(name)) return string.Empty;
 
-            if (!string.IsNullOrEmpty(localDataRoot) && !IsHttpUrl(localDataRoot))
+            var existing = ResolveExistingLocalFileOrNull(localDataRoot, subDir, name, extensions);
+            if (!string.IsNullOrEmpty(existing))
             {
-                var fsRoot = NormalizeLocalRoot(localDataRoot);
-                if (!string.IsNullOrEmpty(fsRoot))
-                {
-                    try
-                    {
-                        var baseDir = string.IsNullOrEmpty(subDir) ? fsRoot : Path.Combine(fsRoot, subDir);
-                        if (Directory.Exists(baseDir))
-                        {
-                            var exactPath = Path.Combine(baseDir, name);
-                            if (File.Exists(exactPath))
-                            {
-                                return name;
-                            }
-
-                            if (extensions != null)
-                            {
-                                for (var i = 0; i < extensions.Length; i++)
-                                {
-                                    var candidate = name + extensions[i];
-                                    if (File.Exists(Path.Combine(baseDir, candidate)))
-                                    {
-                                        return candidate;
-                                    }
-                                }
-                            }
-
-                            var matched = FindFileCaseInsensitive(baseDir, name, extensions);
-                            if (!string.IsNullOrEmpty(matched))
-                            {
-                                return matched;
-                            }
-                        }
-                    }
-                    catch
-                    {
-                        // Fall through to deterministic extension fallback
-                    }
-                }
+                return existing;
             }
 
             if (HasFileExtension(name))
@@ -2564,6 +2649,8 @@ namespace ArisStudio
 
         private static string FindFileCaseInsensitive(string baseDir, string name, string[] extensions)
         {
+            if (!SafePathResolver.IsSafeRelativeSubpath(name)) return null;
+
             var lastSlash = Math.Max(name.LastIndexOf('/'), name.LastIndexOf('\\'));
             var relDirPrefix = lastSlash >= 0 ? name.Substring(0, lastSlash + 1) : string.Empty;
             var relDir = lastSlash >= 0 ? name.Substring(0, lastSlash) : string.Empty;
@@ -2571,7 +2658,16 @@ namespace ArisStudio
 
             if (string.IsNullOrEmpty(filePart)) return null;
 
-            var searchDir = string.IsNullOrEmpty(relDir) ? baseDir : Path.Combine(baseDir, relDir);
+            string searchDir;
+            if (string.IsNullOrEmpty(relDir))
+            {
+                searchDir = baseDir;
+            }
+            else if (!SafePathResolver.TryResolveUnderRoot(baseDir, relDir, out searchDir))
+            {
+                return null;
+            }
+
             if (!Directory.Exists(searchDir)) return null;
 
             var files = Directory.GetFiles(searchDir);

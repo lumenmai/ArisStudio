@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+
+namespace ArisStudio.Core
+{
+    /// <summary>
+    /// Single-source-of-truth scenario command vocabulary, canonical emoticons,
+    /// stage slot definitions, and coordinate conversion constants aligned with
+    /// official_commands_schema.json and KeiEditor/src/script/constants.ts.
+    /// </summary>
+    public static class ScenarioVocabulary
+    {
+        // ---- Coordinate System Constants (Blue Archive 2960x1440 Constraint.Fit -> 2960x1665 16:9) ----
+        public const int ReferenceNguiWidthPx = 2960;
+        public const int ReferenceNguiHeightPx = 1440;
+        public const int Reference16x9HeightPx = 1665;
+        public const float CameraOrthoSize = 10.0f;
+        public const float ViewportWorldHeight = 20.0f;
+        public const float ViewportWorldWidth16x9 = 35.5556f;
+        public const float WorldUnitsPerOfficialPx = ViewportWorldHeight / Reference16x9HeightPx; // 0.012012f
+        public const float SlotPivotWorldY = 10.8f;
+
+        // ---- Official 8-Slot Layout Constants (1440p NGUI px & world units) ----
+        public const float SlotF1Px = -925f;
+        public const float SlotF2Px = -435f;
+        public const float SlotF3Px = 0f;
+        public const float SlotF4Px = 435f;
+        public const float SlotF5Px = 925f;
+        public const float SlotB1Px = -535f;
+        public const float SlotB2Px = 0f;
+        public const float SlotB3Px = 535f;
+        public const float SlotBackYOffsetPx = 185f;
+        public const float SlotBackScale = 0.8f;
+        public const float SlotDefaultZ = 0.0f;
+
+        public static readonly HashSet<string> BuiltInCommandKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "choice", "load", "bg", "bgm", "se", "voice", "amb", "ambience", "l2d", "bgs", "spr", "s",
+            "st", "stm", "str", "label", "banner", "banner2", "nextepisode", "button", "buttons", "text",
+            "wait", "auto", "at", "delay", "target", "jump", "bookmark", "loop", "end", "ui",
+            "cam", "camera", "zmc", "zmlt", "zmlb", "zmrt", "zmrb",
+            "#zmc", "#zmlt", "#zmlb", "#zmrt", "#zmrb",
+            "filter", "fx", "bgfx", "transition", "trans",
+            "video", "screen", "curtain", "show", "hide", "char", "say", "sensei",
+            "t", "th", "tc", "txt", "changetxt", "spinebg", "cover",
+            "option", "skip", "user",
+            "speedline", "smoke", "dust", "snow", "rain", "endchoice"
+        };
+
+        public static readonly HashSet<string> ReservedColonKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "choice", "load", "bg", "bgm", "se", "voice", "amb", "ambience", "l2d", "bgs", "spr", "s",
+            "st", "stm", "str", "label", "banner", "banner2", "nextepisode", "button", "buttons", "text",
+            "wait", "auto", "at", "delay", "target", "jump", "bookmark", "loop", "end", "ui",
+            "cam", "camera", "zmc", "zmlt", "zmlb", "zmrt", "zmrb",
+            "#zmc", "#zmlt", "#zmlb", "#zmrt", "#zmrb",
+            "filter", "fx", "bgfx", "transition", "trans",
+            "video", "screen", "curtain", "show", "hide", "char", "say",
+            "t", "th", "tc", "txt", "changetxt", "spinebg", "cover",
+            "option", "skip", "user",
+            "speedline", "smoke", "dust", "snow", "rain", "endchoice"
+        };
+
+        public static readonly HashSet<string> KnownBgVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "set", "change", "crossfade", "fade", "show", "hide", "showD", "hideD",
+            "shakeX", "shakeY", "spine", "scale", "scroll", "reset"
+        };
+
+        public static readonly HashSet<string> KnownCoverVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "set", "setD", "add", "addD", "show", "showD", "hide", "hideD",
+            "pos", "move", "scale", "clear"
+        };
+
+        public static readonly HashSet<string> KnownBgmVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "set", "play", "stop", "pause", "v", "vol", "loop", "fade",
+            "crossfade", "duck", "once", "down"
+        };
+
+        public static readonly HashSet<string> KnownSeVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "set", "play", "loop", "stop", "pause", "v", "vol", "once", "down"
+        };
+
+        public static readonly HashSet<string> KnownVoiceVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "set", "play", "stop", "pause", "v", "vol", "loop", "once"
+        };
+
+        public static readonly HashSet<string> KnownAmbVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "set", "play", "crossfade", "fade", "stop", "pause", "resume", "vol", "v"
+        };
+
+        public static readonly HashSet<string> KnownL2dVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "show", "start", "hide", "clear", "talk", "act", "pat", "idle", "anim", "state",
+            "trackclear", "cleartrack", "anims", "list", "skin",
+            "move", "scale", "wait", "skip", "bind", "unbind",
+            "autobgm", "nobgm", "bindvoice", "unbindvoice", "autovoice", "novoice",
+            "bgm", "voice"
+        };
+
+        public static readonly HashSet<string> KnownSprVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "show", "showD", "hide", "hideD", "hl", "skin", "state",
+            "signal", "comm", "hologram", "silhouette", "black", "whitesilhouette", "white", "glitch", "filter",
+            "emo", "emoInit",
+            "empty", "idle", "jump", "hophop", "greeting",
+            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "close", "back", "closeD", "backD",
+            "shake", "shakeX", "shakeY",
+            "layout", "autolayout",
+            "al", "ar", "dl", "dr",
+            "falldownL", "falldownR", "falldownLeft", "falldownRight",
+            "falldownLAuto", "falldownRAuto", "falldownLeftAuto", "falldownRightAuto",
+            "falldownLKeep", "falldownRKeep",
+            "stiff"
+        };
+
+        public static readonly HashSet<string> KnownActionVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "empty", "idle", "jump", "hophop", "greeting",
+            "shake", "shakeX", "shakeY", "stiff",
+            "falldownL", "falldownR", "falldownLeft", "falldownRight",
+            "falldownLAuto", "falldownRAuto", "falldownLeftAuto", "falldownRightAuto",
+            "falldownLKeep", "falldownRKeep",
+            "close", "closeD", "back", "backD",
+            "ar", "al", "dl", "dr"
+        };
+
+        public static readonly HashSet<string> CanonicalEmoticons = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Heart", "Respond", "Music", "Twinkle", "Upset",
+            "Sweat", "Dot", "Chat", "Exclaim", "Surprise",
+            "Question", "Shy", "Angry", "Steam", "Sigh",
+            "Sad", "Bulb", "Tear", "Think", "Zzz"
+        };
+
+        public static readonly IReadOnlyDictionary<string, string> EmoticonAliases =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "Action", "Respond" },
+                { "Anxiety", "Upset" },
+                { "Aggro", "Angry" },
+                { "Idea", "Dot" },
+                { "E", "Exclaim" },
+                { "Q", "Question" },
+                { "EQ", "Surprise" }
+            };
+
+        public static readonly HashSet<string> KnownEmotionNames = BuildKnownEmotionNames();
+
+        public static readonly HashSet<string> CanonicalSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "f1", "f2", "f3", "f4", "f5",
+            "b1", "b2", "b3"
+        };
+
+        public static readonly IReadOnlyDictionary<string, string> SlotAliases =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "f1", "f1" }, { "farleft", "f1" }, { "fl", "f1" }, { "1", "f1" },
+                { "f2", "f2" }, { "left", "f2" }, { "l", "f2" }, { "2", "f2" },
+                { "f3", "f3" }, { "center", "f3" }, { "mid", "f3" }, { "c", "f3" }, { "3", "f3" },
+                { "f4", "f4" }, { "right", "f4" }, { "r", "f4" }, { "4", "f4" },
+                { "f5", "f5" }, { "farright", "f5" }, { "fr", "f5" }, { "5", "f5" },
+                { "b1", "b1" },
+                { "b2", "b2" },
+                { "b3", "b3" }
+            };
+
+        public static readonly HashSet<string> KnownSlotNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "f1", "farleft", "fl",
+            "f2", "left", "l",
+            "f3", "center", "mid", "c",
+            "f4", "right", "r",
+            "f5", "farright", "fr",
+            "b1", "b2", "b3"
+        };
+
+        private static HashSet<string> BuildKnownEmotionNames()
+        {
+            var set = new HashSet<string>(CanonicalEmoticons, StringComparer.OrdinalIgnoreCase);
+            foreach (var alias in EmoticonAliases.Keys)
+            {
+                set.Add(alias);
+            }
+            return set;
+        }
+
+        public static bool TryNormalizeSlotName(string token, out string canonicalSlot)
+        {
+            return TryNormalizeSlotName(token, true, out canonicalSlot);
+        }
+
+        public static bool TryNormalizeSlotName(string token, bool allowBareSlotNumber, out string canonicalSlot)
+        {
+            canonicalSlot = string.Empty;
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            var trimmed = token.Trim();
+            if (!allowBareSlotNumber && IsSingleDigitSlotNumber(trimmed))
+            {
+                return false;
+            }
+
+            return SlotAliases.TryGetValue(trimmed, out canonicalSlot);
+        }
+
+        public static bool IsKnownSlot(string token, bool allowBareSlotNumber = false)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            var trimmed = token.Trim();
+            return allowBareSlotNumber
+                ? SlotAliases.ContainsKey(trimmed)
+                : KnownSlotNames.Contains(trimmed);
+        }
+
+        public static bool TryNormalizeEmoticonName(string token, out string canonicalEmoticon)
+        {
+            canonicalEmoticon = string.Empty;
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            var trimmed = token.Trim();
+            if (EmoticonAliases.TryGetValue(trimmed, out canonicalEmoticon))
+            {
+                return true;
+            }
+
+            if (CanonicalEmoticons.Contains(trimmed))
+            {
+                foreach (var canonical in CanonicalEmoticons)
+                {
+                    if (string.Equals(canonical, trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        canonicalEmoticon = canonical;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsKnownEmotion(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            var trimmed = token.Trim();
+            return KnownEmotionNames.Contains(trimmed)
+                || trimmed.StartsWith("Motion_", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("SFX_Emoticon_Motion_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsSingleDigitSlotNumber(string value)
+        {
+            return value.Length == 1 && value[0] >= '1' && value[0] <= '5';
+        }
+    }
+}

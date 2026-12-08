@@ -65,39 +65,39 @@ bgm set bgm_daily
 
 ## 2. 舞台坐标系与 8 个官方标准槽位
 
-ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
+ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效视口 `2960×1665`）严格一致的坐标系换算：
 
-- **参考分辨率高度**：`1440 px`（正交相机 `orthoSize = 10.0`，视口世界高度 `20.0`，16:9 视口世界宽度 `35.5556`）
-- **像素换算比**：`1 px = 1 / 72 ≈ 0.0138889 world unit`
+- **参考设计宽度 / 16:9 高度**：`2960 px × 1665 px`（正交相机 `orthoSize = 10.0`，视口世界高度 `20.0`，16:9 视口世界宽度 `35.5556`）
+- **像素换算比**：`1 px = 20 / 1665 ≈ 0.012012 world unit`
 - **立绘枢轴高度**：`Y = 10.8`（世界坐标基准）
-- **Z 轴深度层级（由远到近）**：
-  - `BackSide_BG (10.0)` -> `L2D / SpineBG (5.0)` -> `FX_Background (2.5)` -> `Characters_SprBase (0.0)` -> `FX_Front (-2.0)` -> `FrontSide_UI (-5.0)` -> `Main_Camera (-10.0)`
+- **Z 轴深度与 SortingOrder 层级（由远到近）**：
+  - `BackSide_BG (10.0)` -> `L2D / SpineBG (5.0)` -> `FX_Background (2.5)` -> `Characters_BackRow (Z=0.0, SortingOrder 1..99)` -> `Characters_FrontRow (Z=0.0, SortingOrder 100..999)` -> `FX_Front (-2.0)` -> `FrontSide_UI (-5.0)` -> `Main_Camera (-10.0)`
 
 ### 2.1 官方 8 槽位参数表
 
-舞台仅存在**前排 5 槽位 (`f1`–`f5`)** 与 **后排 3 槽位 (`b1`–`b3`)** 共 8 个官方标准槽位：
+舞台仅存在**前排 5 槽位 (`f1`–`f5`)** 与 **后排 3 槽位 (`b1`–`b3`)** 共 8 个官方标准槽位（亦兼容别名 `farleft`/`left`/`center`/`right`/`farright` 或 `fl`/`l`/`c`/`r`/`fr`）：
 
-| 槽位 ID | 排位 | 世界 X | 1440p 像素 X | Y 偏移 | 缩放 | 默认 Z | 位置说明 |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `f1` | Front | `-12.8472` | `-925 px` | `0.0000` (`0 px`) | `1.0x` | `0.1` | 前排最左 |
-| `f2` | Front | `-6.0417` | `-435 px` | `0.0000` (`0 px`) | `1.0x` | `0.2` | 前排左 |
-| `f3` | Front | `0.0000` | `0 px` | `0.0000` (`0 px`) | `1.0x` | `0.3` | 前排居中（最前层） |
-| `f4` | Front | `+6.0417` | `+435 px` | `0.0000` (`0 px`) | `1.0x` | `0.2` | 前排右 |
-| `f5` | Front | `+12.8472` | `+925 px` | `0.0000` (`0 px`) | `1.0x` | `0.1` | 前排最右 |
-| `b1` | Back | `-7.4306` | `-535 px` | `+2.5694` (`+185/72`) | `0.8x` | `0.0` | 后排左（位于前排之后） |
-| `b2` | Back | `0.0000` | `0 px` | `+2.5694` (`+185/72`) | `0.8x` | `0.0` | 后排中（位于前排之后） |
-| `b3` | Back | `+7.4306` | `+535 px` | `+2.5694` (`+185/72`) | `0.8x` | `0.0` | 后排右（位于前排之后） |
+| 槽位 ID | 排位 | 世界 X | 1440p 像素 X | Y 偏移 | 缩放 | 默认 Z / SortingOrder | 位置说明 |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |
+| `f1` | Front | `-11.1111` | `-925 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排最左 |
+| `f2` | Front | `-5.2252` | `-435 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排左 |
+| `f3` | Front | `0.0000` | `0 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排居中 |
+| `f4` | Front | `+5.2252` | `+435 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排右 |
+| `f5` | Front | `+11.1111` | `+925 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排最右 |
+| `b1` | Back | `-6.4264` | `-535 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `1..99` | 后排左（位于前排之后） |
+| `b2` | Back | `0.0000` | `0 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `1..99` | 后排中（位于前排之后） |
+| `b3` | Back | `+6.4264` | `+535 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `1..99` | 后排右（位于前排之后） |
 
 ### 2.2 舞台站位示意图
 
 ```text
-  -12.85       -7.43   -6.04        0.00        +6.04   +7.43       +12.85  (World X)
+  -11.11       -6.43   -5.23        0.00        +5.23   +6.43       +11.11  (World X)
 +---------------------------------------------------------------------------+
 |                                                                           |
-|                [ b1 ]            [ b2 ]            [ b3 ]                 | <- Back Row:  0.8x, Y=+185/72 (+2.57), Z=0.0
+|                [ b1 ]            [ b2 ]            [ b3 ]                 | <- Back Row:  0.8x, Y=+2.22 (+185px), Order 1..99
 |                -535px             0px              +535px                 |    (位于前排之后，不受自动排位影响)
 |                                                                           |
-|   [ f1 ]              [ f2 ]     [ f3 ]     [ f4 ]              [ f5 ]    | <- Front Row: 1.0x, Y=0, Z=0.1/0.2/0.3/0.2/0.1
+|   [ f1 ]              [ f2 ]     [ f3 ]     [ f4 ]              [ f5 ]    | <- Front Row: 1.0x, Y=0, Order 100..999
 |   -925px              -435px      0px       +435px              +925px    |    (参与 spr layout 自动排位)
 |                                                                           |
 +---------------------------------------------------------------------------+
@@ -158,19 +158,19 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `Hophop` | `s <id> hophop` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
 | `Jump` | `s <id> jump` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
 
-> 提示：若需精确触发 0.483s 官方受击大震 `UIAni_SC_Char_Shake_2`，请在台词前单独写 `s <id> shake`。
+> 提示：冒号对话修饰符 `<id>(shake): "..."` 与独立指令 `s <id> shake` 均直接触发 `0.483s` 官方受击大震 `UIAni_SC_Char_Shake_2`。
 
 ### 3.3 角色表情与视觉状态
 
 | 状态/属性 | 指令语法 | 免疫发言变暗 | 说明 |
 | :--- | :--- | :--- | :--- |
-| 表情切换 | `s <id> state <expr>` | — | 切换 Spine 表情编号（如 `00`、`01`、`02`...`99`）；以 `01` 结尾的表情会自动每 `3.5..4.5s` 眨眼 |
+| 表情切换 | `s <id> state <expr>` | — | 切换 Spine 表情编号（如 `00`、`01`、`02`...`99`）；切换前自动重置插槽至 SetupPose 防止残留，默认态与以 `01` 结尾的表情会自动眨眼 |
 | 全息通讯 | `s <id> signal [on\|off]` | 是 | 切换全息扫描线材质（默认 `on`），不受非发言者变暗影响 |
 | 黑色剪影 | `s <id> silhouette [on\|off]` | 是 | 纯黑剪影填充（与 `white` 互斥） |
 | 白色剪影 | `s <id> white [on\|off]` | 是 | 纯白剪影填充（与 `silhouette` 互斥） |
 | 色差故障 | `s <id> glitch [on\|off]` | 否 | 官方 20-tap RGB 色差撕裂故障特效 |
 | 单角色滤镜 | `s <id> filter gray\|sepia\|none [amount]` | 否 | 仅对单个角色立绘施加灰阶或暖棕滤镜（`amount` 范围 `0..1`，默认 `1.0`；传 `none` 或 `0` 清除） |
-| 高亮亮度 | `s <id> hl <0..1>` | — | 手动设置亮度（`1.0` = 发言高亮，`0.7` = 听众变暗；冒号对话与 `th` 会自动管理） |
+| 高亮亮度 | `s <id> hl <0..1>` | — | 手动设置亮度（`1.0` = 发言高亮，官方 `0.5` = 听众变暗；冒号对话、`th` 与旁白/画外音 `t` 会自动管理） |
 | Spine 皮肤 | `s <id> skin <skin_name>` | — | 切换立绘 Spine Skin（需先在 `characters_and_spr_index.json` 中确认支持） |
 
 ---
@@ -228,11 +228,12 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | :--- | ---: | :--- |
 | `cover set <id> [sec=0.22]` | `0.22s` | 淡入并缩放显示主 Cover 图 |
 | `cover setD <id>` | `0.00s` | 瞬时显示主 Cover 图 |
-| `cover add <id> [x=0] [y=0] [scale=1.0] [sec=0.22]` | `0.22s` | 叠加显示额外 Cover 图层 |
+| `cover add <id> [x=0] [y=0] [scale=1.0] [sec=0.22]` / `cover addD <id>` | `0.22s` / `0.00s` | 叠加或瞬时叠加显示额外 Cover 图层 |
+| `cover show [id]` / `cover showD [id]` | `0.22s` / `0.00s` | 显示或瞬时显示已加载的 Cover 图层 |
 | `cover move [id] <x> <y> [sec=0.35]` | `0.35s` | 平滑移动指定（或主）Cover 位置 |
 | `cover pos [id] <x> <y>` | `0.00s` | 瞬时设置 Cover 位置 |
 | `cover scale [id] <scale> [sec=0.25]` | `0.25s` | 平滑缩放 Cover |
-| `cover hide [id] [sec=0.22]` | `0.22s` | 淡出隐藏主或指定 Cover |
+| `cover hide [id] [sec=0.22]` / `cover hideD [id]` | `0.22s` / `0.00s` | 淡出或瞬时隐藏主或指定 Cover |
 | `cover clear` | `0.00s` | 立即清除全部 Cover 图层 |
 
 ### 5.3 全屏幕布 (`curtain`)
@@ -252,7 +253,7 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `cam move <x> <y> [sec=1.0] [linear\|smooth]` | 世界坐标偏移 | 镜头平移 |
 | `cam shake <intensity> [sec=1.0]` | 强度浮点值 | 25Hz Perlin 噪声阻尼镜头震动 |
 | `cam shake official [intensity=1.0] [sec=0.6]` | 强度倍率 | 官方 8 关键帧 Hermite 阻尼震动（基准振幅 `100px@1440p`，默认 `0.6s`） |
-| `zmc\|zmlt\|zmlb\|zmrt\|zmrb [move\|instant] <posX> <posY> <sizeX> [sec=1.0]` | 官方 1440p 像素 | 官方 5 锚点推拉平移（居中/左上/左下/右上/右下，`zoom = 2960 / sizeX`，`EaseOutQuad`；支持 `zmc reset [sec=0.5]` 及官方分号语法 `#zmc;move;posX,posY;sizeX;dur`） |
+| `zmc\|zmlt\|zmlb\|zmrt\|zmrb [move\|smooth\|instant] <posX> <posY> [sizeX=2960] [sec=1.0]` | 官方 1440p 像素 | 官方 5 锚点推拉平移（居中/左上/左下/右上/右下，`zoom = 2960 / sizeX`，默认 `Linear` 线性推拉，传 `smooth` 切换 `EaseOutQuad`；支持 `zmc reset [sec=0.5] [smooth]` 及官方分号语法 `#zmc;move;posX,posY;sizeX;dur`） |
 | `cam reset [sec=1.0] [linear\|smooth]` | — | 复位镜头缩放至 `1.0`、偏移至 `(0, 0)` |
 
 ### 5.5 全屏滤镜 (`filter`) 与仅背景滤镜 (`filter bg`)
@@ -286,7 +287,7 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 
 ### 6.1 `BG_*` 视觉特效指令与核心规则
 
-- `fx show <BG_Name> [intensity=1.0] [bg|front]`：生成官方 BGFX 预制体；传 `bg` 强制整体置于角色后方，省略则按官方 `BG` / `FG` / `Mixed` 分层自动拆分。
+- `fx show <BG_Name_or_Alias> [intensity=1.0] [bg|front]`：生成官方 BGFX 预制体；支持完整名 `UI_FX_BG_<Name>` / `BG_<Name>`、去前缀短名 `<Name>`（如 `FocusLine`、`Rain_L`）及常用简写（`rain`、`snow`、`dust`、`cherry`、`cherry_sound`、`flashback`、`red`、`gray`、`wave`、`waveshort`、`tvnoise`、`love`、`shining` 等）；传 `bg` 强制整体置于角色后方，省略则按官方 `BG` / `FG` / `Mixed` 分层自动拆分。
 - `fx hide <BG_Name>`：移除指定特效及其自动伴随滤镜与音轨。
 - `fx audio on|off`：全局开启或静音官方 BGFX 自动伴随音轨（默认 `on`）。
 - `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。
@@ -350,8 +351,8 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `BG_Fire` | Mixed | Loop | `BG_Ricochet` | FG | One-Shot |
 | `BG_ScatterFire_1` | FG | Loop | `BG_Ricochet_2` | FG | One-Shot |
 | `BG_ScatterFire_2` | FG | Loop | `BG_Fireworks_L_BGOff_01` | BG | Loop |
-| `BG_UnderFire` | BG | Loop | `BG_Fireworks_L_BGOff_02` | BG | Loop |
-| `BG_UnderFire_R` | BG | Loop | — | — | — |
+| `BG_UnderFire` | FG | Loop | `BG_Fireworks_L_BGOff_02` | BG | Loop |
+| `BG_UnderFire_R` | FG | Loop | — | — | — |
 
 #### 天气（6 项）
 
@@ -431,19 +432,19 @@ wait 1.0
   - 带修饰符发言：`<id>(<expr>, <Emoticon>, <action>, pos=<slot>, voice=<id_or_rel_path>, talk=<l2d_slot>, name="<临时名>", club="<临时社团>"): "台词内容"`（黑影或未揭名阶段推荐用全角 `name="？？？", club=""` 与 `voice=` 同行绑定；中文剧情严禁使用半角 `???`）
   - 纯旁白：`"旁白内容"`（无名字、无社团）
 - **底层对话指令**（**必须**使用反引号 `` ` `` 包裹三个字段；**严禁写成双引号 `t "..." "" "..."`**，否则引擎会判定格式错误并静默跳过该行，导致无字幕且语音与下一句台词抢拍）：
-  - `` th <id> `<名称>` `<社团>` `<正文>` ``：阻塞对话，自动高亮 `<id>` 为 `1.0`、其余前排角色变暗为 `0.7`
-  - `` t `<名称>` `<社团>` `<正文>` ``：阻塞对话，不改变当前立绘高亮状态（空社团写作 `` `` ``，如 `` t `？？？` `` `台词` ``）
-  - `` tc `<名称>` `<社团>` `<正文>` ``：非阻塞更新对话框文本
+  - `` th <id> `<名称>` `<社团>` `<正文>` ``：阻塞对话，自动高亮 `<id>` 为 `1.0`、其余在场角色压暗为官方 `0.5`
+  - `` t `<名称>` `<社团>` `<正文>` ``：阻塞对话（旁白或无立绘角色发言），自动将当前在场角色压暗为 `0.5`（空社团写作 `` `` ``，如 `` t `？？？` `` `台词` ``）
+  - `` tc `<名称>` `<社团>` `<正文>` ``：非阻塞更新对话框文本并压暗在场角色
 - **对话框样式与富文本**：
   - `text mode auto|box|frameless`：`auto` 在进入 L2D 时自动切换为无框风格（无框模式下仅在存在说话人姓名时加 `— ` 前缀，纯旁白不加横杠）；**Blue Archive 官方记忆大厅（MemorialLobby）剧情推荐显式使用 `text mode box`** 以保持原版暗色渐变底部对话框质感
-  - `text size small|medium|big`：字号分别对应 `32` / `44`（默认）/ `60`
+  - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，亦支持直接传入任意正整数字号；`text font <FontName>` 可切换动态系统字体
   - `text interval <sec>`：逐字打字间隔（默认 `0.04s`，换行停顿 `0.2s`）
   - `text hide`：隐藏底部对话框
   - 富文本与内联标记：
-    - Unity 富文本：`\n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
-    - 官方 BBCode：`[RRGGBB]...[-]` 十六进制染色、`[b]...[/b]` 加粗、`[i]...[/i]` 斜体
+    - Unity 富文本：`\n`、`#n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
+    - 官方 NGUI / BBCode：`[RRGGBB]...[-]` 十六进制染色、`[b]...[/b]` 加粗、`[i]...[/i]` 斜体、`[size=N]...[/size]` 字号；自动识别并静默剥离 `[c]`/`[/c]`、`[u]`/`[/u]`、`[s]`/`[/s]`、`[sub]`/`[/sub]`、`[sup]`/`[/sup]`、`[url]`/`[/url]`、`[SUF=...]`
     - 玩家称呼占位符：`[USERNAME]`（默认 `Sensei`）、`[CALLNAME]`（默认 `老师`），配合 `user name` / `user callname` 动态替换
-    - 注音与停顿：`[ruby=注音]本体[/ruby]`（行内注音）、`[wa:ms]`（逐字打字中途停顿指定毫秒，如 `[wa:300]`）
+    - 注音与停顿：`[ruby=注音]本体[/ruby]`（支持对话框、10 槽无框字幕、分支选项与章节卡行内注音）、`[wa:ms]`（逐字打字中途停顿指定毫秒，如 `[wa:300]`）
 
 ### 7.2 老师回复与分支跳转
 
@@ -459,20 +460,21 @@ wait 1.0
 | `option showscript on\|off` | 选中选项后是否在对话框复述显示该选项文本（默认 `off`） |
 | `auto select on\|off` | Auto 播放遇到选项分支时是否自动选择第一项（默认 `off`） |
 
-### 7.3 地点牌 (`label`)、章节卡 (`banner`) 与无框字幕 (`st` / `stm`)
+### 7.3 地点牌 (`label`)、章节卡 (`banner`) 与 10 槽无框字幕 (`st` / `stm` / `str`)
 
 | 指令语法 | 时长 / 阻塞 | 说明 |
 | :--- | :--- | :--- |
-| `label "<文本>"` | `3.5s` 非阻塞 | 官方左上角地点牌（约 0.55s 淡入 + 2.3s 停留 + 0.65s 淡出，峰值透明度 0.941） |
-| `banner "<标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 单行章节标题卡（暗幕/白横幅纵向展开/文字微推缩放，点击或 Auto 模式结束后 `0.50s` 淡出） |
-| `banner2 "<章节>" "<副标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 双行章节与副标题卡（带章节号与黄色短横线，点击或 Auto 结束后 `0.50s` 淡出） |
+| `label "<文本>"` | `3.5s` 非阻塞 | 官方左上角地点牌（约 0.55s 淡入 + 2.3s 停留 + 0.65s 淡出，峰值透明度 0.941，适配 SafeArea） |
+| `banner "<标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 单行章节标题卡（全舞台毛玻璃模糊/暗幕/白横幅纵向展开/文字微推缩放，点击或 Auto 模式结束后 `0.50s` 淡出防穿透） |
+| `banner2 "<章节>" "<副标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 双行章节与副标题卡（带章节号与黄色短横线，点击或 Auto 结束后 `0.50s` 淡出防穿透） |
 | `nextepisode "<幕号>" "<标题>" [bg=<bg_id>]` | `3.35s` 自动推进 | 官方 `UIAni_Scenario_NextEpisode` 下一幕过场卡（上下黑幕 `0.567s` 拉开 + 可选预览图 `1.8x→1.0x` 冲击缩放入场 + 白横幅展开 + ~2s 停留 + `2.90..3.35s` 平滑收黑自动衔接下一幕，支持点击跳过；亦支持单标题 `nextepisode "<标题>"`） |
-| `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 自由坐标左对齐无框字幕（`x` 范围 `-920..720`，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；亦支持 `x=` `y=` `size=` `mode=` 键值写法） |
-| `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 水平居中无框字幕 |
-| `st fadeout [sec=2.0]` | `2.0s` 非阻塞 | 以 EaseOutQuad 平滑淡出当前无框字幕 |
-| `st clear` | `0.0s` | 立即清除无框字幕 |
+| `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发左对齐无框屏幕大字（自动分配空闲槽位叠加显示，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；支持 `x=` `y=` `size=` `mode=` `slot=0..9` `align=left\|center\|right` `solo` 及 `[ruby=...]` 注音，自适应 21:9/4:3 SafeArea） |
+| `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发水平居中无框屏幕大字 |
+| `str [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发右对齐无框屏幕大字 |
+| `st fadeout [sec=2.0]` | `2.0s` 非阻塞 | 以 EaseOutQuad 非阻塞平滑淡出全部活跃无框字幕（可与随后紧接的常规对话并行自然淡出） |
+| `st clear` | `0.0s` | 立即清除全部 10 槽无框字幕 |
 
-> 说明：显示 `st` / `stm` 时会自动隐藏底部对话框；后续任何对话、按钮、章节卡或结局指令均会自动清除无框字幕。
+> 说明：连续调用 `st` / `stm` / `str` 会在最多 10 个槽位上并发叠加展示（传 `solo` 或 `clear=true` 可单条覆盖清空）；若未正在执行 `st fadeout`，进入常规对话、按钮、章节卡或结局时会自动清除静止的无框字幕。
 
 ### 7.4 节拍控制、自动播放与流程指令
 
@@ -495,7 +497,7 @@ wait 1.0
 | 指令语法 | 总时长 | 演出细节 |
 | :--- | ---: | :--- |
 | `end continue [keepbgm]` | `3.000s` | 官方 "To Be Continued..." 过场（0.5s 前景 UI 淡出 + 2.5s 压暗/模糊/文字滑入/黑边）；默认 1.2s 淡出 BGM，传 `keepbgm` 保留音乐 |
-| `end finish "<标题>" [keepbgm] [mute]` | `6.300s`（主体 `5.800s`） | 官方章节完结盖章过场（0.5s 前景 UI 淡出 + 1.0s 标题展示 + `1.817s` 印章落地同步触发 `UI_Stamp_ST_01.wav` + **`3.00s` 停留展示 (`1.90..4.90s`)** + `0.40s` 淡出并闭合上下黑边 + `0.50s` 纯黑保持）；自动停语音并 1.2s 淡出 BGM；视频导出默认尾帧建议 `6.4s` |
+| `end finish "<标题>" [official] [keepbgm] [mute]` | 默认 `5.800s` / `official` `3.667s` | 官方章节完结盖章过场（全舞台毛玻璃模糊、粗体投影文字、印章 `0.9x` 落定帧精确触发 `UI_Stamp_ST_01.wav`）；默认 `5.800s` 契合离线视频导出尾帧契约，传 `official` 切换为官方原速 `3.667s`；播放期间锁定常规点击推进（支持 `Ctrl` 快进归位） |
 | `end clear` | `0.000s` | 清除结局画面并恢复前景 UI |
 
 ---
@@ -506,15 +508,15 @@ wait 1.0
 
 | 通道 | 指令语法 | 说明 |
 | :--- | :--- | :--- |
-| BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM；不加 `fade` 时旧 BGM 自动在 **`0.5s`** 内淡出、新曲立即起播；加 `fade` 则按 `sec` 淡出后淡入 |
+| BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM（内置 `419` 首 `Data/Bgm` 全量循环区间与官方增益表，无需手写 `bgm loop`）；不加 `fade` 时旧 BGM 自动在 **`0.5s`** 内淡出、新曲立即起播；加 `fade` 则按 `sec` 淡出后淡入 |
 | BGM | `bgm crossfade <id> [sec=1.0]` | 双通道平滑交叉淡入淡出切换至新 BGM |
 | BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | 设定逻辑音量（默认 `0.3`）、线性渐变、或 `1.0s` 淡至静音 |
-| BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 配置自定义循环区间或设为单次播放 |
+| BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 显式覆盖自定义循环区间（`reset` 恢复内置表循环点）或设为单次播放 |
 | Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`） |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
-| Ambience | `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 平滑淡出停止或调整环境音音量 |
+| Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
 | SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
 | SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
 | Voice | `voice play <id> [once\|loop]` | 播放角色语音（`auto waitvoice on` 时阻塞 Auto 推进；已播语音可在对话记录中点击重播） |
@@ -623,6 +625,7 @@ l2d hide aris_home restorebgm
 | `--line <N>` | 配合 `--script` 从指定 1-based 源码行开始回放前置舞台状态并播放 |
 | `--target <label>` | 配合 `--script` 跳转至指定 `target <label>` 开始播放 |
 | `--auto` | 启动后自动开启 Auto 播放模式 |
-| `--preview-port <port>` | 开启本地 HTTP 热预览桥（`GET /health`、`POST /preview`），启动首帧自动隐藏 `Run` 管理面板 |
+| `--preview-port <port>` | 开启本地 HTTP 热预览桥（`GET /health`、`POST /preview`，内置 `127.0.0.1` / `Origin` 防护与 4MB 请求上限），启动首帧自动隐藏 `Run` 管理面板 |
+| `--preview-token <token>` | 可选本地预览桥鉴权令牌（亦支持环境变量 `ARIS_PREVIEW_TOKEN`），开启后请求需携带 `X-Aris-Token` 或 `Authorization: Bearer` |
 | `--export-config <json_path>` | 启动离线视频导出流程（锁定输入与浮层，结合外部 FFmpeg 渲染输出视频） |
 | `-screen-width <W> -screen-height <H> -screen-fullscreen <0\|1>` | Unity 标准窗口分辨率与全屏控制参数 |
