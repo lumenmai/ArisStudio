@@ -27,6 +27,8 @@ namespace ArisStudio
         private const float DimTargetAlpha = 0.90f;
         private const float BorderInsetPx = 28f;
         private const float BorderThicknessPx = 2f;
+        private const float FrameBlackOverscanPx = 16f;
+        private const string FrameBlackResourceName = "Scenario_Frame_Black";
 
         private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
 
@@ -42,6 +44,7 @@ namespace ArisStudio
         private readonly List<CanvasGroup> fadedForegroundGroups = new List<CanvasGroup>();
         private readonly Dictionary<RectTransform, Vector2> savedAnchoredPositions = new Dictionary<RectTransform, Vector2>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
+        private Sprite frameBlackSprite;
 
         public void Configure(SoundFactory sf)
         {
@@ -162,6 +165,12 @@ namespace ArisStudio
             {
                 ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
                 endingActivatedBgBlur = false;
+            }
+
+            if (frameBlackSprite != null)
+            {
+                Destroy(frameBlackSprite);
+                frameBlackSprite = null;
             }
         }
 
@@ -756,21 +765,59 @@ namespace ArisStudio
             cg.interactable = false;
             cg.blocksRaycasts = false;
 
-            CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
-                new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
-                new Vector2(-BorderInsetPx, -BorderInsetPx));
-            CreateBorderStrip(frameRt, "Bottom", new Vector2(0f, 0f), new Vector2(1f, 0f),
-                new Vector2(BorderInsetPx, BorderInsetPx),
-                new Vector2(-BorderInsetPx, BorderInsetPx + BorderThicknessPx));
-            CreateBorderStrip(frameRt, "Left", new Vector2(0f, 0f), new Vector2(0f, 1f),
-                new Vector2(BorderInsetPx, BorderInsetPx),
-                new Vector2(BorderInsetPx + BorderThicknessPx, -BorderInsetPx));
-            CreateBorderStrip(frameRt, "Right", new Vector2(1f, 0f), new Vector2(1f, 1f),
-                new Vector2(-(BorderInsetPx + BorderThicknessPx), BorderInsetPx),
-                new Vector2(-BorderInsetPx, -BorderInsetPx));
+            var vignetteSprite = GetOrCreateFrameBlackSprite();
+            if (vignetteSprite != null)
+            {
+                var vignetteGo = new GameObject("ScenarioFrameBlack", typeof(RectTransform), typeof(UnityEngine.UI.Image));
+                vignetteGo.layer = parent.gameObject.layer;
+                var vignetteRt = vignetteGo.GetComponent<RectTransform>();
+                vignetteRt.SetParent(frameRt, false);
+                vignetteRt.anchorMin = Vector2.zero;
+                vignetteRt.anchorMax = Vector2.one;
+                vignetteRt.offsetMin = new Vector2(-FrameBlackOverscanPx, -FrameBlackOverscanPx);
+                vignetteRt.offsetMax = new Vector2(FrameBlackOverscanPx, FrameBlackOverscanPx);
+
+                var img = vignetteGo.GetComponent<UnityEngine.UI.Image>();
+                img.sprite = vignetteSprite;
+                img.type = UnityEngine.UI.Image.Type.Simple;
+                img.preserveAspect = false;
+                img.color = Color.white;
+                img.raycastTarget = false;
+            }
+            else
+            {
+                // Fallback border only when Scenario_Frame_Black is unavailable in Resources.
+                CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
+                    new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
+                    new Vector2(-BorderInsetPx, -BorderInsetPx));
+                CreateBorderStrip(frameRt, "Bottom", new Vector2(0f, 0f), new Vector2(1f, 0f),
+                    new Vector2(BorderInsetPx, BorderInsetPx),
+                    new Vector2(-BorderInsetPx, BorderInsetPx + BorderThicknessPx));
+                CreateBorderStrip(frameRt, "Left", new Vector2(0f, 0f), new Vector2(0f, 1f),
+                    new Vector2(BorderInsetPx, BorderInsetPx),
+                    new Vector2(BorderInsetPx + BorderThicknessPx, -BorderInsetPx));
+                CreateBorderStrip(frameRt, "Right", new Vector2(1f, 0f), new Vector2(1f, 1f),
+                    new Vector2(-(BorderInsetPx + BorderThicknessPx), BorderInsetPx),
+                    new Vector2(-BorderInsetPx, -BorderInsetPx));
+            }
 
             runtimeObjects.Add(frameGo);
             return cg;
+        }
+
+        private Sprite GetOrCreateFrameBlackSprite()
+        {
+            if (frameBlackSprite != null) return frameBlackSprite;
+
+            var tex = Resources.Load<Texture2D>(FrameBlackResourceName);
+            if (tex == null) return null;
+
+            frameBlackSprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f);
+            return frameBlackSprite;
         }
 
         private static void CreateBorderStrip(Transform parent, string stripName, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)

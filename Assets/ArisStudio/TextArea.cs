@@ -36,6 +36,10 @@ namespace ArisStudio
         private float typingInterval = DefaultTypingInterval;
 
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
+        private const string OfficialGradientResourceName = "Common_Gradient";
+        private const string OfficialNextArrowResourceName = "Common_Graph_Tail";
+        private const string OfficialAutoDecoResourceName = "Common_Btn_Normal_Y_S_Pt";
+        private const string OfficialAutoDecoObjectName = "OfficialAutoDeco";
         private const string TypingIntervalPrefKey = "ArisStudio.TypingInterval";
         private const string FontNamePrefKey = "ArisStudio.FontName";
         private const string AutoSecondsPrefKey = "ArisStudio.AutoSeconds";
@@ -51,6 +55,10 @@ namespace ArisStudio
         private const float OfficialTextAreaHeight1080p = 271f;
         private const float OfficialTextTopHeight1080p = 181f;
         private const float OfficialNextArrowY1080p = 90f;
+        private static readonly Color OfficialDialogueBgColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.98f);
+        private static readonly Color OfficialNextArrowColor = new Color(90f / 255f, 239f / 255f, 1f, 1f);
+        private static readonly Vector2 OfficialNextArrowSize = new Vector2(34f, 21f);
+        private static readonly Color OfficialAutoDecoColor = new Color(1f, 1f, 1f, 0.35f);
 
         private Font activeFont;
         private Font builtinRoundedFont;
@@ -70,6 +78,10 @@ namespace ArisStudio
         private UnityEngine.UI.Image textAreaBgImage;
         private UnityEngine.UI.Image textTopBgImage;
         private UnityEngine.UI.Image textLineImage;
+        private Texture2D officialGradientTexture;
+        private Sprite officialGradientSprite;
+        private Sprite officialNextArrowSprite;
+        private Sprite officialAutoDecoSprite;
         private Outline tContentOutline;
         private Shadow tContentShadow;
         private RectTransform brRectTransform;
@@ -147,12 +159,36 @@ namespace ArisStudio
 
         private void OnDestroy()
         {
+            if (officialGradientSprite != null)
+            {
+                Destroy(officialGradientSprite);
+                officialGradientSprite = null;
+            }
+
+            if (officialGradientTexture != null)
+            {
+                Destroy(officialGradientTexture);
+                officialGradientTexture = null;
+            }
+
+            if (officialNextArrowSprite != null)
+            {
+                Destroy(officialNextArrowSprite);
+                officialNextArrowSprite = null;
+            }
+
+            if (officialAutoDecoSprite != null)
+            {
+                Destroy(officialAutoDecoSprite);
+                officialAutoDecoSprite = null;
+            }
+
             UnloadDataFont(false);
         }
 
         private void ApplyBlueArchiveDialogueStyle()
         {
-            var dialogueBgColor = new Color(19f / 255f, 32f / 255f, 45f / 255f, 0.90f);
+            var dialogueBgColor = OfficialDialogueBgColor;
 
             textAreaBgImage = GetComponent<UnityEngine.UI.Image>();
             if (textAreaBgImage != null)
@@ -164,6 +200,13 @@ namespace ArisStudio
             textTopBgImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
             if (textTopBgImage != null)
             {
+                EnsureOfficialGradientSprite();
+                if (officialGradientSprite != null)
+                {
+                    textTopBgImage.sprite = officialGradientSprite;
+                    textTopBgImage.type = UnityEngine.UI.Image.Type.Simple;
+                }
+
                 textTopBgImage.color = dialogueBgColor;
             }
 
@@ -218,7 +261,7 @@ namespace ArisStudio
 
             if (br != null)
             {
-                br.transform.localScale = new Vector3(0.85f, 0.85f, 1f);
+                br.transform.localScale = Vector3.one;
                 var brAnimator = br.GetComponent<Animator>();
                 if (brAnimator != null)
                 {
@@ -226,6 +269,23 @@ namespace ArisStudio
                 }
 
                 brRectTransform = br.GetComponent<RectTransform>();
+                if (brRectTransform != null)
+                {
+                    brRectTransform.sizeDelta = OfficialNextArrowSize;
+                }
+
+                var brImage = br.GetComponent<UnityEngine.UI.Image>();
+                if (brImage != null)
+                {
+                    EnsureOfficialNextArrowSprite();
+                    if (officialNextArrowSprite != null)
+                    {
+                        brImage.sprite = officialNextArrowSprite;
+                        brImage.type = UnityEngine.UI.Image.Type.Simple;
+                    }
+
+                    brImage.color = OfficialNextArrowColor;
+                }
             }
 
             var dividerTransform = transform.Find("TextTop/TextLine");
@@ -253,6 +313,7 @@ namespace ArisStudio
                 textLineImage.color = dividerColor;
             }
 
+            ApplyOfficialAutoSelectDeco();
             ApplyOfficialLayoutForViewport(true);
 
             if (sSlider != null)
@@ -354,7 +415,8 @@ namespace ArisStudio
                     brRectTransform.anchorMin = new Vector2(0.5f, 0f);
                     brRectTransform.anchorMax = new Vector2(0.5f, 0f);
                     brRectTransform.pivot = new Vector2(0.5f, 0.5f);
-                    brRectTransform.localScale = new Vector3(0.85f, 0.85f, 1f);
+                    brRectTransform.sizeDelta = OfficialNextArrowSize;
+                    brRectTransform.localScale = Vector3.one;
                     brBaseAnchoredPos = new Vector2(
                         Mathf.Min(lineWidth * 0.5f + 22f, canvasWidth * 0.5f - 32f),
                         OfficialNextArrowY1080p);
@@ -365,6 +427,146 @@ namespace ArisStudio
                     }
                 }
             }
+        }
+
+        private void EnsureOfficialGradientSprite()
+        {
+            if (officialGradientSprite != null) return;
+
+            var src = Resources.Load<Texture2D>(OfficialGradientResourceName);
+            if (src == null) return;
+
+            var row = ReadHorizontalGradientRow(src);
+            if (row == null || row.Length == 0) return;
+
+            var height = row.Length;
+            var solidAtLeft = row[0].a >= row[height - 1].a;
+            var verticalPixels = new Color[height];
+            for (var y = 0; y < height; y++)
+            {
+                // Unity Texture2D y=0 is bottom (adjacent to TextArea), y=height-1 is top (fades to transparent).
+                var srcIndex = solidAtLeft ? y : (height - 1 - y);
+                verticalPixels[y] = new Color(1f, 1f, 1f, row[srcIndex].a);
+            }
+
+            officialGradientTexture = new Texture2D(1, height, TextureFormat.RGBA32, false)
+            {
+                name = "OfficialTextTopVerticalGradient",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            officialGradientTexture.SetPixels(verticalPixels);
+            officialGradientTexture.Apply(false, true);
+
+            officialGradientSprite = Sprite.Create(
+                officialGradientTexture,
+                new Rect(0f, 0f, 1f, height),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0u,
+                SpriteMeshType.FullRect);
+        }
+
+        private static Color[] ReadHorizontalGradientRow(Texture2D src)
+        {
+            if (src == null || src.width <= 0 || src.height <= 0) return null;
+
+            var midY = src.height / 2;
+            if (src.isReadable)
+            {
+                return src.GetPixels(0, midY, src.width, 1);
+            }
+
+            // Default-imported Resources textures are non-readable; blit once through a temporary RenderTexture.
+            var previousRt = RenderTexture.active;
+            var tempRt = RenderTexture.GetTemporary(
+                src.width,
+                src.height,
+                0,
+                RenderTextureFormat.ARGB32,
+                RenderTextureReadWrite.Default);
+            Texture2D readableCopy = null;
+            try
+            {
+                Graphics.Blit(src, tempRt);
+                RenderTexture.active = tempRt;
+                readableCopy = new Texture2D(src.width, src.height, TextureFormat.RGBA32, false);
+                readableCopy.ReadPixels(new Rect(0f, 0f, src.width, src.height), 0, 0);
+                readableCopy.Apply(false, false);
+                return readableCopy.GetPixels(0, midY, src.width, 1);
+            }
+            finally
+            {
+                RenderTexture.active = previousRt;
+                RenderTexture.ReleaseTemporary(tempRt);
+                if (readableCopy != null)
+                {
+                    Destroy(readableCopy);
+                }
+            }
+        }
+
+        private void EnsureOfficialNextArrowSprite()
+        {
+            if (officialNextArrowSprite != null) return;
+
+            var tex = Resources.Load<Texture2D>(OfficialNextArrowResourceName);
+            if (tex == null) return;
+
+            officialNextArrowSprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0u,
+                SpriteMeshType.FullRect);
+        }
+
+        private void ApplyOfficialAutoSelectDeco()
+        {
+            if (transform.parent == null) return;
+
+            var autoSelectTransform = transform.parent.Find("Menu/Auto/Select");
+            if (autoSelectTransform == null) return;
+
+            if (officialAutoDecoSprite == null)
+            {
+                var tex = Resources.Load<Texture2D>(OfficialAutoDecoResourceName);
+                if (tex == null) return;
+
+                officialAutoDecoSprite = Sprite.Create(
+                    tex,
+                    new Rect(0f, 0f, tex.width, tex.height),
+                    new Vector2(0.5f, 0.5f),
+                    100f,
+                    0u,
+                    SpriteMeshType.FullRect);
+            }
+
+            var existing = autoSelectTransform.Find(OfficialAutoDecoObjectName);
+            var decoGo = existing != null
+                ? existing.gameObject
+                : new GameObject(OfficialAutoDecoObjectName, typeof(RectTransform), typeof(UnityEngine.UI.Image));
+            if (existing == null)
+            {
+                decoGo.transform.SetParent(autoSelectTransform, false);
+            }
+
+            decoGo.transform.SetSiblingIndex(0);
+
+            var rt = decoGo.GetComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = new Vector2(10f, 8f);
+            rt.offsetMax = new Vector2(-10f, -8f);
+            rt.localScale = Vector3.one;
+
+            var img = decoGo.GetComponent<UnityEngine.UI.Image>();
+            img.sprite = officialAutoDecoSprite;
+            img.type = UnityEngine.UI.Image.Type.Simple;
+            img.preserveAspect = false;
+            img.color = OfficialAutoDecoColor;
+            img.raycastTarget = false;
         }
 
         private void OnEnable()

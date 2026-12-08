@@ -17,8 +17,26 @@ namespace ArisStudio
         private const float BarMidCloseRatio = 0.9446f; // (1410 - 78.105) / 1410
         private const float BorderInsetPx = 28f;
         private const float BorderThicknessPx = 2f;
+        private const float TitleFrameInsetPx = 37.5f; // Official 50px @ 1440p -> 37.5px @ 1080p
+        private const float TitleEffectStartTime = 0.1833f;
+        private const float PatternMaxAlpha = 0.90f;
+
+        private const string TitleFrameResourceName = "Scenario_Title_Frame";
+        private const string FxLineResourceName = "FX_TEX_Gra_W_Line_01";
+        private const string FxTriangleResourceName = "FX_TEX_Triangle_02";
+        private const string AdditiveShaderResourceName = "ArisStudioUiAdditive";
+        private const string AdditiveShaderName = "ArisStudio/UIAdditive";
 
         private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
+        private static readonly Color NumberLineOfficialColor = new Color(1f, 228f / 255f, 1f / 255f, 0.90f); // #FFE401 @ 0.90
+        private static readonly Color LoopTriangleColor = new Color(230f / 255f, 206f / 255f, 64f / 255f, 1f); // #E6CE40
+        private static readonly Color[] BurstTrianglePalette =
+        {
+            new Color(64f / 255f, 230f / 255f, 196f / 255f, 1f), // #40E6C4 mint
+            new Color(237f / 255f, 220f / 255f, 121f / 255f, 1f), // #EDDC79 yellow
+            new Color(214f / 255f, 78f / 255f, 148f / 255f, 1f), // #D64E94 pink
+            new Color(113f / 255f, 62f / 255f, 176f / 255f, 1f), // #713EB0 purple
+        };
 
         public GameObject blur, menu, textArea;
 
@@ -45,8 +63,14 @@ namespace ArisStudio
         private readonly List<GameObject> runtimeObjects = new List<GameObject>();
         private readonly List<KeyValuePair<GameObject, bool>> hiddenBlurChildren = new List<KeyValuePair<GameObject, bool>>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
-        private readonly Dictionary<Graphic, float> savedGraphicAlphas = new Dictionary<Graphic, float>();
+        private readonly Dictionary<Graphic, Color> savedGraphicColors = new Dictionary<Graphic, Color>();
         private readonly Dictionary<CanvasGroup, float> savedCanvasGroupAlphas = new Dictionary<CanvasGroup, float>();
+
+        private Material uiAdditiveMaterial;
+        private Sprite titleFrameSprite;
+        private Sprite fxLineSprite;
+        private Sprite fxTriangleSprite;
+        private TitleEffectRig activeEffectRig;
 
         private void Awake()
         {
@@ -64,6 +88,30 @@ namespace ArisStudio
             {
                 ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
                 bannerActivatedBgBlur = false;
+            }
+
+            if (uiAdditiveMaterial != null)
+            {
+                Destroy(uiAdditiveMaterial);
+                uiAdditiveMaterial = null;
+            }
+
+            if (titleFrameSprite != null)
+            {
+                Destroy(titleFrameSprite);
+                titleFrameSprite = null;
+            }
+
+            if (fxLineSprite != null)
+            {
+                Destroy(fxLineSprite);
+                fxLineSprite = null;
+            }
+
+            if (fxTriangleSprite != null)
+            {
+                Destroy(fxTriangleSprite);
+                fxTriangleSprite = null;
             }
         }
 
@@ -148,6 +196,7 @@ namespace ArisStudio
             if (IsBannerActive() && gameObject.activeInHierarchy)
             {
                 StopSequenceCoroutine();
+                activeEffectRig?.SetVisible(false);
                 if (fadeOutCoroutine == null)
                 {
                     fadeOutCoroutine = StartCoroutine(FadeOutRoutine());
@@ -171,6 +220,7 @@ namespace ArisStudio
                 bannerActivatedBgBlur = false;
             }
 
+            activeEffectRig = null;
             for (var i = 0; i < runtimeObjects.Count; i++)
             {
                 if (runtimeObjects[i] != null)
@@ -268,12 +318,28 @@ namespace ArisStudio
                 : 0;
             var dimImage = CreateDimOverlay(dimSibling);
             var decoGroup = CreateBorderFrame(dimImage.transform.GetSiblingIndex() + 1);
+            var effectSibling = panel != null && panel.transform.parent == transform
+                ? panel.transform.GetSiblingIndex() + 1
+                : decoGroup.transform.GetSiblingIndex() + 1;
+            var effectRig = CreateTitleEffectRig(effectSibling);
+            activeEffectRig = effectRig;
+
+            var patternImages = CollectPatternImages(panel);
+            for (var i = 0; i < patternImages.Count; i++)
+            {
+                SaveGraphicColorIfNeeded(patternImages[i]);
+            }
+
+            if (useBanner2)
+            {
+                ApplyOfficialNumberLineColor();
+            }
 
             var panelGroup = panel != null ? EnsurePanelCanvasGroup(panel) : null;
             var basePanelScale = panel != null ? GetOrSaveLocalScale(panel.transform) : Vector3.one;
             var baseTitleScale = titleText != null ? GetOrSaveLocalScale(titleText.transform) : Vector3.one;
-            if (titleText != null) SaveGraphicAlphaIfNeeded(titleText);
-            if (numberText != null) SaveGraphicAlphaIfNeeded(numberText);
+            if (titleText != null) SaveGraphicColorIfNeeded(titleText);
+            if (numberText != null) SaveGraphicColorIfNeeded(numberText);
             if (numberGroup != null) SaveCanvasGroupAlphaIfNeeded(numberGroup);
             if (panelGroup != null) SaveCanvasGroupAlphaIfNeeded(panelGroup);
 
@@ -285,6 +351,8 @@ namespace ArisStudio
                 panel,
                 panelGroup,
                 basePanelScale,
+                patternImages,
+                effectRig,
                 numberGroup,
                 numberText,
                 titleText,
@@ -302,6 +370,8 @@ namespace ArisStudio
                     panel,
                     panelGroup,
                     basePanelScale,
+                    patternImages,
+                    effectRig,
                     numberGroup,
                     numberText,
                     titleText,
@@ -315,6 +385,8 @@ namespace ArisStudio
                 panel,
                 panelGroup,
                 basePanelScale,
+                patternImages,
+                effectRig,
                 numberGroup,
                 numberText,
                 titleText,
@@ -331,6 +403,8 @@ namespace ArisStudio
             GameObject panel,
             CanvasGroup panelGroup,
             Vector3 basePanelScale,
+            List<UnityEngine.UI.Image> patternImages,
+            TitleEffectRig effectRig,
             CanvasGroup numberGroup,
             Text numberText,
             Text titleText,
@@ -342,7 +416,7 @@ namespace ArisStudio
                 : 0.90f;
             SetImageAlpha(dimImage, DimBaseRgb, dimAlpha);
 
-            // Deco (28px inset, 2px white frame): alpha 0.10 -> 0.40 (0.000..0.3833s), holds 0.40
+            // Deco (Scenario_Title_Frame 9-slice, 37.5px inset): alpha 0.10 -> 0.40 (0.000..0.3833s), holds 0.40
             if (decoGroup != null)
             {
                 decoGroup.alpha = t < 0.3833f
@@ -405,6 +479,33 @@ namespace ArisStudio
             {
                 panelGroup.alpha = panelAlpha;
             }
+
+            // Title/BG/Pattern/Left|Right independent alpha: 0.2333s: 0.10 -> 0.6333s: 1.00, capped by official mColor.a = 0.90
+            if (patternImages != null && patternImages.Count > 0)
+            {
+                float patternTrack;
+                if (t < 0.2333f)
+                {
+                    patternTrack = 0.10f;
+                }
+                else if (t < 0.6333f)
+                {
+                    patternTrack = Mathf.Lerp(0.10f, 1.00f, (t - 0.2333f) / (0.6333f - 0.2333f));
+                }
+                else
+                {
+                    patternTrack = 1.00f;
+                }
+
+                var patternAlpha = patternTrack * PatternMaxAlpha;
+                for (var i = 0; i < patternImages.Count; i++)
+                {
+                    SetGraphicAlpha(patternImages[i], patternAlpha);
+                }
+            }
+
+            // Official 7-emitter FX_UI_Scenario_New_Particles: active [0.1833s, 3.000s)
+            effectRig?.UpdateAtTime(t);
 
             // Label_Number (t21 / Line, if b2): alpha 0.08 (@0.3333s) -> 0.761 (@0.4667s) -> 1.00 (@1.0167s)
             if (numberGroup != null || numberText != null)
@@ -508,11 +609,22 @@ namespace ArisStudio
             CreateBlackBars(out var bgTop, out var bgBottom);
             var bgBlack = CreateBlackOverlay();
 
+            var patternImages = CollectPatternImages(panel);
+            for (var i = 0; i < patternImages.Count; i++)
+            {
+                SaveGraphicColorIfNeeded(patternImages[i]);
+            }
+
+            if (useBanner2)
+            {
+                ApplyOfficialNumberLineColor();
+            }
+
             var panelGroup = panel != null ? EnsurePanelCanvasGroup(panel) : null;
             var basePanelScale = panel != null ? GetOrSaveLocalScale(panel.transform) : Vector3.one;
             var baseLabelSetScale = labelSetTransform != null ? GetOrSaveLocalScale(labelSetTransform) : Vector3.one;
-            if (titleText != null) SaveGraphicAlphaIfNeeded(titleText);
-            if (numberText != null) SaveGraphicAlphaIfNeeded(numberText);
+            if (titleText != null) SaveGraphicColorIfNeeded(titleText);
+            if (numberText != null) SaveGraphicColorIfNeeded(numberText);
             if (numberGroup != null) SaveCanvasGroupAlphaIfNeeded(numberGroup);
             if (panelGroup != null) SaveCanvasGroupAlphaIfNeeded(panelGroup);
 
@@ -529,6 +641,7 @@ namespace ArisStudio
                 panel,
                 panelGroup,
                 basePanelScale,
+                patternImages,
                 labelSetTransform,
                 baseLabelSetScale,
                 numberGroup,
@@ -566,6 +679,7 @@ namespace ArisStudio
                     panel,
                     panelGroup,
                     basePanelScale,
+                    patternImages,
                     labelSetTransform,
                     baseLabelSetScale,
                     numberGroup,
@@ -584,6 +698,7 @@ namespace ArisStudio
                 panel,
                 panelGroup,
                 basePanelScale,
+                patternImages,
                 labelSetTransform,
                 baseLabelSetScale,
                 numberGroup,
@@ -609,6 +724,7 @@ namespace ArisStudio
             GameObject panel,
             CanvasGroup panelGroup,
             Vector3 basePanelScale,
+            List<UnityEngine.UI.Image> patternImages,
             Transform labelSetTransform,
             Vector3 baseLabelSetScale,
             CanvasGroup numberGroup,
@@ -779,6 +895,30 @@ namespace ArisStudio
             if (panelGroup != null)
             {
                 panelGroup.alpha = panelAlpha;
+            }
+
+            // Pattern Left|Right independent alpha track shifted to NextEpisode panel reveal (0.3667..0.7667s, max 0.90)
+            if (patternImages != null && patternImages.Count > 0)
+            {
+                float patternTrack;
+                if (t < 0.3667f)
+                {
+                    patternTrack = 0.10f;
+                }
+                else if (t < 0.7667f)
+                {
+                    patternTrack = Mathf.Lerp(0.10f, 1.00f, (t - 0.3667f) / (0.7667f - 0.3667f));
+                }
+                else
+                {
+                    patternTrack = 1.00f;
+                }
+
+                var patternAlpha = patternTrack * PatternMaxAlpha;
+                for (var i = 0; i < patternImages.Count; i++)
+                {
+                    SetGraphicAlpha(patternImages[i], patternAlpha);
+                }
             }
 
             // 0.650..3.150s: LabelSet scale 0.95 (@0.650s) -> 0.988 (@0.9167s) -> 1.01 (@2.900s)
@@ -1133,21 +1273,185 @@ namespace ArisStudio
             cg.interactable = false;
             cg.blocksRaycasts = false;
 
-            CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
-                new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
-                new Vector2(-BorderInsetPx, -BorderInsetPx));
-            CreateBorderStrip(frameRt, "Bottom", new Vector2(0f, 0f), new Vector2(1f, 0f),
-                new Vector2(BorderInsetPx, BorderInsetPx),
-                new Vector2(-BorderInsetPx, BorderInsetPx + BorderThicknessPx));
-            CreateBorderStrip(frameRt, "Left", new Vector2(0f, 0f), new Vector2(0f, 1f),
-                new Vector2(BorderInsetPx, BorderInsetPx),
-                new Vector2(BorderInsetPx + BorderThicknessPx, -BorderInsetPx));
-            CreateBorderStrip(frameRt, "Right", new Vector2(1f, 0f), new Vector2(1f, 1f),
-                new Vector2(-(BorderInsetPx + BorderThicknessPx), BorderInsetPx),
-                new Vector2(-BorderInsetPx, -BorderInsetPx));
+            var titleFrame = GetOrCreateTitleFrameSprite();
+            if (titleFrame != null)
+            {
+                var decoGo = new GameObject("ScenarioTitleFrame", typeof(RectTransform), typeof(UnityEngine.UI.Image));
+                decoGo.layer = gameObject.layer;
+                var decoRt = decoGo.GetComponent<RectTransform>();
+                decoRt.SetParent(frameRt, false);
+                decoRt.anchorMin = Vector2.zero;
+                decoRt.anchorMax = Vector2.one;
+                decoRt.offsetMin = new Vector2(TitleFrameInsetPx, TitleFrameInsetPx);
+                decoRt.offsetMax = new Vector2(-TitleFrameInsetPx, -TitleFrameInsetPx);
+
+                var img = decoGo.GetComponent<UnityEngine.UI.Image>();
+                img.sprite = titleFrame;
+                img.type = UnityEngine.UI.Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 1f;
+                img.color = Color.white;
+                img.raycastTarget = false;
+
+                var additiveMat = GetOrCreateAdditiveMaterial();
+                if (additiveMat != null)
+                {
+                    img.material = additiveMat;
+                }
+            }
+            else
+            {
+                // Fallback 4-bar border only when Scenario_Title_Frame is unavailable in Resources.
+                CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
+                    new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
+                    new Vector2(-BorderInsetPx, -BorderInsetPx));
+                CreateBorderStrip(frameRt, "Bottom", new Vector2(0f, 0f), new Vector2(1f, 0f),
+                    new Vector2(BorderInsetPx, BorderInsetPx),
+                    new Vector2(-BorderInsetPx, BorderInsetPx + BorderThicknessPx));
+                CreateBorderStrip(frameRt, "Left", new Vector2(0f, 0f), new Vector2(0f, 1f),
+                    new Vector2(BorderInsetPx, BorderInsetPx),
+                    new Vector2(BorderInsetPx + BorderThicknessPx, -BorderInsetPx));
+                CreateBorderStrip(frameRt, "Right", new Vector2(1f, 0f), new Vector2(1f, 1f),
+                    new Vector2(-(BorderInsetPx + BorderThicknessPx), BorderInsetPx),
+                    new Vector2(-BorderInsetPx, -BorderInsetPx));
+            }
 
             runtimeObjects.Add(frameGo);
             return cg;
+        }
+
+        private Material GetOrCreateAdditiveMaterial()
+        {
+            if (uiAdditiveMaterial != null) return uiAdditiveMaterial;
+
+            var shader = Resources.Load<Shader>(AdditiveShaderResourceName) ?? Shader.Find(AdditiveShaderName);
+            if (shader == null) return null;
+
+            uiAdditiveMaterial = new Material(shader)
+            {
+                name = "RuntimeArisStudioUiAdditive"
+            };
+            return uiAdditiveMaterial;
+        }
+
+        private Sprite GetOrCreateTitleFrameSprite()
+        {
+            if (titleFrameSprite != null) return titleFrameSprite;
+
+            var tex = Resources.Load<Texture2D>(TitleFrameResourceName);
+            if (tex == null) return null;
+
+            // NGUI border (left=84, top=82, right=84, bottom=86) -> Unity Vector4(left, bottom, right, top)
+            titleFrameSprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0,
+                SpriteMeshType.FullRect,
+                new Vector4(84f, 82f, 84f, 86f));
+            return titleFrameSprite;
+        }
+
+        private Sprite GetOrCreateFxLineSprite()
+        {
+            if (fxLineSprite != null) return fxLineSprite;
+
+            var tex = Resources.Load<Texture2D>(FxLineResourceName);
+            if (tex == null) return null;
+
+            fxLineSprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f);
+            return fxLineSprite;
+        }
+
+        private Sprite GetOrCreateFxTriangleSprite()
+        {
+            if (fxTriangleSprite != null) return fxTriangleSprite;
+
+            var tex = Resources.Load<Texture2D>(FxTriangleResourceName);
+            if (tex == null) return null;
+
+            fxTriangleSprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f);
+            return fxTriangleSprite;
+        }
+
+        private static List<UnityEngine.UI.Image> CollectPatternImages(GameObject panel)
+        {
+            var result = new List<UnityEngine.UI.Image>(2);
+            if (panel == null) return result;
+
+            var images = panel.GetComponentsInChildren<UnityEngine.UI.Image>(true);
+            for (var i = 0; i < images.Length; i++)
+            {
+                var img = images[i];
+                if (img == null || img.gameObject == panel) continue;
+
+                var imgName = img.name;
+                if (imgName.StartsWith("BannerEdge", StringComparison.OrdinalIgnoreCase) ||
+                    imgName.IndexOf("Pattern", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    result.Add(img);
+                }
+            }
+
+            return result;
+        }
+
+        private void ApplyOfficialNumberLineColor()
+        {
+            var lineImg = ResolveNumberLineImage();
+            if (lineImg == null) return;
+
+            SaveGraphicColorIfNeeded(lineImg);
+            lineImg.color = NumberLineOfficialColor;
+        }
+
+        private UnityEngine.UI.Image ResolveNumberLineImage()
+        {
+            if (b2 != null)
+            {
+                var lineTr = b2.transform.Find("Text/Line") ?? b2.transform.Find("Text/Sprite_Line") ?? b2.transform.Find("Sprite_Line");
+                if (lineTr != null)
+                {
+                    var img = lineTr.GetComponent<UnityEngine.UI.Image>();
+                    if (img != null) return img;
+                }
+            }
+
+            if (t21 != null && t21.transform.parent != null && (b2 == null || t21.transform.parent.gameObject != b2))
+            {
+                return t21.transform.parent.GetComponent<UnityEngine.UI.Image>();
+            }
+
+            return null;
+        }
+
+        private TitleEffectRig CreateTitleEffectRig(int siblingIndex)
+        {
+            var lineSprite = GetOrCreateFxLineSprite();
+            var triSprite = GetOrCreateFxTriangleSprite();
+            if (lineSprite == null && triSprite == null) return null;
+
+            var rootGo = new GameObject("RuntimeBannerEffect", typeof(RectTransform));
+            rootGo.layer = gameObject.layer;
+            var rootRt = rootGo.GetComponent<RectTransform>();
+            rootRt.SetParent(transform, false);
+            rootRt.anchorMin = Vector2.zero;
+            rootRt.anchorMax = Vector2.one;
+            rootRt.offsetMin = Vector2.zero;
+            rootRt.offsetMax = Vector2.zero;
+            rootRt.SetSiblingIndex(siblingIndex);
+            rootGo.SetActive(false);
+            runtimeObjects.Add(rootGo);
+
+            return new TitleEffectRig(rootRt, lineSprite, triSprite, GetOrCreateAdditiveMaterial());
         }
 
         private static void CreateBorderStrip(Transform parent, string stripName, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)
@@ -1251,10 +1555,10 @@ namespace ArisStudio
             return saved;
         }
 
-        private void SaveGraphicAlphaIfNeeded(Graphic graphic)
+        private void SaveGraphicColorIfNeeded(Graphic graphic)
         {
-            if (graphic == null || savedGraphicAlphas.ContainsKey(graphic)) return;
-            savedGraphicAlphas[graphic] = graphic.color.a;
+            if (graphic == null || savedGraphicColors.ContainsKey(graphic)) return;
+            savedGraphicColors[graphic] = graphic.color;
         }
 
         private void SaveCanvasGroupAlphaIfNeeded(CanvasGroup cg)
@@ -1273,11 +1577,11 @@ namespace ArisStudio
                 }
             }
 
-            foreach (var kv in savedGraphicAlphas)
+            foreach (var kv in savedGraphicColors)
             {
                 if (kv.Key != null)
                 {
-                    SetGraphicAlpha(kv.Key, kv.Value);
+                    kv.Key.color = kv.Value;
                 }
             }
 
@@ -1361,6 +1665,327 @@ namespace ArisStudio
             else if (fallbackTokens.Count == 1)
             {
                 arg1 = fallbackTokens[0];
+            }
+        }
+
+        private sealed class TitleEffectRig
+        {
+            private const float FlareHeightPx = 264f;
+            private const float SweepStartTime = TitleEffectStartTime + 0.0167f;
+            private const float SweepLifetime = 0.70f;
+            private const float CenterStartTime = TitleEffectStartTime + 0.0767f;
+            private const float CenterLifetime = 1.20f;
+            private const float LoopStartTime = TitleEffectStartTime + 0.10f;
+            private const float BurstStartTime = TitleEffectStartTime + 0.16f;
+
+            private static readonly Color SweepColorStart = new Color(0.78f, 0.92f, 1.00f, 1f);
+            private static readonly Color SweepColorMid = new Color(0.00f, 0.29f, 0.65f, 1f);
+            private static readonly Color CenterColorMid = new Color(0.26f, 0.82f, 0.92f, 1f);
+            private static readonly Color CenterColorEnd = new Color(0.00f, 0.18f, 0.42f, 1f);
+
+            private struct TriangleParticle
+            {
+                public RectTransform Rect;
+                public UnityEngine.UI.Image Image;
+                public float SpawnTime;
+                public float Lifetime;
+                public Vector2 StartPos;
+                public Vector2 InitialVelocity;
+                public float Drag;
+                public float BaseSize;
+                public float StartAngleDeg;
+                public float AngularVelocityDeg;
+                public Color BaseColor;
+                public float StrobeStartU;
+                public float StrobeFrequency;
+                public float StrobePhase;
+            }
+
+            private readonly RectTransform root;
+            private readonly RectTransform flareRightRt;
+            private readonly UnityEngine.UI.Image flareRightImg;
+            private readonly RectTransform flareLeftRt;
+            private readonly UnityEngine.UI.Image flareLeftImg;
+            private readonly RectTransform flareCenterRt;
+            private readonly UnityEngine.UI.Image flareCenterImg;
+            private readonly List<TriangleParticle> triangles = new List<TriangleParticle>(56);
+
+            public TitleEffectRig(RectTransform rootRt, Sprite lineSprite, Sprite triangleSprite, Material additiveMat)
+            {
+                root = rootRt;
+
+                // Emitters 1 & 2: Flare (2) right-sweep & Flare (3) left-sweep
+                // Emitter 3: Flare (center) (1) stationary wide cyan glow bar
+                if (lineSprite != null)
+                {
+                    CreateParticleImage(root, "Flare_Right", lineSprite, additiveMat, out flareRightRt, out flareRightImg);
+                    CreateParticleImage(root, "Flare_Left", lineSprite, additiveMat, out flareLeftRt, out flareLeftImg);
+                    CreateParticleImage(root, "Flare_Center", lineSprite, additiveMat, out flareCenterRt, out flareCenterImg);
+                }
+
+                if (triangleSprite != null)
+                {
+                    // Deterministic PRNG guarantees identical visual playback in live play and offline video export.
+                    var rng = new System.Random(20210204);
+
+                    // Emitters 4 & 5: Tri_particle_1 Loop Left (-375px) & Right (+375px)
+                    BuildLoopTriangles(rng, -1f, -375f, "TriLoop_L", triangleSprite, additiveMat);
+                    BuildLoopTriangles(rng, 1f, 375f, "TriLoop_R", triangleSprite, additiveMat);
+
+                    // Emitters 6 & 7: Tri_particle_1 Left (-300px) & Right (+300px)
+                    BuildBurstTriangles(rng, -1f, -300f, "TriBurst_L", triangleSprite, additiveMat);
+                    BuildBurstTriangles(rng, 1f, 300f, "TriBurst_R", triangleSprite, additiveMat);
+                }
+            }
+
+            public void SetVisible(bool visible)
+            {
+                if (root != null && root.gameObject.activeSelf != visible)
+                {
+                    root.gameObject.SetActive(visible);
+                }
+            }
+
+            public void UpdateAtTime(float t)
+            {
+                if (root == null) return;
+
+                var active = t >= TitleEffectStartTime && t < TitleIntroDuration;
+                if (root.gameObject.activeSelf != active)
+                {
+                    root.gameObject.SetActive(active);
+                }
+
+                if (!active) return;
+
+                UpdateSweepFlare(flareRightRt, flareRightImg, t, 1f);
+                UpdateSweepFlare(flareLeftRt, flareLeftImg, t, -1f);
+                UpdateCenterFlare(flareCenterRt, flareCenterImg, t);
+                UpdateTriangles(t);
+            }
+
+            private void BuildLoopTriangles(
+                System.Random rng,
+                float direction,
+                float originX,
+                string prefix,
+                Sprite sprite,
+                Material additiveMat)
+            {
+                var idx = 0;
+                for (var burst = 0; burst < 7; burst++)
+                {
+                    var burstTime = LoopStartTime + burst * 0.30f;
+                    var count = rng.Next(1, 3); // 1-2 triangles every 0.30s over 2.0s
+                    for (var k = 0; k < count; k++)
+                    {
+                        var spawnTime = burstTime + NextRange(rng, 0f, 0.06f);
+                        var maxLife = Mathf.Max(0.25f, TitleIntroDuration - 0.02f - spawnTime);
+                        var life = Mathf.Min(NextRange(rng, 0.85f, 1.20f), maxLife);
+
+                        CreateParticleImage(root, $"{prefix}_{idx++}", sprite, additiveMat, out var rt, out var img);
+                        triangles.Add(new TriangleParticle
+                        {
+                            Rect = rt,
+                            Image = img,
+                            SpawnTime = spawnTime,
+                            Lifetime = life,
+                            StartPos = new Vector2(originX + NextRange(rng, -45f, 45f), NextRange(rng, -95f, 95f)),
+                            InitialVelocity = new Vector2(direction * NextRange(rng, 85f, 175f), NextRange(rng, -28f, 28f)),
+                            Drag = 1.15f,
+                            BaseSize = NextRange(rng, 7f, 18f),
+                            StartAngleDeg = NextRange(rng, 0f, 360f),
+                            AngularVelocityDeg = NextRange(rng, -110f, 110f),
+                            BaseColor = LoopTriangleColor,
+                            StrobeStartU = 0.65f,
+                            StrobeFrequency = NextRange(rng, 36f, 54f),
+                            StrobePhase = NextRange(rng, 0f, Mathf.PI * 2f),
+                        });
+                    }
+                }
+            }
+
+            private void BuildBurstTriangles(
+                System.Random rng,
+                float direction,
+                float originX,
+                string prefix,
+                Sprite sprite,
+                Material additiveMat)
+            {
+                var idx = 0;
+                for (var burst = 0; burst < 2; burst++)
+                {
+                    var burstTime = BurstStartTime + burst * 0.09f;
+                    for (var k = 0; k < 7; k++)
+                    {
+                        var spawnTime = burstTime + NextRange(rng, 0f, 0.025f);
+                        var life = NextRange(rng, 0.75f, 1.25f);
+                        var color = BurstTrianglePalette[rng.Next(BurstTrianglePalette.Length)];
+
+                        CreateParticleImage(root, $"{prefix}_{idx++}", sprite, additiveMat, out var rt, out var img);
+                        triangles.Add(new TriangleParticle
+                        {
+                            Rect = rt,
+                            Image = img,
+                            SpawnTime = spawnTime,
+                            Lifetime = life,
+                            StartPos = new Vector2(originX + NextRange(rng, -35f, 35f), NextRange(rng, -85f, 85f)),
+                            InitialVelocity = new Vector2(direction * NextRange(rng, 520f, 980f), NextRange(rng, -190f, 190f)),
+                            Drag = 3.80f,
+                            BaseSize = NextRange(rng, 10f, 22f),
+                            StartAngleDeg = NextRange(rng, 0f, 360f),
+                            AngularVelocityDeg = NextRange(rng, -240f, 240f),
+                            BaseColor = color,
+                            StrobeStartU = 0.60f,
+                            StrobeFrequency = NextRange(rng, 38f, 58f),
+                            StrobePhase = NextRange(rng, 0f, Mathf.PI * 2f),
+                        });
+                    }
+                }
+            }
+
+            private static void UpdateSweepFlare(RectTransform rt, UnityEngine.UI.Image img, float t, float direction)
+            {
+                if (rt == null || img == null) return;
+
+                var age = t - SweepStartTime;
+                if (age < 0f || age >= SweepLifetime)
+                {
+                    if (rt.gameObject.activeSelf) rt.gameObject.SetActive(false);
+                    return;
+                }
+
+                if (!rt.gameObject.activeSelf) rt.gameObject.SetActive(true);
+                var u = age / SweepLifetime;
+                var widthEase = 1f - (1f - u) * (1f - u);
+                var travelEase = 1f - Mathf.Pow(1f - u, 2.8f);
+
+                var width = Mathf.Lerp(540f, 920f, widthEase);
+                var posX = direction * Mathf.Lerp(60f, 780f, travelEase);
+                rt.anchoredPosition = new Vector2(posX, 0f);
+                rt.sizeDelta = new Vector2(width, FlareHeightPx);
+
+                var rgb = u < 0.45f
+                    ? Color.Lerp(SweepColorStart, SweepColorMid, u / 0.45f)
+                    : Color.Lerp(SweepColorMid, Color.black, (u - 0.45f) / 0.55f);
+
+                var fadeIn = u < 0.06f ? (u / 0.06f) : 1f;
+                var fadeOut = Mathf.Pow(1f - u, 1.4f);
+                var alpha = Mathf.Clamp01(fadeIn * fadeOut * 0.85f);
+                img.color = new Color(rgb.r, rgb.g, rgb.b, alpha);
+            }
+
+            private static void UpdateCenterFlare(RectTransform rt, UnityEngine.UI.Image img, float t)
+            {
+                if (rt == null || img == null) return;
+
+                var age = t - CenterStartTime;
+                if (age < 0f || age >= CenterLifetime)
+                {
+                    if (rt.gameObject.activeSelf) rt.gameObject.SetActive(false);
+                    return;
+                }
+
+                if (!rt.gameObject.activeSelf) rt.gameObject.SetActive(true);
+                var u = age / CenterLifetime;
+                var expandEase = 1f - Mathf.Pow(1f - u, 3f);
+
+                var width = Mathf.Lerp(1100f, 1520f, expandEase);
+                rt.anchoredPosition = Vector2.zero;
+                rt.sizeDelta = new Vector2(width, FlareHeightPx);
+
+                var rgb = u < 0.35f
+                    ? Color.Lerp(Color.white, CenterColorMid, u / 0.35f)
+                    : Color.Lerp(CenterColorMid, CenterColorEnd, (u - 0.35f) / 0.65f);
+
+                var fadeIn = u < 0.08f ? (u / 0.08f) : 1f;
+                var fadeOut = Mathf.Pow(1f - u, 1.6f);
+                var alpha = Mathf.Clamp01(fadeIn * fadeOut * 0.70f);
+                img.color = new Color(rgb.r, rgb.g, rgb.b, alpha);
+            }
+
+            private void UpdateTriangles(float t)
+            {
+                for (var i = 0; i < triangles.Count; i++)
+                {
+                    var p = triangles[i];
+                    if (p.Rect == null || p.Image == null) continue;
+
+                    var age = t - p.SpawnTime;
+                    if (age < 0f || age >= p.Lifetime)
+                    {
+                        if (p.Rect.gameObject.activeSelf) p.Rect.gameObject.SetActive(false);
+                        continue;
+                    }
+
+                    if (!p.Rect.gameObject.activeSelf) p.Rect.gameObject.SetActive(true);
+
+                    var u = age / p.Lifetime;
+                    // Analytical exponential drag displacement for framerate-independent motion.
+                    var travelFactor = (1f - Mathf.Exp(-p.Drag * age)) / p.Drag;
+                    p.Rect.anchoredPosition = p.StartPos + p.InitialVelocity * travelFactor;
+
+                    var size = p.BaseSize * Mathf.Lerp(1.0f, 0.19f, u);
+                    p.Rect.sizeDelta = new Vector2(size, size);
+                    p.Rect.localRotation = Quaternion.Euler(0f, 0f, p.StartAngleDeg + p.AngularVelocityDeg * travelFactor);
+
+                    float alpha;
+                    if (u < 0.08f)
+                    {
+                        alpha = u / 0.08f;
+                    }
+                    else if (u < p.StrobeStartU)
+                    {
+                        alpha = 1f;
+                    }
+                    else
+                    {
+                        var tailU = (u - p.StrobeStartU) / (1f - p.StrobeStartU);
+                        var envelope = 1f - tailU;
+                        var strobe = 0.22f + 0.78f * (0.5f + 0.5f * Mathf.Sin(tailU * p.StrobeFrequency + p.StrobePhase));
+                        alpha = envelope * strobe;
+                    }
+
+                    p.Image.color = new Color(p.BaseColor.r, p.BaseColor.g, p.BaseColor.b, Mathf.Clamp01(alpha));
+                }
+            }
+
+            private static void CreateParticleImage(
+                RectTransform parent,
+                string name,
+                Sprite sprite,
+                Material additiveMat,
+                out RectTransform rt,
+                out UnityEngine.UI.Image img)
+            {
+                var go = new GameObject(name, typeof(RectTransform), typeof(UnityEngine.UI.Image));
+                go.layer = parent.gameObject.layer;
+                rt = go.GetComponent<RectTransform>();
+                rt.SetParent(parent, false);
+                rt.anchorMin = new Vector2(0.5f, 0.5f);
+                rt.anchorMax = new Vector2(0.5f, 0.5f);
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.anchoredPosition = Vector2.zero;
+                rt.sizeDelta = Vector2.zero;
+
+                img = go.GetComponent<UnityEngine.UI.Image>();
+                img.sprite = sprite;
+                img.type = UnityEngine.UI.Image.Type.Simple;
+                img.preserveAspect = false;
+                img.raycastTarget = false;
+                img.color = new Color(1f, 1f, 1f, 0f);
+                if (additiveMat != null)
+                {
+                    img.material = additiveMat;
+                }
+
+                go.SetActive(false);
+            }
+
+            private static float NextRange(System.Random rng, float min, float max)
+            {
+                return min + (float)rng.NextDouble() * (max - min);
             }
         }
     }

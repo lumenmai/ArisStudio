@@ -41,6 +41,7 @@ namespace ArisStudio.Sound
             public float Pitch;
             public float LastGain;
             public bool DirectEffectiveGain;
+            public bool IsFx;
             public int StartOrder;
         }
 
@@ -424,6 +425,69 @@ namespace ArisStudio.Sound
             });
         }
 
+        public static void PlayFxAudio(string fxKey, AudioClip clip, bool loop, float volume)
+        {
+            if (!isRecording || string.IsNullOrEmpty(fxKey) || clip == null) return;
+            var cached = GetOrDecodeClip(clip);
+            if (cached == null) return;
+
+            var fxId = "fx:" + fxKey;
+            for (var i = SeVoices.Count - 1; i >= 0; i--)
+            {
+                if (SeVoices[i].IsFx && string.Equals(SeVoices[i].Id, fxId, StringComparison.OrdinalIgnoreCase))
+                {
+                    SeVoices.RemoveAt(i);
+                }
+            }
+
+            if (SeVoices.Count >= 32)
+            {
+                SeVoices.RemoveAt(0);
+            }
+
+            var clampedVol = Mathf.Clamp01(volume);
+            var gain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * clampedVol);
+            SeVoices.Add(new SeVoice
+            {
+                Id = fxId,
+                Clip = cached,
+                FramePos = 0.0,
+                Loop = loop,
+                Paused = false,
+                ChannelVolume = clampedVol,
+                Pitch = 1f,
+                LastGain = gain,
+                DirectEffectiveGain = false,
+                IsFx = true,
+                StartOrder = ++nextSeOrder
+            });
+        }
+
+        public static void StopFxAudio(string fxKey)
+        {
+            if (!isRecording || string.IsNullOrEmpty(fxKey)) return;
+            var fxId = "fx:" + fxKey;
+            for (var i = SeVoices.Count - 1; i >= 0; i--)
+            {
+                if (SeVoices[i].IsFx && string.Equals(SeVoices[i].Id, fxId, StringComparison.OrdinalIgnoreCase))
+                {
+                    SeVoices.RemoveAt(i);
+                }
+            }
+        }
+
+        public static void StopAllFxAudio()
+        {
+            if (!isRecording) return;
+            for (var i = SeVoices.Count - 1; i >= 0; i--)
+            {
+                if (SeVoices[i].IsFx)
+                {
+                    SeVoices.RemoveAt(i);
+                }
+            }
+        }
+
         public static void SetSeChannelVolume(string id, float channelVol)
         {
             if (!isRecording || string.IsNullOrEmpty(id)) return;
@@ -442,7 +506,7 @@ namespace ArisStudio.Sound
             if (!isRecording) return;
             for (var i = 0; i < SeVoices.Count; i++)
             {
-                if (SeVoices[i].DirectEffectiveGain) continue;
+                if (SeVoices[i].DirectEffectiveGain || SeVoices[i].IsFx) continue;
                 if (id == null || SeVoices[i].Id == id)
                 {
                     SeVoices[i].Paused = true;
@@ -455,7 +519,7 @@ namespace ArisStudio.Sound
             if (!isRecording) return;
             for (var i = 0; i < SeVoices.Count; i++)
             {
-                if (!SeVoices[i].DirectEffectiveGain)
+                if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx)
                 {
                     SeVoices[i].Paused = false;
                 }
@@ -469,7 +533,7 @@ namespace ArisStudio.Sound
             {
                 for (var i = SeVoices.Count - 1; i >= 0; i--)
                 {
-                    if (!SeVoices[i].DirectEffectiveGain)
+                    if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx)
                     {
                         SeVoices.RemoveAt(i);
                     }
@@ -479,7 +543,7 @@ namespace ArisStudio.Sound
 
             for (var i = SeVoices.Count - 1; i >= 0; i--)
             {
-                if (!SeVoices[i].DirectEffectiveGain && SeVoices[i].Id == id)
+                if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx && SeVoices[i].Id == id)
                 {
                     SeVoices.RemoveAt(i);
                 }
@@ -491,16 +555,20 @@ namespace ArisStudio.Sound
             if (!isRecording) return;
             if (id == null)
             {
-                if (SeVoices.Count > 0)
+                for (var i = SeVoices.Count - 1; i >= 0; i--)
                 {
-                    SeVoices[SeVoices.Count - 1].Loop = false;
+                    if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx)
+                    {
+                        SeVoices[i].Loop = false;
+                        break;
+                    }
                 }
                 return;
             }
 
             for (var i = 0; i < SeVoices.Count; i++)
             {
-                if (SeVoices[i].Id == id)
+                if (!SeVoices[i].IsFx && SeVoices[i].Id == id)
                 {
                     SeVoices[i].Loop = false;
                 }
@@ -510,7 +578,14 @@ namespace ArisStudio.Sound
         public static void SetSeLoopLast()
         {
             if (!isRecording || SeVoices.Count == 0) return;
-            SeVoices[SeVoices.Count - 1].Loop = true;
+            for (var i = SeVoices.Count - 1; i >= 0; i--)
+            {
+                if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx)
+                {
+                    SeVoices[i].Loop = true;
+                    break;
+                }
+            }
         }
 
         #endregion

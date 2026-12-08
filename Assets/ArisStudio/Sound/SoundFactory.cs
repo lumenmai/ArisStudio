@@ -50,6 +50,20 @@ namespace ArisStudio.Sound
         private int l2dVoiceRequestVersion;
         private Coroutine l2dVoiceCoroutine;
         private int l2dSfxSessionVersion;
+        private sealed class FxAudioChannel
+        {
+            public AudioSource source;
+            public float channelVolume = 1f;
+        }
+        private readonly Dictionary<string, FxAudioChannel> fxAudioChannels =
+            new Dictionary<string, FxAudioChannel>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AudioClip> fxClipCache =
+            new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> activeFxRequestVersions =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private int fxAudioSessionVersion;
+        private int fxAudioRequestCounter;
+        private float lastAppliedFxEffectiveScale = -1f;
         private const string MasterVolumePrefKey = "ArisStudio.MasterVolume";
         private const string MasterMutePrefKey = "ArisStudio.MasterMute";
         private const string BgmVolumePrefKey = "ArisStudio.BgmVolume";
@@ -150,6 +164,17 @@ namespace ArisStudio.Sound
             RefreshAllVolumes();
         }
 
+        private void Update()
+        {
+            if (fxAudioChannels.Count == 0) return;
+
+            var effectiveScale = ComputeEffectiveFxGain(1f);
+            if (!Mathf.Approximately(effectiveScale, lastAppliedFxEffectiveScale))
+            {
+                ApplyFxAudioVolumes();
+            }
+        }
+
         private static void EnsureSharedAudioPrefsLoaded()
         {
             if (sharedAudioPrefsLoaded) return;
@@ -194,6 +219,7 @@ namespace ArisStudio.Sound
             bgm?.ApplyEffectiveVolume();
             se?.ApplyVolumes();
             voice?.ApplyEffectiveVolume();
+            ApplyFxAudioVolumes();
         }
 
         private void EnsureVoice()
@@ -221,6 +247,7 @@ namespace ArisStudio.Sound
                 hasCheckedUiClickSfx = false;
                 hasLocalUiClickSfx = false;
                 soundEffectList.Remove(UiClickSfxFileName);
+                fxClipCache.Clear();
             }
 
             bgmDataPath = Path.Combine(rootPath, "Bgm");
@@ -236,6 +263,7 @@ namespace ArisStudio.Sound
             CancelL2dBgmState();
             CancelL2dVoiceState();
             l2dSfxSessionVersion++;
+            StopAllFxAudio();
 
             bgmList.Clear();
             bgmLoopPoints.Clear();
@@ -2041,6 +2069,169 @@ namespace ArisStudio.Sound
             }
 
             return null;
+        }
+
+        #endregion
+
+        #region BgFx Companion Audio
+
+        public void PlayFxAudio(string clipName, bool loop, float volume = 1f)
+        {
+            PlayFxAudio(clipName, clipName, loop, volume, null);
+        }
+
+        public void PlayFxAudio(string fxKey, string clipName, bool loop, float volume = 1f, string fallbackClipName = null)
+        {
+            if (string.IsNullOrEmpty(clipName)) return;
+            var key = string.IsNullOrEmpty(fxKey) ? clipName : fxKey;
+
+            StopFxAudio(key);
+            var requestVersion = ++fxAudioRequestCounter;
+            activeFxRequestVersions[key] = requestVersion;
+
+            if (TryGetCachedFxClip(clipName, out var cachedClip) ||
+                (!string.IsNullOrEmpty(fallbackClipName) && TryGetCachedFxClip(fallbackClipName, out cachedClip)))
+            {
+                PlayFxClipImmediate(key, cachedClip, loop, volume);
+                return;
+            }
+
+            StartCoroutine(LoadAndPlayFxAudioCoroutine(
+                key, clipName, fallbackClipName, loop, volume, requestVersion, fxAudioSessionVersion));
+        }
+
+        public void StopFxAudio(string fxKey)
+        {
+            if (string.IsNullOrEmpty(fxKey)) return;
+
+            activeFxRequestVersions.Remove(fxKey);
+            if (fxAudioChannels.TryGetValue(fxKey, out var channel) && channel?.source != null)
+            {
+                channel.source.Stop();
+                channel.source.loop = false;
+                channel.source.clip = null;
+            }
+
+            OfflineAudioMixer.StopFxAudio(fxKey);
+        }
+
+        public void StopAllFxAudio()
+        {
+            fxAudioSessionVersion++;
+            activeFxRequestVersions.Clear();
+
+            foreach (var channel in fxAudioChannels.Values)
+            {
+                if (channel?.source == null) continue;
+                channel.source.Stop();
+                channel.source.loop = false;
+                channel.source.clip = null;
+            }
+
+            OfflineAudioMixer.StopAllFxAudio();
+        }
+
+        private float ComputeEffectiveFxGain(float channelVolume)
+        {
+            var seGlobal = se != null ? se.GlobalVolume : 1f;
+            return ComputeEffectiveSeGain(seGlobal * Mathf.Clamp01(channelVolume));
+        }
+
+        private void ApplyFxAudioVolumes()
+        {
+            lastAppliedFxEffectiveScale = ComputeEffectiveFxGain(1f);
+            foreach (var channel in fxAudioChannels.Values)
+            {
+                if (channel?.source == null) continue;
+                channel.source.volume = ComputeEffectiveFxGain(channel.channelVolume);
+            }
+        }
+
+        private bool TryGetCachedFxClip(string clipName, out AudioClip clip)
+        {
+            if (string.IsNullOrEmpty(clipName))
+            {
+                clip = null;
+                return false;
+            }
+
+            if (fxClipCache.TryGetValue(clipName, out clip) && clip != null) return true;
+            return TryGetCachedSoundEffect(clipName, out clip);
+        }
+
+        private void PlayFxClipImmediate(string fxKey, AudioClip clip, bool loop, float volume)
+        {
+            if (clip == null) return;
+
+            if (!fxAudioChannels.TryGetValue(fxKey, out var channel) || channel == null || channel.source == null)
+            {
+                var child = new GameObject($"FX_Audio_{fxKey}");
+                child.transform.SetParent(transform, false);
+                var src = child.AddComponent<AudioSource>();
+                src.playOnAwake = false;
+                src.spatialBlend = 0f;
+                channel = new FxAudioChannel
+                {
+                    source = src,
+                    channelVolume = 1f
+                };
+                fxAudioChannels[fxKey] = channel;
+            }
+
+            channel.channelVolume = Mathf.Clamp01(volume);
+            channel.source.Stop();
+            channel.source.clip = clip;
+            channel.source.loop = loop;
+            channel.source.pitch = 1f;
+            channel.source.volume = ComputeEffectiveFxGain(channel.channelVolume);
+            lastAppliedFxEffectiveScale = ComputeEffectiveFxGain(1f);
+            channel.source.Play();
+
+            OfflineAudioMixer.PlayFxAudio(fxKey, clip, loop, channel.channelVolume);
+        }
+
+        private IEnumerator LoadAndPlayFxAudioCoroutine(
+            string fxKey,
+            string clipName,
+            string fallbackClipName,
+            bool loop,
+            float volume,
+            int requestVersion,
+            int sessionVersion)
+        {
+            if (string.IsNullOrEmpty(soundEffectDataPath)) yield break;
+
+            var resolvedName = ResolveL2dSfxFileName(clipName);
+            if (string.IsNullOrEmpty(resolvedName) && !string.IsNullOrEmpty(fallbackClipName))
+            {
+                resolvedName = ResolveL2dSfxFileName(fallbackClipName);
+            }
+            if (string.IsNullOrEmpty(resolvedName)) yield break;
+
+            var fullPath = BuildSoundPath(soundEffectDataPath, resolvedName);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+            {
+                yield return www.SendWebRequest();
+                if (sessionVersion != fxAudioSessionVersion) yield break;
+                if (!activeFxRequestVersions.TryGetValue(fxKey, out var activeVersion) || activeVersion != requestVersion)
+                {
+                    yield break;
+                }
+
+                if (www.result != UnityWebRequest.Result.Success) yield break;
+
+                var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (clip == null) yield break;
+
+                fxClipCache[clipName] = clip;
+                var stem = Path.GetFileNameWithoutExtension(resolvedName);
+                if (!string.IsNullOrEmpty(stem))
+                {
+                    fxClipCache[stem] = clip;
+                }
+
+                PlayFxClipImmediate(fxKey, clip, loop, volume);
+            }
         }
 
         #endregion
