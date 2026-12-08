@@ -1,23 +1,40 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using ArisStudio.Core;
 using ArisStudio.ScreenEffect;
 using ArisStudio.Sound;
+using RichText;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace ArisStudio
 {
-    public class End : MonoBehaviour
+    public class End : MonoBehaviour, ISnappableStageModule
     {
         private const string StampSfxFileName = "UI_Stamp_ST_01.wav";
-        private const float StampSfxDelaySeconds = 1.817f; // Exact impact frame when stamp hits 0.9x (1.000s End + 0.817s)
         private const float EndingBgmFadeDurationSeconds = 1.2f;
 
         // Official UIScenarioEnding sequential timings (TIMING_SELECTION_ENDING_BGM_AUDIT.md)
         private const float FrontUiFadeDuration = 0.50f;
         private const float ToBeContinuedTotalDuration = 2.50f;
-        private const float FinishTotalDuration = 5.80f;
+        private const float FinishTotalDuration = 5.80f; // Default workspace video-export contract
+        private const float OfficialFinishTotalDuration = 3.667f; // Official 0.667s + 3.000s (1.200s stamp hold)
+
+        private const float DefaultFinishStampPhaseOffset = 1.000f;
+        private const float OfficialFinishStampPhaseOffset = 0.667f;
+        private const float DefaultFinishStampHoldDuration = 3.000f;
+        private const float OfficialFinishStampHoldDuration = 1.200f;
+        private const float StampAfterimageStartOffset = 0.483f;
+        private const float StampAlphaStartOffset = 0.550f;
+        private const float StampScaleStartOffset = 0.633f;
+        private const float StampImpactOffset = 0.817f; // Exact impact/rebound frame when stamp hits 0.9x
+        private const float StampSettleOffset = 0.900f; // Rebound settles to 1.0x
+        private const float FinishFadeOutDuration = 0.400f;
+        private const float FinishBarsCloseLead = 0.067f;
+        private const float FinishBarsCloseMidOffset = 0.250f;
+        private const float FinishBlackHoldDuration = 0.500f;
 
         // Official ToBeContinued text right slide-in scaled 1440p -> 1080p (0.75x):
         // 2404 -> 1321.576 @ 0.4833s -> 1270 @ 0.650s  =>  +850.5px -> +38.68px -> 0px
@@ -28,23 +45,43 @@ namespace ArisStudio
         private const float BorderInsetPx = 28f;
         private const float BorderThicknessPx = 2f;
         private const float FrameBlackOverscanPx = 16f;
+        private const int OfficialEndTextFontSize = 67; // Official 90px @ 1440p -> 67.5px @ 1080p
         private const string FrameBlackResourceName = "Scenario_Frame_Black";
 
         private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
+        private static readonly Color OfficialEndTextShadowColor = new Color(0f, 0f, 0f, 0.80f);
+        private static readonly Vector2 OfficialEndTextShadowDistance = new Vector2(3.75f, -3.75f);
 
         public GameObject endFinish, endContinue;
         public Text endText;
 
+        public bool IsPlayingSequence => endingCoroutine != null;
+        public bool HasActiveTransition => endingCoroutine != null;
+
         private SoundFactory soundFactory;
         private ScreenFilterEffect screenFilterEffect;
         private Coroutine endingCoroutine;
-        private bool endingActivatedBgBlur;
+        private Action snapToEndAction;
+        private bool endingActivatedScreenBlur;
+        private bool hasSavedContinueTemplate;
+        private string savedContinueTemplateText;
+
+        private Transform cachedFrontSide;
+        private GameObject cachedTextAreaGo;
+        private GameObject cachedSelectButtonGo;
+        private GameObject cachedMenuGo;
+        private GameObject cachedLabelGo;
 
         private readonly List<GameObject> runtimeObjects = new List<GameObject>();
         private readonly List<CanvasGroup> fadedForegroundGroups = new List<CanvasGroup>();
         private readonly Dictionary<RectTransform, Vector2> savedAnchoredPositions = new Dictionary<RectTransform, Vector2>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
         private Sprite frameBlackSprite;
+
+        private void Awake()
+        {
+            ApplyOfficialEndTextStyles();
+        }
 
         public void Configure(SoundFactory sf)
         {
@@ -54,6 +91,18 @@ namespace ArisStudio
         public void Initialize()
         {
             Clear();
+        }
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (endingCoroutine == null) return;
+
+            StopCoroutine(endingCoroutine);
+            endingCoroutine = null;
+
+            var snapAction = snapToEndAction;
+            snapToEndAction = null;
+            snapAction?.Invoke();
         }
 
         public void EndCommand(string endCommand)
@@ -66,6 +115,7 @@ namespace ArisStudio
 
             var keepBgm = false;
             var mute = false;
+            var officialSpeed = false;
             for (var i = 2; i < tokens.Length; i++)
             {
                 if (tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase))
@@ -76,23 +126,32 @@ namespace ArisStudio
                 {
                     mute = true;
                 }
+                else if (tokens[i].Equals("official", StringComparison.OrdinalIgnoreCase))
+                {
+                    officialSpeed = true;
+                }
             }
 
+            var sf = ResolveSoundFactory();
             switch (tokens[1].ToLowerInvariant())
             {
                 case "finish":
+                {
                     Clear();
-                    if (endText != null) endText.text = finishTitle;
+                    var processedTitle = PreprocessEndText(finishTitle);
+                    var finishText = ResolveFinishText();
+                    ApplyOfficialEndTextStyle(finishText);
+                    if (finishText != null) finishText.text = processedTitle;
 
-                    soundFactory?.StopVoice();
+                    sf?.StopVoice();
                     if (!keepBgm)
                     {
-                        soundFactory?.FadeOutAndStopBgm(EndingBgmFadeDurationSeconds);
+                        sf?.FadeOutAndStopBgm(EndingBgmFadeDurationSeconds);
                     }
 
                     if (isActiveAndEnabled)
                     {
-                        endingCoroutine = StartCoroutine(PlayFinishSequence(finishTitle, mute));
+                        endingCoroutine = StartCoroutine(PlayFinishSequence(processedTitle, mute, officialSpeed));
                     }
                     else if (endFinish != null)
                     {
@@ -100,14 +159,17 @@ namespace ArisStudio
                         endFinish.SetActive(true);
                     }
                     break;
+                }
 
                 case "continue":
+                {
                     Clear();
+                    ApplyContinueTextContent();
 
-                    soundFactory?.StopVoice();
+                    sf?.StopVoice();
                     if (!keepBgm)
                     {
-                        soundFactory?.FadeOutAndStopBgm(EndingBgmFadeDurationSeconds);
+                        sf?.FadeOutAndStopBgm(EndingBgmFadeDurationSeconds);
                     }
 
                     if (isActiveAndEnabled)
@@ -120,6 +182,7 @@ namespace ArisStudio
                         endContinue.SetActive(true);
                     }
                     break;
+                }
 
                 case "clear":
                     Clear();
@@ -134,12 +197,9 @@ namespace ArisStudio
                 StopCoroutine(endingCoroutine);
                 endingCoroutine = null;
             }
+            snapToEndAction = null;
 
-            if (endingActivatedBgBlur)
-            {
-                ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
-                endingActivatedBgBlur = false;
-            }
+            ClearEndingScreenBlur(0f);
 
             for (var i = 0; i < runtimeObjects.Count; i++)
             {
@@ -162,11 +222,7 @@ namespace ArisStudio
 
         private void OnDestroy()
         {
-            if (endingActivatedBgBlur)
-            {
-                ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
-                endingActivatedBgBlur = false;
-            }
+            ClearEndingScreenBlur(0f);
 
             if (frameBlackSprite != null)
             {
@@ -177,26 +233,84 @@ namespace ArisStudio
 
         private IEnumerator PlayContinueSequence()
         {
+            UnityEngine.UI.Image dimImage = null;
+            Text continueText = null;
+            RectTransform textRect = null;
+            var baseTextPos = Vector2.zero;
+            CanvasGroup frameGroup = null;
+            RectTransform bgTop = null;
+            RectTransform bgBottom = null;
+
+            snapToEndAction = () =>
+            {
+                SnapForegroundUiHiddenImmediate();
+                if (endContinue == null)
+                {
+                    ClearEndingScreenBlur(0f);
+                    return;
+                }
+
+                DisableAnimators(endContinue);
+                ApplyContinueTextContent();
+                endContinue.SetActive(true);
+
+                if (dimImage == null)
+                {
+                    dimImage = ResolveOrCreateDimImage(endContinue);
+                }
+                if (dimImage != null) dimImage.gameObject.SetActive(true);
+
+                if (continueText == null)
+                {
+                    continueText = ResolveContinueText();
+                }
+                if (continueText != null)
+                {
+                    continueText.gameObject.SetActive(true);
+                    textRect = continueText.rectTransform;
+                    baseTextPos = GetOrSaveAnchoredPosition(textRect);
+                }
+
+                if (frameGroup == null)
+                {
+                    frameGroup = CreateBorderFrame(endContinue.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
+                }
+
+                if (bgTop == null || bgBottom == null)
+                {
+                    CreateBlackBars(endContinue.transform, out bgTop, out bgBottom);
+                }
+
+                SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);
+                SetGraphicAlpha(continueText, 0f);
+                if (frameGroup != null) frameGroup.alpha = 0.80f;
+                if (textRect != null) textRect.anchoredPosition = baseTextPos;
+                ApplyBlackBars(bgTop, bgBottom, 1f);
+                ClearEndingScreenBlur(0f);
+            };
+
             yield return FadeForegroundUiRoutine();
 
             if (endContinue == null)
             {
+                snapToEndAction = null;
                 endingCoroutine = null;
                 yield break;
             }
 
             DisableAnimators(endContinue);
+            ApplyContinueTextContent();
             endContinue.SetActive(true);
 
-            var dimImage = ResolveOrCreateDimImage(endContinue);
+            dimImage = ResolveOrCreateDimImage(endContinue);
             if (dimImage != null) dimImage.gameObject.SetActive(true);
-            var continueText = endContinue.GetComponentInChildren<Text>(true);
+            continueText = ResolveContinueText();
             if (continueText != null) continueText.gameObject.SetActive(true);
-            var textRect = continueText != null ? continueText.rectTransform : null;
-            var baseTextPos = textRect != null ? GetOrSaveAnchoredPosition(textRect) : Vector2.zero;
+            textRect = continueText != null ? continueText.rectTransform : null;
+            baseTextPos = textRect != null ? GetOrSaveAnchoredPosition(textRect) : Vector2.zero;
 
-            var frameGroup = CreateBorderFrame(endContinue.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
-            CreateBlackBars(endContinue.transform, out var bgTop, out var bgBottom);
+            frameGroup = CreateBorderFrame(endContinue.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
+            CreateBlackBars(endContinue.transform, out bgTop, out bgBottom);
 
             SetImageAlpha(dimImage, DimBaseRgb, 0f);
             SetGraphicAlpha(continueText, 0f);
@@ -267,7 +381,8 @@ namespace ArisStudio
                 }
                 SetGraphicAlpha(continueText, textAlpha);
 
-                // Border fade 0 -> 0.80 (0.333..0.650s), hold (0.650..1.483s), fade out (1.483..1.733s)
+                // Official UIAni_Scenario_ToBeContinued: Target/Frame fades 0 -> 0.80 (0.333..0.650s)
+                // and holds 0.80 through text fade-out (1.483..1.733s) until black shutters cover it (1.900..2.500s).
                 if (frameGroup != null)
                 {
                     float frameAlpha;
@@ -279,17 +394,9 @@ namespace ArisStudio
                     {
                         frameAlpha = Mathf.Lerp(0f, 0.80f, (elapsed - 0.333f) / (0.650f - 0.333f));
                     }
-                    else if (elapsed < 1.483f)
-                    {
-                        frameAlpha = 0.80f;
-                    }
-                    else if (elapsed < 1.733f)
-                    {
-                        frameAlpha = Mathf.Lerp(0.80f, 0f, (elapsed - 1.483f) / 0.250f);
-                    }
                     else
                     {
-                        frameAlpha = 0f;
+                        frameAlpha = 0.80f;
                     }
                     frameGroup.alpha = frameAlpha;
                 }
@@ -311,43 +418,135 @@ namespace ArisStudio
                 ApplyBlackBars(bgTop, bgBottom, barClose);
 
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += GetDeltaTime();
             }
 
             SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);
             SetGraphicAlpha(continueText, 0f);
-            if (frameGroup != null) frameGroup.alpha = 0f;
+            if (frameGroup != null) frameGroup.alpha = 0.80f;
             if (textRect != null) textRect.anchoredPosition = baseTextPos;
             ApplyBlackBars(bgTop, bgBottom, 1f);
+            ClearEndingScreenBlur(0f);
+            snapToEndAction = null;
             endingCoroutine = null;
         }
 
-        private IEnumerator PlayFinishSequence(string finishTitle, bool mute)
+        private IEnumerator PlayFinishSequence(string finishTitle, bool mute, bool officialSpeed)
         {
+            var stampPhaseOffset = officialSpeed ? OfficialFinishStampPhaseOffset : DefaultFinishStampPhaseOffset;
+            var stampHoldDuration = officialSpeed ? OfficialFinishStampHoldDuration : DefaultFinishStampHoldDuration;
+            var totalDuration = officialSpeed ? OfficialFinishTotalDuration : FinishTotalDuration;
+
+            var afterimageStart = stampPhaseOffset + StampAfterimageStartOffset;
+            var stampAlphaStart = stampPhaseOffset + StampAlphaStartOffset;
+            var stampScaleStart = stampPhaseOffset + StampScaleStartOffset;
+            var stampImpactTime = stampPhaseOffset + StampImpactOffset;
+            var stampSettleTime = stampPhaseOffset + StampSettleOffset;
+
+            var afterimageKey1 = afterimageStart + 0.167f;
+            var afterimageKey2 = afterimageStart + 0.250f;
+            var fadeOutStart = stampSettleTime + stampHoldDuration;
+            var fadeOutEnd = fadeOutStart + FinishFadeOutDuration;
+            var barsCloseStart = fadeOutStart + FinishBarsCloseLead;
+            var barsCloseMid = barsCloseStart + FinishBarsCloseMidOffset;
+            var barsCloseEnd = fadeOutEnd;
+            var expectedTotal = fadeOutEnd + FinishBlackHoldDuration;
+            if (Mathf.Abs(expectedTotal - totalDuration) > 0.01f)
+            {
+                totalDuration = expectedTotal;
+            }
+
+            UnityEngine.UI.Image dimImage = null;
+            Text titleText = null;
+            UnityEngine.UI.Image stampImage = null;
+            var baseStampScale = Vector3.one;
+            CanvasGroup frameGroup = null;
+            UnityEngine.UI.Image afterimage = null;
+            RectTransform bgTop = null;
+            RectTransform bgBottom = null;
+
+            snapToEndAction = () =>
+            {
+                SnapForegroundUiHiddenImmediate();
+                if (endFinish == null)
+                {
+                    ClearEndingScreenBlur(0f);
+                    return;
+                }
+
+                DisableAnimators(endFinish);
+                if (titleText == null) titleText = ResolveFinishText();
+                ApplyOfficialEndTextStyle(titleText);
+                if (titleText != null) titleText.text = finishTitle;
+                endFinish.SetActive(true);
+
+                if (dimImage == null)
+                {
+                    dimImage = ResolveOrCreateDimImage(endFinish);
+                }
+                if (dimImage != null) dimImage.gameObject.SetActive(true);
+                if (titleText != null) titleText.gameObject.SetActive(true);
+
+                if (stampImage == null)
+                {
+                    var st = endFinish.transform.Find("FinishImage");
+                    stampImage = st != null ? st.GetComponent<UnityEngine.UI.Image>() : null;
+                }
+                if (stampImage != null)
+                {
+                    stampImage.gameObject.SetActive(true);
+                    baseStampScale = GetOrSaveLocalScale(stampImage.transform);
+                }
+
+                if (frameGroup == null)
+                {
+                    frameGroup = CreateBorderFrame(endFinish.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
+                }
+
+                if (bgTop == null || bgBottom == null)
+                {
+                    CreateBlackBars(endFinish.transform, out bgTop, out bgBottom);
+                }
+
+                SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);
+                SetGraphicAlpha(titleText, 0f);
+                if (frameGroup != null) frameGroup.alpha = 0f;
+                if (stampImage != null)
+                {
+                    stampImage.transform.localScale = baseStampScale;
+                    SetGraphicAlpha(stampImage, 0f);
+                }
+                if (afterimage != null) SetGraphicAlpha(afterimage, 0f);
+                ApplyBlackBars(bgTop, bgBottom, 1f);
+                ClearEndingScreenBlur(0f);
+            };
+
             yield return FadeForegroundUiRoutine();
 
             if (endFinish == null)
             {
+                snapToEndAction = null;
                 endingCoroutine = null;
                 yield break;
             }
 
             DisableAnimators(endFinish);
-            if (endText != null) endText.text = finishTitle;
+            titleText = ResolveFinishText();
+            ApplyOfficialEndTextStyle(titleText);
+            if (titleText != null) titleText.text = finishTitle;
             endFinish.SetActive(true);
 
-            var dimImage = ResolveOrCreateDimImage(endFinish);
+            dimImage = ResolveOrCreateDimImage(endFinish);
             if (dimImage != null) dimImage.gameObject.SetActive(true);
-            var titleText = endText != null ? endText : endFinish.GetComponentInChildren<Text>(true);
             if (titleText != null) titleText.gameObject.SetActive(true);
             var stampTransform = endFinish.transform.Find("FinishImage");
-            var stampImage = stampTransform != null ? stampTransform.GetComponent<UnityEngine.UI.Image>() : null;
+            stampImage = stampTransform != null ? stampTransform.GetComponent<UnityEngine.UI.Image>() : null;
             if (stampImage != null) stampImage.gameObject.SetActive(true);
-            var baseStampScale = stampImage != null ? GetOrSaveLocalScale(stampImage.transform) : Vector3.one;
+            baseStampScale = stampImage != null ? GetOrSaveLocalScale(stampImage.transform) : Vector3.one;
 
-            var frameGroup = CreateBorderFrame(endFinish.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
-            var afterimage = CreateStampAfterimage(stampImage);
-            CreateBlackBars(endFinish.transform, out var bgTop, out var bgBottom);
+            frameGroup = CreateBorderFrame(endFinish.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
+            afterimage = CreateStampAfterimage(stampImage);
+            CreateBlackBars(endFinish.transform, out bgTop, out bgBottom);
 
             SetImageAlpha(dimImage, DimBaseRgb, 0f);
             SetGraphicAlpha(titleText, 0f);
@@ -364,13 +563,14 @@ namespace ArisStudio
             }
             ApplyBlackBars(bgTop, bgBottom, 0f);
 
+            var sf = ResolveSoundFactory();
             var blurTriggered = false;
             var blurClearedAtBlack = false;
             var stampSfxPlayed = false;
             var elapsed = 0f;
-            while (elapsed < FinishTotalDuration)
+            while (elapsed < totalDuration)
             {
-                // 0.083..0.500s: blur + dark Dim fade 0 -> 0.90
+                // 0.083..0.500s: full-stage blur + dark Dim fade 0 -> 0.90
                 if (!blurTriggered && elapsed >= 0.083f)
                 {
                     blurTriggered = true;
@@ -396,7 +596,7 @@ namespace ArisStudio
                 }
                 SetImageAlpha(dimImage, DimBaseRgb, dimAlpha);
 
-                // Subtle frame 0.167..0.500s: 0 -> 0.40, hold, fade out 4.900..5.300s
+                // Subtle frame 0.167..0.500s: 0 -> 0.40, hold, fade out over fadeOutStart..fadeOutEnd
                 if (frameGroup != null)
                 {
                     float frameAlpha;
@@ -408,13 +608,13 @@ namespace ArisStudio
                     {
                         frameAlpha = Mathf.Lerp(0f, 0.40f, (elapsed - 0.167f) / (0.500f - 0.167f));
                     }
-                    else if (elapsed < 4.900f)
+                    else if (elapsed < fadeOutStart)
                     {
                         frameAlpha = 0.40f;
                     }
-                    else if (elapsed < 5.300f)
+                    else if (elapsed < fadeOutEnd)
                     {
-                        frameAlpha = Mathf.Lerp(0.40f, 0f, (elapsed - 4.900f) / (5.300f - 4.900f));
+                        frameAlpha = Mathf.Lerp(0.40f, 0f, (elapsed - fadeOutStart) / FinishFadeOutDuration);
                     }
                     else
                     {
@@ -423,7 +623,7 @@ namespace ArisStudio
                     frameGroup.alpha = frameAlpha;
                 }
 
-                // 0.500..0.667s: title fade in; 0.667..4.900s hold (incl. 0.667..1.000s breathing + 1.900..4.900s stamp hold); 4.900..5.300s fade out
+                // 0.500..0.667s: title fade in; hold until fadeOutStart; fade out over fadeOutStart..fadeOutEnd
                 float titleAlpha;
                 if (elapsed < 0.500f)
                 {
@@ -433,13 +633,13 @@ namespace ArisStudio
                 {
                     titleAlpha = Mathf.Lerp(0f, 1f, (elapsed - 0.500f) / (0.667f - 0.500f));
                 }
-                else if (elapsed < 4.900f)
+                else if (elapsed < fadeOutStart)
                 {
                     titleAlpha = 1f;
                 }
-                else if (elapsed < 5.300f)
+                else if (elapsed < fadeOutEnd)
                 {
-                    titleAlpha = Mathf.Lerp(1f, 0f, (elapsed - 4.900f) / (5.300f - 4.900f));
+                    titleAlpha = Mathf.Lerp(1f, 0f, (elapsed - fadeOutStart) / FinishFadeOutDuration);
                 }
                 else
                 {
@@ -447,21 +647,21 @@ namespace ArisStudio
                 }
                 SetGraphicAlpha(titleText, titleAlpha);
 
-                // 1.483..1.900s: stamp slam (2.5x -> 0.9x @ 1.817s -> 1.0x @ 1.900s), 1.900..4.900s (3.00s) hold, 4.900..5.300s fade out
+                // Stamp slam (2.5x -> 0.9x @ stampImpactTime -> 1.0x @ stampSettleTime), hold, fade out
                 if (stampImage != null)
                 {
                     float stampScale;
-                    if (elapsed < 1.633f)
+                    if (elapsed < stampScaleStart)
                     {
                         stampScale = 2.5f;
                     }
-                    else if (elapsed < 1.817f)
+                    else if (elapsed < stampImpactTime)
                     {
-                        stampScale = Mathf.Lerp(2.5f, 0.9f, (elapsed - 1.633f) / (1.817f - 1.633f));
+                        stampScale = Mathf.Lerp(2.5f, 0.9f, (elapsed - stampScaleStart) / (stampImpactTime - stampScaleStart));
                     }
-                    else if (elapsed < 1.900f)
+                    else if (elapsed < stampSettleTime)
                     {
-                        stampScale = Mathf.Lerp(0.9f, 1.0f, (elapsed - 1.817f) / (1.900f - 1.817f));
+                        stampScale = Mathf.Lerp(0.9f, 1.0f, (elapsed - stampImpactTime) / (stampSettleTime - stampImpactTime));
                     }
                     else
                     {
@@ -470,21 +670,21 @@ namespace ArisStudio
                     stampImage.transform.localScale = baseStampScale * stampScale;
 
                     float stampAlpha;
-                    if (elapsed < 1.550f)
+                    if (elapsed < stampAlphaStart)
                     {
                         stampAlpha = 0f;
                     }
-                    else if (elapsed < 1.817f)
+                    else if (elapsed < stampImpactTime)
                     {
-                        stampAlpha = Mathf.Lerp(0f, 1f, (elapsed - 1.550f) / (1.817f - 1.550f));
+                        stampAlpha = Mathf.Lerp(0f, 1f, (elapsed - stampAlphaStart) / (stampImpactTime - stampAlphaStart));
                     }
-                    else if (elapsed < 4.900f)
+                    else if (elapsed < fadeOutStart)
                     {
                         stampAlpha = 1f;
                     }
-                    else if (elapsed < 5.300f)
+                    else if (elapsed < fadeOutEnd)
                     {
-                        stampAlpha = Mathf.Lerp(1f, 0f, (elapsed - 4.900f) / (5.300f - 4.900f));
+                        stampAlpha = Mathf.Lerp(1f, 0f, (elapsed - fadeOutStart) / FinishFadeOutDuration);
                     }
                     else
                     {
@@ -493,37 +693,37 @@ namespace ArisStudio
                     SetGraphicAlpha(stampImage, stampAlpha);
                 }
 
-                // Soft stamp afterimage clone (1.483..1.900s): pre-impact ghost + brief expanding fade on impact
+                // Soft stamp afterimage clone (afterimageStart..stampSettleTime): pre-impact ghost + brief expanding fade on impact
                 if (afterimage != null)
                 {
                     float afterScale;
                     float afterAlpha;
-                    if (elapsed < 1.483f || elapsed >= 1.900f)
+                    if (elapsed < afterimageStart || elapsed >= stampSettleTime)
                     {
                         afterScale = 1.25f;
                         afterAlpha = 0f;
                     }
-                    else if (elapsed < 1.650f)
+                    else if (elapsed < afterimageKey1)
                     {
-                        var u = (elapsed - 1.483f) / (1.650f - 1.483f);
+                        var u = (elapsed - afterimageStart) / (afterimageKey1 - afterimageStart);
                         afterScale = Mathf.Lerp(2.7f, 2.367f, u);
                         afterAlpha = Mathf.Lerp(0.02f, 0.30f, u);
                     }
-                    else if (elapsed < 1.733f)
+                    else if (elapsed < afterimageKey2)
                     {
-                        var u = (elapsed - 1.650f) / (1.733f - 1.650f);
+                        var u = (elapsed - afterimageKey1) / (afterimageKey2 - afterimageKey1);
                         afterScale = Mathf.Lerp(2.367f, 2.2f, u);
                         afterAlpha = Mathf.Lerp(0.30f, 0.20f, u);
                     }
-                    else if (elapsed < 1.817f)
+                    else if (elapsed < stampImpactTime)
                     {
-                        var u = (elapsed - 1.733f) / (1.817f - 1.733f);
+                        var u = (elapsed - afterimageKey2) / (stampImpactTime - afterimageKey2);
                         afterScale = Mathf.Lerp(2.2f, 1.1f, u);
                         afterAlpha = Mathf.Lerp(0.20f, 0.24f, u);
                     }
                     else
                     {
-                        var u = (elapsed - 1.817f) / (1.900f - 1.817f);
+                        var u = (elapsed - stampImpactTime) / (stampSettleTime - stampImpactTime);
                         afterScale = Mathf.Lerp(1.1f, 1.28f, u);
                         afterAlpha = Mathf.Lerp(0.24f, 0f, u);
                     }
@@ -532,26 +732,26 @@ namespace ArisStudio
                     SetGraphicAlpha(afterimage, afterAlpha);
                 }
 
-                // 1.817s: trigger stamp SFX at exact 0.9x impact frame
-                if (!mute && !stampSfxPlayed && elapsed >= StampSfxDelaySeconds)
+                // Trigger stamp SFX at exact 0.9x impact/rebound frame (1.817s default / 1.484s official)
+                if (!mute && !stampSfxPlayed && elapsed >= stampImpactTime)
                 {
                     stampSfxPlayed = true;
-                    soundFactory?.PlayOneShotSeFromData(StampSfxFileName, 1f);
+                    sf?.PlayOneShotSeFromData(StampSfxFileName, 1f);
                 }
 
-                // 4.967..5.300s: top & bottom black bars close completely; 5.300..5.800s: 0.50s pure black hold
+                // Top & bottom black bars close completely; followed by 0.50s pure black hold
                 float barClose;
-                if (elapsed < 4.967f)
+                if (elapsed < barsCloseStart)
                 {
                     barClose = 0f;
                 }
-                else if (elapsed < 5.217f)
+                else if (elapsed < barsCloseMid)
                 {
-                    barClose = Mathf.Lerp(0f, BarMidCloseRatio, (elapsed - 4.967f) / 0.250f);
+                    barClose = Mathf.Lerp(0f, BarMidCloseRatio, (elapsed - barsCloseStart) / FinishBarsCloseMidOffset);
                 }
-                else if (elapsed < 5.300f)
+                else if (elapsed < barsCloseEnd)
                 {
-                    barClose = Mathf.Lerp(BarMidCloseRatio, 1f, (elapsed - 5.217f) / (5.300f - 5.217f));
+                    barClose = Mathf.Lerp(BarMidCloseRatio, 1f, (elapsed - barsCloseMid) / (barsCloseEnd - barsCloseMid));
                 }
                 else
                 {
@@ -559,15 +759,14 @@ namespace ArisStudio
                 }
                 ApplyBlackBars(bgTop, bgBottom, barClose);
 
-                if (!blurClearedAtBlack && elapsed >= 5.300f && endingActivatedBgBlur)
+                if (!blurClearedAtBlack && elapsed >= fadeOutEnd && endingActivatedScreenBlur)
                 {
                     blurClearedAtBlack = true;
-                    ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
-                    endingActivatedBgBlur = false;
+                    ClearEndingScreenBlur(0f);
                 }
 
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += GetDeltaTime();
             }
 
             SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);
@@ -580,19 +779,14 @@ namespace ArisStudio
             }
             if (afterimage != null) SetGraphicAlpha(afterimage, 0f);
             ApplyBlackBars(bgTop, bgBottom, 1f);
+            ClearEndingScreenBlur(0f);
+            snapToEndAction = null;
             endingCoroutine = null;
         }
 
         private IEnumerator FadeForegroundUiRoutine()
         {
-            var targets = new List<KeyValuePair<CanvasGroup, float>>();
-            var seen = new HashSet<CanvasGroup>();
-
-            var frontSide = ResolveFrontSideRoot();
-            CollectForegroundTarget(ResolveForegroundObject<TextArea>(frontSide, "TextArea"), seen, targets);
-            CollectForegroundTarget(ResolveForegroundObject<SelectButton>(frontSide, "SelectButton"), seen, targets);
-            CollectForegroundTarget(frontSide != null ? frontSide.Find("Menu")?.gameObject : null, seen, targets);
-            CollectForegroundTarget(ResolveForegroundObject<Label>(frontSide, "Label"), seen, targets);
+            var targets = CollectActiveForegroundTargets();
 
             var elapsed = 0f;
             while (elapsed < FrontUiFadeDuration)
@@ -609,7 +803,7 @@ namespace ArisStudio
                 }
 
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += GetDeltaTime();
             }
 
             for (var i = 0; i < targets.Count; i++)
@@ -621,24 +815,76 @@ namespace ArisStudio
             }
         }
 
-        private static GameObject ResolveForegroundObject<T>(Transform frontSide, string childName) where T : Component
+        private List<KeyValuePair<CanvasGroup, float>> CollectActiveForegroundTargets()
         {
-            var found = FindObjectOfType<T>(true);
-            if (found != null)
+            var targets = new List<KeyValuePair<CanvasGroup, float>>(4);
+            var seen = new HashSet<CanvasGroup>();
+
+            var frontSide = ResolveFrontSideRoot();
+            CollectForegroundTarget(ResolveCachedForegroundObject<TextArea>(ref cachedTextAreaGo, frontSide, "TextArea"), seen, targets);
+            CollectForegroundTarget(ResolveCachedForegroundObject<SelectButton>(ref cachedSelectButtonGo, frontSide, "SelectButton"), seen, targets);
+            CollectForegroundTarget(ResolveCachedChildObject(ref cachedMenuGo, frontSide, "Menu"), seen, targets);
+            CollectForegroundTarget(ResolveCachedForegroundObject<Label>(ref cachedLabelGo, frontSide, "Label"), seen, targets);
+            return targets;
+        }
+
+        private void SnapForegroundUiHiddenImmediate()
+        {
+            var targets = CollectActiveForegroundTargets();
+            for (var i = 0; i < targets.Count; i++)
             {
-                return found.gameObject;
+                if (targets[i].Key != null)
+                {
+                    targets[i].Key.alpha = 0f;
+                }
             }
+
+            for (var i = 0; i < fadedForegroundGroups.Count; i++)
+            {
+                if (fadedForegroundGroups[i] != null)
+                {
+                    fadedForegroundGroups[i].alpha = 0f;
+                }
+            }
+        }
+
+        private static GameObject ResolveCachedForegroundObject<T>(ref GameObject cached, Transform frontSide, string childName) where T : Component
+        {
+            if (cached != null) return cached;
 
             if (frontSide != null)
             {
                 var child = frontSide.Find(childName);
                 if (child != null)
                 {
-                    return child.gameObject;
+                    cached = child.gameObject;
+                    return cached;
                 }
             }
 
-            return null;
+            var found = FindObjectOfType<T>(true);
+            if (found != null)
+            {
+                cached = found.gameObject;
+            }
+
+            return cached;
+        }
+
+        private static GameObject ResolveCachedChildObject(ref GameObject cached, Transform frontSide, string childName)
+        {
+            if (cached != null) return cached;
+
+            if (frontSide != null)
+            {
+                var child = frontSide.Find(childName);
+                if (child != null)
+                {
+                    cached = child.gameObject;
+                }
+            }
+
+            return cached;
         }
 
         private void CollectForegroundTarget(GameObject go, HashSet<CanvasGroup> seen, List<KeyValuePair<CanvasGroup, float>> targets)
@@ -668,18 +914,33 @@ namespace ArisStudio
 
         private Transform ResolveFrontSideRoot()
         {
+            if (cachedFrontSide != null) return cachedFrontSide;
+
             if (endFinish != null && endFinish.transform.parent != null && endFinish.transform.parent.parent != null)
             {
-                return endFinish.transform.parent.parent;
+                cachedFrontSide = endFinish.transform.parent.parent;
+                return cachedFrontSide;
             }
 
             if (endContinue != null && endContinue.transform.parent != null && endContinue.transform.parent.parent != null)
             {
-                return endContinue.transform.parent.parent;
+                cachedFrontSide = endContinue.transform.parent.parent;
+                return cachedFrontSide;
             }
 
             var frontGo = GameObject.Find("FrontSide");
-            return frontGo != null ? frontGo.transform : null;
+            cachedFrontSide = frontGo != null ? frontGo.transform : null;
+            return cachedFrontSide;
+        }
+
+        private SoundFactory ResolveSoundFactory()
+        {
+            if (soundFactory == null)
+            {
+                soundFactory = FindObjectOfType<SoundFactory>(true);
+            }
+
+            return soundFactory;
         }
 
         private ScreenFilterEffect ResolveScreenFilterEffect()
@@ -705,8 +966,109 @@ namespace ArisStudio
             var filter = ResolveScreenFilterEffect();
             if (filter == null) return;
 
-            filter.SetBgBlur(1.0f, duration);
-            endingActivatedBgBlur = true;
+            // Official EndUI/*/Target/Blur blurs the entire stage (BG + characters + L2D) via Main Camera ScreenFilterEffect.
+            SetScreenBlur(filter, 1.0f, duration);
+            endingActivatedScreenBlur = true;
+        }
+
+        private void ClearEndingScreenBlur(float duration)
+        {
+            if (!endingActivatedScreenBlur) return;
+
+            SetScreenBlur(ResolveScreenFilterEffect(), 0f, duration);
+            endingActivatedScreenBlur = false;
+        }
+
+        private static void SetScreenBlur(ScreenFilterEffect filter, float intensity, float duration)
+        {
+            if (filter == null) return;
+
+            var clampedIntensity = Mathf.Clamp01(intensity);
+            var safeDuration = filter.isActiveAndEnabled ? Mathf.Max(0f, duration) : 0f;
+            filter.FilterCommand(string.Format(
+                CultureInfo.InvariantCulture,
+                "filter blur {0:0.####} {1:0.####}",
+                clampedIntensity,
+                safeDuration));
+        }
+
+        private static float GetDeltaTime()
+        {
+            return VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
+        }
+
+        private Text ResolveContinueText()
+        {
+            return endContinue != null ? endContinue.GetComponentInChildren<Text>(true) : null;
+        }
+
+        private Text ResolveFinishText()
+        {
+            if (endText != null) return endText;
+            return endFinish != null ? endFinish.GetComponentInChildren<Text>(true) : null;
+        }
+
+        private void ApplyOfficialEndTextStyles()
+        {
+            ApplyOfficialEndTextStyle(ResolveContinueText());
+            ApplyOfficialEndTextStyle(ResolveFinishText());
+        }
+
+        private void ApplyContinueTextContent()
+        {
+            var continueText = ResolveContinueText();
+            if (continueText == null) return;
+
+            ApplyOfficialEndTextStyle(continueText);
+            if (!hasSavedContinueTemplate)
+            {
+                savedContinueTemplateText = continueText.text ?? string.Empty;
+                hasSavedContinueTemplate = true;
+            }
+
+            continueText.text = PreprocessEndText(savedContinueTemplateText);
+        }
+
+        private static void ApplyOfficialEndTextStyle(Text txt)
+        {
+            if (txt == null) return;
+
+            txt.fontSize = OfficialEndTextFontSize;
+            txt.fontStyle = FontStyle.Bold;
+            txt.supportRichText = true;
+            txt.verticalOverflow = VerticalWrapMode.Overflow;
+
+            var shadow = FindNonOutlineShadow(txt.gameObject) ?? txt.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = OfficialEndTextShadowColor;
+            shadow.effectDistance = OfficialEndTextShadowDistance;
+            shadow.useGraphicAlpha = true;
+            shadow.enabled = true;
+        }
+
+        private static Shadow FindNonOutlineShadow(GameObject target)
+        {
+            if (target == null) return null;
+            var shadows = target.GetComponents<Shadow>();
+            for (var i = 0; i < shadows.Length; i++)
+            {
+                if (shadows[i] != null && !(shadows[i] is Outline))
+                {
+                    return shadows[i];
+                }
+            }
+
+            return null;
+        }
+
+        private static string PreprocessEndText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+            {
+                return string.Empty;
+            }
+
+            var normalized = raw.Replace("#n", "\n").Replace("<br>", "\n");
+            return StringExt.PreprocessScenarioText(normalized, out _, out _);
         }
 
         private static void DisableAnimators(GameObject root)

@@ -1,13 +1,16 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using ArisStudio.Core;
 using ArisStudio.ScreenEffect;
+using RichText;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace ArisStudio
 {
-    public class Banner : MonoBehaviour
+    public class Banner : MonoBehaviour, ISnappableStageModule
     {
         // Official Blue Archive UIAni_Scenario_Title & UIAni_Scenario_NextEpisode timings
         private const float TitleIntroDuration = 3.000f;
@@ -17,10 +20,13 @@ namespace ArisStudio
         private const float BarMidCloseRatio = 0.9446f; // (1410 - 78.105) / 1410
         private const float BorderInsetPx = 28f;
         private const float BorderThicknessPx = 2f;
+        private const float BannerBarSideInsetPx = 46f;
         private const float TitleFrameInsetPx = 37.5f; // Official 50px @ 1440p -> 37.5px @ 1080p
         private const float TitleFramePpuMultiplier = 4f / 3f; // Scale 1440p 9-slice border accurately for 1080p
         private const float TitleEffectStartTime = 0.1833f;
+        private const float NextEpisodeEffectStartTime = 0.317f; // Official UIAni_Scenario_NextEpisode particle start
         private const float PatternMaxAlpha = 0.90f;
+        private const float OfficialPatternWidth1080p = 1056f; // Official 1408px @ 1440p -> 1056px @ 1080p
         private const int OfficialMainTitleFontSize = 82;
         private const int OfficialSubtitleFontSize = 46;
         private const float OfficialBannerBarHeight = 290f;
@@ -30,6 +36,7 @@ namespace ArisStudio
         private const string FxTriangleResourceName = "FX_TEX_Triangle_02";
         private const string AdditiveShaderResourceName = "ArisStudioUiAdditive";
         private const string AdditiveShaderName = "ArisStudio/UIAdditive";
+        private const string RubyOverlayContainerName = "RuntimeBannerRubyContainer";
 
         private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
         private static readonly Color OfficialMainTitleColor = new Color(70f / 255f, 99f / 255f, 153f / 255f, 1f); // #466399
@@ -54,15 +61,17 @@ namespace ArisStudio
 
         public bool IsIntroFinished { get; private set; }
         public bool IsAutoClosing { get; private set; }
+        public bool HasActiveTransition => sequenceCoroutine != null || fadeOutCoroutine != null;
 
         private CanvasGroup canvasGroup;
         private ScreenFilterEffect screenFilterEffect;
         private Coroutine sequenceCoroutine;
         private Coroutine fadeOutCoroutine;
+        private Action snapActiveSequenceAction;
 
         private bool isNextEpisodeMode;
         private Action nextEpisodeOnCompleted;
-        private bool bannerActivatedBgBlur;
+        private bool bannerActivatedScreenBlur;
         private bool hasSavedMenuState;
         private bool menuWasActiveBeforeBanner;
 
@@ -71,6 +80,15 @@ namespace ArisStudio
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
         private readonly Dictionary<Graphic, Color> savedGraphicColors = new Dictionary<Graphic, Color>();
         private readonly Dictionary<CanvasGroup, float> savedCanvasGroupAlphas = new Dictionary<CanvasGroup, float>();
+        private List<RubySpan> t1RubySpans = new List<RubySpan>();
+        private List<RubySpan> t21RubySpans = new List<RubySpan>();
+        private List<RubySpan> t22RubySpans = new List<RubySpan>();
+
+        private RectTransform activeDecoFrameRect;
+        private RectTransform activeFallbackBorderRoot;
+        private int lastSafeScreenWidth;
+        private int lastSafeScreenHeight;
+        private Rect lastSafeArea;
 
         private Material uiAdditiveMaterial;
         private Sprite titleFrameSprite;
@@ -82,12 +100,28 @@ namespace ArisStudio
         {
             EnsureCanvasGroup();
             ApplyOfficialBannerVisualStyle();
+            ApplySafeAreaLayout(force: true);
+        }
+
+        private void OnEnable()
+        {
+            ApplySafeAreaLayout(force: true);
+        }
+
+        private void Update()
+        {
+            if (IsBannerActive())
+            {
+                ApplySafeAreaLayout(force: false);
+            }
         }
 
         private void ApplyOfficialBannerVisualStyle()
         {
             ApplyBannerBarHeight(b1);
             ApplyBannerBarHeight(b2);
+            ApplyOfficialPatternStyle(b1);
+            ApplyOfficialPatternStyle(b2);
 
             ApplyMainTitleStyle(t1);
             ApplyMainTitleStyle(t22);
@@ -97,6 +131,7 @@ namespace ArisStudio
                 t21.fontSize = OfficialSubtitleFontSize;
                 t21.fontStyle = FontStyle.Bold;
                 t21.color = OfficialSubtitleColor;
+                t21.supportRichText = true;
                 t21.verticalOverflow = VerticalWrapMode.Overflow;
             }
         }
@@ -111,12 +146,45 @@ namespace ArisStudio
             }
         }
 
+        private static void ApplyOfficialPatternStyle(GameObject panel)
+        {
+            var patternImages = CollectPatternImages(panel);
+            for (var i = 0; i < patternImages.Count; i++)
+            {
+                var img = patternImages[i];
+                if (img == null) continue;
+                var rt = img.rectTransform;
+                if (rt == null) continue;
+
+                rt.sizeDelta = new Vector2(OfficialPatternWidth1080p, rt.sizeDelta.y);
+
+                var isRightPattern =
+                    img.name.Equals("BannerEdge2", StringComparison.OrdinalIgnoreCase) ||
+                    img.name.IndexOf("Right", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (isRightPattern)
+                {
+                    // Official Pattern/Right uses mFlip = 1 (pure horizontal flip) rather than 180-degree Z rotation.
+                    rt.anchorMin = new Vector2(1f, 0f);
+                    rt.anchorMax = new Vector2(1f, 1f);
+                    rt.pivot = new Vector2(0f, 0.5f);
+                    rt.anchoredPosition = Vector2.zero;
+                    rt.localRotation = Quaternion.identity;
+                    var s = rt.localScale;
+                    var sx = Mathf.Abs(s.x) > 0.0001f ? Mathf.Abs(s.x) : 1f;
+                    var sy = Mathf.Abs(s.y) > 0.0001f ? Mathf.Abs(s.y) : 1f;
+                    var sz = Mathf.Abs(s.z) > 0.0001f ? Mathf.Abs(s.z) : 1f;
+                    rt.localScale = new Vector3(-sx, sy, sz);
+                }
+            }
+        }
+
         private static void ApplyMainTitleStyle(Text txt)
         {
             if (txt == null) return;
             txt.fontSize = OfficialMainTitleFontSize;
             txt.fontStyle = FontStyle.Bold;
             txt.color = OfficialMainTitleColor;
+            txt.supportRichText = true;
             txt.verticalOverflow = VerticalWrapMode.Overflow;
         }
 
@@ -127,11 +195,7 @@ namespace ArisStudio
 
         private void OnDestroy()
         {
-            if (bannerActivatedBgBlur)
-            {
-                ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
-                bannerActivatedBgBlur = false;
-            }
+            ClearBannerScreenBlur(0f);
 
             if (uiAdditiveMaterial != null)
             {
@@ -158,6 +222,23 @@ namespace ArisStudio
             }
         }
 
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (fadeOutCoroutine != null)
+            {
+                CloseBannerImmediate();
+                return;
+            }
+
+            if (sequenceCoroutine != null)
+            {
+                StopSequenceCoroutine();
+                var snapAction = snapActiveSequenceAction;
+                snapActiveSequenceAction = null;
+                snapAction?.Invoke();
+            }
+        }
+
         public void SetBanner1Text(string text)
         {
             PrepareForNewBanner(isNextEpisode: false, onCompleted: null);
@@ -165,7 +246,8 @@ namespace ArisStudio
             if (t1 != null)
             {
                 var tt = string.IsNullOrEmpty(text) ? null : text.Split('`');
-                t1.text = tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
+                var raw = tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
+                t1.text = PreprocessBannerText(raw, out t1RubySpans);
             }
 
             if (gameObject.activeInHierarchy)
@@ -183,8 +265,10 @@ namespace ArisStudio
             PrepareForNewBanner(isNextEpisode: false, onCompleted: null);
 
             var tt = string.IsNullOrEmpty(text) ? null : text.Split('`');
-            if (t21 != null) t21.text = tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
-            if (t22 != null) t22.text = tt != null && tt.Length >= 4 ? tt[3] : string.Empty;
+            var rawSub = tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
+            var rawTitle = tt != null && tt.Length >= 4 ? tt[3] : string.Empty;
+            if (t21 != null) t21.text = PreprocessBannerText(rawSub, out t21RubySpans);
+            if (t22 != null) t22.text = PreprocessBannerText(rawTitle, out t22RubySpans);
 
             if (gameObject.activeInHierarchy)
             {
@@ -203,12 +287,12 @@ namespace ArisStudio
             ParseNextEpisodeTexts(command, out var useBanner2, out var arg1, out var arg2);
             if (useBanner2)
             {
-                if (t21 != null) t21.text = arg1;
-                if (t22 != null) t22.text = arg2;
+                if (t21 != null) t21.text = PreprocessBannerText(arg1, out t21RubySpans);
+                if (t22 != null) t22.text = PreprocessBannerText(arg2, out t22RubySpans);
             }
             else
             {
-                if (t1 != null) t1.text = arg1;
+                if (t1 != null) t1.text = PreprocessBannerText(arg1, out t1RubySpans);
             }
 
             if (gameObject.activeInHierarchy)
@@ -239,6 +323,7 @@ namespace ArisStudio
             if (IsBannerActive() && gameObject.activeInHierarchy)
             {
                 StopSequenceCoroutine();
+                snapActiveSequenceAction = null;
                 activeEffectRig?.SetVisible(false);
                 if (fadeOutCoroutine == null)
                 {
@@ -255,15 +340,14 @@ namespace ArisStudio
         {
             StopSequenceCoroutine();
             CancelFadeOut();
+            snapActiveSequenceAction = null;
             nextEpisodeOnCompleted = null;
 
-            if (bannerActivatedBgBlur)
-            {
-                ResolveScreenFilterEffect()?.SetBgBlur(0f, 0f);
-                bannerActivatedBgBlur = false;
-            }
+            ClearBannerScreenBlur(0f);
 
             activeEffectRig = null;
+            activeDecoFrameRect = null;
+            activeFallbackBorderRoot = null;
             for (var i = 0; i < runtimeObjects.Count; i++)
             {
                 if (runtimeObjects[i] != null)
@@ -273,6 +357,9 @@ namespace ArisStudio
                 }
             }
             runtimeObjects.Clear();
+            t1RubySpans.Clear();
+            t21RubySpans.Clear();
+            t22RubySpans.Clear();
 
             RestoreHiddenBlurChildren();
             RestoreSavedVisualState();
@@ -323,6 +410,7 @@ namespace ArisStudio
 
             EnsureCanvasGroup().alpha = 1f;
             ApplyOfficialBannerVisualStyle();
+            ApplySafeAreaLayout(force: true);
             isNextEpisodeMode = isNextEpisode;
             IsAutoClosing = isNextEpisode;
             IsIntroFinished = false;
@@ -336,8 +424,17 @@ namespace ArisStudio
             {
                 DisableAnimators(panel);
                 panel.SetActive(true);
+                if (useBanner2)
+                {
+                    CreateRubyOverlaysForText(t21, t21RubySpans);
+                    CreateRubyOverlaysForText(t22, t22RubySpans);
+                }
+                else
+                {
+                    CreateRubyOverlaysForText(t1, t1RubySpans);
+                }
             }
-            if (blur != null) blur.SetActive(true);
+            ActivateBlurVisual(0f);
             IsIntroFinished = true;
         }
 
@@ -347,6 +444,7 @@ namespace ArisStudio
             var titleText = useBanner2 ? t22 : t1;
             var numberGroup = useBanner2 ? ResolveLabelNumberGroup() : null;
             var numberText = useBanner2 ? t21 : null;
+            var labelSetTransform = ResolveLabelSetTransform(useBanner2);
 
             if (panel != null)
             {
@@ -354,7 +452,7 @@ namespace ArisStudio
                 panel.SetActive(true);
             }
 
-            // Activate blur + background filter blur at 0.000s
+            // Activate full-stage blur (or UI Blur.shader fallback) at 0.000s
             ActivateBlurVisual(0.18f);
 
             var dimSibling = blur != null && blur.transform.parent == transform
@@ -365,7 +463,7 @@ namespace ArisStudio
             var effectSibling = panel != null && panel.transform.parent == transform
                 ? panel.transform.GetSiblingIndex() + 1
                 : decoGroup.transform.GetSiblingIndex() + 1;
-            var effectRig = CreateTitleEffectRig(effectSibling);
+            var effectRig = CreateTitleEffectRig(effectSibling, TitleEffectStartTime, TitleIntroDuration);
             activeEffectRig = effectRig;
 
             var patternImages = CollectPatternImages(panel);
@@ -381,11 +479,40 @@ namespace ArisStudio
 
             var panelGroup = panel != null ? EnsurePanelCanvasGroup(panel) : null;
             var basePanelScale = panel != null ? GetOrSaveLocalScale(panel.transform) : Vector3.one;
-            var baseTitleScale = titleText != null ? GetOrSaveLocalScale(titleText.transform) : Vector3.one;
+            var baseLabelSetScale = labelSetTransform != null ? GetOrSaveLocalScale(labelSetTransform) : Vector3.one;
             if (titleText != null) SaveGraphicColorIfNeeded(titleText);
             if (numberText != null) SaveGraphicColorIfNeeded(numberText);
             if (numberGroup != null) SaveCanvasGroupAlphaIfNeeded(numberGroup);
             if (panelGroup != null) SaveCanvasGroupAlphaIfNeeded(panelGroup);
+
+            var titleRubyItems = CreateRubyOverlaysForText(titleText, useBanner2 ? t22RubySpans : t1RubySpans);
+            var numberRubyItems = useBanner2 ? CreateRubyOverlaysForText(numberText, t21RubySpans) : null;
+
+            snapActiveSequenceAction = () =>
+            {
+                if (bannerActivatedScreenBlur)
+                {
+                    SetScreenBlur(ResolveScreenFilterEffect(), 1.0f, 0f);
+                }
+
+                ApplyTitleFrame(
+                    TitleIntroDuration,
+                    dimImage,
+                    decoGroup,
+                    panel,
+                    panelGroup,
+                    basePanelScale,
+                    patternImages,
+                    effectRig,
+                    labelSetTransform,
+                    baseLabelSetScale,
+                    numberGroup,
+                    numberText,
+                    numberRubyItems,
+                    titleText,
+                    titleRubyItems);
+                IsIntroFinished = true;
+            };
 
             // Initial t=0.000s state
             ApplyTitleFrame(
@@ -397,16 +524,19 @@ namespace ArisStudio
                 basePanelScale,
                 patternImages,
                 effectRig,
+                labelSetTransform,
+                baseLabelSetScale,
                 numberGroup,
                 numberText,
+                numberRubyItems,
                 titleText,
-                baseTitleScale);
+                titleRubyItems);
 
             var elapsed = 0f;
             while (elapsed < TitleIntroDuration)
             {
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += GetDeltaTime();
                 ApplyTitleFrame(
                     Mathf.Min(elapsed, TitleIntroDuration),
                     dimImage,
@@ -416,10 +546,13 @@ namespace ArisStudio
                     basePanelScale,
                     patternImages,
                     effectRig,
+                    labelSetTransform,
+                    baseLabelSetScale,
                     numberGroup,
                     numberText,
+                    numberRubyItems,
                     titleText,
-                    baseTitleScale);
+                    titleRubyItems);
             }
 
             ApplyTitleFrame(
@@ -431,11 +564,15 @@ namespace ArisStudio
                 basePanelScale,
                 patternImages,
                 effectRig,
+                labelSetTransform,
+                baseLabelSetScale,
                 numberGroup,
                 numberText,
+                numberRubyItems,
                 titleText,
-                baseTitleScale);
+                titleRubyItems);
 
+            snapActiveSequenceAction = null;
             IsIntroFinished = true;
             sequenceCoroutine = null;
         }
@@ -449,10 +586,13 @@ namespace ArisStudio
             Vector3 basePanelScale,
             List<UnityEngine.UI.Image> patternImages,
             TitleEffectRig effectRig,
+            Transform labelSetTransform,
+            Vector3 baseLabelSetScale,
             CanvasGroup numberGroup,
             Text numberText,
+            List<Text> numberRubyItems,
             Text titleText,
-            Vector3 baseTitleScale)
+            List<Text> titleRubyItems)
         {
             // Dim (#1B1D1F): alpha 0 -> 0.90 (0.000..0.1833s), holds 0.90
             var dimAlpha = t < 0.1833f
@@ -551,6 +691,26 @@ namespace ArisStudio
             // Official 7-emitter FX_UI_Scenario_New_Particles: active [0.1833s, 3.000s)
             effectRig?.UpdateAtTime(t);
 
+            // Official BG/LabelSet slow push-in scale: 0.95 (@0.6333s) -> 1.00 (@0.850s) -> 1.02 (@3.000s)
+            // Applied uniformly to the entire label group (main title + chapter subtitle + #FFE401 line).
+            if (labelSetTransform != null)
+            {
+                float labelSetScale;
+                if (t < 0.6333f)
+                {
+                    labelSetScale = 0.95f;
+                }
+                else if (t < 0.850f)
+                {
+                    labelSetScale = Mathf.Lerp(0.95f, 1.00f, (t - 0.6333f) / (0.850f - 0.6333f));
+                }
+                else
+                {
+                    labelSetScale = Mathf.Lerp(1.00f, 1.02f, Mathf.Clamp01((t - 0.850f) / (TitleIntroDuration - 0.850f)));
+                }
+                labelSetTransform.localScale = baseLabelSetScale * labelSetScale;
+            }
+
             // Label_Number (t21 / Line, if b2): alpha 0.08 (@0.3333s) -> 0.761 (@0.4667s) -> 1.00 (@1.0167s)
             if (numberGroup != null || numberText != null)
             {
@@ -578,29 +738,13 @@ namespace ArisStudio
                 }
                 else
                 {
-                    SetGraphicAlpha(numberText, numberAlpha * OfficialSubtitleColor.a);
+                    SetGraphicAlphaWithRuby(numberText, numberRubyItems, numberAlpha * OfficialSubtitleColor.a);
                 }
             }
 
-            // Label_Title (t1 or t22): scale 0.95 (@0.6333s) -> 1.00 (@0.850s) -> 1.02 (@3.000s)
-            //                          alpha 0.10 (@0.6333s) -> 0.90 (@0.850s) -> 1.00 (@1.250s)
+            // Label_Title (t1 or t22): alpha 0.10 (@0.6333s) -> 0.90 (@0.850s) -> 1.00 (@1.250s)
             if (titleText != null)
             {
-                float titleScale;
-                if (t < 0.6333f)
-                {
-                    titleScale = 0.95f;
-                }
-                else if (t < 0.850f)
-                {
-                    titleScale = Mathf.Lerp(0.95f, 1.00f, (t - 0.6333f) / (0.850f - 0.6333f));
-                }
-                else
-                {
-                    titleScale = Mathf.Lerp(1.00f, 1.02f, Mathf.Clamp01((t - 0.850f) / (TitleIntroDuration - 0.850f)));
-                }
-                titleText.transform.localScale = baseTitleScale * titleScale;
-
                 float titleAlpha;
                 if (t < 0.6333f)
                 {
@@ -618,7 +762,7 @@ namespace ArisStudio
                 {
                     titleAlpha = 1.00f;
                 }
-                SetGraphicAlpha(titleText, titleAlpha);
+                SetGraphicAlphaWithRuby(titleText, titleRubyItems, titleAlpha);
             }
         }
 
@@ -638,18 +782,24 @@ namespace ArisStudio
 
             // Layer order (back -> front):
             // 1. Optional BG_Image preview (index 0)
-            // 2. Blur (scene child)
+            // 2. Blur (scene child, fallback only)
             // 3. Dim (after Blur)
             // 4. Deco (after Dim)
             // 5. b1 / b2 (scene children)
-            // 6. BG_Top & BG_Bottom black shutter bars (near top)
-            // 7. BG_Black full-screen fade overlay (very top)
+            // 6. 7-emitter TitleEffectRig particles (after b1 / b2)
+            // 7. BG_Top & BG_Bottom black shutter bars (near top)
+            // 8. BG_Black full-screen fade overlay (very top)
             var previewImage = CreatePreviewBackground(previewBg);
             var dimSibling = blur != null && blur.transform.parent == transform
                 ? blur.transform.GetSiblingIndex() + 1
                 : (previewImage != null ? 1 : 0);
             var dimImage = CreateDimOverlay(dimSibling);
             var decoGroup = CreateBorderFrame(dimImage.transform.GetSiblingIndex() + 1);
+            var effectSibling = panel != null && panel.transform.parent == transform
+                ? panel.transform.GetSiblingIndex() + 1
+                : decoGroup.transform.GetSiblingIndex() + 1;
+            var effectRig = CreateTitleEffectRig(effectSibling, NextEpisodeEffectStartTime, NextEpisodeTotalDuration);
+            activeEffectRig = effectRig;
             CreateBlackBars(out var bgTop, out var bgBottom);
             var bgBlack = CreateBlackOverlay();
 
@@ -672,6 +822,18 @@ namespace ArisStudio
             if (numberGroup != null) SaveCanvasGroupAlphaIfNeeded(numberGroup);
             if (panelGroup != null) SaveCanvasGroupAlphaIfNeeded(panelGroup);
 
+            var titleRubyItems = CreateRubyOverlaysForText(titleText, useBanner2 ? t22RubySpans : t1RubySpans);
+            var numberRubyItems = useBanner2 ? CreateRubyOverlaysForText(numberText, t21RubySpans) : null;
+
+            snapActiveSequenceAction = () =>
+            {
+                var cb = nextEpisodeOnCompleted;
+                nextEpisodeOnCompleted = null;
+                CloseBannerImmediate();
+                IsIntroFinished = true;
+                cb?.Invoke();
+            };
+
             var blurActivated = false;
             var blurDeactivated = false;
 
@@ -686,18 +848,21 @@ namespace ArisStudio
                 panelGroup,
                 basePanelScale,
                 patternImages,
+                effectRig,
                 labelSetTransform,
                 baseLabelSetScale,
                 numberGroup,
                 numberText,
+                numberRubyItems,
                 titleText,
+                titleRubyItems,
                 bgBlack);
 
             var elapsed = 0f;
             while (elapsed < NextEpisodeTotalDuration)
             {
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += GetDeltaTime();
                 var t = Mathf.Min(elapsed, NextEpisodeTotalDuration);
 
                 // Brief blur active 0.100..0.4667s
@@ -724,11 +889,14 @@ namespace ArisStudio
                     panelGroup,
                     basePanelScale,
                     patternImages,
+                    effectRig,
                     labelSetTransform,
                     baseLabelSetScale,
                     numberGroup,
                     numberText,
+                    numberRubyItems,
                     titleText,
+                    titleRubyItems,
                     bgBlack);
             }
 
@@ -743,15 +911,19 @@ namespace ArisStudio
                 panelGroup,
                 basePanelScale,
                 patternImages,
+                effectRig,
                 labelSetTransform,
                 baseLabelSetScale,
                 numberGroup,
                 numberText,
+                numberRubyItems,
                 titleText,
+                titleRubyItems,
                 bgBlack);
 
             var completedCallback = nextEpisodeOnCompleted;
             nextEpisodeOnCompleted = null;
+            snapActiveSequenceAction = null;
             sequenceCoroutine = null;
             CloseBannerImmediate();
             IsIntroFinished = true;
@@ -769,11 +941,14 @@ namespace ArisStudio
             CanvasGroup panelGroup,
             Vector3 basePanelScale,
             List<UnityEngine.UI.Image> patternImages,
+            TitleEffectRig effectRig,
             Transform labelSetTransform,
             Vector3 baseLabelSetScale,
             CanvasGroup numberGroup,
             Text numberText,
+            List<Text> numberRubyItems,
             Text titleText,
+            List<Text> titleRubyItems,
             UnityEngine.UI.Image bgBlack)
         {
             // 0.000..0.5667s: BG_Top & BG_Bottom open from closed (1.0 -> 0.9446 @0.1833s -> 0.0 @0.5667s)
@@ -941,17 +1116,17 @@ namespace ArisStudio
                 panelGroup.alpha = panelAlpha;
             }
 
-            // Pattern Left|Right independent alpha track shifted to NextEpisode panel reveal (0.3667..0.7667s, max 0.90)
+            // Official UIAni_Scenario_NextEpisode Pattern Left|Right alpha track: 0.4667s (0.10) -> 0.9167s (1.00), capped by PatternMaxAlpha (0.90)
             if (patternImages != null && patternImages.Count > 0)
             {
                 float patternTrack;
-                if (t < 0.3667f)
+                if (t < 0.4667f)
                 {
                     patternTrack = 0.10f;
                 }
-                else if (t < 0.7667f)
+                else if (t < 0.9167f)
                 {
-                    patternTrack = Mathf.Lerp(0.10f, 1.00f, (t - 0.3667f) / (0.7667f - 0.3667f));
+                    patternTrack = Mathf.Lerp(0.10f, 1.00f, (t - 0.4667f) / (0.9167f - 0.4667f));
                 }
                 else
                 {
@@ -964,6 +1139,9 @@ namespace ArisStudio
                     SetGraphicAlpha(patternImages[i], patternAlpha);
                 }
             }
+
+            // Official 7-emitter FX_UI_Scenario_New_Particles in NextEpisode: active [0.317s, 3.350s)
+            effectRig?.UpdateAtTime(t);
 
             // 0.650..3.150s: LabelSet scale 0.95 (@0.650s) -> 0.988 (@0.9167s) -> 1.01 (@2.900s)
             if (labelSetTransform != null)
@@ -1017,12 +1195,12 @@ namespace ArisStudio
             }
             else if (numberText != null)
             {
-                SetGraphicAlpha(numberText, labelAlpha * OfficialSubtitleColor.a);
+                SetGraphicAlphaWithRuby(numberText, numberRubyItems, labelAlpha * OfficialSubtitleColor.a);
             }
 
             if (titleText != null)
             {
-                SetGraphicAlpha(titleText, labelAlpha);
+                SetGraphicAlphaWithRuby(titleText, titleRubyItems, labelAlpha);
             }
 
             // 2.900..3.350s: Full-screen BG_Black alpha 0.20 (@2.900s) -> 0.80 (@3.1833s) -> 1.00 (@3.3333s), hold 3.3333..3.350s
@@ -1058,15 +1236,15 @@ namespace ArisStudio
             var cg = EnsureCanvasGroup();
             var startAlpha = cg.alpha;
 
-            if (bannerActivatedBgBlur)
+            if (bannerActivatedScreenBlur)
             {
-                ResolveScreenFilterEffect()?.SetBgBlur(0f, TitleFadeOutDuration);
+                SetScreenBlur(ResolveScreenFilterEffect(), 0f, TitleFadeOutDuration);
             }
 
             var elapsed = 0f;
             while (elapsed < TitleFadeOutDuration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += GetDeltaTime();
                 var progress = Mathf.Clamp01(elapsed / TitleFadeOutDuration);
                 cg.alpha = startAlpha * (1f - progress * progress);
                 yield return null;
@@ -1102,6 +1280,7 @@ namespace ArisStudio
             return (blur != null && blur.activeSelf) ||
                    (b1 != null && b1.activeSelf) ||
                    (b2 != null && b2.activeSelf) ||
+                   bannerActivatedScreenBlur ||
                    runtimeObjects.Count > 0 ||
                    sequenceCoroutine != null;
         }
@@ -1157,17 +1336,25 @@ namespace ArisStudio
 
         private void ActivateBlurVisual(float filterDuration)
         {
+            // Prefer single-source Dual Kawase full-stage blur via ScreenFilterEffect (blurs BG + characters + L2D cleanly)
+            // and fall back to UI Blur.shader only when ScreenFilterEffect is unavailable.
+            var filter = ResolveScreenFilterEffect();
+            if (filter != null && filter.isActiveAndEnabled)
+            {
+                if (blur != null && blur.activeSelf)
+                {
+                    blur.SetActive(false);
+                }
+
+                SetScreenBlur(filter, 1.0f, filterDuration);
+                bannerActivatedScreenBlur = true;
+                return;
+            }
+
             if (blur != null)
             {
                 HideLegacyBlurChildren();
                 blur.SetActive(true);
-            }
-
-            var filter = ResolveScreenFilterEffect();
-            if (filter != null)
-            {
-                filter.SetBgBlur(1.0f, filterDuration);
-                bannerActivatedBgBlur = true;
             }
         }
 
@@ -1178,11 +1365,276 @@ namespace ArisStudio
                 blur.SetActive(false);
             }
 
-            if (bannerActivatedBgBlur)
+            ClearBannerScreenBlur(filterDuration);
+        }
+
+        private void ClearBannerScreenBlur(float filterDuration)
+        {
+            if (!bannerActivatedScreenBlur) return;
+
+            SetScreenBlur(ResolveScreenFilterEffect(), 0f, filterDuration);
+            bannerActivatedScreenBlur = false;
+        }
+
+        private static void SetScreenBlur(ScreenFilterEffect filter, float intensity, float duration)
+        {
+            if (filter == null) return;
+
+            var clampedIntensity = Mathf.Clamp01(intensity);
+            var safeDuration = filter.isActiveAndEnabled ? Mathf.Max(0f, duration) : 0f;
+            filter.FilterCommand(string.Format(
+                CultureInfo.InvariantCulture,
+                "filter blur {0:0.####} {1:0.####}",
+                clampedIntensity,
+                safeDuration));
+        }
+
+        private static float GetDeltaTime()
+        {
+            return VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
+        }
+
+        private static string PreprocessBannerText(string raw, out List<RubySpan> rubySpans)
+        {
+            if (string.IsNullOrEmpty(raw))
             {
-                ResolveScreenFilterEffect()?.SetBgBlur(0f, filterDuration);
-                bannerActivatedBgBlur = false;
+                rubySpans = new List<RubySpan>();
+                return string.Empty;
             }
+
+            var normalized = raw.Replace("#n", "\n").Replace("<br>", "\n");
+            return StringExt.PreprocessScenarioText(normalized, out _, out rubySpans);
+        }
+
+        private List<Text> CreateRubyOverlaysForText(Text targetText, List<RubySpan> rubySpans)
+        {
+            if (targetText == null || rubySpans == null || rubySpans.Count == 0)
+            {
+                return null;
+            }
+
+            var currentText = targetText.text;
+            if (string.IsNullOrEmpty(currentText))
+            {
+                return null;
+            }
+
+            var targetRt = targetText.rectTransform;
+            if (targetRt == null) return null;
+
+            LayoutRebuilder.ForceRebuildLayoutImmediate(targetRt);
+            if (targetRt.parent is RectTransform parentRt)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(parentRt);
+            }
+            Canvas.ForceUpdateCanvases();
+
+            var extents = targetRt.rect.size;
+            if (extents.x <= 1f || extents.y <= 1f)
+            {
+                extents = new Vector2(
+                    Mathf.Max(extents.x, targetText.preferredWidth),
+                    Mathf.Max(extents.y, targetText.preferredHeight));
+            }
+            if (extents.x <= 1f || extents.y <= 1f)
+            {
+                return null;
+            }
+
+            var gen = targetText.cachedTextGenerator;
+            var settings = targetText.GetGenerationSettings(extents);
+            gen.Populate(currentText, settings);
+
+            var chars = gen.characters;
+            var charCount = gen.characterCount;
+            if (chars == null || charCount <= 0)
+            {
+                return null;
+            }
+
+            var containerGo = new GameObject(RubyOverlayContainerName, typeof(RectTransform));
+            containerGo.layer = targetText.gameObject.layer;
+            var containerRt = containerGo.GetComponent<RectTransform>();
+            containerRt.SetParent(targetText.transform, false);
+            containerRt.anchorMin = Vector2.zero;
+            containerRt.anchorMax = Vector2.one;
+            containerRt.pivot = targetRt.pivot;
+            containerRt.offsetMin = Vector2.zero;
+            containerRt.offsetMax = Vector2.zero;
+            containerRt.localScale = Vector3.one;
+            runtimeObjects.Add(containerGo);
+
+            var ppu = targetText.pixelsPerUnit > 0f ? targetText.pixelsPerUnit : 1f;
+            var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : targetText.fontSize;
+            var rubyFontSize = Mathf.Max(16, Mathf.RoundToInt(effectiveBodySize * 0.38f));
+            var lines = gen.lines;
+            var lineCount = gen.lineCount;
+
+            var createdItems = new List<Text>(rubySpans.Count);
+            for (var i = 0; i < rubySpans.Count; i++)
+            {
+                var span = rubySpans[i];
+                if (string.IsNullOrEmpty(span.RubyText) || span.EndVisibleIndex <= span.StartVisibleIndex)
+                {
+                    continue;
+                }
+
+                var startRaw = StringExt.MapVisibleIndexToRawIndex(currentText, span.StartVisibleIndex);
+                var endRaw = StringExt.MapVisibleIndexToRawIndex(currentText, span.EndVisibleIndex - 1);
+                if (startRaw < 0 || endRaw < 0 || startRaw >= charCount || endRaw >= charCount)
+                {
+                    continue;
+                }
+
+                var startInfo = chars[startRaw];
+                var endInfo = chars[endRaw];
+                var leftX = startInfo.cursorPos.x / ppu;
+                var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
+                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
+                    ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
+                    : (leftX + rightX) * 0.5f;
+
+                var topY = startInfo.cursorPos.y / ppu;
+                if (lines != null && lineCount > 0)
+                {
+                    for (var li = lineCount - 1; li >= 0; li--)
+                    {
+                        if (startRaw >= lines[li].startCharIdx)
+                        {
+                            topY = lines[li].topY / ppu;
+                            break;
+                        }
+                    }
+                }
+
+                var itemGo = new GameObject($"RubyItem_{i}", typeof(RectTransform), typeof(Text));
+                itemGo.layer = targetText.gameObject.layer;
+                var itemRt = itemGo.GetComponent<RectTransform>();
+                itemRt.SetParent(containerRt, false);
+                itemRt.anchorMin = new Vector2(0.5f, 0.5f);
+                itemRt.anchorMax = new Vector2(0.5f, 0.5f);
+                itemRt.pivot = new Vector2(0.5f, 0f);
+                itemRt.sizeDelta = new Vector2(280f, rubyFontSize + 12f);
+                itemRt.localScale = Vector3.one;
+                itemRt.localPosition = new Vector3(centerX, topY + 2f, 0f);
+
+                var rubyText = itemGo.GetComponent<Text>();
+                rubyText.text = span.RubyText;
+                rubyText.font = targetText.font;
+                rubyText.fontStyle = targetText.fontStyle;
+                rubyText.fontSize = rubyFontSize;
+                rubyText.alignment = TextAnchor.LowerCenter;
+                rubyText.horizontalOverflow = HorizontalWrapMode.Overflow;
+                rubyText.verticalOverflow = VerticalWrapMode.Overflow;
+                rubyText.color = targetText.color;
+                rubyText.supportRichText = false;
+                rubyText.raycastTarget = false;
+
+                createdItems.Add(rubyText);
+            }
+
+            return createdItems.Count > 0 ? createdItems : null;
+        }
+
+        private void ApplySafeAreaLayout(bool force)
+        {
+            var sw = Screen.width;
+            var sh = Screen.height;
+            var safe = Screen.safeArea;
+            if (!force && sw == lastSafeScreenWidth && sh == lastSafeScreenHeight && safe == lastSafeArea)
+            {
+                return;
+            }
+
+            lastSafeScreenWidth = sw;
+            lastSafeScreenHeight = sh;
+            lastSafeArea = safe;
+
+            GetSafeAreaInsets(out var safeLeft, out var safeRight, out var safeBottom, out var safeTop);
+
+            ApplySafeAreaToBannerBar(b1, safeLeft, safeRight, safeBottom, safeTop);
+            ApplySafeAreaToBannerBar(b2, safeLeft, safeRight, safeBottom, safeTop);
+
+            if (activeDecoFrameRect != null)
+            {
+                activeDecoFrameRect.offsetMin = new Vector2(TitleFrameInsetPx + safeLeft, TitleFrameInsetPx + safeBottom);
+                activeDecoFrameRect.offsetMax = new Vector2(-(TitleFrameInsetPx + safeRight), -(TitleFrameInsetPx + safeTop));
+            }
+
+            if (activeFallbackBorderRoot != null)
+            {
+                ApplyFallbackBorderStripOffsets(activeFallbackBorderRoot, safeLeft, safeRight, safeBottom, safeTop);
+            }
+        }
+
+        private static void ApplySafeAreaToBannerBar(GameObject barGo, float safeLeft, float safeRight, float safeBottom, float safeTop)
+        {
+            if (barGo == null) return;
+            var rt = barGo.GetComponent<RectTransform>();
+            if (rt == null) return;
+
+            var sideTotal = BannerBarSideInsetPx * 2f + safeLeft + safeRight;
+            rt.sizeDelta = new Vector2(-sideTotal, OfficialBannerBarHeight);
+            rt.anchoredPosition = new Vector2((safeLeft - safeRight) * 0.5f, (safeBottom - safeTop) * 0.5f);
+        }
+
+        private void GetSafeAreaInsets(out float leftInset, out float rightInset, out float bottomInset, out float topInset)
+        {
+            leftInset = 0f;
+            rightInset = 0f;
+            bottomInset = 0f;
+            topInset = 0f;
+
+            var sw = Screen.width;
+            var sh = Screen.height;
+            if (sw <= 0 || sh <= 0) return;
+
+            var safe = Screen.safeArea;
+            if (safe.width <= 0f || safe.height <= 0f) return;
+
+            ResolveCanvasSize(out var canvasWidth, out var canvasHeight);
+            if (safe.xMin > 0.5f)
+            {
+                leftInset = Mathf.Max(0f, (safe.xMin / sw) * canvasWidth);
+            }
+            if (safe.xMax < sw - 0.5f)
+            {
+                rightInset = Mathf.Max(0f, ((sw - safe.xMax) / sw) * canvasWidth);
+            }
+            if (safe.yMin > 0.5f)
+            {
+                bottomInset = Mathf.Max(0f, (safe.yMin / sh) * canvasHeight);
+            }
+            if (safe.yMax < sh - 0.5f)
+            {
+                topInset = Mathf.Max(0f, ((sh - safe.yMax) / sh) * canvasHeight);
+            }
+        }
+
+        private void ResolveCanvasSize(out float width, out float height)
+        {
+            var parentCanvas = GetComponentInParent<Canvas>();
+            if (parentCanvas != null)
+            {
+                var canvasRect = parentCanvas.GetComponent<RectTransform>();
+                if (canvasRect != null && canvasRect.rect.width > 1f && canvasRect.rect.height > 1f)
+                {
+                    width = canvasRect.rect.width;
+                    height = canvasRect.rect.height;
+                    return;
+                }
+            }
+
+            var parentRect = transform.parent as RectTransform;
+            if (parentRect != null && parentRect.rect.width > 1f && parentRect.rect.height > 1f)
+            {
+                width = parentRect.rect.width;
+                height = parentRect.rect.height;
+                return;
+            }
+
+            width = 1920f;
+            height = 1080f;
         }
 
         private void HideLegacyBlurChildren()
@@ -1318,6 +1770,8 @@ namespace ArisStudio
             cg.interactable = false;
             cg.blocksRaycasts = false;
 
+            GetSafeAreaInsets(out var safeLeft, out var safeRight, out var safeBottom, out var safeTop);
+
             var titleFrame = GetOrCreateTitleFrameSprite();
             if (titleFrame != null)
             {
@@ -1327,8 +1781,10 @@ namespace ArisStudio
                 decoRt.SetParent(frameRt, false);
                 decoRt.anchorMin = Vector2.zero;
                 decoRt.anchorMax = Vector2.one;
-                decoRt.offsetMin = new Vector2(TitleFrameInsetPx, TitleFrameInsetPx);
-                decoRt.offsetMax = new Vector2(-TitleFrameInsetPx, -TitleFrameInsetPx);
+                decoRt.offsetMin = new Vector2(TitleFrameInsetPx + safeLeft, TitleFrameInsetPx + safeBottom);
+                decoRt.offsetMax = new Vector2(-(TitleFrameInsetPx + safeRight), -(TitleFrameInsetPx + safeTop));
+                activeDecoFrameRect = decoRt;
+                activeFallbackBorderRoot = null;
 
                 var img = decoGo.GetComponent<UnityEngine.UI.Image>();
                 img.sprite = titleFrame;
@@ -1347,21 +1803,54 @@ namespace ArisStudio
             {
                 // Fallback 4-bar border only when Scenario_Title_Frame is unavailable in Resources.
                 CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
-                    new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
-                    new Vector2(-BorderInsetPx, -BorderInsetPx));
+                    new Vector2(BorderInsetPx + safeLeft, -(BorderInsetPx + safeTop + BorderThicknessPx)),
+                    new Vector2(-(BorderInsetPx + safeRight), -(BorderInsetPx + safeTop)));
                 CreateBorderStrip(frameRt, "Bottom", new Vector2(0f, 0f), new Vector2(1f, 0f),
-                    new Vector2(BorderInsetPx, BorderInsetPx),
-                    new Vector2(-BorderInsetPx, BorderInsetPx + BorderThicknessPx));
+                    new Vector2(BorderInsetPx + safeLeft, BorderInsetPx + safeBottom),
+                    new Vector2(-(BorderInsetPx + safeRight), BorderInsetPx + safeBottom + BorderThicknessPx));
                 CreateBorderStrip(frameRt, "Left", new Vector2(0f, 0f), new Vector2(0f, 1f),
-                    new Vector2(BorderInsetPx, BorderInsetPx),
-                    new Vector2(BorderInsetPx + BorderThicknessPx, -BorderInsetPx));
+                    new Vector2(BorderInsetPx + safeLeft, BorderInsetPx + safeBottom),
+                    new Vector2(BorderInsetPx + safeLeft + BorderThicknessPx, -(BorderInsetPx + safeTop)));
                 CreateBorderStrip(frameRt, "Right", new Vector2(1f, 0f), new Vector2(1f, 1f),
-                    new Vector2(-(BorderInsetPx + BorderThicknessPx), BorderInsetPx),
-                    new Vector2(-BorderInsetPx, -BorderInsetPx));
+                    new Vector2(-(BorderInsetPx + safeRight + BorderThicknessPx), BorderInsetPx + safeBottom),
+                    new Vector2(-(BorderInsetPx + safeRight), -(BorderInsetPx + safeTop)));
+                activeDecoFrameRect = null;
+                activeFallbackBorderRoot = frameRt;
             }
 
             runtimeObjects.Add(frameGo);
             return cg;
+        }
+
+        private static void ApplyFallbackBorderStripOffsets(RectTransform frameRt, float safeLeft, float safeRight, float safeBottom, float safeTop)
+        {
+            var top = frameRt.Find("Top") as RectTransform;
+            if (top != null)
+            {
+                top.offsetMin = new Vector2(BorderInsetPx + safeLeft, -(BorderInsetPx + safeTop + BorderThicknessPx));
+                top.offsetMax = new Vector2(-(BorderInsetPx + safeRight), -(BorderInsetPx + safeTop));
+            }
+
+            var bottom = frameRt.Find("Bottom") as RectTransform;
+            if (bottom != null)
+            {
+                bottom.offsetMin = new Vector2(BorderInsetPx + safeLeft, BorderInsetPx + safeBottom);
+                bottom.offsetMax = new Vector2(-(BorderInsetPx + safeRight), BorderInsetPx + safeBottom + BorderThicknessPx);
+            }
+
+            var left = frameRt.Find("Left") as RectTransform;
+            if (left != null)
+            {
+                left.offsetMin = new Vector2(BorderInsetPx + safeLeft, BorderInsetPx + safeBottom);
+                left.offsetMax = new Vector2(BorderInsetPx + safeLeft + BorderThicknessPx, -(BorderInsetPx + safeTop));
+            }
+
+            var right = frameRt.Find("Right") as RectTransform;
+            if (right != null)
+            {
+                right.offsetMin = new Vector2(-(BorderInsetPx + safeRight + BorderThicknessPx), BorderInsetPx + safeBottom);
+                right.offsetMax = new Vector2(-(BorderInsetPx + safeRight), -(BorderInsetPx + safeTop));
+            }
         }
 
         private Material GetOrCreateAdditiveMaterial()
@@ -1385,7 +1874,7 @@ namespace ArisStudio
             var tex = Resources.Load<Texture2D>(TitleFrameResourceName);
             if (tex == null) return null;
 
-            // NGUI border (left=84, top=82, right=84, bottom=86) -> Unity Vector4(left, bottom, right, top)
+            // Official NGUI border (left=84, top=82, right=84, bottom=86) -> Unity Vector4(left=84, bottom=86, right=84, top=82)
             titleFrameSprite = Sprite.Create(
                 tex,
                 new Rect(0f, 0f, tex.width, tex.height),
@@ -1393,7 +1882,7 @@ namespace ArisStudio
                 100f,
                 0,
                 SpriteMeshType.FullRect,
-                new Vector4(84f, 82f, 84f, 86f));
+                new Vector4(84f, 86f, 84f, 82f));
             return titleFrameSprite;
         }
 
@@ -1478,7 +1967,7 @@ namespace ArisStudio
             return null;
         }
 
-        private TitleEffectRig CreateTitleEffectRig(int siblingIndex)
+        private TitleEffectRig CreateTitleEffectRig(int siblingIndex, float effectStartTime, float effectEndTime)
         {
             var lineSprite = GetOrCreateFxLineSprite();
             var triSprite = GetOrCreateFxTriangleSprite();
@@ -1496,7 +1985,7 @@ namespace ArisStudio
             rootGo.SetActive(false);
             runtimeObjects.Add(rootGo);
 
-            return new TitleEffectRig(rootRt, lineSprite, triSprite, GetOrCreateAdditiveMaterial());
+            return new TitleEffectRig(rootRt, lineSprite, triSprite, GetOrCreateAdditiveMaterial(), effectStartTime, effectEndTime);
         }
 
         private static void CreateBorderStrip(Transform parent, string stripName, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)
@@ -1653,6 +2142,17 @@ namespace ArisStudio
             graphic.color = c;
         }
 
+        private static void SetGraphicAlphaWithRuby(Graphic graphic, List<Text> rubyItems, float alpha)
+        {
+            SetGraphicAlpha(graphic, alpha);
+            if (rubyItems == null) return;
+
+            for (var i = 0; i < rubyItems.Count; i++)
+            {
+                SetGraphicAlpha(rubyItems[i], alpha);
+            }
+        }
+
         private static void ParseNextEpisodeTexts(string command, out bool useBanner2, out string arg1, out string arg2)
         {
             useBanner2 = false;
@@ -1716,12 +2216,12 @@ namespace ArisStudio
         private sealed class TitleEffectRig
         {
             private const float FlareHeightPx = 264f;
-            private const float SweepStartTime = TitleEffectStartTime + 0.0167f;
+            private const float SweepStartOffset = 0.0167f;
             private const float SweepLifetime = 0.70f;
-            private const float CenterStartTime = TitleEffectStartTime + 0.0767f;
+            private const float CenterStartOffset = 0.0767f;
             private const float CenterLifetime = 1.20f;
-            private const float LoopStartTime = TitleEffectStartTime + 0.10f;
-            private const float BurstStartTime = TitleEffectStartTime + 0.16f;
+            private const float LoopStartOffset = 0.10f;
+            private const float BurstStartOffset = 0.16f;
 
             private static readonly Color SweepColorStart = new Color(0.78f, 0.92f, 1.00f, 1f);
             private static readonly Color SweepColorMid = new Color(0.00f, 0.29f, 0.65f, 1f);
@@ -1747,6 +2247,12 @@ namespace ArisStudio
             }
 
             private readonly RectTransform root;
+            private readonly float startTime;
+            private readonly float endTime;
+            private readonly float sweepStartTime;
+            private readonly float centerStartTime;
+            private readonly float loopStartTime;
+            private readonly float burstStartTime;
             private readonly RectTransform flareRightRt;
             private readonly UnityEngine.UI.Image flareRightImg;
             private readonly RectTransform flareLeftRt;
@@ -1755,9 +2261,21 @@ namespace ArisStudio
             private readonly UnityEngine.UI.Image flareCenterImg;
             private readonly List<TriangleParticle> triangles = new List<TriangleParticle>(56);
 
-            public TitleEffectRig(RectTransform rootRt, Sprite lineSprite, Sprite triangleSprite, Material additiveMat)
+            public TitleEffectRig(
+                RectTransform rootRt,
+                Sprite lineSprite,
+                Sprite triangleSprite,
+                Material additiveMat,
+                float effectStartTime,
+                float effectEndTime)
             {
                 root = rootRt;
+                startTime = effectStartTime;
+                endTime = effectEndTime;
+                sweepStartTime = startTime + SweepStartOffset;
+                centerStartTime = startTime + CenterStartOffset;
+                loopStartTime = startTime + LoopStartOffset;
+                burstStartTime = startTime + BurstStartOffset;
 
                 // Emitters 1 & 2: Flare (2) right-sweep & Flare (3) left-sweep
                 // Emitter 3: Flare (center) (1) stationary wide cyan glow bar
@@ -1795,7 +2313,7 @@ namespace ArisStudio
             {
                 if (root == null) return;
 
-                var active = t >= TitleEffectStartTime && t < TitleIntroDuration;
+                var active = t >= startTime && t < endTime;
                 if (root.gameObject.activeSelf != active)
                 {
                     root.gameObject.SetActive(active);
@@ -1820,12 +2338,12 @@ namespace ArisStudio
                 var idx = 0;
                 for (var burst = 0; burst < 7; burst++)
                 {
-                    var burstTime = LoopStartTime + burst * 0.30f;
+                    var burstTime = loopStartTime + burst * 0.30f;
                     var count = rng.Next(1, 3); // 1-2 triangles every 0.30s over 2.0s
                     for (var k = 0; k < count; k++)
                     {
                         var spawnTime = burstTime + NextRange(rng, 0f, 0.06f);
-                        var maxLife = Mathf.Max(0.25f, TitleIntroDuration - 0.02f - spawnTime);
+                        var maxLife = Mathf.Max(0.25f, endTime - 0.02f - spawnTime);
                         var life = Mathf.Min(NextRange(rng, 0.85f, 1.20f), maxLife);
 
                         CreateParticleImage(root, $"{prefix}_{idx++}", sprite, additiveMat, out var rt, out var img);
@@ -1861,7 +2379,7 @@ namespace ArisStudio
                 var idx = 0;
                 for (var burst = 0; burst < 2; burst++)
                 {
-                    var burstTime = BurstStartTime + burst * 0.09f;
+                    var burstTime = burstStartTime + burst * 0.09f;
                     for (var k = 0; k < 7; k++)
                     {
                         var spawnTime = burstTime + NextRange(rng, 0f, 0.025f);
@@ -1890,11 +2408,11 @@ namespace ArisStudio
                 }
             }
 
-            private static void UpdateSweepFlare(RectTransform rt, UnityEngine.UI.Image img, float t, float direction)
+            private void UpdateSweepFlare(RectTransform rt, UnityEngine.UI.Image img, float t, float direction)
             {
                 if (rt == null || img == null) return;
 
-                var age = t - SweepStartTime;
+                var age = t - sweepStartTime;
                 if (age < 0f || age >= SweepLifetime)
                 {
                     if (rt.gameObject.activeSelf) rt.gameObject.SetActive(false);
@@ -1921,11 +2439,11 @@ namespace ArisStudio
                 img.color = new Color(rgb.r, rgb.g, rgb.b, alpha);
             }
 
-            private static void UpdateCenterFlare(RectTransform rt, UnityEngine.UI.Image img, float t)
+            private void UpdateCenterFlare(RectTransform rt, UnityEngine.UI.Image img, float t)
             {
                 if (rt == null || img == null) return;
 
-                var age = t - CenterStartTime;
+                var age = t - centerStartTime;
                 if (age < 0f || age >= CenterLifetime)
                 {
                     if (rt.gameObject.activeSelf) rt.gameObject.SetActive(false);

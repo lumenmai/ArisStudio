@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Text;
+using ArisStudio.Core;
 using ArisStudio.Spr;
 using RichText;
 using UnityEngine;
@@ -8,37 +10,93 @@ using UnityEngine.UI;
 
 namespace ArisStudio
 {
-    public class SubtitleOverlay : MonoBehaviour
+    public class SubtitleOverlay : MonoBehaviour, ISnappableStageModule
     {
+        public const int MaxSlots = 10;
+
         private const float DefaultTypingInterval = 0.04f;
         private const float LineIntervalTime = 0.20f;
         private const float SmoothFadeDuration = 2.0f;
-        private const float SubtitleWidth = 1560f;
+        private const float HorizontalEdgeMargin = 40f;
+        private const float VerticalEdgeMargin = 40f;
+        private const float MinSlotWidth = 240f;
+        private const float DefaultSlotHeight = 120f;
         private const int DefaultFontSize = 46;
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
+        private const string RubyContainerObjectName = "RubyOverlayContainer";
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
 
+        private sealed class SubtitleSlot
+        {
+            public int Index;
+            public GameObject Root;
+            public RectTransform Rect;
+            public CanvasGroup CanvasGroup;
+            public Text Text;
+            public Outline8Effect Outline;
+            public RectTransform RubyContainer;
+            public readonly List<Text> RubyPool = new List<Text>();
+            public readonly StringBuilder RevealBuilder = new StringBuilder(128);
+            public PreparsedRichText Preparsed = PreparsedRichText.Empty;
+            public Coroutine ActiveCoroutine;
+            public bool InUse;
+            public bool IsTyping;
+            public bool IsFadingIn;
+            public long ActivationOrder;
+        }
+
         private GameObject overlayRoot;
-        private RectTransform subtitleRect;
-        private Text subtitleText;
-        private CanvasGroup subtitleCanvasGroup;
+        private RectTransform overlayRect;
+        private CanvasGroup rootCanvasGroup;
+        private RectTransform cachedParentCanvasRect;
+        private bool parentCanvasRectSearched;
+        private readonly SubtitleSlot[] slots = new SubtitleSlot[MaxSlots];
 
         private Font currentFont;
         private Func<float> getTypingInterval;
-        private Coroutine activeCoroutine;
+        private Coroutine fadeOutCoroutine;
 
         private bool initialized;
-        private bool isTyping;
-        private bool isFading;
         private bool isFadingOut;
-        private string fullContent = string.Empty;
+        private long activationCounter;
+        private int uiLayer;
 
-        public bool IsTyping => isTyping || isFading;
+        public bool IsTyping
+        {
+            get
+            {
+                for (var i = 0; i < MaxSlots; i++)
+                {
+                    var slot = slots[i];
+                    if (slot != null && (slot.IsTyping || slot.IsFadingIn))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        public bool IsFadingOut => isFadingOut;
         public bool IsVisible => overlayRoot != null && overlayRoot.activeSelf;
+        public bool HasActiveTransition => IsTyping || isFadingOut;
 
         private void OnDisable()
         {
-            StopActiveCoroutine();
+            StopAllSlotCoroutines();
+            StopFadeOutCoroutine();
+        }
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (isFadingOut)
+            {
+                Clear();
+                return;
+            }
+
+            CompleteTyping();
         }
 
         public void Initialize(Transform frontSideRoot, Font initialFont, Func<float> typingIntervalProvider = null)
@@ -72,51 +130,110 @@ namespace ArisStudio
 
         public void ShowSubtitle(float x, float y, bool centered, string mode, int fontSize, string content)
         {
-            if (overlayRoot == null || subtitleText == null || subtitleRect == null || subtitleCanvasGroup == null)
+            ShowSubtitle(
+                x,
+                y,
+                centered ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft,
+                mode,
+                fontSize,
+                content,
+                slotIndex: -1,
+                clearExisting: false);
+        }
+
+        public void Show(
+            float x,
+            float y,
+            bool centered,
+            string mode,
+            int fontSize,
+            string content,
+            int slotIndex = -1,
+            bool clearExisting = false)
+        {
+            ShowSubtitle(
+                x,
+                y,
+                centered ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft,
+                mode,
+                fontSize,
+                content,
+                slotIndex,
+                clearExisting);
+        }
+
+        public void Show(
+            float x,
+            float y,
+            TextAnchor alignment,
+            string mode,
+            int fontSize,
+            string content,
+            int slotIndex = -1,
+            bool clearExisting = false)
+        {
+            ShowSubtitle(x, y, alignment, mode, fontSize, content, slotIndex, clearExisting);
+        }
+
+        public void ShowSubtitle(
+            float x,
+            float y,
+            TextAnchor alignment,
+            string mode,
+            int fontSize,
+            string content,
+            int slotIndex = -1,
+            bool clearExisting = false)
+        {
+            if (overlayRoot == null || overlayRect == null || rootCanvasGroup == null)
             {
                 return;
             }
 
-            StopActiveCoroutine();
-            isTyping = false;
-            isFading = false;
-            isFadingOut = false;
+            if (isFadingOut || clearExisting)
+            {
+                Clear();
+            }
 
             if (!overlayRoot.activeSelf)
             {
                 overlayRoot.SetActive(true);
             }
 
-            if (centered)
+            rootCanvasGroup.alpha = 1f;
+
+            var slot = AcquireSlot(slotIndex);
+            if (slot == null)
             {
-                subtitleRect.pivot = new Vector2(0.5f, 0.5f);
-                subtitleRect.sizeDelta = new Vector2(1600f, subtitleRect.sizeDelta.y);
-                subtitleRect.anchoredPosition = new Vector2(0f, y);
-                subtitleText.alignment = TextAnchor.MiddleCenter;
-            }
-            else
-            {
-                float clampedX = Mathf.Clamp(x, -920f, 720f);
-                float availableWidth = Mathf.Clamp(920f - clampedX, 240f, 1600f);
-                subtitleRect.pivot = new Vector2(0f, 0.5f);
-                subtitleRect.sizeDelta = new Vector2(availableWidth, subtitleRect.sizeDelta.y);
-                subtitleRect.anchoredPosition = new Vector2(clampedX, y);
-                subtitleText.alignment = TextAnchor.MiddleLeft;
-            }
-            subtitleText.fontSize = fontSize > 0 ? fontSize : DefaultFontSize;
-            if (currentFont != null && subtitleText.font != currentFont)
-            {
-                subtitleText.font = currentFont;
+                return;
             }
 
-            var normalizedContent = string.IsNullOrEmpty(content)
-                ? string.Empty
-                : content.Replace("<br>", "\n");
-            normalizedContent = StringExt.SubstitutePlaceholders(normalizedContent);
-            var targetFont = subtitleText.font != null ? subtitleText.font : currentFont;
-            normalizedContent = TextArea.NormalizeConnectedDashes(normalizedContent, targetFont);
-            normalizedContent = StringExt.PreprocessScenarioText(normalizedContent, out var pauseMap, out _);
-            fullContent = normalizedContent;
+            StopSlotCoroutine(slot);
+            slot.IsTyping = false;
+            slot.IsFadingIn = false;
+            slot.InUse = true;
+            slot.ActivationOrder = ++activationCounter;
+            HideSlotRubyOverlays(slot);
+
+            if (!slot.Root.activeSelf)
+            {
+                slot.Root.SetActive(true);
+            }
+            slot.Rect.SetAsLastSibling();
+
+            ApplySlotLayout(slot, x, y, alignment);
+
+            slot.Text.fontSize = fontSize > 0 ? fontSize : DefaultFontSize;
+            if (currentFont != null && slot.Text.font != currentFont)
+            {
+                slot.Text.font = currentFont;
+            }
+
+            var targetFont = slot.Text.font != null ? slot.Text.font : currentFont;
+            var substituted = StringExt.SubstitutePlaceholders(content ?? string.Empty);
+            var dashed = TextArea.NormalizeConnectedDashes(substituted, targetFont);
+            var preparsed = PreparsedRichText.Parse(dashed, skipPlaceholderSubstitution: true);
+            slot.Preparsed = preparsed;
 
             var normalizedMode = string.IsNullOrWhiteSpace(mode)
                 ? "instant"
@@ -125,74 +242,75 @@ namespace ArisStudio
             switch (normalizedMode)
             {
                 case "serial":
-                    subtitleCanvasGroup.alpha = 1f;
-                    var totalLength = normalizedContent.RichTextLength();
-                    if (totalLength <= 0 || !gameObject.activeInHierarchy)
+                    slot.CanvasGroup.alpha = 1f;
+                    if (preparsed.VisibleLength <= 0 || !gameObject.activeInHierarchy)
                     {
-                        subtitleText.text = normalizedContent;
-                        isTyping = false;
+                        slot.Text.text = preparsed.ProcessedText;
+                        slot.IsTyping = false;
+                        UpdateSlotRubyOverlays(slot, int.MaxValue);
                     }
                     else
                     {
-                        subtitleText.text = string.Empty;
-                        isTyping = true;
-                        activeCoroutine = StartCoroutine(SerialTypeRoutine(normalizedContent, totalLength, pauseMap));
+                        slot.IsTyping = true;
+                        slot.ActiveCoroutine = StartCoroutine(SerialTypeRoutine(slot));
                     }
                     break;
 
                 case "smooth":
-                    subtitleText.text = normalizedContent;
+                    slot.Text.text = preparsed.ProcessedText;
+                    UpdateSlotRubyOverlays(slot, int.MaxValue);
                     if (!gameObject.activeInHierarchy)
                     {
-                        subtitleCanvasGroup.alpha = 1f;
-                        isFading = false;
+                        slot.CanvasGroup.alpha = 1f;
+                        slot.IsFadingIn = false;
                     }
                     else
                     {
-                        subtitleCanvasGroup.alpha = 0f;
-                        isFading = true;
-                        activeCoroutine = StartCoroutine(SmoothFadeRoutine());
+                        slot.CanvasGroup.alpha = 0f;
+                        slot.IsFadingIn = true;
+                        slot.ActiveCoroutine = StartCoroutine(SmoothFadeRoutine(slot));
                     }
                     break;
 
                 default:
-                    subtitleText.text = normalizedContent;
-                    subtitleCanvasGroup.alpha = 1f;
+                    slot.Text.text = preparsed.ProcessedText;
+                    slot.CanvasGroup.alpha = 1f;
+                    UpdateSlotRubyOverlays(slot, int.MaxValue);
                     break;
             }
         }
 
         public void CompleteTyping()
         {
-            if (!IsTyping)
+            for (var i = 0; i < MaxSlots; i++)
             {
-                return;
-            }
+                var slot = slots[i];
+                if (slot == null || (!slot.IsTyping && !slot.IsFadingIn))
+                {
+                    continue;
+                }
 
-            if (isFadingOut)
-            {
-                Clear();
-                return;
-            }
+                StopSlotCoroutine(slot);
+                slot.IsTyping = false;
+                slot.IsFadingIn = false;
 
-            StopActiveCoroutine();
-            isTyping = false;
-            isFading = false;
+                if (slot.Text != null)
+                {
+                    slot.Text.text = slot.Preparsed.ProcessedText;
+                }
 
-            if (subtitleText != null)
-            {
-                subtitleText.text = fullContent;
-            }
+                if (slot.CanvasGroup != null)
+                {
+                    slot.CanvasGroup.alpha = 1f;
+                }
 
-            if (subtitleCanvasGroup != null)
-            {
-                subtitleCanvasGroup.alpha = 1f;
+                UpdateSlotRubyOverlays(slot, int.MaxValue);
             }
         }
 
         public void FadeOut(float duration = 2.0f)
         {
-            if (overlayRoot == null || !overlayRoot.activeSelf || subtitleCanvasGroup == null)
+            if (overlayRoot == null || !overlayRoot.activeSelf || rootCanvasGroup == null)
             {
                 Clear();
                 return;
@@ -204,29 +322,59 @@ namespace ArisStudio
                 return;
             }
 
-            StopActiveCoroutine();
-            isTyping = false;
-            isFading = true;
+            StopAllSlotCoroutines();
+            for (var i = 0; i < MaxSlots; i++)
+            {
+                var slot = slots[i];
+                if (slot != null)
+                {
+                    slot.IsTyping = false;
+                    slot.IsFadingIn = false;
+                }
+            }
+
+            StopFadeOutCoroutine();
             isFadingOut = true;
-            activeCoroutine = StartCoroutine(FadeOutRoutine(duration));
+            fadeOutCoroutine = StartCoroutine(FadeOutRoutine(duration));
         }
 
         public void Clear()
         {
-            StopActiveCoroutine();
-            isTyping = false;
-            isFading = false;
+            StopAllSlotCoroutines();
+            StopFadeOutCoroutine();
             isFadingOut = false;
-            fullContent = string.Empty;
 
-            if (subtitleText != null)
+            for (var i = 0; i < MaxSlots; i++)
             {
-                subtitleText.text = string.Empty;
+                var slot = slots[i];
+                if (slot == null) continue;
+
+                slot.InUse = false;
+                slot.IsTyping = false;
+                slot.IsFadingIn = false;
+                slot.ActivationOrder = 0;
+                slot.Preparsed = PreparsedRichText.Empty;
+                HideSlotRubyOverlays(slot);
+
+                if (slot.Text != null)
+                {
+                    slot.Text.text = string.Empty;
+                }
+
+                if (slot.CanvasGroup != null)
+                {
+                    slot.CanvasGroup.alpha = 1f;
+                }
+
+                if (slot.Root != null && slot.Root.activeSelf)
+                {
+                    slot.Root.SetActive(false);
+                }
             }
 
-            if (subtitleCanvasGroup != null)
+            if (rootCanvasGroup != null)
             {
-                subtitleCanvasGroup.alpha = 1f;
+                rootCanvasGroup.alpha = 1f;
             }
 
             if (overlayRoot != null && overlayRoot.activeSelf)
@@ -243,39 +391,307 @@ namespace ArisStudio
             }
 
             currentFont = font;
-            if (subtitleText != null)
+            for (var i = 0; i < MaxSlots; i++)
             {
-                subtitleText.font = font;
+                var slot = slots[i];
+                if (slot == null) continue;
+
+                if (slot.Text != null)
+                {
+                    slot.Text.font = font;
+                }
+
+                for (var r = 0; r < slot.RubyPool.Count; r++)
+                {
+                    if (slot.RubyPool[r] != null)
+                    {
+                        slot.RubyPool[r].font = font;
+                    }
+                }
             }
         }
 
-        private IEnumerator SerialTypeRoutine(string text, int totalLength, Dictionary<int, float> pauseMap)
+        private SubtitleSlot AcquireSlot(int explicitSlotIndex)
         {
-            var currentPos = 0;
-            var timer = 0f;
-            var initialInterval = ResolveTypingInterval();
-            var nextDelay = initialInterval + GetInlinePauseAt(pauseMap, 0);
-
-            if (initialInterval <= 0f && !HasPauseAtOrAfter(pauseMap, 0))
+            if (explicitSlotIndex >= 0 && explicitSlotIndex < MaxSlots)
             {
-                subtitleText.text = text;
-                isTyping = false;
-                activeCoroutine = null;
+                return GetOrCreateSlot(explicitSlotIndex);
+            }
+
+            for (var i = 0; i < MaxSlots; i++)
+            {
+                if (slots[i] == null)
+                {
+                    return GetOrCreateSlot(i);
+                }
+
+                if (!slots[i].InUse)
+                {
+                    return slots[i];
+                }
+            }
+
+            // All 10 official slots are active; recycle the earliest activated slot.
+            var oldestIdx = 0;
+            var oldestOrder = slots[0].ActivationOrder;
+            for (var i = 1; i < MaxSlots; i++)
+            {
+                if (slots[i].ActivationOrder < oldestOrder)
+                {
+                    oldestOrder = slots[i].ActivationOrder;
+                    oldestIdx = i;
+                }
+            }
+
+            return slots[oldestIdx];
+        }
+
+        private SubtitleSlot GetOrCreateSlot(int index)
+        {
+            if (slots[index] != null)
+            {
+                return slots[index];
+            }
+
+            var textGo = new GameObject($"SubtitleSlot_{index}", typeof(RectTransform));
+            textGo.layer = uiLayer;
+
+            var rt = textGo.GetComponent<RectTransform>();
+            rt.SetParent(overlayRect, false);
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(1600f, DefaultSlotHeight);
+            rt.anchoredPosition = Vector2.zero;
+            rt.localScale = Vector3.one;
+
+            var cg = textGo.AddComponent<CanvasGroup>();
+            cg.alpha = 1f;
+            cg.interactable = false;
+            cg.blocksRaycasts = false;
+
+            var txt = textGo.AddComponent<Text>();
+            txt.text = string.Empty;
+            txt.font = currentFont;
+            txt.fontSize = DefaultFontSize;
+            txt.lineSpacing = 1.3f;
+            txt.color = Color.white;
+            txt.alignment = TextAnchor.MiddleCenter;
+            txt.supportRichText = true;
+            txt.horizontalOverflow = HorizontalWrapMode.Wrap;
+            txt.verticalOverflow = VerticalWrapMode.Overflow;
+            txt.raycastTarget = false;
+
+            var outline8 = textGo.AddComponent<Outline8Effect>();
+            outline8.effectColor = OfficialStrokeColor;
+            outline8.effectDistance = new Vector2(1.5f, 1.5f);
+            outline8.useGraphicAlpha = true;
+
+            textGo.SetActive(false);
+
+            var slot = new SubtitleSlot
+            {
+                Index = index,
+                Root = textGo,
+                Rect = rt,
+                CanvasGroup = cg,
+                Text = txt,
+                Outline = outline8
+            };
+            slots[index] = slot;
+            return slot;
+        }
+
+        private void ApplySlotLayout(SubtitleSlot slot, float x, float y, TextAnchor alignment)
+        {
+            GetCanvasDimensions(out var canvasWidth, out var canvasHeight);
+            TextArea.GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
+            GetVerticalSafeAreaInsets(canvasHeight, out var safeBottomInset, out var safeTopInset);
+
+            var minX = -canvasWidth * 0.5f + safeLeftInset + HorizontalEdgeMargin;
+            var maxX = canvasWidth * 0.5f - safeRightInset - HorizontalEdgeMargin;
+            var usableWidth = Mathf.Max(MinSlotWidth, maxX - minX);
+
+            var minY = -canvasHeight * 0.5f + safeBottomInset + VerticalEdgeMargin;
+            var maxY = canvasHeight * 0.5f - safeTopInset - VerticalEdgeMargin;
+            var clampedY = minY <= maxY ? Mathf.Clamp(y, minY, maxY) : y;
+
+            var slotHeight = slot.Rect.sizeDelta.y > 1f ? slot.Rect.sizeDelta.y : DefaultSlotHeight;
+            slot.Text.alignment = alignment;
+
+            if (IsRightAlignment(alignment))
+            {
+                var minRightX = Mathf.Min(maxX, minX + MinSlotWidth);
+                var clampedX = Mathf.Clamp(x, minRightX, maxX);
+                var availableWidth = Mathf.Max(MinSlotWidth, clampedX - minX);
+                slot.Rect.pivot = new Vector2(1f, 0.5f);
+                slot.Rect.sizeDelta = new Vector2(availableWidth, slotHeight);
+                slot.Rect.anchoredPosition = new Vector2(clampedX, clampedY);
+            }
+            else if (IsCenterAlignment(alignment))
+            {
+                var safeCenterX = (safeLeftInset - safeRightInset) * 0.5f;
+                float targetX;
+                float availableWidth;
+                if (Mathf.Approximately(x, 0f))
+                {
+                    targetX = safeCenterX;
+                    availableWidth = usableWidth;
+                }
+                else
+                {
+                    var minCenterX = Mathf.Min(safeCenterX, minX + MinSlotWidth * 0.5f);
+                    var maxCenterX = Mathf.Max(safeCenterX, maxX - MinSlotWidth * 0.5f);
+                    targetX = Mathf.Clamp(x, minCenterX, maxCenterX);
+                    var halfSpan = Mathf.Min(targetX - minX, maxX - targetX);
+                    availableWidth = Mathf.Max(MinSlotWidth, halfSpan * 2f);
+                }
+
+                slot.Rect.pivot = new Vector2(0.5f, 0.5f);
+                slot.Rect.sizeDelta = new Vector2(availableWidth, slotHeight);
+                slot.Rect.anchoredPosition = new Vector2(targetX, clampedY);
+            }
+            else
+            {
+                var maxLeftX = Mathf.Max(minX, maxX - MinSlotWidth);
+                var clampedX = Mathf.Clamp(x, minX, maxLeftX);
+                var availableWidth = Mathf.Max(MinSlotWidth, maxX - clampedX);
+                slot.Rect.pivot = new Vector2(0f, 0.5f);
+                slot.Rect.sizeDelta = new Vector2(availableWidth, slotHeight);
+                slot.Rect.anchoredPosition = new Vector2(clampedX, clampedY);
+            }
+        }
+
+        private static bool IsCenterAlignment(TextAnchor alignment)
+        {
+            return alignment == TextAnchor.UpperCenter ||
+                   alignment == TextAnchor.MiddleCenter ||
+                   alignment == TextAnchor.LowerCenter;
+        }
+
+        private static bool IsRightAlignment(TextAnchor alignment)
+        {
+            return alignment == TextAnchor.UpperRight ||
+                   alignment == TextAnchor.MiddleRight ||
+                   alignment == TextAnchor.LowerRight;
+        }
+
+        private void GetCanvasDimensions(out float width, out float height)
+        {
+            if (cachedParentCanvasRect == null && !parentCanvasRectSearched && overlayRect != null)
+            {
+                parentCanvasRectSearched = true;
+                var parentCanvas = overlayRect.GetComponentInParent<Canvas>();
+                if (parentCanvas != null)
+                {
+                    cachedParentCanvasRect = parentCanvas.GetComponent<RectTransform>();
+                }
+            }
+
+            if (cachedParentCanvasRect != null &&
+                cachedParentCanvasRect.rect.width > 1f &&
+                cachedParentCanvasRect.rect.height > 1f)
+            {
+                width = cachedParentCanvasRect.rect.width;
+                height = cachedParentCanvasRect.rect.height;
+                return;
+            }
+
+            if (overlayRect != null &&
+                overlayRect.rect.width > 1f &&
+                overlayRect.rect.height > 1f)
+            {
+                width = overlayRect.rect.width;
+                height = overlayRect.rect.height;
+                return;
+            }
+
+            width = 1920f;
+            height = 1080f;
+        }
+
+        private static void GetVerticalSafeAreaInsets(float canvasHeight, out float bottomInset, out float topInset)
+        {
+            bottomInset = 0f;
+            topInset = 0f;
+            var sh = Screen.height;
+            if (sh <= 0 || canvasHeight <= 0f)
+            {
+                return;
+            }
+
+            var safe = Screen.safeArea;
+            if (safe.height <= 0f || (safe.yMin <= 0.5f && safe.yMax >= sh - 0.5f))
+            {
+                return;
+            }
+
+            bottomInset = Mathf.Max(0f, (safe.yMin / sh) * canvasHeight);
+            topInset = Mathf.Max(0f, ((sh - safe.yMax) / sh) * canvasHeight);
+        }
+
+        private IEnumerator SerialTypeRoutine(SubtitleSlot slot)
+        {
+            var preparsed = slot.Preparsed;
+            var totalLength = preparsed.VisibleLength;
+            var initialInterval = ResolveTypingInterval();
+
+            if (initialInterval <= 0f && !preparsed.HasPauseAtOrAfter(0))
+            {
+                slot.Text.text = preparsed.ProcessedText;
+                UpdateSlotRubyOverlays(slot, int.MaxValue);
+                slot.IsTyping = false;
+                slot.ActiveCoroutine = null;
                 yield break;
             }
 
-            subtitleText.text = text.RichTextRevealWithHiddenTail(0);
+            var currentPos = 0;
+            var timer = 0f;
+            float nextDelay;
+            var initialPause = preparsed.GetInlinePauseAt(0);
+            if (initialPause <= 0f && totalLength > 0)
+            {
+                currentPos = 1;
+                if (currentPos >= totalLength && preparsed.GetInlinePauseAt(currentPos) <= 0f)
+                {
+                    slot.Text.text = preparsed.ProcessedText;
+                    UpdateSlotRubyOverlays(slot, int.MaxValue);
+                    slot.IsTyping = false;
+                    slot.ActiveCoroutine = null;
+                    yield break;
+                }
+
+                slot.Text.text = preparsed.RevealWithHiddenTail(currentPos, slot.RevealBuilder);
+                if (preparsed.HasRubyEndInRange(0, currentPos))
+                {
+                    UpdateSlotRubyOverlays(slot, currentPos);
+                }
+
+                var firstChar = preparsed.GetVisibleChar(0);
+                var firstBaseDelay = firstChar == '\n'
+                    ? Mathf.Max(initialInterval, LineIntervalTime)
+                    : initialInterval;
+                nextDelay = firstBaseDelay + preparsed.GetInlinePauseAt(currentPos);
+            }
+            else
+            {
+                nextDelay = initialPause;
+                slot.Text.text = preparsed.RevealWithHiddenTail(0, slot.RevealBuilder);
+            }
+
+            yield return null;
 
             while (currentPos < totalLength)
             {
                 var interval = ResolveTypingInterval();
-                if (interval <= 0f && !HasPauseAtOrAfter(pauseMap, currentPos))
+                if (interval <= 0f && !preparsed.HasPauseAtOrAfter(currentPos))
                 {
-                    subtitleText.text = text;
+                    slot.Text.text = preparsed.ProcessedText;
                     break;
                 }
 
                 timer += Time.deltaTime;
+                var prevPos = currentPos;
                 var revealedAny = false;
                 while (currentPos < totalLength)
                 {
@@ -290,96 +706,265 @@ namespace ArisStudio
                         timer -= requiredDelay;
                     }
 
-                    var revealedChar = text.RichTextCharAt(currentPos);
+                    var revealedChar = preparsed.GetVisibleChar(currentPos);
                     currentPos++;
                     revealedAny = true;
+
+                    if (currentPos >= totalLength)
+                    {
+                        break;
+                    }
 
                     var baseDelay = revealedChar == '\n'
                         ? Mathf.Max(interval, LineIntervalTime)
                         : interval;
-                    nextDelay = baseDelay + GetInlinePauseAt(pauseMap, currentPos);
+                    nextDelay = baseDelay + preparsed.GetInlinePauseAt(currentPos);
                 }
 
                 if (revealedAny)
                 {
-                    subtitleText.text = text.RichTextRevealWithHiddenTail(currentPos);
-                }
+                    if (currentPos >= totalLength)
+                    {
+                        slot.Text.text = preparsed.ProcessedText;
+                        break;
+                    }
 
-                if (currentPos >= totalLength)
-                {
-                    break;
+                    slot.Text.text = preparsed.RevealWithHiddenTail(currentPos, slot.RevealBuilder);
+                    if (preparsed.HasRubyEndInRange(prevPos, currentPos))
+                    {
+                        UpdateSlotRubyOverlays(slot, currentPos);
+                    }
                 }
 
                 yield return null;
             }
 
-            subtitleText.text = text;
-            isTyping = false;
-            activeCoroutine = null;
+            slot.Text.text = preparsed.ProcessedText;
+            UpdateSlotRubyOverlays(slot, int.MaxValue);
+            slot.IsTyping = false;
+            slot.ActiveCoroutine = null;
         }
 
-        private static float GetInlinePauseAt(Dictionary<int, float> pauseMap, int visibleIndex)
-        {
-            if (pauseMap != null && pauseMap.TryGetValue(visibleIndex, out var pauseSec) && pauseSec > 0f)
-            {
-                return pauseSec;
-            }
-
-            return 0f;
-        }
-
-        private static bool HasPauseAtOrAfter(Dictionary<int, float> pauseMap, int visibleIndex)
-        {
-            if (pauseMap == null || pauseMap.Count == 0)
-            {
-                return false;
-            }
-
-            foreach (var kv in pauseMap)
-            {
-                if (kv.Key >= visibleIndex && kv.Value > 0f)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private IEnumerator SmoothFadeRoutine()
+        private IEnumerator SmoothFadeRoutine(SubtitleSlot slot)
         {
             var elapsed = 0f;
             while (elapsed < SmoothFadeDuration)
             {
                 elapsed += Time.deltaTime;
                 var progress = Mathf.Clamp01(elapsed / SmoothFadeDuration);
-                subtitleCanvasGroup.alpha = OfficialScenarioSpace.EaseOutQuad(progress);
+                if (slot.CanvasGroup != null)
+                {
+                    slot.CanvasGroup.alpha = OfficialScenarioSpace.EaseOutQuad(progress);
+                }
                 yield return null;
             }
 
-            subtitleCanvasGroup.alpha = 1f;
-            isFading = false;
-            activeCoroutine = null;
+            if (slot.CanvasGroup != null)
+            {
+                slot.CanvasGroup.alpha = 1f;
+            }
+            slot.IsFadingIn = false;
+            slot.ActiveCoroutine = null;
         }
 
         private IEnumerator FadeOutRoutine(float duration)
         {
-            var startAlpha = subtitleCanvasGroup != null ? subtitleCanvasGroup.alpha : 1f;
+            var startAlpha = rootCanvasGroup != null ? rootCanvasGroup.alpha : 1f;
             var elapsed = 0f;
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
                 var progress = Mathf.Clamp01(elapsed / duration);
                 var eased = OfficialScenarioSpace.EaseOutQuad(progress);
-                if (subtitleCanvasGroup != null)
+                if (rootCanvasGroup != null)
                 {
-                    subtitleCanvasGroup.alpha = Mathf.Lerp(startAlpha, 0f, eased);
+                    rootCanvasGroup.alpha = Mathf.Lerp(startAlpha, 0f, eased);
                 }
 
                 yield return null;
             }
 
             Clear();
+        }
+
+        private void EnsureSlotRubyContainer(SubtitleSlot slot)
+        {
+            if (slot.RubyContainer != null || slot.Text == null)
+            {
+                return;
+            }
+
+            var go = new GameObject(RubyContainerObjectName, typeof(RectTransform));
+            go.layer = slot.Root.layer;
+            go.transform.SetParent(slot.Text.transform, false);
+
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.pivot = slot.Rect.pivot;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+            rt.localScale = Vector3.one;
+            slot.RubyContainer = rt;
+        }
+
+        private Text GetOrCreateSlotRubyText(SubtitleSlot slot, int poolIndex)
+        {
+            EnsureSlotRubyContainer(slot);
+            while (slot.RubyPool.Count <= poolIndex)
+            {
+                var go = new GameObject($"RubyItem_{slot.RubyPool.Count}", typeof(RectTransform), typeof(Text));
+                go.layer = slot.Root.layer;
+                go.transform.SetParent(slot.RubyContainer, false);
+
+                var rt = go.GetComponent<RectTransform>();
+                rt.anchorMin = new Vector2(0.5f, 0.5f);
+                rt.anchorMax = new Vector2(0.5f, 0.5f);
+                rt.pivot = new Vector2(0.5f, 0f);
+                rt.sizeDelta = new Vector2(240f, 36f);
+                rt.localScale = Vector3.one;
+
+                var txt = go.GetComponent<Text>();
+                txt.font = currentFont != null ? currentFont : slot.Text.font;
+                txt.fontStyle = FontStyle.Normal;
+                txt.alignment = TextAnchor.LowerCenter;
+                txt.horizontalOverflow = HorizontalWrapMode.Overflow;
+                txt.verticalOverflow = VerticalWrapMode.Overflow;
+                txt.color = Color.white;
+                txt.supportRichText = false;
+                txt.raycastTarget = false;
+
+                var outline8 = go.AddComponent<Outline8Effect>();
+                outline8.effectColor = OfficialStrokeColor;
+                outline8.effectDistance = new Vector2(1.2f, 1.2f);
+                outline8.useGraphicAlpha = true;
+
+                go.SetActive(false);
+                slot.RubyPool.Add(txt);
+            }
+
+            return slot.RubyPool[poolIndex];
+        }
+
+        private static void HideSlotRubyOverlays(SubtitleSlot slot)
+        {
+            if (slot == null) return;
+            for (var i = 0; i < slot.RubyPool.Count; i++)
+            {
+                if (slot.RubyPool[i] != null && slot.RubyPool[i].gameObject.activeSelf)
+                {
+                    slot.RubyPool[i].gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private void UpdateSlotRubyOverlays(SubtitleSlot slot, int revealedVisibleCount)
+        {
+            var rubySpans = slot?.Preparsed?.RubySpans;
+            if (rubySpans == null || rubySpans.Count == 0 || slot.Text == null)
+            {
+                HideSlotRubyOverlays(slot);
+                return;
+            }
+
+            var currentText = slot.Text.text;
+            if (string.IsNullOrEmpty(currentText))
+            {
+                HideSlotRubyOverlays(slot);
+                return;
+            }
+
+            var extents = slot.Rect.rect.size;
+            if (extents.x <= 1f || extents.y <= 1f)
+            {
+                extents = slot.Rect.sizeDelta;
+            }
+            if (extents.x <= 1f || extents.y <= 1f)
+            {
+                HideSlotRubyOverlays(slot);
+                return;
+            }
+
+            var gen = slot.Text.cachedTextGenerator;
+            var settings = slot.Text.GetGenerationSettings(extents);
+            gen.Populate(currentText, settings);
+
+            var chars = gen.characters;
+            var charCount = gen.characterCount;
+            if (chars == null || charCount <= 0)
+            {
+                HideSlotRubyOverlays(slot);
+                return;
+            }
+
+            EnsureSlotRubyContainer(slot);
+            if (slot.RubyContainer != null)
+            {
+                slot.RubyContainer.pivot = slot.Rect.pivot;
+            }
+
+            var ppu = slot.Text.pixelsPerUnit > 0f ? slot.Text.pixelsPerUnit : 1f;
+            var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : slot.Text.fontSize;
+            var rubyFontSize = Mathf.Max(15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
+            var lines = gen.lines;
+            var lineCount = gen.lineCount;
+
+            var activeIdx = 0;
+            for (var i = 0; i < rubySpans.Count; i++)
+            {
+                var span = rubySpans[i];
+                if (revealedVisibleCount < span.EndVisibleIndex)
+                {
+                    continue;
+                }
+
+                var startRaw = slot.Preparsed.GetRawIndex(span.StartVisibleIndex);
+                var endRaw = slot.Preparsed.GetRawIndex(span.EndVisibleIndex - 1);
+                if (startRaw < 0 || endRaw < 0 || startRaw >= charCount || endRaw >= charCount)
+                {
+                    continue;
+                }
+
+                var startInfo = chars[startRaw];
+                var endInfo = chars[endRaw];
+                var leftX = startInfo.cursorPos.x / ppu;
+                var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
+                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
+                    ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
+                    : (leftX + rightX) * 0.5f;
+
+                var topY = startInfo.cursorPos.y / ppu;
+                if (lines != null && lineCount > 0)
+                {
+                    for (var li = lineCount - 1; li >= 0; li--)
+                    {
+                        if (startRaw >= lines[li].startCharIdx)
+                        {
+                            topY = lines[li].topY / ppu;
+                            break;
+                        }
+                    }
+                }
+
+                var rubyText = GetOrCreateSlotRubyText(slot, activeIdx++);
+                rubyText.text = span.RubyText;
+                rubyText.font = currentFont != null ? currentFont : slot.Text.font;
+                rubyText.fontSize = rubyFontSize;
+                rubyText.color = slot.Text.color;
+                rubyText.rectTransform.localPosition = new Vector3(centerX, topY + 1f, 0f);
+                if (!rubyText.gameObject.activeSelf)
+                {
+                    rubyText.gameObject.SetActive(true);
+                }
+            }
+
+            for (var i = activeIdx; i < slot.RubyPool.Count; i++)
+            {
+                if (slot.RubyPool[i] != null && slot.RubyPool[i].gameObject.activeSelf)
+                {
+                    slot.RubyPool[i].gameObject.SetActive(false);
+                }
+            }
         }
 
         private float ResolveTypingInterval()
@@ -395,68 +980,56 @@ namespace ArisStudio
                 : Mathf.Max(0f, interval);
         }
 
-        private void StopActiveCoroutine()
+        private void StopSlotCoroutine(SubtitleSlot slot)
         {
-            if (activeCoroutine != null)
+            if (slot != null && slot.ActiveCoroutine != null)
             {
-                StopCoroutine(activeCoroutine);
-                activeCoroutine = null;
+                StopCoroutine(slot.ActiveCoroutine);
+                slot.ActiveCoroutine = null;
+            }
+        }
+
+        private void StopAllSlotCoroutines()
+        {
+            for (var i = 0; i < MaxSlots; i++)
+            {
+                StopSlotCoroutine(slots[i]);
+            }
+        }
+
+        private void StopFadeOutCoroutine()
+        {
+            if (fadeOutCoroutine != null)
+            {
+                StopCoroutine(fadeOutCoroutine);
+                fadeOutCoroutine = null;
             }
         }
 
         private void BuildUi(Transform frontSideRoot)
         {
-            var uiLayer = frontSideRoot.gameObject.layer;
+            uiLayer = frontSideRoot.gameObject.layer;
 
             overlayRoot = new GameObject("SubtitleOverlay", typeof(RectTransform));
             overlayRoot.layer = uiLayer;
-            var overlayRt = overlayRoot.GetComponent<RectTransform>();
-            overlayRt.SetParent(frontSideRoot, false);
-            overlayRt.anchorMin = Vector2.zero;
-            overlayRt.anchorMax = Vector2.one;
-            overlayRt.pivot = new Vector2(0.5f, 0.5f);
-            overlayRt.offsetMin = Vector2.zero;
-            overlayRt.offsetMax = Vector2.zero;
-            overlayRt.localScale = Vector3.one;
+            overlayRect = overlayRoot.GetComponent<RectTransform>();
+            overlayRect.SetParent(frontSideRoot, false);
+            overlayRect.anchorMin = Vector2.zero;
+            overlayRect.anchorMax = Vector2.one;
+            overlayRect.pivot = new Vector2(0.5f, 0.5f);
+            overlayRect.offsetMin = Vector2.zero;
+            overlayRect.offsetMax = Vector2.zero;
+            overlayRect.localScale = Vector3.one;
 
-            var rootCanvasGroup = overlayRoot.AddComponent<CanvasGroup>();
+            rootCanvasGroup = overlayRoot.AddComponent<CanvasGroup>();
+            rootCanvasGroup.alpha = 1f;
             rootCanvasGroup.interactable = false;
             rootCanvasGroup.blocksRaycasts = false;
 
-            PlaceOverlayInSiblingOrder(frontSideRoot, overlayRt);
+            PlaceOverlayInSiblingOrder(frontSideRoot, overlayRect);
 
-            var textGo = new GameObject("SubtitleText", typeof(RectTransform));
-            textGo.layer = uiLayer;
-            subtitleRect = textGo.GetComponent<RectTransform>();
-            subtitleRect.SetParent(overlayRt, false);
-            subtitleRect.anchorMin = new Vector2(0.5f, 0.5f);
-            subtitleRect.anchorMax = new Vector2(0.5f, 0.5f);
-            subtitleRect.pivot = new Vector2(0.5f, 0.5f);
-            subtitleRect.sizeDelta = new Vector2(SubtitleWidth, 120f);
-            subtitleRect.anchoredPosition = Vector2.zero;
-            subtitleRect.localScale = Vector3.one;
-
-            subtitleCanvasGroup = textGo.AddComponent<CanvasGroup>();
-            subtitleCanvasGroup.alpha = 1f;
-            subtitleCanvasGroup.interactable = false;
-            subtitleCanvasGroup.blocksRaycasts = false;
-
-            subtitleText = textGo.AddComponent<Text>();
-            subtitleText.text = string.Empty;
-            subtitleText.font = currentFont;
-            subtitleText.fontSize = DefaultFontSize;
-            subtitleText.lineSpacing = 1.3f;
-            subtitleText.color = Color.white;
-            subtitleText.alignment = TextAnchor.MiddleCenter;
-            subtitleText.supportRichText = true;
-            subtitleText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            subtitleText.verticalOverflow = VerticalWrapMode.Overflow;
-            subtitleText.raycastTarget = false;
-
-            var outline8 = textGo.AddComponent<Outline8Effect>();
-            outline8.effectColor = OfficialStrokeColor;
-            outline8.effectDistance = new Vector2(1.5f, 1.5f);
-            outline8.useGraphicAlpha = true;
+            cachedParentCanvasRect = null;
+            parentCanvasRectSearched = false;
 
             overlayRoot.SetActive(false);
         }

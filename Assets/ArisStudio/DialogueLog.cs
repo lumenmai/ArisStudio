@@ -1,8 +1,11 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using ArisStudio.Core;
 using ArisStudio.Sound;
 using UnityEngine;
+using UnityEngine.Networking;
 using UnityEngine.UI;
 using UiImage = UnityEngine.UI.Image;
 
@@ -29,90 +32,139 @@ namespace ArisStudio
             public AudioClip VoiceClip;
         }
 
-        private sealed class VoiceReplayButtonBinding
+        private sealed class AvatarAssetHandle : IDisposable
         {
-            public GameObject CardRoot;
-            public AudioClip Clip;
-            public Button Button;
-            public UiImage Background;
-            public Text Label;
-            public bool IsDarkTheme;
+            public Sprite Sprite;
+            public Texture2D Texture;
+            private bool disposed;
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                RuntimeAssetRegistry.DestroyUnityObject(Sprite);
+                Sprite = null;
+                RuntimeAssetRegistry.DestroyUnityObject(Texture);
+                Texture = null;
+            }
         }
 
-        private static readonly Color BackdropColor = new Color(14f / 255f, 22f / 255f, 34f / 255f, 0.78f);
-        private static readonly Color ModalBorderColor = new Color(198f / 255f, 211f / 255f, 225f / 255f, 1f);
-        private static readonly Color ModalBodyColor = new Color(245f / 255f, 247f / 255f, 250f / 255f, 1f);
-        private static readonly Color HeaderColor = new Color(250f / 255f, 251f / 255f, 253f / 255f, 1f);
-        private static readonly Color HeaderBottomBorderColor = new Color(216f / 255f, 225f / 255f, 236f / 255f, 1f);
-        private static readonly Color HeaderTitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
-        private static readonly Color HeaderAccentColor = new Color(255f / 255f, 238f / 255f, 0f / 255f, 1f);
-        private static readonly Color CloseButtonColor = new Color(230f / 255f, 237f / 255f, 245f / 255f, 1f);
-        private static readonly Color CloseButtonHighlightColor = new Color(212f / 255f, 225f / 255f, 240f / 255f, 1f);
-        private static readonly Color CloseButtonPressedColor = new Color(192f / 255f, 210f / 255f, 230f / 255f, 1f);
-        private static readonly Color ListWellBorderColor = new Color(210f / 255f, 220f / 255f, 232f / 255f, 1f);
-        private static readonly Color ListWellBgColor = new Color(232f / 255f, 237f / 255f, 243f / 255f, 1f);
-        private static readonly Color ScrollbarTrackColor = new Color(212f / 255f, 222f / 255f, 233f / 255f, 1f);
-        private static readonly Color ScrollbarHandleColor = new Color(131f / 255f, 154f / 255f, 181f / 255f, 1f);
-        private static readonly Color ScrollbarHandleHighlightColor = new Color(91f / 255f, 120f / 255f, 155f / 255f, 1f);
+        private struct AvatarBindWaiter
+        {
+            public LogCardView Card;
+            public int BindVersion;
+        }
+
+        private sealed class LogCardView
+        {
+            public EntryType CardType;
+            public GameObject Root;
+            public RectTransform RootRect;
+            public Text SpeakerNameText;
+            public Text BodyText;
+            public Text MonogramText;
+            public UiImage PortraitBackingImage;
+            public UiImage AvatarImage;
+            public AspectRatioFitter AvatarAspectFitter;
+            public GameObject VoiceButtonRoot;
+            public Button VoiceButton;
+            public UiImage VoiceCircleImage;
+            public UiImage VoiceIconImage;
+            public RectTransform VoiceIconRect;
+            public AudioClip BoundVoiceClip;
+            public int BindVersion;
+        }
+
+        private const string AvatarAssetScope = "Log.Avatar";
+        private const int MaxConcurrentAvatarLoads = 4;
+        private const float OfficialSkewDegrees = 10f;
+        private const float SliceScale1440To1080 = 4f / 3f;
+
+        private const string OfficialPopupBgResourceName = "Common_Popup_Bg";
+        private const string OfficialPopupBg20ResourceName = "Common_Bg_Raius20px";
+        private const string OfficialPopupBg10ResourceName = "Common_Bg_Raius10px";
+        private const string OfficialListInboxResourceName = "Common_List_Inbox";
+        private const string OfficialCloseIconResourceName = "Common_Icon_Close";
+        private const string OfficialFrameBgResourceName = "Common_FrameBg";
+        private const string OfficialLineDotResourceName = "Common_Line_Dot";
+        private const string OfficialCircleBtnResourceName = "Common_Btn_Circle_W";
+        private const string OfficialSoundIconResourceName = "Common_Option_Sound_Full";
+        private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
+
+        private static readonly Vector4 PopupBgBorder = new Vector4(48f, 65f, 48f, 145f);
+        private static readonly Vector4 PopupBg20Border = new Vector4(22f, 22f, 22f, 22f);
+        private static readonly Vector4 PopupBg10Border = new Vector4(11f, 11f, 11f, 11f);
+        private static readonly Vector4 ListInboxBorder = new Vector4(35f, 30f, 35f, 8f);
+        private static readonly Vector4 LineDotBorder = new Vector4(2f, 2f, 2f, 2f);
+
+        private static readonly Color BackdropColor = new Color(0f, 0f, 0f, 0.871f);
+        private static readonly Color HeaderTitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664
+        private static readonly Color HeaderAccentColor = new Color(255f / 255f, 238f / 255f, 0f / 255f, 1f); // #FFEE00
+        private static readonly Color CloseIconNormalColor = new Color(21f / 255f, 55f / 255f, 87f / 255f, 1f); // #153757
+        private static readonly Color CloseIconHoverColor = new Color(44f / 255f, 88f / 255f, 132f / 255f, 1f);
+        private static readonly Color CloseIconPressedColor = new Color(14f / 255f, 38f / 255f, 62f / 255f, 1f);
+        private static readonly Color ScrollbarTrackColor = new Color(188f / 255f, 200f / 255f, 214f / 255f, 0.72f);
+        private static readonly Color ScrollbarHandleColor = new Color(120f / 255f, 144f / 255f, 172f / 255f, 1f);
+        private static readonly Color ScrollbarHandleHighlightColor = new Color(84f / 255f, 114f / 255f, 148f / 255f, 1f);
         private static readonly Color ScrollbarHandlePressedColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
 
-        private static readonly Color VoiceBtnLightBgColor = new Color(229f / 255f, 240f / 255f, 251f / 255f, 1f);
-        private static readonly Color VoiceBtnLightTextColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
-        private static readonly Color VoiceBtnDarkBgColor = new Color(86f / 255f, 125f / 255f, 166f / 255f, 1f);
-        private static readonly Color VoiceBtnActiveBgColor = new Color(42f / 255f, 139f / 255f, 242f / 255f, 1f);
+        private static readonly Color VoiceIconIdleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664
+        private static readonly Color VoiceIconPlayingColor = new Color(84f / 255f, 200f / 255f, 248f / 255f, 1f); // #54C8F8
+        private static readonly Color VoiceCirclePlayingTint = new Color(236f / 255f, 249f / 255f, 1f, 1f);
 
-        private static readonly Color StudentBubbleBgColor = Color.white;
-        private static readonly Color StudentBubbleShadowColor = new Color(44f / 255f, 63f / 255f, 74f / 255f, 0.22f);
+        private static readonly Color StudentBubbleUnderColor = new Color(241f / 255f, 241f / 255f, 241f / 255f, 1f); // #F1F1F1
+        private static readonly Color StudentBubbleTopColor = Color.white; // #FFFFFF
+        private static readonly Color StudentBubbleArrowColor = new Color(245f / 255f, 245f / 255f, 245f / 255f, 1f); // #F5F5F5
+        private static readonly Color StudentTextColor = new Color(55f / 255f, 57f / 255f, 60f / 255f, 1f); // #37393C
         private static readonly Color PortraitBackingColor = new Color(212f / 255f, 236f / 255f, 252f / 255f, 1f);
-        private static readonly Color PortraitShadowColor = new Color(44f / 255f, 63f / 255f, 74f / 255f, 0.20f);
         private static readonly Color MonogramBackingColor = new Color(74f / 255f, 116f / 255f, 158f / 255f, 1f);
-        private static readonly Color SpeakerNameColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
-        private static readonly Color SpeakerGroupColor = new Color(59f / 255f, 130f / 255f, 196f / 255f, 1f);
-        private static readonly Color HeaderDividerColor = new Color(44f / 255f, 69f / 255f, 101f / 255f, 0.12f);
-        private static readonly Color StudentBodyTextColor = new Color(55f / 255f, 55f / 255f, 55f / 255f, 1f);
 
-        private static readonly Color ChoiceCardBgColor = new Color(51f / 255f, 75f / 255f, 101f / 255f, 1f);
-        private static readonly Color ChoiceHeaderStripColor = new Color(66f / 255f, 100f / 255f, 135f / 255f, 1f);
-        private static readonly Color ChoiceLabelColor = new Color(124f / 255f, 208f / 255f, 255f / 255f, 1f);
-        private static readonly Color ChoiceTextColor = new Color(254f / 255f, 254f / 255f, 254f / 255f, 1f);
-        private static readonly Color ChoiceShadowColor = new Color(24f / 255f, 38f / 255f, 54f / 255f, 0.28f);
-        private static readonly Color ChoiceRightAccentColor = new Color(124f / 255f, 208f / 255f, 255f / 255f, 0.72f);
+        private static readonly Color SenseiCardBgColor = new Color(51f / 255f, 75f / 255f, 101f / 255f, 1f); // #334B65
+        private static readonly Color SenseiHeaderBarColor = new Color(66f / 255f, 100f / 255f, 135f / 255f, 1f); // #426487
+        private static readonly Color SenseiBodyTextColor = new Color(230f / 255f, 235f / 255f, 243f / 255f, 1f); // #E6EBF3
 
-        private static readonly Color NarratorBgColor = new Color(227f / 255f, 235f / 255f, 243f / 255f, 1f);
-        private static readonly Color NarratorAccentColor = new Color(91f / 255f, 137f / 255f, 184f / 255f, 1f);
-        private static readonly Color NarratorTextColor = new Color(43f / 255f, 61f / 255f, 82f / 255f, 1f);
-        private static readonly Color NarratorShadowColor = new Color(44f / 255f, 63f / 255f, 74f / 255f, 0.12f);
-
-        private static readonly Color EmptyHintColor = new Color(110f / 255f, 129f / 255f, 150f / 255f, 1f);
+        private static readonly Color SystemBarBgColor = new Color(44f / 255f, 69f / 255f, 100f / 255f, 1f); // #2C4564
+        private static readonly Color EmptyHintColor = new Color(96f / 255f, 116f / 255f, 138f / 255f, 1f);
 
         private static readonly string[] AvatarSuffixes = { "_spr", "_home", "_00" };
         private static readonly string[] SecondaryAvatarSuffixes = { "_noweapon", "_weapon" };
 
-        private const float ModalWidth = 1560f;
-        private const float ModalHeight = 920f;
-        private const float ModalScreenMarginX = 80f;
-        private const float ModalScreenMarginY = 64f;
-        private const float MinModalWidth = 640f;
-        private const float MinModalHeight = 420f;
-        private const float ModalBorderThickness = 2f;
-        private const float HeaderHeight = 82f;
-        private const float HeaderAccentWidth = 132f;
-        private const float HeaderAccentHeight = 5f;
-        private const float PortraitFrameSize = 86f;
-        private const float PortraitBorderThickness = 2f;
+        private const float ModalWidth = 1812f;
+        private const float ModalHeight = 1044f;
+        private const float ModalScreenMarginX = 32f;
+        private const float ModalScreenMarginY = 20f;
+        private const float MinModalWidth = 680f;
+        private const float MinModalHeight = 440f;
+        private const float HeaderHeight = 108f;
+        private const float HeaderAccentWidth = 216f;
+        private const float HeaderAccentHeight = 7.5f;
+        private const float PortraitFrameWidth = 196.5f;
+        private const float PortraitFrameHeight = 159f;
+        private const float VoiceCircleWidth = 90f;
+        private const float VoiceCircleHeight = 91.5f;
+        private const float VoiceIconWidth = 64.5f;
+        private const float VoiceIconHeight = 48f;
         private const float ScrollbarWidth = 14f;
-        private const float ScrollbarRightMargin = 10f;
-        private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
+        private const float ScrollbarRightMargin = 12f;
 
         private readonly List<LogEntry> entries = new List<LogEntry>();
-        private readonly List<GameObject> cardObjects = new List<GameObject>();
-        private readonly List<Text> cardTexts = new List<Text>();
-        private readonly List<VoiceReplayButtonBinding> voiceReplayButtons = new List<VoiceReplayButtonBinding>();
+        private readonly List<LogCardView> activeCards = new List<LogCardView>();
+        private readonly Dictionary<EntryType, Stack<LogCardView>> cardPools = new Dictionary<EntryType, Stack<LogCardView>>
+        {
+            { EntryType.Character, new Stack<LogCardView>() },
+            { EntryType.Choice, new Stack<LogCardView>() },
+            { EntryType.Narrator, new Stack<LogCardView>() }
+        };
+        private readonly List<Text> managedCardTexts = new List<Text>();
 
-        private readonly Dictionary<string, string> avatarFileIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> avatarRelativePathIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Sprite> avatarSpriteCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<Texture2D> loadedAvatarTextures = new List<Texture2D>();
-        private readonly List<Sprite> loadedAvatarSprites = new List<Sprite>();
+        private readonly HashSet<string> avatarFailedUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<AvatarBindWaiter>> pendingAvatarWaiters = new Dictionary<string, List<AvatarBindWaiter>>(StringComparer.OrdinalIgnoreCase);
+        private readonly Queue<string> avatarLoadQueue = new Queue<string>();
+        private readonly HashSet<string> queuedOrLoadingAvatarUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<UnityWebRequest> inFlightAvatarRequests = new List<UnityWebRequest>();
+        private int activeAvatarLoaderCount;
 
         private GameObject overlayRoot;
         private RectTransform overlayRect;
@@ -120,7 +172,6 @@ namespace ArisStudio
         private ScrollRect scrollRect;
         private RectTransform contentRect;
         private Text headerTitleText;
-        private Text closeButtonText;
         private Text emptyHintText;
 
         private Font currentFont;
@@ -134,22 +185,25 @@ namespace ArisStudio
         private int pendingAsyncVoiceEntryIndex = -1;
         private AudioClip lastRenderedReplayClip;
         private Vector2 lastOverlaySize;
+        private Rect lastSafeArea;
         private string indexedLocalDataPath;
         private bool hasIndexedAvatarFolder;
         private bool initialized;
         private int syncedCount;
-        private bool needsFullRebuild;
+        private bool needsCardResync;
 
-        private Sprite roundedRectSprite;
-        private Texture2D roundedRectTexture;
-        private Sprite topRoundedRectSprite;
-        private Texture2D topRoundedRectTexture;
-        private Sprite portraitRoundedSprite;
-        private Texture2D portraitRoundedTexture;
+        private Sprite popupBgSprite;
+        private Sprite bgRadius20Sprite;
+        private Sprite bgRadius10Sprite;
+        private Sprite listInboxSprite;
+        private Sprite closeIconSprite;
+        private Sprite frameBgSprite;
+        private Sprite lineDotSprite;
+        private Sprite circleBtnSprite;
+        private Sprite soundIconSprite;
         private Sprite pillSprite;
         private Texture2D pillTexture;
-        private Sprite leftPointerSprite;
-        private Texture2D leftPointerTexture;
+        private readonly List<Sprite> ownedRuntimeSprites = new List<Sprite>();
 
         public bool IsOpen => overlayRoot != null && overlayRoot.activeSelf;
 
@@ -163,14 +217,15 @@ namespace ArisStudio
             if (overlayRect != null)
             {
                 var currentSize = overlayRect.rect.size;
-                if ((currentSize - lastOverlaySize).sqrMagnitude > 0.25f)
+                var currentSafe = Screen.safeArea;
+                if ((currentSize - lastOverlaySize).sqrMagnitude > 0.25f || currentSafe != lastSafeArea)
                 {
                     UpdateModalSize();
                     RebuildContentLayout();
                 }
             }
 
-            if (voiceReplayButtons.Count > 0)
+            if (activeCards.Count > 0)
             {
                 RefreshVoiceReplayButtonVisuals(force: false);
             }
@@ -184,12 +239,28 @@ namespace ArisStudio
                 voiceEventSubscribed = false;
             }
 
-            DestroyGeneratedSprite(ref roundedRectSprite, ref roundedRectTexture);
-            DestroyGeneratedSprite(ref topRoundedRectSprite, ref topRoundedRectTexture);
-            DestroyGeneratedSprite(ref portraitRoundedSprite, ref portraitRoundedTexture);
-            DestroyGeneratedSprite(ref pillSprite, ref pillTexture);
-            DestroyGeneratedSprite(ref leftPointerSprite, ref leftPointerTexture);
             ClearAvatarCache();
+
+            for (var i = 0; i < ownedRuntimeSprites.Count; i++)
+            {
+                if (ownedRuntimeSprites[i] != null)
+                {
+                    Destroy(ownedRuntimeSprites[i]);
+                }
+            }
+            ownedRuntimeSprites.Clear();
+
+            popupBgSprite = null;
+            bgRadius20Sprite = null;
+            bgRadius10Sprite = null;
+            listInboxSprite = null;
+            closeIconSprite = null;
+            frameBgSprite = null;
+            lineDotSprite = null;
+            circleBtnSprite = null;
+            soundIconSprite = null;
+
+            DestroyGeneratedSprite(ref pillSprite, ref pillTexture);
         }
 
         public void Initialize(
@@ -228,7 +299,7 @@ namespace ArisStudio
 
             BuildUi(frontSideRoot);
             initialized = true;
-            needsFullRebuild = entries.Count > 0;
+            needsCardResync = entries.Count > 0;
         }
 
         public void AddDialogue(string speakerName, string speakerGroup, string content)
@@ -268,11 +339,15 @@ namespace ArisStudio
                 return;
             }
 
+            var senseiName = string.IsNullOrWhiteSpace(MainControl.PlayerCallName)
+                ? MainControl.DefaultPlayerCallName
+                : MainControl.PlayerCallName;
+
             var entry = new LogEntry
             {
                 Type = EntryType.Choice,
                 SpeakerId = string.Empty,
-                SpeakerName = "老师",
+                SpeakerName = senseiName,
                 SpeakerGroup = string.Empty,
                 Content = normalizedChoice
             };
@@ -284,10 +359,10 @@ namespace ArisStudio
         {
             entries.Clear();
             syncedCount = 0;
-            needsFullRebuild = false;
+            needsCardResync = false;
             pendingAsyncVoiceEntryIndex = -1;
             lastRenderedReplayClip = null;
-            DestroyAllCards();
+            ReleaseAllActiveCardsToPool();
             UpdateEmptyHintVisibility();
         }
 
@@ -350,14 +425,13 @@ namespace ArisStudio
             currentFont = font;
 
             if (headerTitleText != null) headerTitleText.font = font;
-            if (closeButtonText != null) closeButtonText.font = font;
             if (emptyHintText != null) emptyHintText.font = font;
 
-            for (var i = 0; i < cardTexts.Count; i++)
+            for (var i = 0; i < managedCardTexts.Count; i++)
             {
-                if (cardTexts[i] != null)
+                if (managedCardTexts[i] != null)
                 {
-                    cardTexts[i].font = font;
+                    managedCardTexts[i].font = font;
                 }
             }
         }
@@ -403,7 +477,12 @@ namespace ArisStudio
 
         private void OnSoundFactoryVoicePlayed(AudioClip clip, int beatToken)
         {
-            if (clip == null || pendingAsyncVoiceEntryIndex < 0 || pendingAsyncVoiceEntryIndex >= entries.Count)
+            BindVoiceToBeat(pendingAsyncVoiceEntryIndex, clip, beatToken);
+        }
+
+        private void BindVoiceToBeat(int entryIndex, AudioClip clip, int beatToken)
+        {
+            if (clip == null || entryIndex < 0 || entryIndex >= entries.Count)
             {
                 return;
             }
@@ -413,24 +492,39 @@ namespace ArisStudio
                 return;
             }
 
-            var target = entries[pendingAsyncVoiceEntryIndex];
-            if (target.VoiceClip != null || target.Type != EntryType.Character)
+            var target = entries[entryIndex];
+            // Allow both Character dialogue and Narrator / L2D frameless lines to receive async voice clips.
+            if (target.VoiceClip != null || target.Type == EntryType.Choice)
             {
                 pendingAsyncVoiceEntryIndex = -1;
                 return;
             }
 
             target.VoiceClip = clip;
-            entries[pendingAsyncVoiceEntryIndex] = target;
+            entries[entryIndex] = target;
             lastBoundVoiceBeatToken = beatToken;
             pendingAsyncVoiceEntryIndex = -1;
-            needsFullRebuild = true;
 
-            if (IsOpen)
+            // Incremental in-place update on the single matching pooled card; never trigger full card rebuild.
+            if (!needsCardResync && entryIndex < activeCards.Count)
             {
-                SyncCards();
-                RebuildContentLayout();
-                RefreshVoiceReplayButtonVisuals(force: true);
+                var card = activeCards[entryIndex];
+                if (card != null && card.Root != null)
+                {
+                    BindVoiceClipToCard(card, clip);
+                    if (IsOpen)
+                    {
+                        if (card.RootRect != null)
+                        {
+                            LayoutRebuilder.ForceRebuildLayoutImmediate(card.RootRect);
+                        }
+                        if (contentRect != null)
+                        {
+                            LayoutRebuilder.ForceRebuildLayoutImmediate(contentRect);
+                        }
+                        RefreshVoiceReplayButtonVisuals(force: true);
+                    }
+                }
             }
         }
 
@@ -442,7 +536,7 @@ namespace ArisStudio
             }
 
             pendingAsyncVoiceEntryIndex = -1;
-            if (entry.VoiceClip == null)
+            if (entry.VoiceClip == null && entry.Type != EntryType.Choice)
             {
                 entry.VoiceClip = TryConsumeLatestVoiceClip();
             }
@@ -456,7 +550,7 @@ namespace ArisStudio
 
             entries.Add(entry);
 
-            if (entry.VoiceClip == null && entry.Type == EntryType.Character)
+            if (entry.VoiceClip == null && (entry.Type == EntryType.Character || entry.Type == EntryType.Narrator))
             {
                 var sf = ResolveSoundFactory();
                 if (sf != null && sf.IsVoiceBusy)
@@ -473,23 +567,23 @@ namespace ArisStudio
                     {
                         syncedCount--;
                     }
-                    needsFullRebuild = true;
+                    needsCardResync = true;
                 }
                 return;
             }
 
-            if (needsFullRebuild)
+            if (needsCardResync)
             {
                 SyncCards();
             }
             else
             {
-                if (trimmedOldest && cardObjects.Count > 0)
+                if (trimmedOldest && activeCards.Count > 0)
                 {
                     RemoveOldestCard();
                 }
 
-                CreateCardForEntry(entry);
+                AppendCardForEntry(entry);
                 syncedCount = entries.Count;
             }
 
@@ -517,16 +611,17 @@ namespace ArisStudio
                 return;
             }
 
-            if (needsFullRebuild)
+            if (needsCardResync)
             {
-                DestroyAllCards();
+                // Recycle existing pooled cards cleanly instead of destroying GameObjects.
+                ReleaseAllActiveCardsToPool();
                 for (var i = 0; i < entries.Count; i++)
                 {
-                    CreateCardForEntry(entries[i]);
+                    AppendCardForEntry(entries[i]);
                 }
 
                 syncedCount = entries.Count;
-                needsFullRebuild = false;
+                needsCardResync = false;
                 return;
             }
 
@@ -534,40 +629,32 @@ namespace ArisStudio
             {
                 for (var i = syncedCount; i < entries.Count; i++)
                 {
-                    CreateCardForEntry(entries[i]);
+                    AppendCardForEntry(entries[i]);
                 }
 
                 syncedCount = entries.Count;
             }
         }
 
+        private void AppendCardForEntry(LogEntry entry)
+        {
+            if (contentRect == null) return;
+
+            var card = AcquireCard(entry.Type);
+            BindCard(card, entry);
+            activeCards.Add(card);
+        }
+
         private void RemoveOldestCard()
         {
-            if (cardObjects.Count == 0)
+            if (activeCards.Count == 0)
             {
                 return;
             }
 
-            var oldest = cardObjects[0];
-            cardObjects.RemoveAt(0);
-
-            if (oldest != null)
-            {
-                for (var i = voiceReplayButtons.Count - 1; i >= 0; i--)
-                {
-                    if (voiceReplayButtons[i].CardRoot == oldest)
-                    {
-                        voiceReplayButtons.RemoveAt(i);
-                    }
-                }
-
-                var texts = oldest.GetComponentsInChildren<Text>(true);
-                for (var i = 0; i < texts.Length; i++)
-                {
-                    cardTexts.Remove(texts[i]);
-                }
-                Destroy(oldest);
-            }
+            var oldest = activeCards[0];
+            activeCards.RemoveAt(0);
+            ReleaseCardToPool(oldest);
 
             if (syncedCount > 0)
             {
@@ -575,20 +662,146 @@ namespace ArisStudio
             }
         }
 
-        private void DestroyAllCards()
+        private void ReleaseAllActiveCardsToPool()
         {
-            for (var i = 0; i < cardObjects.Count; i++)
+            for (var i = activeCards.Count - 1; i >= 0; i--)
             {
-                if (cardObjects[i] != null)
+                ReleaseCardToPool(activeCards[i]);
+            }
+
+            activeCards.Clear();
+            lastRenderedReplayClip = null;
+        }
+
+        private LogCardView AcquireCard(EntryType type)
+        {
+            if (cardPools.TryGetValue(type, out var pool))
+            {
+                while (pool.Count > 0)
                 {
-                    Destroy(cardObjects[i]);
+                    var pooled = pool.Pop();
+                    if (pooled != null && pooled.Root != null)
+                    {
+                        pooled.Root.SetActive(true);
+                        pooled.RootRect.SetAsLastSibling();
+                        return pooled;
+                    }
                 }
             }
 
-            cardObjects.Clear();
-            cardTexts.Clear();
-            voiceReplayButtons.Clear();
-            lastRenderedReplayClip = null;
+            switch (type)
+            {
+                case EntryType.Choice:
+                    return BuildSenseiCard();
+                case EntryType.Character:
+                    return BuildStudentCard();
+                default:
+                    return BuildSystemCard();
+            }
+        }
+
+        private void ReleaseCardToPool(LogCardView card)
+        {
+            if (card == null || card.Root == null) return;
+
+            unchecked { card.BindVersion++; }
+            card.BoundVoiceClip = null;
+            if (card.VoiceButtonRoot != null)
+            {
+                card.VoiceButtonRoot.SetActive(false);
+            }
+            if (card.VoiceIconRect != null)
+            {
+                card.VoiceIconRect.localScale = Vector3.one;
+            }
+            if (card.AvatarImage != null)
+            {
+                card.AvatarImage.sprite = null;
+                card.AvatarImage.gameObject.SetActive(false);
+            }
+            if (card.MonogramText != null)
+            {
+                card.MonogramText.gameObject.SetActive(false);
+            }
+
+            card.Root.SetActive(false);
+
+            if (cardPools.TryGetValue(card.CardType, out var pool))
+            {
+                pool.Push(card);
+            }
+        }
+
+        private void BindCard(LogCardView card, LogEntry entry)
+        {
+            if (card == null) return;
+
+            unchecked { card.BindVersion++; }
+
+            var targetFont = currentFont != null ? currentFont : ResolveFallbackFont();
+            var normalizedBody = TextArea.NormalizeConnectedDashes(entry.Content, targetFont);
+
+            switch (card.CardType)
+            {
+                case EntryType.Character:
+                    if (card.SpeakerNameText != null)
+                    {
+                        card.SpeakerNameText.text = TextArea.NormalizeConnectedDashes(entry.SpeakerName, targetFont);
+                    }
+                    if (card.BodyText != null)
+                    {
+                        card.BodyText.text = normalizedBody;
+                    }
+                    BindStudentPortraitAsync(card, entry.SpeakerId, entry.SpeakerName);
+                    break;
+
+                case EntryType.Choice:
+                    if (card.SpeakerNameText != null)
+                    {
+                        var titleName = !string.IsNullOrWhiteSpace(entry.SpeakerName)
+                            ? entry.SpeakerName
+                            : (!string.IsNullOrWhiteSpace(MainControl.PlayerCallName)
+                                ? MainControl.PlayerCallName
+                                : MainControl.DefaultPlayerCallName);
+                        card.SpeakerNameText.text = TextArea.NormalizeConnectedDashes(titleName, targetFont);
+                    }
+                    if (card.BodyText != null)
+                    {
+                        card.BodyText.text = normalizedBody;
+                    }
+                    break;
+
+                default:
+                    if (card.BodyText != null)
+                    {
+                        card.BodyText.text = normalizedBody;
+                    }
+                    break;
+            }
+
+            BindVoiceClipToCard(card, entry.VoiceClip);
+        }
+
+        private void BindVoiceClipToCard(LogCardView card, AudioClip clip)
+        {
+            if (card == null) return;
+
+            card.BoundVoiceClip = clip;
+            if (card.VoiceButtonRoot != null)
+            {
+                card.VoiceButtonRoot.SetActive(clip != null);
+            }
+
+            if (clip != null)
+            {
+                var sf = ResolveSoundFactory();
+                var isPlaying = sf != null && sf.ActiveReplayVoiceClip == clip;
+                ApplyVoiceReplayButtonVisual(card, isPlaying);
+            }
+            else if (card.VoiceIconRect != null)
+            {
+                card.VoiceIconRect.localScale = Vector3.one;
+            }
         }
 
         private void UpdateEmptyHintVisibility()
@@ -601,7 +814,7 @@ namespace ArisStudio
 
         private void BuildUi(Transform frontSideRoot)
         {
-            EnsureSprites();
+            EnsureSpritesLoaded();
 
             var uiLayer = frontSideRoot.gameObject.layer;
 
@@ -612,7 +825,7 @@ namespace ArisStudio
             StretchFull(overlayRect);
             PlaceOverlayInSiblingOrder(frontSideRoot, overlayRect);
 
-            // Backdrop image + outside-click close button
+            // Backdrop image (#000000 a=0.871) + outside-click close button.
             var backdropGo = CreateUiObject("Backdrop", overlayRect, uiLayer, out var backdropRt);
             StretchFull(backdropRt);
             var backdropImg = backdropGo.AddComponent<UiImage>();
@@ -622,7 +835,7 @@ namespace ArisStudio
             backdropBtn.transition = Selectable.Transition.None;
             backdropBtn.onClick.AddListener(Close);
 
-            // Centered official LogPanel card frame (1560 x 920, safely clamped to Canvas)
+            // Official outer frame: 1812x1044 using Common_Popup_Bg (9-slice 48,65,48,145).
             var modalPanelGo = CreateUiObject("ModalPanel", overlayRect, uiLayer, out modalPanelRect);
             modalPanelRect.anchorMin = new Vector2(0.5f, 0.5f);
             modalPanelRect.anchorMax = new Vector2(0.5f, 0.5f);
@@ -631,124 +844,120 @@ namespace ArisStudio
             modalPanelRect.anchoredPosition = Vector2.zero;
 
             var modalPanelImg = modalPanelGo.AddComponent<UiImage>();
-            modalPanelImg.color = ModalBorderColor;
-            modalPanelImg.sprite = roundedRectSprite;
-            modalPanelImg.type = UiImage.Type.Sliced;
+            var frameSprite = popupBgSprite ?? bgRadius20Sprite ?? bgRadius10Sprite;
+            if (frameSprite != null)
+            {
+                modalPanelImg.sprite = frameSprite;
+                modalPanelImg.type = UiImage.Type.Sliced;
+                modalPanelImg.fillCenter = true;
+                modalPanelImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            }
+            modalPanelImg.color = Color.white;
             modalPanelImg.raycastTarget = true;
 
-            var modalShadow = modalPanelGo.AddComponent<Shadow>();
-            modalShadow.effectColor = new Color(0f, 0f, 0f, 0.36f);
-            modalShadow.effectDistance = new Vector2(0f, -8f);
-
-            // Light card body (#F5F7FA)
-            var modalBodyGo = CreateUiObject("ModalBody", modalPanelRect, uiLayer, out var modalBodyRt);
-            StretchWithPadding(modalBodyRt, ModalBorderThickness, ModalBorderThickness, ModalBorderThickness, ModalBorderThickness);
-            var modalBodyImg = modalBodyGo.AddComponent<UiImage>();
-            modalBodyImg.color = ModalBodyColor;
-            modalBodyImg.sprite = roundedRectSprite;
-            modalBodyImg.type = UiImage.Type.Sliced;
-            modalBodyImg.raycastTarget = true;
-
-            // Official centered top bar (height 82, light surface + centered #2D4664 title + #FFEE00 short bar)
-            var headerGo = CreateUiObject("Header", modalBodyRt, uiLayer, out var headerRt);
+            // Header strip aligned to Common_Popup_Bg's baked top band (145 * 0.75 = 108.75px).
+            var headerGo = CreateUiObject("Header", modalPanelRect, uiLayer, out var headerRt);
             headerRt.anchorMin = new Vector2(0f, 1f);
             headerRt.anchorMax = new Vector2(1f, 1f);
             headerRt.pivot = new Vector2(0.5f, 1f);
             headerRt.offsetMin = new Vector2(0f, -HeaderHeight);
             headerRt.offsetMax = Vector2.zero;
 
-            var headerImg = headerGo.AddComponent<UiImage>();
-            headerImg.color = HeaderColor;
-            headerImg.sprite = topRoundedRectSprite;
-            headerImg.type = UiImage.Type.Sliced;
-            headerImg.raycastTarget = true;
-
-            var headerBottomLineGo = CreateUiObject("HeaderBottomBorder", headerRt, uiLayer, out var headerBottomLineRt);
-            headerBottomLineRt.anchorMin = new Vector2(0f, 0f);
-            headerBottomLineRt.anchorMax = new Vector2(1f, 0f);
-            headerBottomLineRt.pivot = new Vector2(0.5f, 0f);
-            headerBottomLineRt.offsetMin = Vector2.zero;
-            headerBottomLineRt.offsetMax = new Vector2(0f, 2f);
-            var headerBottomLineImg = headerBottomLineGo.AddComponent<UiImage>();
-            headerBottomLineImg.color = HeaderBottomBorderColor;
-            headerBottomLineImg.raycastTarget = false;
-
-            // Centered short #FFEE00 accent underline beneath title
-            var headerAccentGo = CreateUiObject("HeaderAccentLine", headerRt, uiLayer, out var headerAccentRt);
-            headerAccentRt.anchorMin = new Vector2(0.5f, 0f);
-            headerAccentRt.anchorMax = new Vector2(0.5f, 0f);
-            headerAccentRt.pivot = new Vector2(0.5f, 0f);
-            headerAccentRt.sizeDelta = new Vector2(HeaderAccentWidth, HeaderAccentHeight);
-            headerAccentRt.anchoredPosition = new Vector2(0f, 0f);
-            var headerAccentImg = headerAccentGo.AddComponent<UiImage>();
-            headerAccentImg.color = HeaderAccentColor;
-            headerAccentImg.raycastTarget = false;
-
-            // Centered header title (#2D4664)
+            // Centered header title (52px Bold #2D4664).
             var titleGo = CreateUiObject("Title", headerRt, uiLayer, out var titleRt);
             titleRt.anchorMin = new Vector2(0f, 0f);
             titleRt.anchorMax = new Vector2(1f, 1f);
             titleRt.pivot = new Vector2(0.5f, 0.5f);
-            titleRt.offsetMin = new Vector2(96f, HeaderAccentHeight + 2f);
-            titleRt.offsetMax = new Vector2(-96f, 0f);
+            titleRt.offsetMin = new Vector2(112f, HeaderAccentHeight + 4f);
+            titleRt.offsetMax = new Vector2(-112f, -2f);
 
             headerTitleText = titleGo.AddComponent<Text>();
-            headerTitleText.text = "对话记录  LOG";
+            headerTitleText.text = "对话记录";
             headerTitleText.font = currentFont;
-            headerTitleText.fontSize = 34;
+            headerTitleText.fontSize = 52;
             headerTitleText.fontStyle = FontStyle.Bold;
             headerTitleText.color = HeaderTitleColor;
             headerTitleText.alignment = TextAnchor.MiddleCenter;
             headerTitleText.raycastTarget = false;
 
-            // Top-right close button ("×", 56x52)
+            // Centered #FFEE00 accent underline (216 x 7.5).
+            var headerAccentGo = CreateUiObject("HeaderAccentLine", headerRt, uiLayer, out var headerAccentRt);
+            headerAccentRt.anchorMin = new Vector2(0.5f, 0f);
+            headerAccentRt.anchorMax = new Vector2(0.5f, 0f);
+            headerAccentRt.pivot = new Vector2(0.5f, 0f);
+            headerAccentRt.sizeDelta = new Vector2(HeaderAccentWidth, HeaderAccentHeight);
+            headerAccentRt.anchoredPosition = new Vector2(0f, 4f);
+            var headerAccentImg = headerAccentGo.AddComponent<UiImage>();
+            headerAccentImg.color = HeaderAccentColor;
+            headerAccentImg.raycastTarget = false;
+            EnsureSkewComponent(headerAccentGo, OfficialSkewDegrees);
+
+            // Top-right borderless close button using Common_Icon_Close (48x49.5, #153757).
             var closeBtnGo = CreateUiObject("CloseButton", headerRt, uiLayer, out var closeBtnRt);
             closeBtnRt.anchorMin = new Vector2(1f, 0.5f);
             closeBtnRt.anchorMax = new Vector2(1f, 0.5f);
             closeBtnRt.pivot = new Vector2(1f, 0.5f);
-            closeBtnRt.sizeDelta = new Vector2(56f, 52f);
-            closeBtnRt.anchoredPosition = new Vector2(-20f, 0f);
+            closeBtnRt.sizeDelta = new Vector2(72f, 72f);
+            closeBtnRt.anchoredPosition = new Vector2(-28f, 0f);
 
-            var closeBtnImg = closeBtnGo.AddComponent<UiImage>();
-            closeBtnImg.color = Color.white;
-            closeBtnImg.sprite = roundedRectSprite;
-            closeBtnImg.type = UiImage.Type.Sliced;
-            closeBtnImg.raycastTarget = true;
+            var closeHitImg = closeBtnGo.AddComponent<UiImage>();
+            closeHitImg.color = new Color(0f, 0f, 0f, 0f);
+            closeHitImg.raycastTarget = true;
 
             var closeBtn = closeBtnGo.AddComponent<Button>();
             closeBtn.navigation = new Navigation { mode = Navigation.Mode.None };
-            var colors = closeBtn.colors;
-            colors.normalColor = CloseButtonColor;
-            colors.highlightedColor = CloseButtonHighlightColor;
-            colors.pressedColor = CloseButtonPressedColor;
-            colors.selectedColor = CloseButtonColor;
-            closeBtn.colors = colors;
             closeBtn.onClick.AddListener(Close);
 
-            // Font-independent geometric "×" icon (two crisp ±45° bars)
-            CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarA", 45f);
-            CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarB", -45f);
+            if (closeIconSprite != null)
+            {
+                var closeIconGo = CreateUiObject("Icon", closeBtnRt, uiLayer, out var closeIconRt);
+                closeIconRt.anchorMin = new Vector2(0.5f, 0.5f);
+                closeIconRt.anchorMax = new Vector2(0.5f, 0.5f);
+                closeIconRt.pivot = new Vector2(0.5f, 0.5f);
+                closeIconRt.sizeDelta = new Vector2(48f, 49.5f);
+                closeIconRt.anchoredPosition = Vector2.zero;
 
-            // Recessed light-gray list container below header
-            var listWellBorderGo = CreateUiObject("ListWellBorder", modalBodyRt, uiLayer, out var listWellBorderRt);
-            StretchWithPadding(listWellBorderRt, 24f, 24f, HeaderHeight + 14f, 22f);
-            var listWellBorderImg = listWellBorderGo.AddComponent<UiImage>();
-            listWellBorderImg.color = ListWellBorderColor;
-            listWellBorderImg.sprite = roundedRectSprite;
-            listWellBorderImg.type = UiImage.Type.Sliced;
-            listWellBorderImg.raycastTarget = false;
+                var closeIconImg = closeIconGo.AddComponent<UiImage>();
+                closeIconImg.sprite = closeIconSprite;
+                closeIconImg.color = Color.white;
+                closeIconImg.preserveAspect = true;
+                closeIconImg.raycastTarget = false;
 
-            var listWellGo = CreateUiObject("ListWell", listWellBorderRt, uiLayer, out var listWellRt);
-            StretchWithPadding(listWellRt, 2f, 2f, 2f, 2f);
+                closeBtn.targetGraphic = closeIconImg;
+                closeBtn.transition = Selectable.Transition.ColorTint;
+                var closeColors = closeBtn.colors;
+                closeColors.normalColor = CloseIconNormalColor;
+                closeColors.highlightedColor = CloseIconHoverColor;
+                closeColors.pressedColor = CloseIconPressedColor;
+                closeColors.selectedColor = CloseIconNormalColor;
+                closeColors.fadeDuration = 0.06f;
+                closeBtn.colors = closeColors;
+            }
+            else
+            {
+                closeBtn.transition = Selectable.Transition.None;
+                CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarA", 45f);
+                CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarB", -45f);
+            }
+
+            // Inner recessed scroll box using Common_List_Inbox (9-slice 35,30,35,8).
+            var listWellGo = CreateUiObject("ListWell", modalPanelRect, uiLayer, out var listWellRt);
+            StretchWithPadding(listWellRt, 42f, 42f, HeaderHeight + 12f, 46f);
             var listWellImg = listWellGo.AddComponent<UiImage>();
-            listWellImg.color = ListWellBgColor;
-            listWellImg.sprite = roundedRectSprite;
-            listWellImg.type = UiImage.Type.Sliced;
+            var inboxSprite = listInboxSprite ?? bgRadius10Sprite;
+            if (inboxSprite != null)
+            {
+                listWellImg.sprite = inboxSprite;
+                listWellImg.type = UiImage.Type.Sliced;
+                listWellImg.fillCenter = true;
+                listWellImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            }
+            listWellImg.color = listInboxSprite != null ? Color.white : new Color(0.91f, 0.93f, 0.95f, 1f);
             listWellImg.raycastTarget = true;
 
-            // ScrollRect inside recessed well
+            // ScrollRect inside Common_List_Inbox.
             var scrollViewGo = CreateUiObject("ScrollView", listWellRt, uiLayer, out var scrollViewRt);
-            StretchFull(scrollViewRt);
+            StretchWithPadding(scrollViewRt, 8f, 8f, 8f, 12f);
 
             scrollRect = scrollViewGo.AddComponent<ScrollRect>();
             scrollRect.horizontal = false;
@@ -756,9 +965,8 @@ namespace ArisStudio
             scrollRect.movementType = ScrollRect.MovementType.Clamped;
             scrollRect.inertia = true;
             scrollRect.decelerationRate = 0.135f;
-            scrollRect.scrollSensitivity = 42f;
+            scrollRect.scrollSensitivity = 46f;
 
-            // Reserve dedicated right gutter for explicit vertical Scrollbar
             var scrollbarGutter = ScrollbarWidth + ScrollbarRightMargin * 2f;
             var viewportGo = CreateUiObject("Viewport", scrollViewRt, uiLayer, out var viewportRt);
             StretchWithPadding(viewportRt, 0f, scrollbarGutter, 0f, 0f);
@@ -775,8 +983,8 @@ namespace ArisStudio
             contentRect.offsetMax = Vector2.zero;
 
             var layout = contentGo.AddComponent<VerticalLayoutGroup>();
-            layout.spacing = 14f;
-            layout.padding = new RectOffset(24, 16, 20, 22);
+            layout.spacing = 18f;
+            layout.padding = new RectOffset(28, 22, 22, 26);
             layout.childAlignment = TextAnchor.UpperCenter;
             layout.childControlWidth = true;
             layout.childControlHeight = true;
@@ -787,7 +995,7 @@ namespace ArisStudio
             fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
             fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-            // Explicitly visible vertical Scrollbar
+            // Explicit vertical scrollbar.
             var scrollbarGo = CreateUiObject("VerticalScrollbar", scrollViewRt, uiLayer, out var scrollbarRt);
             scrollbarRt.anchorMin = new Vector2(1f, 0f);
             scrollbarRt.anchorMax = new Vector2(1f, 1f);
@@ -830,13 +1038,13 @@ namespace ArisStudio
             scrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
             scrollRect.verticalScrollbarSpacing = 0f;
 
-            // Empty state hint inside Viewport (outside Content layout)
+            // Empty state hint inside Viewport.
             var emptyGo = CreateUiObject("EmptyHint", viewportRt, uiLayer, out var emptyRt);
             StretchWithPadding(emptyRt, 40f, 40f, 40f, 40f);
             emptyHintText = emptyGo.AddComponent<Text>();
             emptyHintText.text = "暂无对话记录";
             emptyHintText.font = currentFont;
-            emptyHintText.fontSize = 26;
+            emptyHintText.fontSize = 30;
             emptyHintText.color = EmptyHintColor;
             emptyHintText.alignment = TextAnchor.MiddleCenter;
             emptyHintText.raycastTarget = false;
@@ -854,482 +1062,443 @@ namespace ArisStudio
 
             var parentRect = overlayRect.rect;
             lastOverlaySize = parentRect.size;
+            lastSafeArea = Screen.safeArea;
 
             if (parentRect.width <= 1f || parentRect.height <= 1f)
             {
                 modalPanelRect.sizeDelta = new Vector2(ModalWidth, ModalHeight);
+                modalPanelRect.anchoredPosition = Vector2.zero;
                 return;
             }
 
-            var maxW = Mathf.Max(MinModalWidth, parentRect.width - ModalScreenMarginX);
-            var maxH = Mathf.Max(MinModalHeight, parentRect.height - ModalScreenMarginY);
+            TextArea.GetHorizontalSafeAreaInsets(parentRect.width, out var safeLeft, out var safeRight);
+            GetVerticalSafeAreaInsets(parentRect.height, out var safeTop, out var safeBottom);
+
+            var availW = Mathf.Max(MinModalWidth, parentRect.width - safeLeft - safeRight - ModalScreenMarginX);
+            var availH = Mathf.Max(MinModalHeight, parentRect.height - safeTop - safeBottom - ModalScreenMarginY);
+
             modalPanelRect.sizeDelta = new Vector2(
-                Mathf.Min(ModalWidth, maxW),
-                Mathf.Min(ModalHeight, maxH));
+                Mathf.Min(ModalWidth, availW),
+                Mathf.Min(ModalHeight, availH));
+            modalPanelRect.anchoredPosition = new Vector2(
+                (safeLeft - safeRight) * 0.5f,
+                (safeBottom - safeTop) * 0.5f);
         }
 
-        private void CreateCardForEntry(LogEntry entry)
-        {
-            if (contentRect == null)
-            {
-                return;
-            }
-
-            GameObject rowGo;
-            switch (entry.Type)
-            {
-                case EntryType.Choice:
-                    rowGo = CreateChoiceRow(entry);
-                    break;
-                case EntryType.Character:
-                    rowGo = CreateStudentRow(entry);
-                    break;
-                default:
-                    rowGo = CreateNarratorRow(entry);
-                    break;
-            }
-
-            cardObjects.Add(rowGo);
-        }
-
-        private GameObject CreateStudentRow(LogEntry entry)
+        private LogCardView BuildStudentCard()
         {
             var uiLayer = contentRect.gameObject.layer;
-            var rowGo = CreateUiObject("StudentRow", contentRect, uiLayer, out var rowRt);
+            var rowGo = CreateUiObject("UIScenarioLog_Student", contentRect, uiLayer, out var rowRt);
             var rowLayout = rowGo.AddComponent<HorizontalLayoutGroup>();
-            rowLayout.padding = new RectOffset(2, 4, 2, 2);
-            rowLayout.spacing = 16f;
+            rowLayout.padding = new RectOffset(8, 12, 2, 6);
+            rowLayout.spacing = 24f;
             rowLayout.childAlignment = TextAnchor.UpperLeft;
             rowLayout.childControlWidth = true;
             rowLayout.childControlHeight = true;
             rowLayout.childForceExpandWidth = false;
             rowLayout.childForceExpandHeight = false;
 
-            // Left: 86x86 BA portrait frame (2px white border, #D4ECFC backing, RectMask2D)
-            var avatarSprite = ResolveAvatarSprite(entry.SpeakerId);
+            // Left: Official wide rectangular 10 deg skewed portrait frame (196.5 x 159, Common_FrameBg).
             var frameGo = CreateUiObject("PortraitFrame", rowRt, uiLayer, out var frameRt);
             var frameLe = frameGo.AddComponent<LayoutElement>();
-            frameLe.minWidth = PortraitFrameSize;
-            frameLe.preferredWidth = PortraitFrameSize;
-            frameLe.minHeight = PortraitFrameSize;
-            frameLe.preferredHeight = PortraitFrameSize;
+            frameLe.minWidth = PortraitFrameWidth;
+            frameLe.preferredWidth = PortraitFrameWidth;
+            frameLe.minHeight = PortraitFrameHeight;
+            frameLe.preferredHeight = PortraitFrameHeight;
             frameLe.flexibleWidth = 0f;
             frameLe.flexibleHeight = 0f;
 
             var frameImg = frameGo.AddComponent<UiImage>();
+            frameImg.sprite = frameBgSprite ?? bgRadius10Sprite;
+            frameImg.type = frameBgSprite != null ? UiImage.Type.Simple : UiImage.Type.Sliced;
             frameImg.color = Color.white;
-            frameImg.sprite = portraitRoundedSprite;
-            frameImg.type = UiImage.Type.Sliced;
             frameImg.raycastTarget = false;
+            EnsureSkewComponent(frameGo, OfficialSkewDegrees);
 
-            var frameShadow = frameGo.AddComponent<Shadow>();
-            frameShadow.effectColor = PortraitShadowColor;
-            frameShadow.effectDistance = new Vector2(0f, -2f);
+            // Clipped portrait viewport matching the 10 deg skewed inner frame.
+            var maskGo = CreateUiObject("PortraitMask", frameRt, uiLayer, out var maskRt);
+            StretchWithPadding(maskRt, 8f, 8f, 8f, 8f);
+            var maskImg = maskGo.AddComponent<UiImage>();
+            maskImg.sprite = bgRadius10Sprite;
+            maskImg.type = UiImage.Type.Sliced;
+            maskImg.color = Color.white;
+            maskImg.raycastTarget = false;
+            EnsureSkewComponent(maskGo, OfficialSkewDegrees);
+            var mask = maskGo.AddComponent<Mask>();
+            mask.showMaskGraphic = false;
 
-            var clipGo = CreateUiObject("PortraitClip", frameRt, uiLayer, out var clipRt);
-            StretchWithPadding(clipRt, PortraitBorderThickness, PortraitBorderThickness, PortraitBorderThickness, PortraitBorderThickness);
-            var clipImg = clipGo.AddComponent<UiImage>();
-            clipImg.color = avatarSprite != null ? PortraitBackingColor : MonogramBackingColor;
-            clipImg.sprite = portraitRoundedSprite;
-            clipImg.type = UiImage.Type.Sliced;
-            clipImg.raycastTarget = false;
-            clipGo.AddComponent<RectMask2D>();
+            var backingGo = CreateUiObject("PortraitBacking", maskRt, uiLayer, out var backingRt);
+            StretchFull(backingRt);
+            var backingImg = backingGo.AddComponent<UiImage>();
+            backingImg.color = MonogramBackingColor;
+            backingImg.raycastTarget = false;
 
-            if (avatarSprite != null)
-            {
-                var avatarGo = CreateUiObject("AvatarImage", clipRt, uiLayer, out var avatarRt);
-                StretchFull(avatarRt);
-                var avatarImg = avatarGo.AddComponent<UiImage>();
-                avatarImg.sprite = avatarSprite;
-                avatarImg.color = Color.white;
-                avatarImg.preserveAspect = true;
-                avatarImg.raycastTarget = false;
+            var avatarGo = CreateUiObject("AvatarImage", maskRt, uiLayer, out var avatarRt);
+            StretchFull(avatarRt);
+            var avatarImg = avatarGo.AddComponent<UiImage>();
+            avatarImg.color = Color.white;
+            avatarImg.preserveAspect = true;
+            avatarImg.raycastTarget = false;
+            var aspectFitter = avatarGo.AddComponent<AspectRatioFitter>();
+            aspectFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            avatarGo.SetActive(false);
 
-                var aspectFitter = avatarGo.AddComponent<AspectRatioFitter>();
-                aspectFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
-                var spriteRect = avatarSprite.rect;
-                if (spriteRect.height > 0f)
-                {
-                    aspectFitter.aspectRatio = spriteRect.width / spriteRect.height;
-                }
-            }
-            else
-            {
-                var monogramGo = CreateUiObject("Monogram", clipRt, uiLayer, out var monogramRt);
-                StretchFull(monogramRt);
-                var monogramText = CreateStyledText(
-                    monogramGo,
-                    ExtractMonogram(entry.SpeakerName),
-                    36,
-                    FontStyle.Bold,
-                    Color.white,
-                    TextAnchor.MiddleCenter,
-                    1.0f);
-                monogramText.horizontalOverflow = HorizontalWrapMode.Overflow;
-                monogramText.verticalOverflow = VerticalWrapMode.Overflow;
-                cardTexts.Add(monogramText);
-            }
+            var monogramGo = CreateUiObject("Monogram", maskRt, uiLayer, out var monogramRt);
+            StretchFull(monogramRt);
+            var monogramText = CreateStyledText(
+                monogramGo,
+                string.Empty,
+                48,
+                FontStyle.Bold,
+                Color.white,
+                TextAnchor.MiddleCenter,
+                1.0f);
+            monogramText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            monogramText.verticalOverflow = VerticalWrapMode.Overflow;
+            managedCardTexts.Add(monogramText);
 
-            // Right: white BA speech bubble with subtle shadow and left pointer notch
+            // Right: Official dual-layer 10 deg skewed speech bubble (#F1F1F1 under + #FFFFFF top + rotated Common_Line_Dot arrow).
             var bubbleGo = CreateUiObject("SpeechBubble", rowRt, uiLayer, out var bubbleRt);
             var bubbleLe = bubbleGo.AddComponent<LayoutElement>();
             bubbleLe.minWidth = 0f;
+            bubbleLe.minHeight = PortraitFrameHeight;
             bubbleLe.flexibleWidth = 1f;
 
-            var bubbleImg = bubbleGo.AddComponent<UiImage>();
-            bubbleImg.color = StudentBubbleBgColor;
-            bubbleImg.sprite = roundedRectSprite;
-            bubbleImg.type = UiImage.Type.Sliced;
-            bubbleImg.raycastTarget = false;
+            // Layer 1: #F1F1F1 bottom backing layer offset slightly downward.
+            var underGo = CreateUiObject("BubbleUnderLayer", bubbleRt, uiLayer, out var underRt);
+            underRt.anchorMin = Vector2.zero;
+            underRt.anchorMax = Vector2.one;
+            underRt.pivot = new Vector2(0.5f, 0.5f);
+            underRt.offsetMin = new Vector2(0f, -6f);
+            underRt.offsetMax = new Vector2(0f, -2f);
+            var underImg = underGo.AddComponent<UiImage>();
+            underImg.sprite = bgRadius10Sprite;
+            underImg.type = UiImage.Type.Sliced;
+            underImg.color = StudentBubbleUnderColor;
+            underImg.raycastTarget = false;
+            EnsureSkewComponent(underGo, OfficialSkewDegrees);
+            var underLe = underGo.AddComponent<LayoutElement>();
+            underLe.ignoreLayout = true;
 
-            var bubbleShadow = bubbleGo.AddComponent<Shadow>();
-            bubbleShadow.effectColor = StudentBubbleShadowColor;
-            bubbleShadow.effectDistance = new Vector2(0f, -3f);
+            // Official Talk_Arrow pointer: Common_Line_Dot rotated Z 45 deg (#F5F5F5).
+            var arrowGo = CreateUiObject("Talk_Arrow", bubbleRt, uiLayer, out var arrowRt);
+            arrowRt.anchorMin = new Vector2(0f, 1f);
+            arrowRt.anchorMax = new Vector2(0f, 1f);
+            arrowRt.pivot = new Vector2(0.5f, 0.5f);
+            arrowRt.sizeDelta = new Vector2(28f, 28f);
+            arrowRt.anchoredPosition = new Vector2(5f, -52f);
+            arrowRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            var arrowImg = arrowGo.AddComponent<UiImage>();
+            arrowImg.sprite = lineDotSprite;
+            arrowImg.type = lineDotSprite != null ? UiImage.Type.Sliced : UiImage.Type.Simple;
+            arrowImg.color = StudentBubbleArrowColor;
+            arrowImg.raycastTarget = false;
+            var arrowLe = arrowGo.AddComponent<LayoutElement>();
+            arrowLe.ignoreLayout = true;
 
-            var bubbleLayout = bubbleGo.AddComponent<VerticalLayoutGroup>();
-            bubbleLayout.padding = new RectOffset(20, 20, 14, 16);
-            bubbleLayout.spacing = 8f;
-            bubbleLayout.childAlignment = TextAnchor.UpperLeft;
+            // Layer 2: #FFFFFF main white card surface.
+            var topGo = CreateUiObject("BubbleTopLayer", bubbleRt, uiLayer, out var topRt);
+            StretchFull(topRt);
+            var topImg = topGo.AddComponent<UiImage>();
+            topImg.sprite = bgRadius10Sprite;
+            topImg.type = UiImage.Type.Sliced;
+            topImg.color = StudentBubbleTopColor;
+            topImg.raycastTarget = false;
+            EnsureSkewComponent(topGo, OfficialSkewDegrees);
+            var topLe = topGo.AddComponent<LayoutElement>();
+            topLe.ignoreLayout = true;
+
+            // Bubble content horizontal layout: text column + unskewed right circular speaker button.
+            var bubbleLayout = bubbleGo.AddComponent<HorizontalLayoutGroup>();
+            bubbleLayout.padding = new RectOffset(36, 26, 20, 22);
+            bubbleLayout.spacing = 18f;
+            bubbleLayout.childAlignment = TextAnchor.MiddleLeft;
             bubbleLayout.childControlWidth = true;
             bubbleLayout.childControlHeight = true;
-            bubbleLayout.childForceExpandWidth = true;
+            bubbleLayout.childForceExpandWidth = false;
             bubbleLayout.childForceExpandHeight = false;
 
-            // Left pointer triangle pointing toward portrait
-            var pointerGo = CreateUiObject("BubblePointer", bubbleRt, uiLayer, out var pointerRt);
-            pointerRt.anchorMin = new Vector2(0f, 1f);
-            pointerRt.anchorMax = new Vector2(0f, 1f);
-            pointerRt.pivot = new Vector2(1f, 1f);
-            pointerRt.sizeDelta = new Vector2(10f, 16f);
-            pointerRt.anchoredPosition = new Vector2(1.5f, -26f);
-            var pointerImg = pointerGo.AddComponent<UiImage>();
-            pointerImg.sprite = leftPointerSprite;
-            pointerImg.color = StudentBubbleBgColor;
-            pointerImg.raycastTarget = false;
-            var pointerLe = pointerGo.AddComponent<LayoutElement>();
-            pointerLe.ignoreLayout = true;
+            var textColGo = CreateUiObject("TextColumn", bubbleRt, uiLayer, out var textColRt);
+            var textColLe = textColGo.AddComponent<LayoutElement>();
+            textColLe.minWidth = 0f;
+            textColLe.flexibleWidth = 1f;
+            var textColLayout = textColGo.AddComponent<VerticalLayoutGroup>();
+            textColLayout.spacing = 10f;
+            textColLayout.childAlignment = TextAnchor.UpperLeft;
+            textColLayout.childControlWidth = true;
+            textColLayout.childControlHeight = true;
+            textColLayout.childForceExpandWidth = true;
+            textColLayout.childForceExpandHeight = false;
 
-            // Header row: Name (#2D4664, 26px) + Club (#3B82C4, 20px) + optional right-aligned Voice Replay button
-            var headerRowGo = CreateUiObject("SpeakerHeader", bubbleRt, uiLayer, out var headerRowRt);
-            var headerRowLayout = headerRowGo.AddComponent<HorizontalLayoutGroup>();
-            headerRowLayout.spacing = 10f;
-            headerRowLayout.childAlignment = TextAnchor.MiddleLeft;
-            headerRowLayout.childControlWidth = true;
-            headerRowLayout.childControlHeight = true;
-            headerRowLayout.childForceExpandWidth = false;
-            headerRowLayout.childForceExpandHeight = false;
-
-            var nameGo = CreateUiObject("SpeakerName", headerRowRt, uiLayer, out _);
+            // Official student name only (36px Bold #37393C).
+            var nameGo = CreateUiObject("SpeakerName", textColRt, uiLayer, out _);
             var nameText = CreateStyledText(
                 nameGo,
-                entry.SpeakerName,
-                26,
+                string.Empty,
+                36,
                 FontStyle.Bold,
-                SpeakerNameColor,
+                StudentTextColor,
                 TextAnchor.MiddleLeft,
-                1.0f);
-            cardTexts.Add(nameText);
+                1.05f);
+            managedCardTexts.Add(nameText);
 
-            if (!string.IsNullOrEmpty(entry.SpeakerGroup))
-            {
-                var groupGo = CreateUiObject("SpeakerGroup", headerRowRt, uiLayer, out _);
-                var groupText = CreateStyledText(
-                    groupGo,
-                    entry.SpeakerGroup,
-                    20,
-                    FontStyle.Normal,
-                    SpeakerGroupColor,
-                    TextAnchor.MiddleLeft,
-                    1.0f);
-                cardTexts.Add(groupText);
-            }
-
-            if (entry.VoiceClip != null)
-            {
-                var spacerGo = CreateUiObject("HeaderSpacer", headerRowRt, uiLayer, out _);
-                var spacerLe = spacerGo.AddComponent<LayoutElement>();
-                spacerLe.minWidth = 12f;
-                spacerLe.flexibleWidth = 1f;
-
-                CreateVoiceReplayButton(headerRowRt, rowGo, entry.VoiceClip, isDarkTheme: false);
-            }
-
-            // Thin divider (rgba(44,69,101,0.12))
-            var dividerGo = CreateUiObject("HeaderDivider", bubbleRt, uiLayer, out _);
-            var dividerImg = dividerGo.AddComponent<UiImage>();
-            dividerImg.color = HeaderDividerColor;
-            dividerImg.raycastTarget = false;
-            var dividerLe = dividerGo.AddComponent<LayoutElement>();
-            dividerLe.minHeight = 2f;
-            dividerLe.preferredHeight = 2f;
-            dividerLe.flexibleHeight = 0f;
-
-            // Body text (#373737, 25px, lineSpacing 1.3f)
-            var bodyGo = CreateUiObject("DialogueBody", bubbleRt, uiLayer, out _);
+            // Dialogue body (31px Bold #37393C).
+            var bodyGo = CreateUiObject("DialogueBody", textColRt, uiLayer, out _);
             var bodyText = CreateStyledText(
                 bodyGo,
-                entry.Content,
-                25,
-                FontStyle.Normal,
-                StudentBodyTextColor,
+                string.Empty,
+                31,
+                FontStyle.Bold,
+                StudentTextColor,
                 TextAnchor.UpperLeft,
-                1.3f);
-            cardTexts.Add(bodyText);
+                1.32f);
+            managedCardTexts.Add(bodyText);
 
-            return rowGo;
+            var card = new LogCardView
+            {
+                CardType = EntryType.Character,
+                Root = rowGo,
+                RootRect = rowRt,
+                SpeakerNameText = nameText,
+                BodyText = bodyText,
+                MonogramText = monogramText,
+                PortraitBackingImage = backingImg,
+                AvatarImage = avatarImg,
+                AvatarAspectFitter = aspectFitter
+            };
+
+            AttachCircularVoiceButton(bubbleRt, card);
+            return card;
         }
 
-        private GameObject CreateChoiceRow(LogEntry entry)
+        private LogCardView BuildSenseiCard()
         {
             var uiLayer = contentRect.gameObject.layer;
-            var rowGo = CreateUiObject("ChoiceRow", contentRect, uiLayer, out var rowRt);
+            var rowGo = CreateUiObject("UIScenarioLog_Sensei", contentRect, uiLayer, out var rowRt);
             var rowLayout = rowGo.AddComponent<HorizontalLayoutGroup>();
-            rowLayout.padding = new RectOffset(160, 4, 2, 2);
+            rowLayout.padding = new RectOffset(204, 18, 2, 6);
             rowLayout.childAlignment = TextAnchor.UpperRight;
             rowLayout.childControlWidth = true;
             rowLayout.childControlHeight = true;
             rowLayout.childForceExpandWidth = true;
             rowLayout.childForceExpandHeight = false;
 
-            var bubbleGo = CreateUiObject("ChoiceBubble", rowRt, uiLayer, out var bubbleRt);
-            var bubbleImg = bubbleGo.AddComponent<UiImage>();
-            bubbleImg.color = ChoiceCardBgColor;
-            bubbleImg.sprite = roundedRectSprite;
-            bubbleImg.type = UiImage.Type.Sliced;
-            bubbleImg.raycastTarget = false;
+            var bubbleGo = CreateUiObject("SenseiBubble", rowRt, uiLayer, out var bubbleRt);
 
-            var bubbleShadow = bubbleGo.AddComponent<Shadow>();
-            bubbleShadow.effectColor = ChoiceShadowColor;
-            bubbleShadow.effectDistance = new Vector2(0f, -3f);
+            // Right-pointing Talk_Arrow: Common_Line_Dot rotated Z 45 deg (#334B65).
+            var arrowGo = CreateUiObject("Talk_Arrow", bubbleRt, uiLayer, out var arrowRt);
+            arrowRt.anchorMin = new Vector2(1f, 1f);
+            arrowRt.anchorMax = new Vector2(1f, 1f);
+            arrowRt.pivot = new Vector2(0.5f, 0.5f);
+            arrowRt.sizeDelta = new Vector2(28f, 28f);
+            arrowRt.anchoredPosition = new Vector2(6f, -48f);
+            arrowRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            var arrowImg = arrowGo.AddComponent<UiImage>();
+            arrowImg.sprite = lineDotSprite;
+            arrowImg.type = lineDotSprite != null ? UiImage.Type.Sliced : UiImage.Type.Simple;
+            arrowImg.color = SenseiCardBgColor;
+            arrowImg.raycastTarget = false;
+            var arrowLe = arrowGo.AddComponent<LayoutElement>();
+            arrowLe.ignoreLayout = true;
+
+            // Dual-layer 10 deg skewed deep-blue card (#334B65 body + #426487 clipped top bar).
+            var cardVisualGo = CreateUiObject("SenseiCardVisual", bubbleRt, uiLayer, out var cardVisualRt);
+            StretchFull(cardVisualRt);
+            var cardVisualImg = cardVisualGo.AddComponent<UiImage>();
+            cardVisualImg.sprite = bgRadius10Sprite;
+            cardVisualImg.type = UiImage.Type.Sliced;
+            cardVisualImg.color = SenseiCardBgColor;
+            cardVisualImg.raycastTarget = false;
+            EnsureSkewComponent(cardVisualGo, OfficialSkewDegrees);
+            var cardMask = cardVisualGo.AddComponent<Mask>();
+            cardMask.showMaskGraphic = true;
+            var cardVisualLe = cardVisualGo.AddComponent<LayoutElement>();
+            cardVisualLe.ignoreLayout = true;
+
+            var topBarGo = CreateUiObject("SenseiHeaderBar", cardVisualRt, uiLayer, out var topBarRt);
+            topBarRt.anchorMin = new Vector2(0f, 1f);
+            topBarRt.anchorMax = new Vector2(1f, 1f);
+            topBarRt.pivot = new Vector2(0.5f, 1f);
+            topBarRt.offsetMin = new Vector2(-32f, -64f);
+            topBarRt.offsetMax = new Vector2(32f, 0f);
+            var topBarImg = topBarGo.AddComponent<UiImage>();
+            topBarImg.color = SenseiHeaderBarColor;
+            topBarImg.raycastTarget = false;
 
             var bubbleLayout = bubbleGo.AddComponent<VerticalLayoutGroup>();
-            bubbleLayout.padding = new RectOffset(0, 0, 0, 14);
-            bubbleLayout.spacing = 10f;
+            bubbleLayout.padding = new RectOffset(34, 28, 12, 20);
+            bubbleLayout.spacing = 16f;
             bubbleLayout.childAlignment = TextAnchor.UpperLeft;
             bubbleLayout.childControlWidth = true;
             bubbleLayout.childControlHeight = true;
             bubbleLayout.childForceExpandWidth = true;
             bubbleLayout.childForceExpandHeight = false;
 
-            // Header strip (#426487) with #7CD0FF "老师" label
-            var stripGo = CreateUiObject("ChoiceHeaderStrip", bubbleRt, uiLayer, out var stripRt);
-            var stripImg = stripGo.AddComponent<UiImage>();
-            stripImg.color = ChoiceHeaderStripColor;
-            stripImg.sprite = topRoundedRectSprite;
-            stripImg.type = UiImage.Type.Sliced;
-            stripImg.raycastTarget = false;
-
-            var stripLayout = stripGo.AddComponent<HorizontalLayoutGroup>();
-            stripLayout.padding = new RectOffset(20, 16, 8, 8);
-            stripLayout.spacing = 10f;
-            stripLayout.childAlignment = TextAnchor.MiddleLeft;
-            stripLayout.childControlWidth = true;
-            stripLayout.childControlHeight = true;
-            stripLayout.childForceExpandWidth = false;
-            stripLayout.childForceExpandHeight = false;
-
-            var labelGo = CreateUiObject("SenseiLabel", stripRt, uiLayer, out _);
-            var labelLe = labelGo.AddComponent<LayoutElement>();
-            labelLe.flexibleWidth = 1f;
-            var labelText = CreateStyledText(
-                labelGo,
-                "老师",
-                23,
+            // White title ("老师" / MainControl.PlayerCallName, 36px Bold #FFFFFF).
+            var nameGo = CreateUiObject("SenseiName", bubbleRt, uiLayer, out _);
+            var nameLe = nameGo.AddComponent<LayoutElement>();
+            nameLe.minHeight = 44f;
+            var nameText = CreateStyledText(
+                nameGo,
+                MainControl.PlayerCallName,
+                36,
                 FontStyle.Bold,
-                ChoiceLabelColor,
+                Color.white,
                 TextAnchor.MiddleLeft,
                 1.0f);
-            cardTexts.Add(labelText);
+            managedCardTexts.Add(nameText);
 
-            if (entry.VoiceClip != null)
-            {
-                CreateVoiceReplayButton(stripRt, rowGo, entry.VoiceClip, isDarkTheme: true);
-            }
+            var bodyRowGo = CreateUiObject("SenseiBodyRow", bubbleRt, uiLayer, out var bodyRowRt);
+            var bodyRowLayout = bodyRowGo.AddComponent<HorizontalLayoutGroup>();
+            bodyRowLayout.spacing = 18f;
+            bodyRowLayout.childAlignment = TextAnchor.MiddleLeft;
+            bodyRowLayout.childControlWidth = true;
+            bodyRowLayout.childControlHeight = true;
+            bodyRowLayout.childForceExpandWidth = false;
+            bodyRowLayout.childForceExpandHeight = false;
 
-            // Body container with matching horizontal padding
-            var bodyWrapGo = CreateUiObject("ChoiceBodyWrap", bubbleRt, uiLayer, out var bodyWrapRt);
-            var bodyWrapLayout = bodyWrapGo.AddComponent<HorizontalLayoutGroup>();
-            bodyWrapLayout.padding = new RectOffset(20, 22, 0, 0);
-            bodyWrapLayout.childAlignment = TextAnchor.UpperLeft;
-            bodyWrapLayout.childControlWidth = true;
-            bodyWrapLayout.childControlHeight = true;
-            bodyWrapLayout.childForceExpandWidth = true;
-            bodyWrapLayout.childForceExpandHeight = false;
-
-            var bodyGo = CreateUiObject("ChoiceBody", bodyWrapRt, uiLayer, out _);
+            // Light gray-white choice text (33px #E6EBF3).
+            var bodyGo = CreateUiObject("SenseiBody", bodyRowRt, uiLayer, out _);
+            var bodyLe = bodyGo.AddComponent<LayoutElement>();
+            bodyLe.minWidth = 0f;
+            bodyLe.flexibleWidth = 1f;
             var bodyText = CreateStyledText(
                 bodyGo,
-                entry.Content,
-                25,
+                string.Empty,
+                33,
                 FontStyle.Normal,
-                ChoiceTextColor,
+                SenseiBodyTextColor,
                 TextAnchor.UpperLeft,
-                1.3f);
-            cardTexts.Add(bodyText);
+                1.32f);
+            managedCardTexts.Add(bodyText);
 
-            // Subtle right-edge accent bar (ignored by VerticalLayoutGroup)
-            var accentGo = CreateUiObject("RightAccentBar", bubbleRt, uiLayer, out var accentRt);
-            accentRt.anchorMin = new Vector2(1f, 0f);
-            accentRt.anchorMax = new Vector2(1f, 1f);
-            accentRt.pivot = new Vector2(1f, 0.5f);
-            accentRt.offsetMin = new Vector2(-4f, 8f);
-            accentRt.offsetMax = new Vector2(0f, -8f);
-            var accentImg = accentGo.AddComponent<UiImage>();
-            accentImg.color = ChoiceRightAccentColor;
-            accentImg.raycastTarget = false;
-            var accentLe = accentGo.AddComponent<LayoutElement>();
-            accentLe.ignoreLayout = true;
+            var card = new LogCardView
+            {
+                CardType = EntryType.Choice,
+                Root = rowGo,
+                RootRect = rowRt,
+                SpeakerNameText = nameText,
+                BodyText = bodyText
+            };
 
-            return rowGo;
+            AttachCircularVoiceButton(bodyRowRt, card);
+            return card;
         }
 
-        private GameObject CreateNarratorRow(LogEntry entry)
+        private LogCardView BuildSystemCard()
         {
             var uiLayer = contentRect.gameObject.layer;
-            var cardGo = CreateUiObject("NarratorCard", contentRect, uiLayer, out var cardRt);
-            var cardImg = cardGo.AddComponent<UiImage>();
-            cardImg.color = NarratorBgColor;
-            cardImg.sprite = roundedRectSprite;
-            cardImg.type = UiImage.Type.Sliced;
-            cardImg.raycastTarget = false;
+            var cardGo = CreateUiObject("UIScenarioLog_System", contentRect, uiLayer, out var cardRt);
 
-            var cardShadow = cardGo.AddComponent<Shadow>();
-            cardShadow.effectColor = NarratorShadowColor;
-            cardShadow.effectDistance = new Vector2(0f, -2f);
+            // Deep blue #2C4564 10 deg skewed horizontal bar.
+            var bgGo = CreateUiObject("SystemBarBg", cardRt, uiLayer, out var bgRt);
+            StretchFull(bgRt);
+            var bgImg = bgGo.AddComponent<UiImage>();
+            bgImg.sprite = bgRadius10Sprite;
+            bgImg.type = UiImage.Type.Sliced;
+            bgImg.color = SystemBarBgColor;
+            bgImg.raycastTarget = false;
+            EnsureSkewComponent(bgGo, OfficialSkewDegrees);
+            var bgLe = bgGo.AddComponent<LayoutElement>();
+            bgLe.ignoreLayout = true;
 
-            var cardLayout = cardGo.AddComponent<VerticalLayoutGroup>();
-            cardLayout.padding = new RectOffset(24, 22, 14, 14);
-            cardLayout.childAlignment = TextAnchor.UpperLeft;
+            var cardLayout = cardGo.AddComponent<HorizontalLayoutGroup>();
+            cardLayout.padding = new RectOffset(36, 26, 20, 20);
+            cardLayout.spacing = 18f;
+            cardLayout.childAlignment = TextAnchor.MiddleLeft;
             cardLayout.childControlWidth = true;
             cardLayout.childControlHeight = true;
-            cardLayout.childForceExpandWidth = true;
+            cardLayout.childForceExpandWidth = false;
             cardLayout.childForceExpandHeight = false;
 
-            // Left blue accent bar (#5B89B8)
-            var barGo = CreateUiObject("LeftAccentBar", cardRt, uiLayer, out var barRt);
-            barRt.anchorMin = new Vector2(0f, 0f);
-            barRt.anchorMax = new Vector2(0f, 1f);
-            barRt.pivot = new Vector2(0f, 0.5f);
-            barRt.offsetMin = new Vector2(0f, 6f);
-            barRt.offsetMax = new Vector2(5f, -6f);
-            var barImg = barGo.AddComponent<UiImage>();
-            barImg.color = NarratorAccentColor;
-            barImg.raycastTarget = false;
-            var barLe = barGo.AddComponent<LayoutElement>();
-            barLe.ignoreLayout = true;
+            // Pure white italic narration text (33px Italic #FFFFFF).
+            var bodyGo = CreateUiObject("SystemBody", cardRt, uiLayer, out _);
+            var bodyLe = bodyGo.AddComponent<LayoutElement>();
+            bodyLe.minWidth = 0f;
+            bodyLe.flexibleWidth = 1f;
+            var bodyText = CreateStyledText(
+                bodyGo,
+                string.Empty,
+                33,
+                FontStyle.Italic,
+                Color.white,
+                TextAnchor.MiddleLeft,
+                1.32f);
+            managedCardTexts.Add(bodyText);
 
-            if (entry.VoiceClip != null)
+            var card = new LogCardView
             {
-                var narratorRowGo = CreateUiObject("NarratorBodyRow", cardRt, uiLayer, out var narratorRowRt);
-                var narratorRowLayout = narratorRowGo.AddComponent<HorizontalLayoutGroup>();
-                narratorRowLayout.spacing = 14f;
-                narratorRowLayout.childAlignment = TextAnchor.UpperLeft;
-                narratorRowLayout.childControlWidth = true;
-                narratorRowLayout.childControlHeight = true;
-                narratorRowLayout.childForceExpandWidth = false;
-                narratorRowLayout.childForceExpandHeight = false;
+                CardType = EntryType.Narrator,
+                Root = cardGo,
+                RootRect = cardRt,
+                BodyText = bodyText
+            };
 
-                var bodyGo = CreateUiObject("NarratorBody", narratorRowRt, uiLayer, out _);
-                var bodyLe = bodyGo.AddComponent<LayoutElement>();
-                bodyLe.flexibleWidth = 1f;
-                var bodyText = CreateStyledText(
-                    bodyGo,
-                    entry.Content,
-                    24,
-                    FontStyle.Normal,
-                    NarratorTextColor,
-                    TextAnchor.UpperLeft,
-                    1.3f);
-                cardTexts.Add(bodyText);
-
-                CreateVoiceReplayButton(narratorRowRt, cardGo, entry.VoiceClip, isDarkTheme: false);
-            }
-            else
-            {
-                var bodyGo = CreateUiObject("NarratorBody", cardRt, uiLayer, out _);
-                var bodyText = CreateStyledText(
-                    bodyGo,
-                    entry.Content,
-                    24,
-                    FontStyle.Normal,
-                    NarratorTextColor,
-                    TextAnchor.UpperLeft,
-                    1.3f);
-                cardTexts.Add(bodyText);
-            }
-
-            return cardGo;
+            AttachCircularVoiceButton(cardRt, card);
+            return card;
         }
 
-        private void CreateVoiceReplayButton(Transform parent, GameObject cardRoot, AudioClip voiceClip, bool isDarkTheme)
+        private void AttachCircularVoiceButton(Transform parent, LogCardView card)
         {
-            if (parent == null || voiceClip == null)
-            {
-                return;
-            }
-
             var uiLayer = parent.gameObject.layer;
+            // Official circular white voice replay button (90 x 91.5, unskewed 0 deg).
             var btnGo = CreateUiObject("VoiceReplayButton", parent, uiLayer, out var btnRt);
             var btnLe = btnGo.AddComponent<LayoutElement>();
-            btnLe.minWidth = 106f;
-            btnLe.preferredWidth = 106f;
-            btnLe.minHeight = 36f;
-            btnLe.preferredHeight = 36f;
+            btnLe.minWidth = VoiceCircleWidth;
+            btnLe.preferredWidth = VoiceCircleWidth;
+            btnLe.minHeight = VoiceCircleHeight;
+            btnLe.preferredHeight = VoiceCircleHeight;
             btnLe.flexibleWidth = 0f;
             btnLe.flexibleHeight = 0f;
 
-            var btnImg = btnGo.AddComponent<UiImage>();
-            btnImg.color = Color.white;
-            btnImg.sprite = pillSprite != null ? pillSprite : roundedRectSprite;
-            btnImg.type = UiImage.Type.Sliced;
-            btnImg.raycastTarget = true;
+            var circleImg = btnGo.AddComponent<UiImage>();
+            circleImg.sprite = circleBtnSprite ?? pillSprite;
+            circleImg.type = circleBtnSprite != null ? UiImage.Type.Simple : UiImage.Type.Sliced;
+            circleImg.preserveAspect = circleBtnSprite != null;
+            circleImg.color = Color.white;
+            circleImg.raycastTarget = true;
 
             var btn = btnGo.AddComponent<Button>();
-            btn.targetGraphic = btnImg;
+            btn.targetGraphic = circleImg;
             btn.transition = Selectable.Transition.ColorTint;
             btn.navigation = new Navigation { mode = Navigation.Mode.None };
-            var btnColors = btn.colors;
-            btnColors.normalColor = Color.white;
-            btnColors.highlightedColor = new Color(0.92f, 0.96f, 1f, 1f);
-            btnColors.pressedColor = new Color(0.82f, 0.89f, 0.97f, 1f);
-            btnColors.selectedColor = Color.white;
-            btn.colors = btnColors;
+            var cb = btn.colors;
+            cb.normalColor = Color.white;
+            cb.highlightedColor = new Color(0.93f, 0.97f, 1f, 1f);
+            cb.pressedColor = new Color(0.84f, 0.91f, 0.98f, 1f);
+            cb.selectedColor = Color.white;
+            cb.fadeDuration = 0.06f;
+            btn.colors = cb;
 
-            var textGo = CreateUiObject("Label", btnRt, uiLayer, out var textRt);
-            StretchFull(textRt);
-            var labelText = CreateStyledText(
-                textGo,
-                "▶ 语音",
-                19,
-                FontStyle.Bold,
-                isDarkTheme ? Color.white : VoiceBtnLightTextColor,
-                TextAnchor.MiddleCenter,
-                1.0f);
-            labelText.horizontalOverflow = HorizontalWrapMode.Overflow;
-            cardTexts.Add(labelText);
+            // Inner speaker icon (Common_Option_Sound_Full, 64.5 x 48, unskewed).
+            var iconGo = CreateUiObject("SoundIcon", btnRt, uiLayer, out var iconRt);
+            iconRt.anchorMin = new Vector2(0.5f, 0.5f);
+            iconRt.anchorMax = new Vector2(0.5f, 0.5f);
+            iconRt.pivot = new Vector2(0.5f, 0.5f);
+            iconRt.sizeDelta = new Vector2(VoiceIconWidth, VoiceIconHeight);
+            iconRt.anchoredPosition = Vector2.zero;
 
-            var capturedClip = voiceClip;
-            btn.onClick.AddListener(() => OnVoiceReplayButtonClicked(capturedClip));
+            var iconImg = iconGo.AddComponent<UiImage>();
+            iconImg.sprite = soundIconSprite;
+            iconImg.color = VoiceIconIdleColor;
+            iconImg.preserveAspect = true;
+            iconImg.raycastTarget = false;
 
-            var binding = new VoiceReplayButtonBinding
-            {
-                CardRoot = cardRoot,
-                Clip = capturedClip,
-                Button = btn,
-                Background = btnImg,
-                Label = labelText,
-                IsDarkTheme = isDarkTheme
-            };
-            voiceReplayButtons.Add(binding);
+            var capturedCard = card;
+            btn.onClick.AddListener(() => OnVoiceReplayButtonClicked(capturedCard));
 
-            var sf = ResolveSoundFactory();
-            var isPlayingThis = sf != null && sf.ActiveReplayVoiceClip == capturedClip;
-            ApplyVoiceReplayButtonVisual(binding, isPlayingThis);
+            card.VoiceButtonRoot = btnGo;
+            card.VoiceButton = btn;
+            card.VoiceCircleImage = circleImg;
+            card.VoiceIconImage = iconImg;
+            card.VoiceIconRect = iconRt;
+
+            btnGo.SetActive(false);
         }
 
-        private void OnVoiceReplayButtonClicked(AudioClip clip)
+        private void OnVoiceReplayButtonClicked(LogCardView card)
         {
-            if (clip == null)
+            if (card == null || card.BoundVoiceClip == null)
             {
                 return;
             }
@@ -1340,7 +1509,7 @@ namespace ArisStudio
                 return;
             }
 
-            sf.ReplayVoiceClip(clip);
+            sf.ReplayVoiceClip(card.BoundVoiceClip);
             RefreshVoiceReplayButtonVisuals(force: true);
         }
 
@@ -1348,49 +1517,63 @@ namespace ArisStudio
         {
             var sf = ResolveSoundFactory();
             var activeClip = sf != null ? sf.ActiveReplayVoiceClip : null;
-            if (!force && activeClip == lastRenderedReplayClip)
+
+            // Animate pulse while any voice clip is actively replaying; otherwise only update on state change.
+            if (!force && activeClip == null && lastRenderedReplayClip == null)
             {
                 return;
             }
 
             lastRenderedReplayClip = activeClip;
-            for (var i = 0; i < voiceReplayButtons.Count; i++)
+            var pulsePhase = activeClip != null ? (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 7.5f)) : 0f;
+
+            for (var i = 0; i < activeCards.Count; i++)
             {
-                var binding = voiceReplayButtons[i];
-                if (binding == null || binding.Button == null) continue;
-                ApplyVoiceReplayButtonVisual(binding, activeClip != null && binding.Clip == activeClip);
+                var card = activeCards[i];
+                if (card == null || card.VoiceButtonRoot == null || !card.VoiceButtonRoot.activeSelf)
+                {
+                    continue;
+                }
+
+                var isPlaying = activeClip != null && card.BoundVoiceClip == activeClip;
+                ApplyVoiceReplayButtonVisual(card, isPlaying, pulsePhase);
             }
         }
 
-        private static void ApplyVoiceReplayButtonVisual(VoiceReplayButtonBinding binding, bool isPlaying)
+        private static void ApplyVoiceReplayButtonVisual(LogCardView card, bool isPlaying, float pulsePhase = 0f)
         {
-            if (binding == null || binding.Background == null) return;
+            if (card == null) return;
 
             if (isPlaying)
             {
-                binding.Background.color = VoiceBtnActiveBgColor;
-                if (binding.Label != null)
+                if (card.VoiceCircleImage != null)
                 {
-                    binding.Label.text = "■ 停止";
-                    binding.Label.color = Color.white;
+                    card.VoiceCircleImage.color = Color.Lerp(Color.white, VoiceCirclePlayingTint, 0.55f + 0.45f * pulsePhase);
                 }
-            }
-            else if (binding.IsDarkTheme)
-            {
-                binding.Background.color = VoiceBtnDarkBgColor;
-                if (binding.Label != null)
+                if (card.VoiceIconImage != null)
                 {
-                    binding.Label.text = "▶ 语音";
-                    binding.Label.color = Color.white;
+                    var brightSky = Color.Lerp(VoiceIconPlayingColor, Color.white, 0.18f * pulsePhase);
+                    card.VoiceIconImage.color = brightSky;
+                }
+                if (card.VoiceIconRect != null)
+                {
+                    var scale = 1f + 0.08f * pulsePhase;
+                    card.VoiceIconRect.localScale = new Vector3(scale, scale, 1f);
                 }
             }
             else
             {
-                binding.Background.color = VoiceBtnLightBgColor;
-                if (binding.Label != null)
+                if (card.VoiceCircleImage != null)
                 {
-                    binding.Label.text = "▶ 语音";
-                    binding.Label.color = VoiceBtnLightTextColor;
+                    card.VoiceCircleImage.color = Color.white;
+                }
+                if (card.VoiceIconImage != null)
+                {
+                    card.VoiceIconImage.color = VoiceIconIdleColor;
+                }
+                if (card.VoiceIconRect != null)
+                {
+                    card.VoiceIconRect.localScale = Vector3.one;
                 }
             }
         }
@@ -1405,7 +1588,7 @@ namespace ArisStudio
             float lineSpacing)
         {
             var uiText = go.AddComponent<Text>();
-            uiText.font = currentFont;
+            uiText.font = currentFont != null ? currentFont : ResolveFallbackFont();
             uiText.text = TextArea.NormalizeConnectedDashes(text, uiText.font);
             uiText.fontSize = fontSize;
             uiText.fontStyle = fontStyle;
@@ -1419,43 +1602,208 @@ namespace ArisStudio
             return uiText;
         }
 
-        private Sprite ResolveAvatarSprite(string speakerId)
+        private void BindStudentPortraitAsync(LogCardView card, string speakerId, string speakerName)
         {
+            if (card == null) return;
+
+            // Immediately show crisp monogram fallback with zero main-thread I/O blocking.
+            ShowMonogramFallback(card, speakerName);
+
             if (string.IsNullOrWhiteSpace(speakerId))
             {
-                return null;
+                return;
             }
 
             EnsureAvatarIndex();
-            if (avatarFileIndex.Count == 0)
+            if (avatarRelativePathIndex.Count == 0 || string.IsNullOrEmpty(indexedLocalDataPath))
             {
-                return null;
+                return;
             }
 
             var trimmedId = speakerId.Trim();
             var assetName = characterAssetResolver?.Invoke(trimmedId);
-            var cacheKey = string.IsNullOrWhiteSpace(assetName)
-                ? trimmedId
-                : $"{trimmedId}|{assetName.Trim()}";
-
-            if (avatarSpriteCache.TryGetValue(cacheKey, out var cached))
+            var relativeSubPath = FindAvatarRelativePath(assetName, trimmedId);
+            if (string.IsNullOrEmpty(relativeSubPath))
             {
-                return cached;
+                return;
             }
 
-            var resolvedPath = FindAvatarFilePath(assetName, trimmedId);
-            Sprite resolvedSprite = null;
-            if (!string.IsNullOrEmpty(resolvedPath))
+            if (!SafePathResolver.TryResolveUnderRoot(
+                    indexedLocalDataPath,
+                    relativeSubPath,
+                    out var requestUri,
+                    out _,
+                    out _))
             {
-                if (!avatarSpriteCache.TryGetValue(resolvedPath, out resolvedSprite))
+                return;
+            }
+
+            if (avatarSpriteCache.TryGetValue(requestUri, out var cachedSprite))
+            {
+                if (cachedSprite != null)
                 {
-                    resolvedSprite = LoadSpriteFromFile(resolvedPath);
-                    avatarSpriteCache[resolvedPath] = resolvedSprite;
+                    RuntimeAssetRegistry.Shared.TouchKey(AvatarAssetScope, requestUri);
+                    ApplyAvatarToCard(card, cachedSprite);
+                }
+                return;
+            }
+
+            if (avatarFailedUris.Contains(requestUri))
+            {
+                return;
+            }
+
+            if (!pendingAvatarWaiters.TryGetValue(requestUri, out var waiters))
+            {
+                waiters = new List<AvatarBindWaiter>(2);
+                pendingAvatarWaiters[requestUri] = waiters;
+            }
+
+            waiters.Add(new AvatarBindWaiter
+            {
+                Card = card,
+                BindVersion = card.BindVersion
+            });
+
+            if (queuedOrLoadingAvatarUris.Add(requestUri))
+            {
+                avatarLoadQueue.Enqueue(requestUri);
+                PumpAvatarLoadWorkers();
+            }
+        }
+
+        private void PumpAvatarLoadWorkers()
+        {
+            if (!gameObject.activeInHierarchy)
+            {
+                return;
+            }
+
+            while (activeAvatarLoaderCount < MaxConcurrentAvatarLoads && avatarLoadQueue.Count > 0)
+            {
+                var uri = avatarLoadQueue.Dequeue();
+                activeAvatarLoaderCount++;
+                StartCoroutine(LoadAvatarTextureRoutine(uri));
+            }
+        }
+
+        private IEnumerator LoadAvatarTextureRoutine(string requestUri)
+        {
+            var capturedScopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AvatarAssetScope);
+            Sprite resolvedSprite = null;
+
+            using (var request = UnityWebRequestTexture.GetTexture(requestUri, nonReadable: true))
+            {
+                inFlightAvatarRequests.Add(request);
+                yield return request.SendWebRequest();
+                inFlightAvatarRequests.Remove(request);
+
+                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(AvatarAssetScope, capturedScopeVersion))
+                {
+                    if (request.result == UnityWebRequest.Result.Success)
+                    {
+                        var staleTex = DownloadHandlerTexture.GetContent(request);
+                        RuntimeAssetRegistry.DestroyUnityObject(staleTex);
+                    }
+                    activeAvatarLoaderCount = Mathf.Max(0, activeAvatarLoaderCount - 1);
+                    yield break;
+                }
+
+                if (request.result == UnityWebRequest.Result.Success)
+                {
+                    var tex = DownloadHandlerTexture.GetContent(request);
+                    if (tex != null)
+                    {
+                        tex.wrapMode = TextureWrapMode.Clamp;
+                        tex.filterMode = FilterMode.Bilinear;
+                        resolvedSprite = Sprite.Create(
+                            tex,
+                            new Rect(0f, 0f, tex.width, tex.height),
+                            new Vector2(0.5f, 0.5f),
+                            100f);
+
+                        var handle = new AvatarAssetHandle
+                        {
+                            Sprite = resolvedSprite,
+                            Texture = tex
+                        };
+                        RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(AvatarAssetScope, requestUri, handle);
+                        avatarSpriteCache[requestUri] = resolvedSprite;
+                    }
+                    else
+                    {
+                        avatarFailedUris.Add(requestUri);
+                    }
+                }
+                else
+                {
+                    avatarFailedUris.Add(requestUri);
                 }
             }
 
-            avatarSpriteCache[cacheKey] = resolvedSprite;
-            return resolvedSprite;
+            queuedOrLoadingAvatarUris.Remove(requestUri);
+
+            if (pendingAvatarWaiters.TryGetValue(requestUri, out var waiters))
+            {
+                pendingAvatarWaiters.Remove(requestUri);
+                if (resolvedSprite != null)
+                {
+                    for (var i = 0; i < waiters.Count; i++)
+                    {
+                        var waiter = waiters[i];
+                        if (waiter.Card != null &&
+                            waiter.Card.Root != null &&
+                            waiter.Card.BindVersion == waiter.BindVersion)
+                        {
+                            ApplyAvatarToCard(waiter.Card, resolvedSprite);
+                        }
+                    }
+                }
+            }
+
+            activeAvatarLoaderCount = Mathf.Max(0, activeAvatarLoaderCount - 1);
+            PumpAvatarLoadWorkers();
+        }
+
+        private static void ShowMonogramFallback(LogCardView card, string speakerName)
+        {
+            if (card.PortraitBackingImage != null)
+            {
+                card.PortraitBackingImage.color = MonogramBackingColor;
+            }
+            if (card.AvatarImage != null)
+            {
+                card.AvatarImage.sprite = null;
+                card.AvatarImage.gameObject.SetActive(false);
+            }
+            if (card.MonogramText != null)
+            {
+                card.MonogramText.text = ExtractMonogram(speakerName);
+                card.MonogramText.gameObject.SetActive(true);
+            }
+        }
+
+        private static void ApplyAvatarToCard(LogCardView card, Sprite avatarSprite)
+        {
+            if (card == null || avatarSprite == null) return;
+
+            if (card.PortraitBackingImage != null)
+            {
+                card.PortraitBackingImage.color = PortraitBackingColor;
+            }
+            if (card.MonogramText != null)
+            {
+                card.MonogramText.gameObject.SetActive(false);
+            }
+            if (card.AvatarImage != null)
+            {
+                card.AvatarImage.sprite = avatarSprite;
+                card.AvatarImage.gameObject.SetActive(true);
+            }
+            if (card.AvatarAspectFitter != null && avatarSprite.rect.height > 0f)
+            {
+                card.AvatarAspectFitter.aspectRatio = avatarSprite.rect.width / avatarSprite.rect.height;
+            }
         }
 
         private void EnsureAvatarIndex()
@@ -1471,7 +1819,7 @@ namespace ArisStudio
 
             indexedLocalDataPath = normalizedDataPath;
             hasIndexedAvatarFolder = true;
-            avatarFileIndex.Clear();
+            avatarRelativePathIndex.Clear();
             ClearAvatarCache();
 
             if (string.IsNullOrEmpty(normalizedDataPath))
@@ -1480,12 +1828,17 @@ namespace ArisStudio
             }
 
             // Support both Data/Image/Avatar (project asset layout) and Data/Avatar (custom override).
-            IndexAvatarDirectory(Path.Combine(normalizedDataPath, "Image", "Avatar"));
-            IndexAvatarDirectory(Path.Combine(normalizedDataPath, "Avatar"));
+            IndexAvatarDirectory(normalizedDataPath, "Image/Avatar");
+            IndexAvatarDirectory(normalizedDataPath, "Avatar");
         }
 
-        private void IndexAvatarDirectory(string directoryPath)
+        private void IndexAvatarDirectory(string localRoot, string relativeDir)
         {
+            if (!SafePathResolver.TryResolveLocalFileUnderRoot(localRoot, relativeDir, out var directoryPath, out _))
+            {
+                return;
+            }
+
             if (string.IsNullOrEmpty(directoryPath) || !Directory.Exists(directoryPath))
             {
                 return;
@@ -1505,10 +1858,11 @@ namespace ArisStudio
                         continue;
                     }
 
+                    var fileName = Path.GetFileName(filePath);
                     var key = Path.GetFileNameWithoutExtension(filePath);
-                    if (!string.IsNullOrEmpty(key))
+                    if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(fileName))
                     {
-                        avatarFileIndex[key] = filePath;
+                        avatarRelativePathIndex[key] = $"{relativeDir}/{fileName}";
                     }
                 }
             }
@@ -1518,11 +1872,11 @@ namespace ArisStudio
             }
         }
 
-        private string FindAvatarFilePath(string assetName, string speakerId)
+        private string FindAvatarRelativePath(string assetName, string speakerId)
         {
             if (!string.IsNullOrWhiteSpace(assetName))
             {
-                var match = FindAvatarFileForToken(assetName.Trim());
+                var match = FindAvatarRelativePathForToken(assetName.Trim());
                 if (!string.IsNullOrEmpty(match))
                 {
                     return match;
@@ -1531,7 +1885,7 @@ namespace ArisStudio
 
             if (!string.IsNullOrWhiteSpace(speakerId))
             {
-                var match = FindAvatarFileForToken(speakerId.Trim());
+                var match = FindAvatarRelativePathForToken(speakerId.Trim());
                 if (!string.IsNullOrEmpty(match))
                 {
                     return match;
@@ -1541,7 +1895,7 @@ namespace ArisStudio
             return null;
         }
 
-        private string FindAvatarFileForToken(string rawToken)
+        private string FindAvatarRelativePathForToken(string rawToken)
         {
             if (string.IsNullOrWhiteSpace(rawToken))
             {
@@ -1559,21 +1913,20 @@ namespace ArisStudio
 
             for (var i = 0; i < candidates.Count; i++)
             {
-                var candidate = candidates[i];
-                if (TryLookupAvatarCandidate(candidate, out var path))
+                if (TryLookupAvatarCandidate(candidates[i], out var relPath))
                 {
-                    return path;
+                    return relPath;
                 }
             }
 
             return null;
         }
 
-        private bool TryLookupAvatarCandidate(string baseName, out string filePath)
+        private bool TryLookupAvatarCandidate(string baseName, out string relativeSubPath)
         {
             if (string.IsNullOrEmpty(baseName))
             {
-                filePath = null;
+                relativeSubPath = null;
                 return false;
             }
 
@@ -1592,102 +1945,48 @@ namespace ArisStudio
 
             for (var i = 0; i < patterns.Length; i++)
             {
-                if (avatarFileIndex.TryGetValue(patterns[i], out filePath))
+                if (avatarRelativePathIndex.TryGetValue(patterns[i], out relativeSubPath))
                 {
                     return true;
                 }
             }
 
-            filePath = null;
+            relativeSubPath = null;
             return false;
-        }
-
-        private Sprite LoadSpriteFromFile(string filePath)
-        {
-            try
-            {
-                var bytes = File.ReadAllBytes(filePath);
-                if (bytes == null || bytes.Length == 0)
-                {
-                    return null;
-                }
-
-                var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
-                {
-                    wrapMode = TextureWrapMode.Clamp,
-                    filterMode = FilterMode.Bilinear
-                };
-
-                if (!tex.LoadImage(bytes, true))
-                {
-                    Destroy(tex);
-                    return null;
-                }
-
-                var sprite = Sprite.Create(
-                    tex,
-                    new Rect(0f, 0f, tex.width, tex.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f);
-
-                loadedAvatarTextures.Add(tex);
-                loadedAvatarSprites.Add(sprite);
-                return sprite;
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning($"[DialogueLog] Failed to load avatar '{filePath}': {e.Message}");
-                return null;
-            }
         }
 
         private void ClearAvatarCache()
         {
+            StopAllCoroutines();
+            for (var i = 0; i < inFlightAvatarRequests.Count; i++)
+            {
+                var req = inFlightAvatarRequests[i];
+                if (req != null)
+                {
+                    req.Abort();
+                    req.Dispose();
+                }
+            }
+            inFlightAvatarRequests.Clear();
+            activeAvatarLoaderCount = 0;
+
+            avatarLoadQueue.Clear();
+            queuedOrLoadingAvatarUris.Clear();
+            pendingAvatarWaiters.Clear();
             avatarSpriteCache.Clear();
+            avatarFailedUris.Clear();
 
-            for (var i = 0; i < loadedAvatarSprites.Count; i++)
-            {
-                if (loadedAvatarSprites[i] != null)
-                {
-                    Destroy(loadedAvatarSprites[i]);
-                }
-            }
-            loadedAvatarSprites.Clear();
-
-            for (var i = 0; i < loadedAvatarTextures.Count; i++)
-            {
-                if (loadedAvatarTextures[i] != null)
-                {
-                    Destroy(loadedAvatarTextures[i]);
-                }
-            }
-            loadedAvatarTextures.Clear();
+            RuntimeAssetRegistry.Shared.ClearScope(AvatarAssetScope);
         }
 
         private static string NormalizeLocalDirectoryPath(string rawPath)
         {
-            if (string.IsNullOrWhiteSpace(rawPath))
+            if (string.IsNullOrWhiteSpace(rawPath) || SafePathResolver.IsHttpRoot(rawPath))
             {
                 return string.Empty;
             }
 
-            var trimmed = rawPath.Trim();
-            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            {
-                return string.Empty;
-            }
-
-            if (trimmed.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
-            {
-                trimmed = trimmed.Substring("file:///".Length);
-            }
-            else if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                trimmed = trimmed.Substring("file://".Length);
-            }
-
-            return trimmed;
+            return SafePathResolver.StripFileUriPrefix(rawPath);
         }
 
         private static string StripTrailingSuffixes(string value, string[] suffixes)
@@ -1766,32 +2065,52 @@ namespace ArisStudio
             }
         }
 
-        private void EnsureSprites()
+        private void EnsureSpritesLoaded()
         {
-            if (roundedRectSprite == null)
-            {
-                CreateRoundedSprite(32, 8, false, out roundedRectSprite, out roundedRectTexture);
-            }
-
-            if (topRoundedRectSprite == null)
-            {
-                CreateRoundedSprite(32, 8, true, out topRoundedRectSprite, out topRoundedRectTexture);
-            }
-
-            if (portraitRoundedSprite == null)
-            {
-                CreateRoundedSprite(24, 6, false, out portraitRoundedSprite, out portraitRoundedTexture);
-            }
+            if (popupBgSprite == null) popupBgSprite = LoadOwnedSprite(OfficialPopupBgResourceName, PopupBgBorder);
+            if (bgRadius20Sprite == null) bgRadius20Sprite = LoadOwnedSprite(OfficialPopupBg20ResourceName, PopupBg20Border);
+            if (bgRadius10Sprite == null) bgRadius10Sprite = LoadOwnedSprite(OfficialPopupBg10ResourceName, PopupBg10Border);
+            if (listInboxSprite == null) listInboxSprite = LoadOwnedSprite(OfficialListInboxResourceName, ListInboxBorder);
+            if (closeIconSprite == null) closeIconSprite = LoadOwnedSprite(OfficialCloseIconResourceName, Vector4.zero);
+            if (frameBgSprite == null) frameBgSprite = LoadOwnedSprite(OfficialFrameBgResourceName, Vector4.zero);
+            if (lineDotSprite == null) lineDotSprite = LoadOwnedSprite(OfficialLineDotResourceName, LineDotBorder);
+            if (circleBtnSprite == null) circleBtnSprite = LoadOwnedSprite(OfficialCircleBtnResourceName, Vector4.zero);
+            if (soundIconSprite == null) soundIconSprite = LoadOwnedSprite(OfficialSoundIconResourceName, Vector4.zero);
 
             if (pillSprite == null)
             {
                 CreateRoundedSprite(32, 14, false, out pillSprite, out pillTexture);
             }
+        }
 
-            if (leftPointerSprite == null)
+        private Sprite LoadOwnedSprite(string resourceName, Vector4 border)
+        {
+            var tex = Resources.Load<Texture2D>(resourceName);
+            if (tex == null) return null;
+
+            var clamped = border;
+            if (clamped.x + clamped.z >= tex.width)
             {
-                CreateLeftPointerSprite(16, 24, out leftPointerSprite, out leftPointerTexture);
+                clamped.x = 0f;
+                clamped.z = 0f;
             }
+            if (clamped.y + clamped.w >= tex.height)
+            {
+                clamped.y = 0f;
+                clamped.w = 0f;
+            }
+
+            var sprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0u,
+                SpriteMeshType.FullRect,
+                clamped);
+
+            ownedRuntimeSprites.Add(sprite);
+            return sprite;
         }
 
         private static void CreateRoundedSprite(int size, int radius, bool topOnly, out Sprite sprite, out Texture2D texture)
@@ -1846,43 +2165,6 @@ namespace ArisStudio
             );
         }
 
-        private static void CreateLeftPointerSprite(int width, int height, out Sprite sprite, out Texture2D texture)
-        {
-            texture = new Texture2D(width, height, TextureFormat.RGBA32, false)
-            {
-                wrapMode = TextureWrapMode.Clamp,
-                filterMode = FilterMode.Bilinear
-            };
-
-            var pixels = new Color32[width * height];
-            var halfHeight = height * 0.5f;
-            var slope = halfHeight / width;
-
-            for (var y = 0; y < height; y++)
-            {
-                var py = y + 0.5f;
-                var dy = Mathf.Abs(py - halfHeight);
-                for (var x = 0; x < width; x++)
-                {
-                    var px = x + 0.5f;
-                    var maxDy = px * slope;
-                    // Distance perpendicular to diagonal edge for smooth anti-aliasing
-                    var dist = (maxDy - dy) / Mathf.Sqrt(1f + slope * slope);
-                    var alpha = Mathf.Clamp01(dist + 0.5f);
-                    pixels[y * width + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
-                }
-            }
-
-            texture.SetPixels32(pixels);
-            texture.Apply(false, false);
-
-            sprite = Sprite.Create(
-                texture,
-                new Rect(0f, 0f, width, height),
-                new Vector2(0.5f, 0.5f),
-                100f);
-        }
-
         private static void DestroyGeneratedSprite(ref Sprite sprite, ref Texture2D texture)
         {
             if (sprite != null)
@@ -1896,6 +2178,33 @@ namespace ArisStudio
                 Destroy(texture);
                 texture = null;
             }
+        }
+
+        private static void GetVerticalSafeAreaInsets(float canvasHeight, out float topInset, out float bottomInset)
+        {
+            topInset = 0f;
+            bottomInset = 0f;
+            var sh = Screen.height;
+            if (sh <= 0 || canvasHeight <= 0f)
+            {
+                return;
+            }
+
+            var safe = Screen.safeArea;
+            if (safe.height <= 0f || (safe.yMin <= 0.5f && safe.yMax >= sh - 0.5f))
+            {
+                return;
+            }
+
+            bottomInset = Mathf.Max(0f, (safe.yMin / sh) * canvasHeight);
+            topInset = Mathf.Max(0f, ((sh - safe.yMax) / sh) * canvasHeight);
+        }
+
+        private static void EnsureSkewComponent(GameObject go, float degrees)
+        {
+            if (go == null) return;
+            var skew = go.GetComponent<UiSkewEffect>() ?? go.AddComponent<UiSkewEffect>();
+            skew.SkewDegrees = degrees;
         }
 
         private static GameObject CreateUiObject(string name, Transform parent, int layer, out RectTransform rectTransform)
@@ -1947,11 +2256,11 @@ namespace ArisStudio
             barRt.anchorMax = new Vector2(0.5f, 0.5f);
             barRt.pivot = new Vector2(0.5f, 0.5f);
             barRt.anchoredPosition = Vector2.zero;
-            barRt.sizeDelta = new Vector2(26f, 4f);
+            barRt.sizeDelta = new Vector2(28f, 4f);
             barRt.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
 
             var barImg = barGo.AddComponent<UiImage>();
-            barImg.color = HeaderTitleColor;
+            barImg.color = CloseIconNormalColor;
             barImg.raycastTarget = false;
         }
 

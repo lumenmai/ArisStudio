@@ -1,4 +1,5 @@
-﻿using UnityEngine;
+﻿using ArisStudio.Sound;
+using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
@@ -19,6 +20,7 @@ namespace ArisStudio
         private SelectButton cachedSelectButton;
         private ScreenSetting cachedScreenSetting;
         private SettingMenu cachedSettingMenu;
+        private SoundFactory cachedSoundFactory;
 
         private void Update()
         {
@@ -97,19 +99,21 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.A))
             {
-                if (autoButtonDefault.activeSelf)
+                if (autoButtonDefault != null && autoButtonDefault.activeSelf)
                 {
-                    mainControl.SetAuto(true);
+                    if (mainControl != null) mainControl.SetAuto(true);
                     autoButtonDefault.SetActive(false);
-                    autoButtonSelect.SetActive(true);
+                    if (autoButtonSelect != null) autoButtonSelect.SetActive(true);
+                    PlayUiClickSfx();
                     return;
                 }
 
-                if (autoButtonSelect.activeSelf)
+                if (autoButtonSelect != null && autoButtonSelect.activeSelf)
                 {
-                    mainControl.SetAuto(false);
-                    autoButtonDefault.SetActive(true);
+                    if (mainControl != null) mainControl.SetAuto(false);
+                    if (autoButtonDefault != null) autoButtonDefault.SetActive(true);
                     autoButtonSelect.SetActive(false);
+                    PlayUiClickSfx();
                     return;
                 }
             }
@@ -189,6 +193,16 @@ namespace ArisStudio
                    EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null;
         }
 
+        private void PlayUiClickSfx()
+        {
+            if (cachedSoundFactory == null)
+            {
+                cachedSoundFactory = FindObjectOfType<SoundFactory>(true);
+            }
+
+            cachedSoundFactory?.PlayUiClickSfx();
+        }
+
         private bool IsSelectChoiceActive()
         {
             if (cachedSelectButton == null)
@@ -198,25 +212,7 @@ namespace ArisStudio
                     : FindObjectOfType<SelectButton>(true);
             }
 
-            if (cachedSelectButton == null) return false;
-
-            if ((cachedSelectButton.button1 != null && cachedSelectButton.button1.gameObject.activeInHierarchy) ||
-                (cachedSelectButton.button21 != null && cachedSelectButton.button21.gameObject.activeInHierarchy) ||
-                (cachedSelectButton.button31 != null && cachedSelectButton.button31.gameObject.activeInHierarchy))
-            {
-                return true;
-            }
-
-            var activeChildButtons = cachedSelectButton.GetComponentsInChildren<Button>(false);
-            for (var i = 0; i < activeChildButtons.Length; i++)
-            {
-                if (activeChildButtons[i] != null && activeChildButtons[i].gameObject != cachedSelectButton.gameObject)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return cachedSelectButton != null && cachedSelectButton.IsSelecting;
         }
 
         private void ToggleFullScreen()
