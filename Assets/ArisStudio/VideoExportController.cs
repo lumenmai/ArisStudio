@@ -4,8 +4,10 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading;
+using ArisStudio.Core;
 using ArisStudio.ScreenEffect;
 using ArisStudio.Sound;
 using UnityEngine;
@@ -62,6 +64,14 @@ namespace ArisStudio
     {
         public static bool IsActive { get; private set; }
 
+        private const float MinPreloadSettleSeconds = 0.2f;
+        private const float MaxPreloadWaitSeconds = 15f;
+        private const float FallbackPreloadWaitSeconds = 1.5f;
+
+        private static bool preloadProbeResolved;
+        private static PropertyInfo preloadReadyProperty;
+        private static MethodInfo preloadReadyMethod;
+
         private MainControl mainControl;
         private VideoExportConfig config;
         private RenderTexture captureRT;
@@ -115,7 +125,7 @@ namespace ArisStudio
                 config.height = Mathf.Clamp(config.height > 0 ? config.height : 1080, 360, 2160) & ~1;
                 config.fps = Mathf.Clamp(config.fps > 0 ? config.fps : 60, 15, 60);
                 config.crf = Mathf.Clamp(config.crf > 0 ? config.crf : 18, 10, 35);
-                if (string.IsNullOrWhiteSpace(config.preset)) config.preset = "medium";
+                config.preset = SafePathResolver.NormalizeFfmpegPreset(config.preset, "medium");
                 config.autoSeconds = Mathf.Clamp(config.autoSeconds > 0f ? config.autoSeconds : 1.5f, 0.2f, 15f);
                 config.choiceDelaySeconds = Mathf.Clamp(config.choiceDelaySeconds > 0f ? config.choiceDelaySeconds : 2.0f, 0.2f, 10f);
                 config.tailSeconds = Mathf.Clamp(config.tailSeconds >= 0f ? config.tailSeconds : 6.4f, 0f, 15f);
@@ -191,10 +201,66 @@ namespace ArisStudio
 
             // Allow async UnityWebRequest local asset preloads (BG / Spr / BGM / SE / Voice / L2D) to settle.
             WriteStatus("loading", 0.05, "正在等待立绘、背景与音频预加载完成...");
-            var settleDeadline = Time.realtimeSinceStartup + 1.5f;
-            while (Time.realtimeSinceStartup < settleDeadline)
+            // Wait at least 2 frames so PreLoad coroutines have started before checking readiness.
+            yield return null;
+            yield return null;
+
+            var preloadWaitStart = Time.realtimeSinceStartup;
+            var hasPreloadProbe = TryCheckPreloadedAssetsReady(mainControl, out var initialAllReady);
+            if (hasPreloadProbe)
             {
-                yield return null;
+                var allReady = initialAllReady;
+                var preloadReadySettled = false;
+                while (true)
+                {
+                    if (mainControl == null || mainControl.VideoExportLoadFailed)
+                    {
+                        FailAndQuit("预加载剧本资源失败。");
+                        yield break;
+                    }
+
+                    var elapsed = Time.realtimeSinceStartup - preloadWaitStart;
+                    if (elapsed >= MinPreloadSettleSeconds && allReady)
+                    {
+                        // One extra settle frame so newly instantiated objects finish OnEnable/Start.
+                        yield return null;
+                        preloadReadySettled = true;
+                        break;
+                    }
+
+                    if (elapsed >= MaxPreloadWaitSeconds)
+                    {
+                        break;
+                    }
+
+                    yield return null;
+                    TryCheckPreloadedAssetsReady(mainControl, out allReady);
+                }
+
+                if (!preloadReadySettled)
+                {
+                    Debug.LogWarning($"[VideoExportController] Preload readiness wait timed out after {MaxPreloadWaitSeconds:F1}s; continuing export.");
+                }
+            }
+            else
+            {
+                var settleDeadline = preloadWaitStart + FallbackPreloadWaitSeconds;
+                while (Time.realtimeSinceStartup < settleDeadline)
+                {
+                    if (mainControl == null || mainControl.VideoExportLoadFailed)
+                    {
+                        FailAndQuit("预加载剧本资源失败。");
+                        yield break;
+                    }
+
+                    yield return null;
+                }
+            }
+
+            if (mainControl == null || mainControl.VideoExportLoadFailed)
+            {
+                FailAndQuit("预加载剧本资源失败。");
+                yield break;
             }
 
             var mainCam = Camera.main;
@@ -423,9 +489,10 @@ namespace ArisStudio
                 ffmpegVideoStderr = new StringBuilder();
                 writerError = null;
 
+                var safePreset = SafePathResolver.NormalizeFfmpegPreset(config.preset, "medium");
                 var args =
                     $"-y -loglevel warning -f rawvideo -pix_fmt rgba -s {config.width}x{config.height} -r {config.fps} -i pipe:0 " +
-                    $"-vf vflip -c:v libx264 -preset {config.preset} -crf {config.crf} -pix_fmt yuv420p -an \"{tempVideoPath}\"";
+                    $"-vf vflip -c:v libx264 -preset {safePreset} -crf {config.crf} -pix_fmt yuv420p -an {SafePathResolver.QuoteCommandArgument(tempVideoPath)}";
 
                 var psi = new ProcessStartInfo
                 {
@@ -609,8 +676,8 @@ namespace ArisStudio
             try
             {
                 var args =
-                    $"-y -loglevel warning -i \"{tempVideoPath}\" -i \"{tempWavPath}\" " +
-                    $"-c:v copy -c:a aac -b:a 192k -movflags +faststart -shortest \"{config.outputPath}\"";
+                    $"-y -loglevel warning -i {SafePathResolver.QuoteCommandArgument(tempVideoPath)} -i {SafePathResolver.QuoteCommandArgument(tempWavPath)} " +
+                    $"-c:v copy -c:a aac -b:a 192k -movflags +faststart -shortest {SafePathResolver.QuoteCommandArgument(config.outputPath)}";
 
                 var psi = new ProcessStartInfo
                 {
@@ -741,6 +808,66 @@ namespace ArisStudio
         {
             try { if (!string.IsNullOrEmpty(tempVideoPath) && File.Exists(tempVideoPath)) File.Delete(tempVideoPath); } catch { }
             try { if (!string.IsNullOrEmpty(tempWavPath) && File.Exists(tempWavPath)) File.Delete(tempWavPath); } catch { }
+        }
+
+        private static bool TryCheckPreloadedAssetsReady(MainControl control, out bool isReady)
+        {
+            isReady = false;
+            if (control == null)
+            {
+                return false;
+            }
+
+            if (!preloadProbeResolved)
+            {
+                preloadProbeResolved = true;
+                var type = typeof(MainControl);
+                const BindingFlags publicInstance = BindingFlags.Instance | BindingFlags.Public;
+                const BindingFlags anyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                preloadReadyProperty =
+                    type.GetProperty("AreAllPreloadedAssetsReady", publicInstance) ??
+                    type.GetProperty("ArePreloadedAssetsReady", publicInstance);
+
+                if (preloadReadyProperty != null && preloadReadyProperty.PropertyType != typeof(bool))
+                {
+                    preloadReadyProperty = null;
+                }
+
+                if (preloadReadyProperty == null)
+                {
+                    preloadReadyMethod =
+                        type.GetMethod("AreAllPreloadedAssetsReady", anyInstance, null, Type.EmptyTypes, null) ??
+                        type.GetMethod("ArePreloadedAssetsReady", anyInstance, null, Type.EmptyTypes, null);
+
+                    if (preloadReadyMethod != null && preloadReadyMethod.ReturnType != typeof(bool))
+                    {
+                        preloadReadyMethod = null;
+                    }
+                }
+            }
+
+            try
+            {
+                if (preloadReadyProperty != null)
+                {
+                    isReady = (bool)preloadReadyProperty.GetValue(control);
+                    return true;
+                }
+
+                if (preloadReadyMethod != null)
+                {
+                    isReady = (bool)preloadReadyMethod.Invoke(control, null);
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                preloadReadyProperty = null;
+                preloadReadyMethod = null;
+            }
+
+            return false;
         }
 
         private void OnDestroy()

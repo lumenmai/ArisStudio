@@ -1,0 +1,367 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace ArisStudio.Core
+{
+    /// <summary>
+    /// Security helper for validating relative script/asset paths against configured data roots,
+    /// preventing directory traversal (..), arbitrary local file probing, unauthorized external URLs (SSRF),
+    /// and unsafe external process command-line arguments.
+    /// </summary>
+    public static class SafePathResolver
+    {
+        private static readonly HashSet<string> AllowedFfmpegPresets = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ultrafast",
+            "superfast",
+            "veryfast",
+            "faster",
+            "fast",
+            "medium",
+            "slow",
+            "slower",
+            "veryslow"
+        };
+
+        public static bool IsHttpRoot(string rootPathOrUrl)
+        {
+            if (string.IsNullOrWhiteSpace(rootPathOrUrl))
+            {
+                return false;
+            }
+
+            var trimmed = rootPathOrUrl.Trim();
+            return trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Validates a relative path under <paramref name="baseDirOrUrl"/> and returns a safe URI for UnityWebRequest
+        /// plus the normalized local file path (when backed by the local filesystem).
+        /// Rejects embedded schemes (http://, file://, etc.), rooted paths, UNC paths, and '..' escapes.
+        /// </summary>
+        public static bool TryResolveUnderRoot(
+            string baseDirOrUrl,
+            string relativeSubPath,
+            out string resolvedRequestUri,
+            out string resolvedLocalPath,
+            out string error)
+        {
+            resolvedRequestUri = null;
+            resolvedLocalPath = null;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(baseDirOrUrl))
+            {
+                error = "Base directory is not configured.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(relativeSubPath))
+            {
+                error = "Asset relative path is empty.";
+                return false;
+            }
+
+            var cleanedRel = relativeSubPath.Trim().Trim('"');
+            if (cleanedRel.Length == 0)
+            {
+                error = "Asset relative path is empty.";
+                return false;
+            }
+
+            if (cleanedRel.IndexOf("://", StringComparison.Ordinal) >= 0 ||
+                cleanedRel.StartsWith("//", StringComparison.Ordinal) ||
+                cleanedRel.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                error = $"External URI or UNC path is not permitted in relative asset reference: '{cleanedRel}'.";
+                return false;
+            }
+
+            if (cleanedRel.IndexOf('\0') >= 0)
+            {
+                error = "Null byte in path is not permitted.";
+                return false;
+            }
+
+            // Reject drive-rooted or slash-rooted paths in untrusted relative arguments.
+            if (Path.IsPathRooted(cleanedRel) ||
+                cleanedRel.StartsWith("/", StringComparison.Ordinal) ||
+                cleanedRel.StartsWith("\\", StringComparison.Ordinal) ||
+                cleanedRel.IndexOf(':') >= 0)
+            {
+                error = $"Rooted path is not permitted in relative asset reference: '{cleanedRel}'.";
+                return false;
+            }
+
+            var normalizedSegments = cleanedRel.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (normalizedSegments.Length == 0)
+            {
+                error = "Asset relative path has no valid segments.";
+                return false;
+            }
+
+            for (var i = 0; i < normalizedSegments.Length; i++)
+            {
+                var seg = normalizedSegments[i];
+                if (seg == "." || seg == "..")
+                {
+                    error = $"Path traversal segment '{seg}' is not permitted in '{cleanedRel}'.";
+                    return false;
+                }
+            }
+
+            if (IsHttpRoot(baseDirOrUrl))
+            {
+                return TryResolveUnderHttpRoot(baseDirOrUrl.Trim(), normalizedSegments, out resolvedRequestUri, out error);
+            }
+
+            var localBase = StripFileUriPrefix(baseDirOrUrl.Trim());
+            if (string.IsNullOrWhiteSpace(localBase))
+            {
+                error = "Local base directory is invalid.";
+                return false;
+            }
+
+            try
+            {
+                var fullBase = Path.GetFullPath(localBase)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var relOsPath = string.Join(Path.DirectorySeparatorChar.ToString(), normalizedSegments);
+                var candidateFull = Path.GetFullPath(Path.Combine(fullBase, relOsPath));
+
+                var basePrefix = fullBase + Path.DirectorySeparatorChar;
+                var comparison = IsCaseInsensitivePlatform()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+
+                if (!candidateFull.StartsWith(basePrefix, comparison) &&
+                    !string.Equals(candidateFull, fullBase, comparison))
+                {
+                    error = $"Resolved path escapes base directory: '{cleanedRel}'.";
+                    return false;
+                }
+
+                resolvedLocalPath = candidateFull;
+                resolvedRequestUri = new Uri(candidateFull).AbsoluteUri;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"Invalid path '{cleanedRel}': {ex.Message}";
+                return false;
+            }
+        }
+
+        public static bool IsSafeRelativeSubpath(string relativeSubPath)
+        {
+            if (string.IsNullOrWhiteSpace(relativeSubPath))
+            {
+                return false;
+            }
+
+            var cleanedRel = relativeSubPath.Trim().Trim('"');
+            if (cleanedRel.Length == 0 || cleanedRel.IndexOf('\0') >= 0)
+            {
+                return false;
+            }
+
+            if (cleanedRel.IndexOf("://", StringComparison.Ordinal) >= 0 ||
+                cleanedRel.StartsWith("//", StringComparison.Ordinal) ||
+                cleanedRel.StartsWith("\\\\", StringComparison.Ordinal) ||
+                Path.IsPathRooted(cleanedRel) ||
+                cleanedRel.StartsWith("/", StringComparison.Ordinal) ||
+                cleanedRel.StartsWith("\\", StringComparison.Ordinal) ||
+                cleanedRel.IndexOf(':') >= 0)
+            {
+                return false;
+            }
+
+            var segments = cleanedRel.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < segments.Length; i++)
+            {
+                if (segments[i] == "." || segments[i] == "..")
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Convenience overload resolving a local filesystem path strictly confined under <paramref name="localBaseDir"/>.
+        /// </summary>
+        public static bool TryResolveUnderRoot(
+            string localBaseDir,
+            string relativeSubPath,
+            out string resolvedLocalPath)
+        {
+            return TryResolveLocalFileUnderRoot(localBaseDir, relativeSubPath, out resolvedLocalPath, out _);
+        }
+
+        /// <summary>
+        /// Resolves a local file path strictly confined under <paramref name="localBaseDir"/>.
+        /// Returns false if <paramref name="localBaseDir"/> is an HTTP URL or if traversal is attempted.
+        /// </summary>
+        public static bool TryResolveLocalFileUnderRoot(
+            string localBaseDir,
+            string relativeSubPath,
+            out string resolvedLocalPath,
+            out string error)
+        {
+            resolvedLocalPath = null;
+            if (IsHttpRoot(localBaseDir))
+            {
+                error = "Operation requires a local filesystem root.";
+                return false;
+            }
+
+            return TryResolveUnderRoot(localBaseDir, relativeSubPath, out _, out resolvedLocalPath, out error) &&
+                   !string.IsNullOrEmpty(resolvedLocalPath);
+        }
+
+        public static string StripFileUriPrefix(string pathOrUri)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrUri))
+            {
+                return string.Empty;
+            }
+
+            var trimmed = pathOrUri.Trim();
+            if (!trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed) && parsed.IsFile)
+            {
+                return parsed.LocalPath;
+            }
+
+            var withoutScheme = trimmed.Substring("file://".Length);
+            if (withoutScheme.Length >= 3 && withoutScheme[0] == '/' && withoutScheme[2] == ':')
+            {
+                return withoutScheme.Substring(1);
+            }
+
+            return withoutScheme;
+        }
+
+        public static string NormalizeFfmpegPreset(string preset, string fallback = "veryfast")
+        {
+            if (string.IsNullOrWhiteSpace(preset))
+            {
+                return fallback;
+            }
+
+            var trimmed = preset.Trim().ToLowerInvariant();
+            return AllowedFfmpegPresets.Contains(trimmed) ? trimmed : fallback;
+        }
+
+        /// <summary>
+        /// Safely quotes a single Windows/CommandLineToArgvW argument, escaping embedded quotes
+        /// and doubling trailing backslashes before closing or embedded quotes.
+        /// </summary>
+        public static string QuoteCommandArgument(string arg)
+        {
+            if (string.IsNullOrEmpty(arg))
+            {
+                return "\"\"";
+            }
+
+            var sb = new StringBuilder(arg.Length + 8);
+            sb.Append('"');
+            var backslashCount = 0;
+            for (var i = 0; i < arg.Length; i++)
+            {
+                var c = arg[i];
+                if (c == '\\')
+                {
+                    backslashCount++;
+                }
+                else if (c == '"')
+                {
+                    sb.Append('\\', backslashCount * 2 + 1);
+                    sb.Append('"');
+                    backslashCount = 0;
+                }
+                else
+                {
+                    if (backslashCount > 0)
+                    {
+                        sb.Append('\\', backslashCount);
+                        backslashCount = 0;
+                    }
+                    sb.Append(c);
+                }
+            }
+
+            if (backslashCount > 0)
+            {
+                sb.Append('\\', backslashCount * 2);
+            }
+
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        private static bool TryResolveUnderHttpRoot(
+            string httpBaseUrl,
+            string[] segments,
+            out string resolvedRequestUri,
+            out string error)
+        {
+            resolvedRequestUri = null;
+            error = null;
+
+            var normalizedBase = httpBaseUrl.EndsWith("/", StringComparison.Ordinal)
+                ? httpBaseUrl
+                : httpBaseUrl + "/";
+
+            if (!Uri.TryCreate(normalizedBase, UriKind.Absolute, out var baseUri) ||
+                (!string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+            {
+                error = $"Invalid HTTP base URL: '{httpBaseUrl}'.";
+                return false;
+            }
+
+            var escapedSegments = new string[segments.Length];
+            for (var i = 0; i < segments.Length; i++)
+            {
+                escapedSegments[i] = Uri.EscapeDataString(segments[i]);
+            }
+
+            var relUriText = string.Join("/", escapedSegments);
+            if (!Uri.TryCreate(baseUri, relUriText, out var combined) ||
+                !string.Equals(combined.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(combined.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+                combined.Port != baseUri.Port ||
+                !combined.AbsolutePath.StartsWith(baseUri.AbsolutePath, StringComparison.Ordinal))
+            {
+                error = "Resolved URL escaped configured HTTP data root.";
+                return false;
+            }
+
+            resolvedRequestUri = combined.AbsoluteUri;
+            return true;
+        }
+
+        private static bool IsCaseInsensitivePlatform()
+        {
+            var platform = Environment.OSVersion.Platform;
+            return platform == PlatformID.Win32NT ||
+                   platform == PlatformID.Win32Windows ||
+                   platform == PlatformID.Win32S ||
+                   platform == PlatformID.WinCE;
+        }
+    }
+}
