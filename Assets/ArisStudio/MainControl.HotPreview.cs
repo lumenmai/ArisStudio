@@ -263,151 +263,7 @@ namespace ArisStudio
 
                 try
                 {
-                    if (TryExtractZmcAnchor(tokens[0], out _))
-                    {
-                        HandleZmcCommand(trimmed, forceInstant: true);
-                        continue;
-                    }
-
-                    var cmd = tokens[0].ToLowerInvariant();
-                    switch (cmd)
-                    {
-                        case "bg":
-                            ReplayBgCommand(trimmed, tokens);
-                            break;
-
-                        case "spinebg":
-                            bgSprFactory?.SpineBgCommand(trimmed);
-                            break;
-
-                        case "cover":
-                            ReplayCoverCommand(tokens);
-                            break;
-
-                        case "bgs":
-                        case "l2d":
-                        {
-                            var l2dVerb = tokens.Length >= 2 ? tokens[1].ToLowerInvariant() : string.Empty;
-                            if (l2dVerb == "talk")
-                            {
-                                pendingL2dTalk = trimmed;
-                            }
-                            else if (l2dVerb == "wait" || l2dVerb == "hide" || l2dVerb == "clear" ||
-                                     l2dVerb == "idle" || l2dVerb == "show" || l2dVerb == "start" ||
-                                     l2dVerb == "pat" || l2dVerb == "anim" || l2dVerb == "state" ||
-                                     l2dVerb == "act")
-                            {
-                                pendingL2dTalk = null;
-                            }
-                            ReplayL2dCommand(trimmed, tokens);
-                            break;
-                        }
-
-                        case "bgm":
-                            ReplayBgmCommand(tokens);
-                            break;
-
-                        case "amb":
-                        case "ambience":
-                            ReplayAmbienceCommand(tokens);
-                            break;
-
-                        case "option":
-                            HandleOptionCommand(tokens, logToConsole: false);
-                            break;
-
-                        case "auto":
-                            if (tokens.Length >= 3 && tokens[1].Equals("select", StringComparison.OrdinalIgnoreCase))
-                            {
-                                var flag = tokens[2].ToLowerInvariant();
-                                if (flag == "on" || flag == "true") autoSelectEnabled = true;
-                                else if (flag == "off" || flag == "false") autoSelectEnabled = false;
-                            }
-                            break;
-
-                        case "spr":
-                            ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: true, isImplicitSCommand: false);
-                            break;
-
-                        case "s":
-                            ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: false);
-                            break;
-
-                        case "text":
-                            ReplayTextCommand(tokens);
-                            break;
-
-                        case "txt":
-                        case "t":
-                        case "tc":
-                            sprFactory?.DimAllActiveCharacters();
-                            pendingL2dTalk = null;
-                            break;
-
-                        case "th":
-                            if (tokens.Length > 1)
-                            {
-                                sprFactory?.TextWithHl(tokens[1]);
-                            }
-                            pendingL2dTalk = null;
-                            break;
-
-                        case "end":
-                        case "changetxt":
-                        case "wait":
-                        case "jump":
-                        case "st":
-                        case "stm":
-                        case "str":
-                        case "button":
-                        case "buttons":
-                        case "banner":
-                        case "banner2":
-                        case "nextepisode":
-                            pendingL2dTalk = null;
-                            break;
-
-                        case "load":
-                        case "char":
-                        case "target":
-                        case "bookmark":
-                        case "loop":
-                        case "user":
-                        case "label":
-                        case "screen":
-                        case "curtain":
-                        case "speedline":
-                        case "smoke":
-                        case "dust":
-                        case "snow":
-                        case "rain":
-                        case "se":
-                        case "voice":
-                        case "at":
-                        case "delay":
-                        case "cam":
-                        case "camera":
-                        case "transition":
-                        case "trans":
-                        case "video":
-                        case "ui":
-                            break;
-
-                        case "fx":
-                        case "bgfx":
-                        case "filter":
-                            // Collected in source order so `fx show wave` / `filter ...` and their
-                            // later clears cancel each other exactly as they would during live playback.
-                            fxReplayCommands.Add(trimmed);
-                            break;
-
-                        default:
-                            if (tokens.Length >= 2)
-                            {
-                                ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: true);
-                            }
-                            break;
-                    }
+                    ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, 0);
                 }
                 catch (Exception e)
                 {
@@ -425,6 +281,267 @@ namespace ArisStudio
                 voiceTriggeredInCurrentBeat = true;
             }
         }
+
+        // Matches ScriptPreprocessor's delayed-wrapper expansion depth; deeper nesting is dropped.
+        private const int MaxReplayDelayedNesting = 4;
+
+        // Replays one already-tokenized source line onto the persistent stage state.
+        // Delayed wrappers (`at <sec> <inner>` / `delay <sec> <inner>`, possibly nested) recurse
+        // back into this dispatcher, so a hot-preview jump keeps every persistent change a delayed
+        // cue would have made; transient cues (se / voice / cam / transition / video / wait ...)
+        // stay skipped exactly as in the non-delayed replay path.
+        private void ReplayStageStateLine(
+            string trimmed,
+            string[] tokens,
+            List<string> fxReplayCommands,
+            ref string pendingL2dTalk,
+            int delayedNestingDepth)
+        {
+            if (TryExtractZmcAnchor(tokens[0], out _))
+            {
+                HandleZmcCommand(trimmed, forceInstant: true);
+                return;
+            }
+
+            var cmd = tokens[0].ToLowerInvariant();
+            switch (cmd)
+            {
+                case "bg":
+                    ReplayBgCommand(trimmed, tokens);
+                    break;
+
+                case "spinebg":
+                    bgSprFactory?.SpineBgCommand(trimmed);
+                    break;
+
+                case "cover":
+                    ReplayCoverCommand(tokens);
+                    break;
+
+                case "bgs":
+                case "l2d":
+                {
+                    var l2dVerb = tokens.Length >= 2 ? tokens[1].ToLowerInvariant() : string.Empty;
+                    if (l2dVerb == "talk")
+                    {
+                        pendingL2dTalk = trimmed;
+                    }
+                    else if (l2dVerb == "wait" || l2dVerb == "hide" || l2dVerb == "clear" ||
+                             l2dVerb == "idle" || l2dVerb == "show" || l2dVerb == "start" ||
+                             l2dVerb == "pat" || l2dVerb == "anim" || l2dVerb == "state" ||
+                             l2dVerb == "act")
+                    {
+                        pendingL2dTalk = null;
+                    }
+                    ReplayL2dCommand(trimmed, tokens);
+                    break;
+                }
+
+                case "bgm":
+                    ReplayBgmCommand(tokens);
+                    break;
+
+                case "amb":
+                case "ambience":
+                    ReplayAmbienceCommand(tokens);
+                    break;
+
+                case "option":
+                    HandleOptionCommand(tokens, logToConsole: false);
+                    break;
+
+                case "auto":
+                    if (tokens.Length >= 3 && tokens[1].Equals("select", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var flag = tokens[2].ToLowerInvariant();
+                        if (flag == "on" || flag == "true") autoSelectEnabled = true;
+                        else if (flag == "off" || flag == "false") autoSelectEnabled = false;
+                    }
+                    break;
+
+                case "spr":
+                    ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: true, isImplicitSCommand: false);
+                    break;
+
+                case "s":
+                    ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: false);
+                    break;
+
+                case "text":
+                    ReplayTextCommand(tokens);
+                    break;
+
+                case "txt":
+                case "t":
+                case "tc":
+                    sprFactory?.DimAllActiveCharacters();
+                    pendingL2dTalk = null;
+                    break;
+
+                case "th":
+                    if (tokens.Length > 1)
+                    {
+                        sprFactory?.TextWithHl(tokens[1]);
+                    }
+                    pendingL2dTalk = null;
+                    break;
+
+                case "end":
+                case "changetxt":
+                case "wait":
+                case "jump":
+                case "st":
+                case "stm":
+                case "str":
+                case "button":
+                case "buttons":
+                case "banner":
+                case "banner2":
+                case "nextepisode":
+                    pendingL2dTalk = null;
+                    break;
+
+                case "load":
+                case "char":
+                case "target":
+                case "bookmark":
+                case "loop":
+                case "user":
+                case "label":
+                case "screen":
+                case "curtain":
+                case "speedline":
+                case "smoke":
+                case "dust":
+                case "snow":
+                case "rain":
+                case "se":
+                case "voice":
+                case "cam":
+                case "camera":
+                case "transition":
+                case "trans":
+                case "video":
+                case "ui":
+                    break;
+
+                case "at":
+                case "delay":
+                    // `at <sec> <inner>` / `delay <sec> <inner>` are deferred wrappers, not stage state.
+                    // Unwrap them and re-dispatch the inner command so a hot-preview jump past a
+                    // delayed persistent change (`at 0.3 s aru state 05`, `at 0.5 fx show rain`,
+                    // `delay 0.2 bgm play ...`) still lands on the state live playback would have.
+                    ReplayDelayedSubCommands(trimmed, fxReplayCommands, ref pendingL2dTalk, delayedNestingDepth);
+                    break;
+
+                case "fx":
+                case "bgfx":
+                case "filter":
+                    // Collected in source order so `fx show wave` / `filter ...` and their
+                    // later clears cancel each other exactly as they would during live playback.
+                    fxReplayCommands.Add(trimmed);
+                    break;
+
+                default:
+                    if (tokens.Length >= 2)
+                    {
+                        ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: true);
+                    }
+                    break;
+            }
+        }
+
+        private void ReplayDelayedSubCommands(
+            string trimmed,
+            List<string> fxReplayCommands,
+            ref string pendingL2dTalk,
+            int delayedNestingDepth)
+        {
+            if (delayedNestingDepth >= MaxReplayDelayedNesting)
+            {
+                return;
+            }
+
+            if (!TrySplitReplayDelayedCommand(trimmed, out var subCommand))
+            {
+                return;
+            }
+
+            if (IsBlockedDelayedSubCommand(subCommand))
+            {
+                // Same guard rail as live playback: flow-control / blocking sub commands are
+                // rejected inside at/delay, so replay must not apply them either.
+                return;
+            }
+
+            var subTokens = CommandTokenizer.SplitValues(subCommand);
+            if (subTokens.Length == 0)
+            {
+                return;
+            }
+
+            ReplayStageStateLine(subCommand, subTokens, fxReplayCommands, ref pendingL2dTalk, delayedNestingDepth + 1);
+        }
+
+        // Mirrors ScriptPreprocessor.TrySplitDelayedCommand for already-expanded script lines:
+        // splits `<at|delay> <sec> <inner>`, and rejects malformed wrappers defensively so a
+        // typo like `at` or `at 0.3` can never be replayed as if it were stage state.
+        private static bool TrySplitReplayDelayedCommand(string line, out string subCommand)
+        {
+            subCommand = string.Empty;
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            var keywordEnd = 0;
+            while (keywordEnd < line.Length && !char.IsWhiteSpace(line[keywordEnd]))
+            {
+                keywordEnd++;
+            }
+
+            var keyword = line.Substring(0, keywordEnd);
+            if (!keyword.Equals("at", StringComparison.OrdinalIgnoreCase) &&
+                !keyword.Equals("delay", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var i = keywordEnd;
+            while (i < line.Length && char.IsWhiteSpace(line[i]))
+            {
+                i++;
+            }
+            if (i >= line.Length)
+            {
+                return false;
+            }
+
+            var secStart = i;
+            while (i < line.Length && !char.IsWhiteSpace(line[i]))
+            {
+                i++;
+            }
+
+            var secStr = line.Substring(secStart, i - secStart);
+            if (!float.TryParse(secStr, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                return false;
+            }
+
+            while (i < line.Length && char.IsWhiteSpace(line[i]))
+            {
+                i++;
+            }
+            if (i >= line.Length)
+            {
+                return false;
+            }
+
+            subCommand = line.Substring(i).Trim();
+            return subCommand.Length > 0;
+        }
+
 
         private void ReplayFxCommands(List<string> fxCommands)
         {
