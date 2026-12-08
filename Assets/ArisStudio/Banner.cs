@@ -18,8 +18,12 @@ namespace ArisStudio
         private const float BorderInsetPx = 28f;
         private const float BorderThicknessPx = 2f;
         private const float TitleFrameInsetPx = 37.5f; // Official 50px @ 1440p -> 37.5px @ 1080p
+        private const float TitleFramePpuMultiplier = 4f / 3f; // Scale 1440p 9-slice border accurately for 1080p
         private const float TitleEffectStartTime = 0.1833f;
         private const float PatternMaxAlpha = 0.90f;
+        private const int OfficialMainTitleFontSize = 82;
+        private const int OfficialSubtitleFontSize = 46;
+        private const float OfficialBannerBarHeight = 290f;
 
         private const string TitleFrameResourceName = "Scenario_Title_Frame";
         private const string FxLineResourceName = "FX_TEX_Gra_W_Line_01";
@@ -28,6 +32,8 @@ namespace ArisStudio
         private const string AdditiveShaderName = "ArisStudio/UIAdditive";
 
         private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
+        private static readonly Color OfficialMainTitleColor = new Color(70f / 255f, 99f / 255f, 153f / 255f, 1f); // #466399
+        private static readonly Color OfficialSubtitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 0.502f); // #2D4664 @ 0.502
         private static readonly Color NumberLineOfficialColor = new Color(1f, 228f / 255f, 1f / 255f, 0.90f); // #FFE401 @ 0.90
         private static readonly Color LoopTriangleColor = new Color(230f / 255f, 206f / 255f, 64f / 255f, 1f); // #E6CE40
         private static readonly Color[] BurstTrianglePalette =
@@ -75,6 +81,43 @@ namespace ArisStudio
         private void Awake()
         {
             EnsureCanvasGroup();
+            ApplyOfficialBannerVisualStyle();
+        }
+
+        private void ApplyOfficialBannerVisualStyle()
+        {
+            ApplyBannerBarHeight(b1);
+            ApplyBannerBarHeight(b2);
+
+            ApplyMainTitleStyle(t1);
+            ApplyMainTitleStyle(t22);
+
+            if (t21 != null)
+            {
+                t21.fontSize = OfficialSubtitleFontSize;
+                t21.fontStyle = FontStyle.Bold;
+                t21.color = OfficialSubtitleColor;
+                t21.verticalOverflow = VerticalWrapMode.Overflow;
+            }
+        }
+
+        private static void ApplyBannerBarHeight(GameObject barGo)
+        {
+            if (barGo == null) return;
+            var rt = barGo.GetComponent<RectTransform>();
+            if (rt != null)
+            {
+                rt.sizeDelta = new Vector2(rt.sizeDelta.x, OfficialBannerBarHeight);
+            }
+        }
+
+        private static void ApplyMainTitleStyle(Text txt)
+        {
+            if (txt == null) return;
+            txt.fontSize = OfficialMainTitleFontSize;
+            txt.fontStyle = FontStyle.Bold;
+            txt.color = OfficialMainTitleColor;
+            txt.verticalOverflow = VerticalWrapMode.Overflow;
         }
 
         private void OnDisable()
@@ -279,6 +322,7 @@ namespace ArisStudio
             if (blur != null) blur.SetActive(false);
 
             EnsureCanvasGroup().alpha = 1f;
+            ApplyOfficialBannerVisualStyle();
             isNextEpisodeMode = isNextEpisode;
             IsAutoClosing = isNextEpisode;
             IsIntroFinished = false;
@@ -534,7 +578,7 @@ namespace ArisStudio
                 }
                 else
                 {
-                    SetGraphicAlpha(numberText, numberAlpha);
+                    SetGraphicAlpha(numberText, numberAlpha * OfficialSubtitleColor.a);
                 }
             }
 
@@ -973,7 +1017,7 @@ namespace ArisStudio
             }
             else if (numberText != null)
             {
-                SetGraphicAlpha(numberText, labelAlpha);
+                SetGraphicAlpha(numberText, labelAlpha * OfficialSubtitleColor.a);
             }
 
             if (titleText != null)
@@ -1023,7 +1067,8 @@ namespace ArisStudio
             while (elapsed < TitleFadeOutDuration)
             {
                 elapsed += Time.deltaTime;
-                cg.alpha = Mathf.Lerp(startAlpha, 0f, Mathf.Clamp01(elapsed / TitleFadeOutDuration));
+                var progress = Mathf.Clamp01(elapsed / TitleFadeOutDuration);
+                cg.alpha = startAlpha * (1f - progress * progress);
                 yield return null;
             }
 
@@ -1288,7 +1333,7 @@ namespace ArisStudio
                 var img = decoGo.GetComponent<UnityEngine.UI.Image>();
                 img.sprite = titleFrame;
                 img.type = UnityEngine.UI.Image.Type.Sliced;
-                img.pixelsPerUnitMultiplier = 1f;
+                img.pixelsPerUnitMultiplier = TitleFramePpuMultiplier;
                 img.color = Color.white;
                 img.raycastTarget = false;
 

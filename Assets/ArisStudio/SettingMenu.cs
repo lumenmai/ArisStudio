@@ -9,18 +9,47 @@ namespace ArisStudio
     {
         public GameObject settingArea;
         private SoundFactory soundFactory;
+        private OfficialTopBarPopup topBarPopup;
 
         private void Start()
         {
             ResolveSoundFactory();
             AttachAutoClickSfx("Auto/Default");
             AttachAutoClickSfx("Auto/Select");
+            EnsureTopBarPopup();
         }
 
         public void ChangeMenuState()
         {
             ResolveSoundFactory()?.PlayUiClickSfx();
-            settingArea.SetActive(!settingArea.activeSelf);
+            var popup = EnsureTopBarPopup();
+
+            if (settingArea != null && settingArea.activeSelf)
+            {
+                settingArea.SetActive(false);
+                popup?.CloseMenuPopup();
+                return;
+            }
+
+            if (popup != null)
+            {
+                popup.ToggleMenuPopup();
+            }
+            else if (settingArea != null)
+            {
+                settingArea.SetActive(!settingArea.activeSelf);
+            }
+        }
+
+        private OfficialTopBarPopup EnsureTopBarPopup()
+        {
+            if (topBarPopup == null)
+            {
+                topBarPopup = GetComponent<OfficialTopBarPopup>() ?? gameObject.AddComponent<OfficialTopBarPopup>();
+            }
+
+            topBarPopup.Initialize(this, settingArea);
+            return topBarPopup;
         }
 
         public void Change2Preview()

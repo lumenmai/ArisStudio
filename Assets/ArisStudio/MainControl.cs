@@ -158,6 +158,9 @@ namespace ArisStudio
         private string lastExternalScriptUri;
         private string lastExternalScriptPath;
         private ScriptPickerUI scriptPickerUI;
+        private OfficialTopBarPopup topBarPopup;
+        private string skipPopupTitle = string.Empty;
+        private string skipPopupSummary = string.Empty;
         private volatile string currentScriptName = string.Empty;
         private volatile int currentSourceLineNumber;
         private int totalSourceLines;
@@ -178,6 +181,19 @@ namespace ArisStudio
         public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
         public bool HasReachedEndCommand => hasReachedEndCommand;
         public bool VideoExportLoadFailed => videoExportLoadFailed;
+        public bool IsShowScriptOnSelection => optionShowScriptOnSelection;
+        public bool IsUiMenuHiddenByScript => uiMenuHidden;
+        public bool IsUiTextHiddenByScript => uiTextHidden;
+        public bool IsTopBarPopupOpen => topBarPopup != null && topBarPopup.IsAnyModalOrMenuOpen;
+
+        public void RegisterTopBarPopup(OfficialTopBarPopup popup)
+        {
+            topBarPopup = popup;
+            if (topBarPopup != null && textArea != null && textArea.ActiveFont != null)
+            {
+                topBarPopup.SetFont(textArea.ActiveFont);
+            }
+        }
 
         private string localDataRootPath;
         private string textDataPath;
@@ -292,6 +308,7 @@ namespace ArisStudio
                 {
                     dialogueLog?.SetFont(f);
                     subtitleOverlay?.SetFont(f);
+                    topBarPopup?.SetFont(f);
                 };
                 textArea.OnDialogueDisplayed += (n, g, c) => dialogueLog?.AddDialogue(pendingSpeakerId, n, g, c);
                 textArea.OnAutoSecondsChanged += sec => autoSeconds = sec;
@@ -313,11 +330,18 @@ namespace ArisStudio
 
             SetupLogSidebarButton(settingAreaGo);
 
+            if (topBarPopup == null && settingMenu != null)
+            {
+                topBarPopup = settingMenu.GetComponent<OfficialTopBarPopup>() ?? settingMenu.gameObject.AddComponent<OfficialTopBarPopup>();
+                topBarPopup.Initialize(settingMenu, settingAreaGo, this);
+            }
+
             ScreenSetting.KeepCursorVisiblePredicate = () =>
                 (settingAreaGo != null && settingAreaGo.activeSelf) ||
                 (debugConsole != null && debugConsole.gameObject.activeSelf) ||
                 isSelecting ||
-                IsDialogueLogOpen;
+                IsDialogueLogOpen ||
+                IsTopBarPopupOpen;
         }
 
         private void SetupLogSidebarButton(GameObject settingArea)
@@ -555,7 +579,7 @@ namespace ArisStudio
 
         public void SetPlay()
         {
-            if (IsDialogueLogOpen || IsPendingStartupReplay)
+            if (IsDialogueLogOpen || IsPendingStartupReplay || IsTopBarPopupOpen)
             {
                 return;
             }
@@ -599,11 +623,29 @@ namespace ArisStudio
                 StopPreviousBeatVoice();
             }
             voiceTriggeredInCurrentBeat = false;
+            RestoreFrontUiForDialogueBeat();
+        }
+
+        private void RestoreFrontUiForDialogueBeat()
+        {
+            if (topBarPopup != null && topBarPopup.IsFrontUiHidden)
+            {
+                topBarPopup.RestoreFrontUi(playSfx: false);
+            }
+
+            if (uiHotkeyHidden)
+            {
+                uiHotkeyHidden = false;
+                if (menuGo != null && !uiMenuHidden)
+                {
+                    SetMenuVisibleImmediate(true);
+                }
+            }
         }
 
         public void FastForwardStep()
         {
-            if (IsDialogueLogOpen || isSelecting || IsPendingStartupReplay)
+            if (IsDialogueLogOpen || isSelecting || IsPendingStartupReplay || IsTopBarPopupOpen)
             {
                 return;
             }
@@ -2227,6 +2269,8 @@ namespace ArisStudio
 
             targetList.Clear();
             bookmarkList.Clear();
+            skipPopupTitle = string.Empty;
+            skipPopupSummary = string.Empty;
             loadedAssetSignatures.Clear();
             expandedToSourceLine = Array.Empty<int>();
             currentSourceLineNumber = 0;
@@ -2626,6 +2670,7 @@ namespace ArisStudio
 
             if (texts != null)
             {
+                var seenLoadEnd = false;
                 for (var lineIndex = 0; lineIndex < texts.Length; lineIndex++)
                 {
                     var text = texts[lineIndex].Trim();
@@ -2673,14 +2718,28 @@ namespace ArisStudio
                             bookmarkList[bookmarkId] = lineIndex;
                         }
                     }
-                    else if (handleLoadEnd &&
-                             (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
-                              text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
-                              text.StartsWith("load end\t", StringComparison.OrdinalIgnoreCase)))
+                    else if (text.StartsWith("skip ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("skip\t", StringComparison.OrdinalIgnoreCase))
                     {
-                        runLineNumber = lineIndex;
-                        isPlaying = false;
-                        debugConsole.PrintLog($"PreLoad End at {runLineNumber}");
+                        HandleSkipMetadataCommand(text, logToConsole: false);
+                    }
+                    else if (!seenLoadEnd &&
+                             (text.StartsWith("user ", StringComparison.OrdinalIgnoreCase) ||
+                              text.StartsWith("user\t", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        HandleUserCommand(text);
+                    }
+                    else if (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("load end\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        seenLoadEnd = true;
+                        if (handleLoadEnd)
+                        {
+                            runLineNumber = lineIndex;
+                            isPlaying = false;
+                            debugConsole.PrintLog($"PreLoad End at {runLineNumber}");
+                        }
                     }
                     else if (text.StartsWith("load ", StringComparison.OrdinalIgnoreCase) ||
                              text.StartsWith("load\t", StringComparison.OrdinalIgnoreCase))
@@ -2808,6 +2867,10 @@ namespace ArisStudio
 
                     case "option":
                         HandleOptionCommand(l, logToConsole: true);
+                        break;
+
+                    case "skip":
+                        HandleSkipMetadataCommand(trimmed, logToConsole: true);
                         break;
 
                     // End
@@ -3764,6 +3827,7 @@ namespace ArisStudio
         {
             StopTextAreaFade();
             StopMenuFade();
+            topBarPopup?.ResetAll();
             uiMenuHidden = false;
             uiTextHidden = false;
             uiHotkeyHidden = false;
@@ -3834,6 +3898,13 @@ namespace ArisStudio
 
         public void ToggleUiVisibility()
         {
+            if (topBarPopup != null && topBarPopup.IsFrontUiHidden)
+            {
+                topBarPopup.RestoreFrontUi(playSfx: false);
+                debugConsole?.PrintLog("UI Restored");
+                return;
+            }
+
             if (!uiHotkeyHidden)
             {
                 uiHotkeyHidden = true;
@@ -4401,6 +4472,181 @@ namespace ArisStudio
                     if (logToConsole) debugConsole?.PrintLog("Option ShowScript: <color=lime>OFF</color>");
                 }
             }
+        }
+
+        private void HandleSkipMetadataCommand(string trimmed, bool logToConsole)
+        {
+            if (string.IsNullOrWhiteSpace(trimmed)) return;
+            var i = 0;
+            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) return;
+
+            var keyStart = i;
+            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
+            var key = trimmed.Substring(keyStart, i - keyStart).ToLowerInvariant();
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) return;
+
+            var value = trimmed.Substring(i).Trim();
+            if (value.Length >= 2 &&
+                ((value[0] == '`' && value[value.Length - 1] == '`') ||
+                 (value[0] == '"' && value[value.Length - 1] == '"')))
+            {
+                value = value.Substring(1, value.Length - 2).Trim();
+            }
+
+            value = value.Replace("<br>", "\n").Replace("\\n", "\n");
+            if (string.IsNullOrWhiteSpace(value)) return;
+
+            if (key == "title")
+            {
+                skipPopupTitle = value;
+                if (logToConsole) debugConsole?.PrintLog($"Skip Title: <color=lime>{skipPopupTitle}</color>");
+            }
+            else if (key == "summary")
+            {
+                skipPopupSummary = value;
+                if (logToConsole) debugConsole?.PrintLog("Skip Summary updated.");
+            }
+        }
+
+        public string GetSkipPopupTitle()
+        {
+            var raw = !string.IsNullOrWhiteSpace(skipPopupTitle)
+                ? skipPopupTitle
+                : (!string.IsNullOrWhiteSpace(currentScriptName) ? currentScriptName : "跳过剧情");
+            return RichText.StringExt.PreprocessScenarioText(raw, out _, out _);
+        }
+
+        public string GetSkipPopupSummary()
+        {
+            var raw = !string.IsNullOrWhiteSpace(skipPopupSummary)
+                ? skipPopupSummary
+                : "确定要跳过当前剧情并直接前往结尾吗？";
+            return RichText.StringExt.PreprocessScenarioText(raw, out _, out _);
+        }
+
+        public void SkipToScenarioEnd()
+        {
+            SetAuto(false);
+            SyncAutoButtonUi(false);
+
+            isWaiting = false;
+            waitTimer = 0f;
+            if (isWaitingL2dTimeline)
+            {
+                bgSprFactory?.SkipActiveTimeline();
+                isWaitingL2dTimeline = false;
+            }
+
+            if (isSelecting)
+            {
+                isSelecting = false;
+                selectButton?.Initialize();
+            }
+
+            if (isBanner)
+            {
+                isBanner = false;
+                banner?.CloseBannerImmediate();
+            }
+
+            subtitleOverlay?.Clear();
+            if (isTyping)
+            {
+                textArea?.PlayAllText();
+                isTyping = false;
+            }
+
+            StopPreviousBeatVoice();
+            RestoreFrontUiForDialogueBeat();
+
+            if (TryFindSkipTargetLine(out var skipTargetLine))
+            {
+                runLineNumber = skipTargetLine;
+                UpdateCurrentSourceLineNumber(skipTargetLine, currentSourceLineNumber);
+                isPlaying = true;
+                debugConsole?.PrintLog("Skip: <color=lime>target skip</color>");
+                return;
+            }
+
+            var endLine = FindNextEndCommandLine(Mathf.Max(0, runLineNumber));
+            if (endLine < 0)
+            {
+                endLine = FindNextEndCommandLine(0);
+            }
+
+            if (endLine >= 0)
+            {
+                SetTextAreaVisibleImmediate(false);
+                if (label != null) label.gameObject.SetActive(false);
+                runLineNumber = endLine;
+                UpdateCurrentSourceLineNumber(endLine, currentSourceLineNumber);
+                isPlaying = true;
+                debugConsole?.PrintLog($"Skip: <color=lime>end (line {endLine})</color>");
+                return;
+            }
+
+            // No target skip and no end command: smoothly finish at script end.
+            SetTextAreaVisibleImmediate(false);
+            if (label != null) label.gameObject.SetActive(false);
+            runLineNumber = textsLength;
+            isPlaying = false;
+            hasReachedEndCommand = true;
+            debugConsole?.PrintLog("Skip: <color=lime>reached end of script</color>");
+        }
+
+        private bool TryFindSkipTargetLine(out int targetLine)
+        {
+            if (targetList.TryGetValue("skip", out targetLine))
+            {
+                return true;
+            }
+
+            foreach (var kv in targetList)
+            {
+                if (string.Equals(kv.Key, "skip", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetLine = kv.Value;
+                    return true;
+                }
+            }
+
+            targetLine = -1;
+            return false;
+        }
+
+        private int FindNextEndCommandLine(int startIndex)
+        {
+            if (textsData == null || textsLength <= 0)
+            {
+                return -1;
+            }
+
+            for (var i = Mathf.Clamp(startIndex, 0, textsLength); i < textsLength; i++)
+            {
+                var line = textsData[i]?.Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (line.Equals("end", StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+
+                if (line.StartsWith("end ", StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith("end\t", StringComparison.OrdinalIgnoreCase))
+                {
+                    var tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length >= 2 && tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    return i;
+                }
+            }
+
+            return -1;
         }
 
         private void ReplayAmbienceCommand(string[] tokens)

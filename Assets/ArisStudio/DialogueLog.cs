@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using ArisStudio.Sound;
 using UnityEngine;
 using UnityEngine.UI;
 using UiImage = UnityEngine.UI.Image;
@@ -25,23 +26,47 @@ namespace ArisStudio
             public string SpeakerName;
             public string SpeakerGroup;
             public string Content;
+            public AudioClip VoiceClip;
         }
 
-        private static readonly Color BackdropColor = new Color(14f / 255f, 22f / 255f, 34f / 255f, 0.80f);
-        private static readonly Color ModalBorderColor = new Color(34f / 255f, 53f / 255f, 76f / 255f, 1f);
-        private static readonly Color ModalBodyColor = new Color(239f / 255f, 242f / 255f, 246f / 255f, 1f);
-        private static readonly Color HeaderColor = new Color(44f / 255f, 69f / 255f, 101f / 255f, 1f);
-        private static readonly Color HeaderAccentColor = new Color(251f / 255f, 239f / 255f, 98f / 255f, 1f);
-        private static readonly Color CloseButtonColor = new Color(59f / 255f, 88f / 255f, 122f / 255f, 1f);
-        private static readonly Color CloseButtonHighlightColor = new Color(76f / 255f, 111f / 255f, 152f / 255f, 1f);
-        private static readonly Color CloseButtonPressedColor = new Color(36f / 255f, 56f / 255f, 81f / 255f, 1f);
+        private sealed class VoiceReplayButtonBinding
+        {
+            public GameObject CardRoot;
+            public AudioClip Clip;
+            public Button Button;
+            public UiImage Background;
+            public Text Label;
+            public bool IsDarkTheme;
+        }
+
+        private static readonly Color BackdropColor = new Color(14f / 255f, 22f / 255f, 34f / 255f, 0.78f);
+        private static readonly Color ModalBorderColor = new Color(198f / 255f, 211f / 255f, 225f / 255f, 1f);
+        private static readonly Color ModalBodyColor = new Color(245f / 255f, 247f / 255f, 250f / 255f, 1f);
+        private static readonly Color HeaderColor = new Color(250f / 255f, 251f / 255f, 253f / 255f, 1f);
+        private static readonly Color HeaderBottomBorderColor = new Color(216f / 255f, 225f / 255f, 236f / 255f, 1f);
+        private static readonly Color HeaderTitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
+        private static readonly Color HeaderAccentColor = new Color(255f / 255f, 238f / 255f, 0f / 255f, 1f);
+        private static readonly Color CloseButtonColor = new Color(230f / 255f, 237f / 255f, 245f / 255f, 1f);
+        private static readonly Color CloseButtonHighlightColor = new Color(212f / 255f, 225f / 255f, 240f / 255f, 1f);
+        private static readonly Color CloseButtonPressedColor = new Color(192f / 255f, 210f / 255f, 230f / 255f, 1f);
+        private static readonly Color ListWellBorderColor = new Color(210f / 255f, 220f / 255f, 232f / 255f, 1f);
+        private static readonly Color ListWellBgColor = new Color(232f / 255f, 237f / 255f, 243f / 255f, 1f);
+        private static readonly Color ScrollbarTrackColor = new Color(212f / 255f, 222f / 255f, 233f / 255f, 1f);
+        private static readonly Color ScrollbarHandleColor = new Color(131f / 255f, 154f / 255f, 181f / 255f, 1f);
+        private static readonly Color ScrollbarHandleHighlightColor = new Color(91f / 255f, 120f / 255f, 155f / 255f, 1f);
+        private static readonly Color ScrollbarHandlePressedColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
+
+        private static readonly Color VoiceBtnLightBgColor = new Color(229f / 255f, 240f / 255f, 251f / 255f, 1f);
+        private static readonly Color VoiceBtnLightTextColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
+        private static readonly Color VoiceBtnDarkBgColor = new Color(86f / 255f, 125f / 255f, 166f / 255f, 1f);
+        private static readonly Color VoiceBtnActiveBgColor = new Color(42f / 255f, 139f / 255f, 242f / 255f, 1f);
 
         private static readonly Color StudentBubbleBgColor = Color.white;
         private static readonly Color StudentBubbleShadowColor = new Color(44f / 255f, 63f / 255f, 74f / 255f, 0.22f);
         private static readonly Color PortraitBackingColor = new Color(212f / 255f, 236f / 255f, 252f / 255f, 1f);
         private static readonly Color PortraitShadowColor = new Color(44f / 255f, 63f / 255f, 74f / 255f, 0.20f);
         private static readonly Color MonogramBackingColor = new Color(74f / 255f, 116f / 255f, 158f / 255f, 1f);
-        private static readonly Color SpeakerNameColor = new Color(44f / 255f, 69f / 255f, 101f / 255f, 1f);
+        private static readonly Color SpeakerNameColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f);
         private static readonly Color SpeakerGroupColor = new Color(59f / 255f, 130f / 255f, 196f / 255f, 1f);
         private static readonly Color HeaderDividerColor = new Color(44f / 255f, 69f / 255f, 101f / 255f, 0.12f);
         private static readonly Color StudentBodyTextColor = new Color(55f / 255f, 55f / 255f, 55f / 255f, 1f);
@@ -63,18 +88,26 @@ namespace ArisStudio
         private static readonly string[] AvatarSuffixes = { "_spr", "_home", "_00" };
         private static readonly string[] SecondaryAvatarSuffixes = { "_noweapon", "_weapon" };
 
-        private const float ModalWidth = 1260f;
-        private const float ModalHeight = 800f;
-        private const float ModalBorderThickness = 3f;
-        private const float HeaderHeight = 76f;
-        private const float HeaderAccentHeight = 3f;
+        private const float ModalWidth = 1560f;
+        private const float ModalHeight = 920f;
+        private const float ModalScreenMarginX = 80f;
+        private const float ModalScreenMarginY = 64f;
+        private const float MinModalWidth = 640f;
+        private const float MinModalHeight = 420f;
+        private const float ModalBorderThickness = 2f;
+        private const float HeaderHeight = 82f;
+        private const float HeaderAccentWidth = 132f;
+        private const float HeaderAccentHeight = 5f;
         private const float PortraitFrameSize = 86f;
         private const float PortraitBorderThickness = 2f;
+        private const float ScrollbarWidth = 14f;
+        private const float ScrollbarRightMargin = 10f;
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
 
         private readonly List<LogEntry> entries = new List<LogEntry>();
         private readonly List<GameObject> cardObjects = new List<GameObject>();
         private readonly List<Text> cardTexts = new List<Text>();
+        private readonly List<VoiceReplayButtonBinding> voiceReplayButtons = new List<VoiceReplayButtonBinding>();
 
         private readonly Dictionary<string, string> avatarFileIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Sprite> avatarSpriteCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
@@ -82,6 +115,8 @@ namespace ArisStudio
         private readonly List<Sprite> loadedAvatarSprites = new List<Sprite>();
 
         private GameObject overlayRoot;
+        private RectTransform overlayRect;
+        private RectTransform modalPanelRect;
         private ScrollRect scrollRect;
         private RectTransform contentRect;
         private Text headerTitleText;
@@ -93,6 +128,12 @@ namespace ArisStudio
         private Func<string> localDataPathProvider;
         private Func<string, string> characterAssetResolver;
         private Action playUiClickSfx;
+        private SoundFactory soundFactory;
+        private bool voiceEventSubscribed;
+        private int lastBoundVoiceBeatToken;
+        private int pendingAsyncVoiceEntryIndex = -1;
+        private AudioClip lastRenderedReplayClip;
+        private Vector2 lastOverlaySize;
         private string indexedLocalDataPath;
         private bool hasIndexedAvatarFolder;
         private bool initialized;
@@ -105,16 +146,48 @@ namespace ArisStudio
         private Texture2D topRoundedRectTexture;
         private Sprite portraitRoundedSprite;
         private Texture2D portraitRoundedTexture;
+        private Sprite pillSprite;
+        private Texture2D pillTexture;
         private Sprite leftPointerSprite;
         private Texture2D leftPointerTexture;
 
         public bool IsOpen => overlayRoot != null && overlayRoot.activeSelf;
 
+        private void Update()
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            if (overlayRect != null)
+            {
+                var currentSize = overlayRect.rect.size;
+                if ((currentSize - lastOverlaySize).sqrMagnitude > 0.25f)
+                {
+                    UpdateModalSize();
+                    RebuildContentLayout();
+                }
+            }
+
+            if (voiceReplayButtons.Count > 0)
+            {
+                RefreshVoiceReplayButtonVisuals(force: false);
+            }
+        }
+
         private void OnDestroy()
         {
+            if (soundFactory != null && voiceEventSubscribed)
+            {
+                soundFactory.OnVoicePlayed -= OnSoundFactoryVoicePlayed;
+                voiceEventSubscribed = false;
+            }
+
             DestroyGeneratedSprite(ref roundedRectSprite, ref roundedRectTexture);
             DestroyGeneratedSprite(ref topRoundedRectSprite, ref topRoundedRectTexture);
             DestroyGeneratedSprite(ref portraitRoundedSprite, ref portraitRoundedTexture);
+            DestroyGeneratedSprite(ref pillSprite, ref pillTexture);
             DestroyGeneratedSprite(ref leftPointerSprite, ref leftPointerTexture);
             ClearAvatarCache();
         }
@@ -212,6 +285,8 @@ namespace ArisStudio
             entries.Clear();
             syncedCount = 0;
             needsFullRebuild = false;
+            pendingAsyncVoiceEntryIndex = -1;
+            lastRenderedReplayClip = null;
             DestroyAllCards();
             UpdateEmptyHintVisibility();
         }
@@ -225,9 +300,11 @@ namespace ArisStudio
 
             playUiClickSfx?.Invoke();
             overlayRoot.SetActive(true);
+            UpdateModalSize();
             SyncCards();
             UpdateEmptyHintVisibility();
             RebuildContentLayout();
+            RefreshVoiceReplayButtonVisuals(force: true);
 
             if (scrollRect != null)
             {
@@ -241,6 +318,11 @@ namespace ArisStudio
         {
             if (overlayRoot != null && overlayRoot.activeSelf)
             {
+                if (soundFactory != null && soundFactory.IsReplayingVoice)
+                {
+                    soundFactory.StopReplayVoice();
+                }
+
                 overlayRoot.SetActive(false);
                 playUiClickSfx?.Invoke();
             }
@@ -280,11 +362,89 @@ namespace ArisStudio
             }
         }
 
+        private SoundFactory ResolveSoundFactory()
+        {
+            if (soundFactory == null)
+            {
+                soundFactory = GetComponent<SoundFactory>();
+                if (soundFactory == null)
+                {
+                    soundFactory = FindObjectOfType<SoundFactory>(true);
+                }
+
+                if (soundFactory != null && !voiceEventSubscribed)
+                {
+                    soundFactory.OnVoicePlayed += OnSoundFactoryVoicePlayed;
+                    voiceEventSubscribed = true;
+                }
+            }
+
+            return soundFactory;
+        }
+
+        private AudioClip TryConsumeLatestVoiceClip()
+        {
+            var sf = ResolveSoundFactory();
+            if (sf == null)
+            {
+                return null;
+            }
+
+            var clip = sf.LastPlayedVoiceClip;
+            var token = sf.LastPlayedVoiceBeatToken;
+            if (clip != null && token != lastBoundVoiceBeatToken)
+            {
+                lastBoundVoiceBeatToken = token;
+                return clip;
+            }
+
+            return null;
+        }
+
+        private void OnSoundFactoryVoicePlayed(AudioClip clip, int beatToken)
+        {
+            if (clip == null || pendingAsyncVoiceEntryIndex < 0 || pendingAsyncVoiceEntryIndex >= entries.Count)
+            {
+                return;
+            }
+
+            if (beatToken == lastBoundVoiceBeatToken)
+            {
+                return;
+            }
+
+            var target = entries[pendingAsyncVoiceEntryIndex];
+            if (target.VoiceClip != null || target.Type != EntryType.Character)
+            {
+                pendingAsyncVoiceEntryIndex = -1;
+                return;
+            }
+
+            target.VoiceClip = clip;
+            entries[pendingAsyncVoiceEntryIndex] = target;
+            lastBoundVoiceBeatToken = beatToken;
+            pendingAsyncVoiceEntryIndex = -1;
+            needsFullRebuild = true;
+
+            if (IsOpen)
+            {
+                SyncCards();
+                RebuildContentLayout();
+                RefreshVoiceReplayButtonVisuals(force: true);
+            }
+        }
+
         private void AppendEntry(LogEntry entry)
         {
             if (entries.Count > 0 && AreEntriesEqual(entries[entries.Count - 1], entry))
             {
                 return;
+            }
+
+            pendingAsyncVoiceEntryIndex = -1;
+            if (entry.VoiceClip == null)
+            {
+                entry.VoiceClip = TryConsumeLatestVoiceClip();
             }
 
             var trimmedOldest = false;
@@ -295,6 +455,15 @@ namespace ArisStudio
             }
 
             entries.Add(entry);
+
+            if (entry.VoiceClip == null && entry.Type == EntryType.Character)
+            {
+                var sf = ResolveSoundFactory();
+                if (sf != null && sf.IsVoiceBusy)
+                {
+                    pendingAsyncVoiceEntryIndex = entries.Count - 1;
+                }
+            }
 
             if (!IsOpen)
             {
@@ -326,6 +495,7 @@ namespace ArisStudio
 
             UpdateEmptyHintVisibility();
             RebuildContentLayout();
+            RefreshVoiceReplayButtonVisuals(force: true);
         }
 
         private void RebuildContentLayout()
@@ -383,6 +553,14 @@ namespace ArisStudio
 
             if (oldest != null)
             {
+                for (var i = voiceReplayButtons.Count - 1; i >= 0; i--)
+                {
+                    if (voiceReplayButtons[i].CardRoot == oldest)
+                    {
+                        voiceReplayButtons.RemoveAt(i);
+                    }
+                }
+
                 var texts = oldest.GetComponentsInChildren<Text>(true);
                 for (var i = 0; i < texts.Length; i++)
                 {
@@ -409,6 +587,8 @@ namespace ArisStudio
 
             cardObjects.Clear();
             cardTexts.Clear();
+            voiceReplayButtons.Clear();
+            lastRenderedReplayClip = null;
         }
 
         private void UpdateEmptyHintVisibility()
@@ -427,13 +607,13 @@ namespace ArisStudio
 
             overlayRoot = new GameObject("DialogueLogOverlay", typeof(RectTransform));
             overlayRoot.layer = uiLayer;
-            var overlayRt = overlayRoot.GetComponent<RectTransform>();
-            overlayRt.SetParent(frontSideRoot, false);
-            StretchFull(overlayRt);
-            PlaceOverlayInSiblingOrder(frontSideRoot, overlayRt);
+            overlayRect = overlayRoot.GetComponent<RectTransform>();
+            overlayRect.SetParent(frontSideRoot, false);
+            StretchFull(overlayRect);
+            PlaceOverlayInSiblingOrder(frontSideRoot, overlayRect);
 
             // Backdrop image + outside-click close button
-            var backdropGo = CreateUiObject("Backdrop", overlayRt, uiLayer, out var backdropRt);
+            var backdropGo = CreateUiObject("Backdrop", overlayRect, uiLayer, out var backdropRt);
             StretchFull(backdropRt);
             var backdropImg = backdropGo.AddComponent<UiImage>();
             backdropImg.color = BackdropColor;
@@ -442,13 +622,13 @@ namespace ArisStudio
             backdropBtn.transition = Selectable.Transition.None;
             backdropBtn.onClick.AddListener(Close);
 
-            // Centered modal border frame (1260 x 800)
-            var modalPanelGo = CreateUiObject("ModalPanel", overlayRt, uiLayer, out var modalPanelRt);
-            modalPanelRt.anchorMin = new Vector2(0.5f, 0.5f);
-            modalPanelRt.anchorMax = new Vector2(0.5f, 0.5f);
-            modalPanelRt.pivot = new Vector2(0.5f, 0.5f);
-            modalPanelRt.sizeDelta = new Vector2(ModalWidth, ModalHeight);
-            modalPanelRt.anchoredPosition = Vector2.zero;
+            // Centered official LogPanel card frame (1560 x 920, safely clamped to Canvas)
+            var modalPanelGo = CreateUiObject("ModalPanel", overlayRect, uiLayer, out modalPanelRect);
+            modalPanelRect.anchorMin = new Vector2(0.5f, 0.5f);
+            modalPanelRect.anchorMax = new Vector2(0.5f, 0.5f);
+            modalPanelRect.pivot = new Vector2(0.5f, 0.5f);
+            modalPanelRect.sizeDelta = new Vector2(ModalWidth, ModalHeight);
+            modalPanelRect.anchoredPosition = Vector2.zero;
 
             var modalPanelImg = modalPanelGo.AddComponent<UiImage>();
             modalPanelImg.color = ModalBorderColor;
@@ -457,11 +637,11 @@ namespace ArisStudio
             modalPanelImg.raycastTarget = true;
 
             var modalShadow = modalPanelGo.AddComponent<Shadow>();
-            modalShadow.effectColor = new Color(0f, 0f, 0f, 0.42f);
-            modalShadow.effectDistance = new Vector2(0f, -6f);
+            modalShadow.effectColor = new Color(0f, 0f, 0f, 0.36f);
+            modalShadow.effectDistance = new Vector2(0f, -8f);
 
-            // Inner modal body (#EFF2F6)
-            var modalBodyGo = CreateUiObject("ModalBody", modalPanelRt, uiLayer, out var modalBodyRt);
+            // Light card body (#F5F7FA)
+            var modalBodyGo = CreateUiObject("ModalBody", modalPanelRect, uiLayer, out var modalBodyRt);
             StretchWithPadding(modalBodyRt, ModalBorderThickness, ModalBorderThickness, ModalBorderThickness, ModalBorderThickness);
             var modalBodyImg = modalBodyGo.AddComponent<UiImage>();
             modalBodyImg.color = ModalBodyColor;
@@ -469,7 +649,7 @@ namespace ArisStudio
             modalBodyImg.type = UiImage.Type.Sliced;
             modalBodyImg.raycastTarget = true;
 
-            // Header bar (height 76, #2C4565 + #FBEF62 bottom line)
+            // Official centered top bar (height 82, light surface + centered #2D4664 title + #FFEE00 short bar)
             var headerGo = CreateUiObject("Header", modalBodyRt, uiLayer, out var headerRt);
             headerRt.anchorMin = new Vector2(0f, 1f);
             headerRt.anchorMax = new Vector2(1f, 1f);
@@ -483,40 +663,51 @@ namespace ArisStudio
             headerImg.type = UiImage.Type.Sliced;
             headerImg.raycastTarget = true;
 
+            var headerBottomLineGo = CreateUiObject("HeaderBottomBorder", headerRt, uiLayer, out var headerBottomLineRt);
+            headerBottomLineRt.anchorMin = new Vector2(0f, 0f);
+            headerBottomLineRt.anchorMax = new Vector2(1f, 0f);
+            headerBottomLineRt.pivot = new Vector2(0.5f, 0f);
+            headerBottomLineRt.offsetMin = Vector2.zero;
+            headerBottomLineRt.offsetMax = new Vector2(0f, 2f);
+            var headerBottomLineImg = headerBottomLineGo.AddComponent<UiImage>();
+            headerBottomLineImg.color = HeaderBottomBorderColor;
+            headerBottomLineImg.raycastTarget = false;
+
+            // Centered short #FFEE00 accent underline beneath title
             var headerAccentGo = CreateUiObject("HeaderAccentLine", headerRt, uiLayer, out var headerAccentRt);
-            headerAccentRt.anchorMin = new Vector2(0f, 0f);
-            headerAccentRt.anchorMax = new Vector2(1f, 0f);
+            headerAccentRt.anchorMin = new Vector2(0.5f, 0f);
+            headerAccentRt.anchorMax = new Vector2(0.5f, 0f);
             headerAccentRt.pivot = new Vector2(0.5f, 0f);
-            headerAccentRt.offsetMin = Vector2.zero;
-            headerAccentRt.offsetMax = new Vector2(0f, HeaderAccentHeight);
+            headerAccentRt.sizeDelta = new Vector2(HeaderAccentWidth, HeaderAccentHeight);
+            headerAccentRt.anchoredPosition = new Vector2(0f, 0f);
             var headerAccentImg = headerAccentGo.AddComponent<UiImage>();
             headerAccentImg.color = HeaderAccentColor;
             headerAccentImg.raycastTarget = false;
 
-            // Header title
+            // Centered header title (#2D4664)
             var titleGo = CreateUiObject("Title", headerRt, uiLayer, out var titleRt);
             titleRt.anchorMin = new Vector2(0f, 0f);
             titleRt.anchorMax = new Vector2(1f, 1f);
-            titleRt.pivot = new Vector2(0f, 0.5f);
-            titleRt.offsetMin = new Vector2(28f, HeaderAccentHeight);
-            titleRt.offsetMax = new Vector2(-104f, 0f);
+            titleRt.pivot = new Vector2(0.5f, 0.5f);
+            titleRt.offsetMin = new Vector2(96f, HeaderAccentHeight + 2f);
+            titleRt.offsetMax = new Vector2(-96f, 0f);
 
             headerTitleText = titleGo.AddComponent<Text>();
             headerTitleText.text = "对话记录  LOG";
             headerTitleText.font = currentFont;
             headerTitleText.fontSize = 34;
             headerTitleText.fontStyle = FontStyle.Bold;
-            headerTitleText.color = Color.white;
-            headerTitleText.alignment = TextAnchor.MiddleLeft;
+            headerTitleText.color = HeaderTitleColor;
+            headerTitleText.alignment = TextAnchor.MiddleCenter;
             headerTitleText.raycastTarget = false;
 
-            // Close button ("×", 64x56)
+            // Top-right close button ("×", 56x52)
             var closeBtnGo = CreateUiObject("CloseButton", headerRt, uiLayer, out var closeBtnRt);
             closeBtnRt.anchorMin = new Vector2(1f, 0.5f);
             closeBtnRt.anchorMax = new Vector2(1f, 0.5f);
             closeBtnRt.pivot = new Vector2(1f, 0.5f);
-            closeBtnRt.sizeDelta = new Vector2(64f, 56f);
-            closeBtnRt.anchoredPosition = new Vector2(-16f, HeaderAccentHeight * 0.5f);
+            closeBtnRt.sizeDelta = new Vector2(56f, 52f);
+            closeBtnRt.anchoredPosition = new Vector2(-20f, 0f);
 
             var closeBtnImg = closeBtnGo.AddComponent<UiImage>();
             closeBtnImg.color = Color.white;
@@ -525,6 +716,7 @@ namespace ArisStudio
             closeBtnImg.raycastTarget = true;
 
             var closeBtn = closeBtnGo.AddComponent<Button>();
+            closeBtn.navigation = new Navigation { mode = Navigation.Mode.None };
             var colors = closeBtn.colors;
             colors.normalColor = CloseButtonColor;
             colors.highlightedColor = CloseButtonHighlightColor;
@@ -533,20 +725,30 @@ namespace ArisStudio
             closeBtn.colors = colors;
             closeBtn.onClick.AddListener(Close);
 
-            var closeTextGo = CreateUiObject("Text", closeBtnRt, uiLayer, out var closeTextRt);
-            StretchFull(closeTextRt);
-            closeButtonText = closeTextGo.AddComponent<Text>();
-            closeButtonText.text = "×";
-            closeButtonText.font = currentFont;
-            closeButtonText.fontSize = 36;
-            closeButtonText.fontStyle = FontStyle.Bold;
-            closeButtonText.color = Color.white;
-            closeButtonText.alignment = TextAnchor.MiddleCenter;
-            closeButtonText.raycastTarget = false;
+            // Font-independent geometric "×" icon (two crisp ±45° bars)
+            CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarA", 45f);
+            CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarB", -45f);
 
-            // ScrollRect viewport below header
-            var scrollViewGo = CreateUiObject("ScrollView", modalBodyRt, uiLayer, out var scrollViewRt);
-            StretchWithPadding(scrollViewRt, 0f, 0f, HeaderHeight, 0f);
+            // Recessed light-gray list container below header
+            var listWellBorderGo = CreateUiObject("ListWellBorder", modalBodyRt, uiLayer, out var listWellBorderRt);
+            StretchWithPadding(listWellBorderRt, 24f, 24f, HeaderHeight + 14f, 22f);
+            var listWellBorderImg = listWellBorderGo.AddComponent<UiImage>();
+            listWellBorderImg.color = ListWellBorderColor;
+            listWellBorderImg.sprite = roundedRectSprite;
+            listWellBorderImg.type = UiImage.Type.Sliced;
+            listWellBorderImg.raycastTarget = false;
+
+            var listWellGo = CreateUiObject("ListWell", listWellBorderRt, uiLayer, out var listWellRt);
+            StretchWithPadding(listWellRt, 2f, 2f, 2f, 2f);
+            var listWellImg = listWellGo.AddComponent<UiImage>();
+            listWellImg.color = ListWellBgColor;
+            listWellImg.sprite = roundedRectSprite;
+            listWellImg.type = UiImage.Type.Sliced;
+            listWellImg.raycastTarget = true;
+
+            // ScrollRect inside recessed well
+            var scrollViewGo = CreateUiObject("ScrollView", listWellRt, uiLayer, out var scrollViewRt);
+            StretchFull(scrollViewRt);
 
             scrollRect = scrollViewGo.AddComponent<ScrollRect>();
             scrollRect.horizontal = false;
@@ -554,10 +756,12 @@ namespace ArisStudio
             scrollRect.movementType = ScrollRect.MovementType.Clamped;
             scrollRect.inertia = true;
             scrollRect.decelerationRate = 0.135f;
-            scrollRect.scrollSensitivity = 40f;
+            scrollRect.scrollSensitivity = 42f;
 
+            // Reserve dedicated right gutter for explicit vertical Scrollbar
+            var scrollbarGutter = ScrollbarWidth + ScrollbarRightMargin * 2f;
             var viewportGo = CreateUiObject("Viewport", scrollViewRt, uiLayer, out var viewportRt);
-            StretchFull(viewportRt);
+            StretchWithPadding(viewportRt, 0f, scrollbarGutter, 0f, 0f);
             var viewportImg = viewportGo.AddComponent<UiImage>();
             viewportImg.color = new Color(0f, 0f, 0f, 0f);
             viewportImg.raycastTarget = true;
@@ -572,7 +776,7 @@ namespace ArisStudio
 
             var layout = contentGo.AddComponent<VerticalLayoutGroup>();
             layout.spacing = 14f;
-            layout.padding = new RectOffset(28, 28, 22, 24);
+            layout.padding = new RectOffset(24, 16, 20, 22);
             layout.childAlignment = TextAnchor.UpperCenter;
             layout.childControlWidth = true;
             layout.childControlHeight = true;
@@ -583,8 +787,48 @@ namespace ArisStudio
             fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
             fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
+            // Explicitly visible vertical Scrollbar
+            var scrollbarGo = CreateUiObject("VerticalScrollbar", scrollViewRt, uiLayer, out var scrollbarRt);
+            scrollbarRt.anchorMin = new Vector2(1f, 0f);
+            scrollbarRt.anchorMax = new Vector2(1f, 1f);
+            scrollbarRt.pivot = new Vector2(1f, 0.5f);
+            scrollbarRt.offsetMin = new Vector2(-(ScrollbarRightMargin + ScrollbarWidth), 12f);
+            scrollbarRt.offsetMax = new Vector2(-ScrollbarRightMargin, -12f);
+
+            var scrollbarTrackImg = scrollbarGo.AddComponent<UiImage>();
+            scrollbarTrackImg.color = ScrollbarTrackColor;
+            scrollbarTrackImg.sprite = pillSprite;
+            scrollbarTrackImg.type = UiImage.Type.Sliced;
+            scrollbarTrackImg.raycastTarget = true;
+
+            var slidingAreaGo = CreateUiObject("SlidingArea", scrollbarRt, uiLayer, out var slidingAreaRt);
+            StretchWithPadding(slidingAreaRt, 2f, 2f, 2f, 2f);
+
+            var handleGo = CreateUiObject("Handle", slidingAreaRt, uiLayer, out var handleRt);
+            StretchFull(handleRt);
+            var handleImg = handleGo.AddComponent<UiImage>();
+            handleImg.color = Color.white;
+            handleImg.sprite = pillSprite;
+            handleImg.type = UiImage.Type.Sliced;
+            handleImg.raycastTarget = true;
+
+            var scrollbar = scrollbarGo.AddComponent<Scrollbar>();
+            scrollbar.direction = Scrollbar.Direction.BottomToTop;
+            scrollbar.handleRect = handleRt;
+            scrollbar.targetGraphic = handleImg;
+            scrollbar.navigation = new Navigation { mode = Navigation.Mode.None };
+            var sbColors = scrollbar.colors;
+            sbColors.normalColor = ScrollbarHandleColor;
+            sbColors.highlightedColor = ScrollbarHandleHighlightColor;
+            sbColors.pressedColor = ScrollbarHandlePressedColor;
+            sbColors.selectedColor = ScrollbarHandleColor;
+            scrollbar.colors = sbColors;
+
             scrollRect.viewport = viewportRt;
             scrollRect.content = contentRect;
+            scrollRect.verticalScrollbar = scrollbar;
+            scrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+            scrollRect.verticalScrollbarSpacing = 0f;
 
             // Empty state hint inside Viewport (outside Content layout)
             var emptyGo = CreateUiObject("EmptyHint", viewportRt, uiLayer, out var emptyRt);
@@ -597,7 +841,31 @@ namespace ArisStudio
             emptyHintText.alignment = TextAnchor.MiddleCenter;
             emptyHintText.raycastTarget = false;
 
+            UpdateModalSize();
             overlayRoot.SetActive(false);
+        }
+
+        private void UpdateModalSize()
+        {
+            if (modalPanelRect == null || overlayRect == null)
+            {
+                return;
+            }
+
+            var parentRect = overlayRect.rect;
+            lastOverlaySize = parentRect.size;
+
+            if (parentRect.width <= 1f || parentRect.height <= 1f)
+            {
+                modalPanelRect.sizeDelta = new Vector2(ModalWidth, ModalHeight);
+                return;
+            }
+
+            var maxW = Mathf.Max(MinModalWidth, parentRect.width - ModalScreenMarginX);
+            var maxH = Mathf.Max(MinModalHeight, parentRect.height - ModalScreenMarginY);
+            modalPanelRect.sizeDelta = new Vector2(
+                Mathf.Min(ModalWidth, maxW),
+                Mathf.Min(ModalHeight, maxH));
         }
 
         private void CreateCardForEntry(LogEntry entry)
@@ -741,11 +1009,11 @@ namespace ArisStudio
             var pointerLe = pointerGo.AddComponent<LayoutElement>();
             pointerLe.ignoreLayout = true;
 
-            // Header row: Name (#2C4565, 26px) + Club (#3B82C4, 20px)
+            // Header row: Name (#2D4664, 26px) + Club (#3B82C4, 20px) + optional right-aligned Voice Replay button
             var headerRowGo = CreateUiObject("SpeakerHeader", bubbleRt, uiLayer, out var headerRowRt);
             var headerRowLayout = headerRowGo.AddComponent<HorizontalLayoutGroup>();
             headerRowLayout.spacing = 10f;
-            headerRowLayout.childAlignment = TextAnchor.LowerLeft;
+            headerRowLayout.childAlignment = TextAnchor.MiddleLeft;
             headerRowLayout.childControlWidth = true;
             headerRowLayout.childControlHeight = true;
             headerRowLayout.childForceExpandWidth = false;
@@ -774,6 +1042,16 @@ namespace ArisStudio
                     TextAnchor.MiddleLeft,
                     1.0f);
                 cardTexts.Add(groupText);
+            }
+
+            if (entry.VoiceClip != null)
+            {
+                var spacerGo = CreateUiObject("HeaderSpacer", headerRowRt, uiLayer, out _);
+                var spacerLe = spacerGo.AddComponent<LayoutElement>();
+                spacerLe.minWidth = 12f;
+                spacerLe.flexibleWidth = 1f;
+
+                CreateVoiceReplayButton(headerRowRt, rowGo, entry.VoiceClip, isDarkTheme: false);
             }
 
             // Thin divider (rgba(44,69,101,0.12))
@@ -842,14 +1120,17 @@ namespace ArisStudio
             stripImg.raycastTarget = false;
 
             var stripLayout = stripGo.AddComponent<HorizontalLayoutGroup>();
-            stripLayout.padding = new RectOffset(20, 20, 8, 8);
+            stripLayout.padding = new RectOffset(20, 16, 8, 8);
+            stripLayout.spacing = 10f;
             stripLayout.childAlignment = TextAnchor.MiddleLeft;
             stripLayout.childControlWidth = true;
             stripLayout.childControlHeight = true;
-            stripLayout.childForceExpandWidth = true;
+            stripLayout.childForceExpandWidth = false;
             stripLayout.childForceExpandHeight = false;
 
             var labelGo = CreateUiObject("SenseiLabel", stripRt, uiLayer, out _);
+            var labelLe = labelGo.AddComponent<LayoutElement>();
+            labelLe.flexibleWidth = 1f;
             var labelText = CreateStyledText(
                 labelGo,
                 "老师",
@@ -859,6 +1140,11 @@ namespace ArisStudio
                 TextAnchor.MiddleLeft,
                 1.0f);
             cardTexts.Add(labelText);
+
+            if (entry.VoiceClip != null)
+            {
+                CreateVoiceReplayButton(stripRt, rowGo, entry.VoiceClip, isDarkTheme: true);
+            }
 
             // Body container with matching horizontal padding
             var bodyWrapGo = CreateUiObject("ChoiceBodyWrap", bubbleRt, uiLayer, out var bodyWrapRt);
@@ -932,18 +1218,181 @@ namespace ArisStudio
             var barLe = barGo.AddComponent<LayoutElement>();
             barLe.ignoreLayout = true;
 
-            var bodyGo = CreateUiObject("NarratorBody", cardRt, uiLayer, out _);
-            var bodyText = CreateStyledText(
-                bodyGo,
-                entry.Content,
-                24,
-                FontStyle.Normal,
-                NarratorTextColor,
-                TextAnchor.UpperLeft,
-                1.3f);
-            cardTexts.Add(bodyText);
+            if (entry.VoiceClip != null)
+            {
+                var narratorRowGo = CreateUiObject("NarratorBodyRow", cardRt, uiLayer, out var narratorRowRt);
+                var narratorRowLayout = narratorRowGo.AddComponent<HorizontalLayoutGroup>();
+                narratorRowLayout.spacing = 14f;
+                narratorRowLayout.childAlignment = TextAnchor.UpperLeft;
+                narratorRowLayout.childControlWidth = true;
+                narratorRowLayout.childControlHeight = true;
+                narratorRowLayout.childForceExpandWidth = false;
+                narratorRowLayout.childForceExpandHeight = false;
+
+                var bodyGo = CreateUiObject("NarratorBody", narratorRowRt, uiLayer, out _);
+                var bodyLe = bodyGo.AddComponent<LayoutElement>();
+                bodyLe.flexibleWidth = 1f;
+                var bodyText = CreateStyledText(
+                    bodyGo,
+                    entry.Content,
+                    24,
+                    FontStyle.Normal,
+                    NarratorTextColor,
+                    TextAnchor.UpperLeft,
+                    1.3f);
+                cardTexts.Add(bodyText);
+
+                CreateVoiceReplayButton(narratorRowRt, cardGo, entry.VoiceClip, isDarkTheme: false);
+            }
+            else
+            {
+                var bodyGo = CreateUiObject("NarratorBody", cardRt, uiLayer, out _);
+                var bodyText = CreateStyledText(
+                    bodyGo,
+                    entry.Content,
+                    24,
+                    FontStyle.Normal,
+                    NarratorTextColor,
+                    TextAnchor.UpperLeft,
+                    1.3f);
+                cardTexts.Add(bodyText);
+            }
 
             return cardGo;
+        }
+
+        private void CreateVoiceReplayButton(Transform parent, GameObject cardRoot, AudioClip voiceClip, bool isDarkTheme)
+        {
+            if (parent == null || voiceClip == null)
+            {
+                return;
+            }
+
+            var uiLayer = parent.gameObject.layer;
+            var btnGo = CreateUiObject("VoiceReplayButton", parent, uiLayer, out var btnRt);
+            var btnLe = btnGo.AddComponent<LayoutElement>();
+            btnLe.minWidth = 106f;
+            btnLe.preferredWidth = 106f;
+            btnLe.minHeight = 36f;
+            btnLe.preferredHeight = 36f;
+            btnLe.flexibleWidth = 0f;
+            btnLe.flexibleHeight = 0f;
+
+            var btnImg = btnGo.AddComponent<UiImage>();
+            btnImg.color = Color.white;
+            btnImg.sprite = pillSprite != null ? pillSprite : roundedRectSprite;
+            btnImg.type = UiImage.Type.Sliced;
+            btnImg.raycastTarget = true;
+
+            var btn = btnGo.AddComponent<Button>();
+            btn.targetGraphic = btnImg;
+            btn.transition = Selectable.Transition.ColorTint;
+            btn.navigation = new Navigation { mode = Navigation.Mode.None };
+            var btnColors = btn.colors;
+            btnColors.normalColor = Color.white;
+            btnColors.highlightedColor = new Color(0.92f, 0.96f, 1f, 1f);
+            btnColors.pressedColor = new Color(0.82f, 0.89f, 0.97f, 1f);
+            btnColors.selectedColor = Color.white;
+            btn.colors = btnColors;
+
+            var textGo = CreateUiObject("Label", btnRt, uiLayer, out var textRt);
+            StretchFull(textRt);
+            var labelText = CreateStyledText(
+                textGo,
+                "▶ 语音",
+                19,
+                FontStyle.Bold,
+                isDarkTheme ? Color.white : VoiceBtnLightTextColor,
+                TextAnchor.MiddleCenter,
+                1.0f);
+            labelText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            cardTexts.Add(labelText);
+
+            var capturedClip = voiceClip;
+            btn.onClick.AddListener(() => OnVoiceReplayButtonClicked(capturedClip));
+
+            var binding = new VoiceReplayButtonBinding
+            {
+                CardRoot = cardRoot,
+                Clip = capturedClip,
+                Button = btn,
+                Background = btnImg,
+                Label = labelText,
+                IsDarkTheme = isDarkTheme
+            };
+            voiceReplayButtons.Add(binding);
+
+            var sf = ResolveSoundFactory();
+            var isPlayingThis = sf != null && sf.ActiveReplayVoiceClip == capturedClip;
+            ApplyVoiceReplayButtonVisual(binding, isPlayingThis);
+        }
+
+        private void OnVoiceReplayButtonClicked(AudioClip clip)
+        {
+            if (clip == null)
+            {
+                return;
+            }
+
+            var sf = ResolveSoundFactory();
+            if (sf == null)
+            {
+                return;
+            }
+
+            sf.ReplayVoiceClip(clip);
+            RefreshVoiceReplayButtonVisuals(force: true);
+        }
+
+        private void RefreshVoiceReplayButtonVisuals(bool force)
+        {
+            var sf = ResolveSoundFactory();
+            var activeClip = sf != null ? sf.ActiveReplayVoiceClip : null;
+            if (!force && activeClip == lastRenderedReplayClip)
+            {
+                return;
+            }
+
+            lastRenderedReplayClip = activeClip;
+            for (var i = 0; i < voiceReplayButtons.Count; i++)
+            {
+                var binding = voiceReplayButtons[i];
+                if (binding == null || binding.Button == null) continue;
+                ApplyVoiceReplayButtonVisual(binding, activeClip != null && binding.Clip == activeClip);
+            }
+        }
+
+        private static void ApplyVoiceReplayButtonVisual(VoiceReplayButtonBinding binding, bool isPlaying)
+        {
+            if (binding == null || binding.Background == null) return;
+
+            if (isPlaying)
+            {
+                binding.Background.color = VoiceBtnActiveBgColor;
+                if (binding.Label != null)
+                {
+                    binding.Label.text = "■ 停止";
+                    binding.Label.color = Color.white;
+                }
+            }
+            else if (binding.IsDarkTheme)
+            {
+                binding.Background.color = VoiceBtnDarkBgColor;
+                if (binding.Label != null)
+                {
+                    binding.Label.text = "▶ 语音";
+                    binding.Label.color = Color.white;
+                }
+            }
+            else
+            {
+                binding.Background.color = VoiceBtnLightBgColor;
+                if (binding.Label != null)
+                {
+                    binding.Label.text = "▶ 语音";
+                    binding.Label.color = VoiceBtnLightTextColor;
+                }
+            }
         }
 
         private Text CreateStyledText(
@@ -1334,6 +1783,11 @@ namespace ArisStudio
                 CreateRoundedSprite(24, 6, false, out portraitRoundedSprite, out portraitRoundedTexture);
             }
 
+            if (pillSprite == null)
+            {
+                CreateRoundedSprite(32, 14, false, out pillSprite, out pillTexture);
+            }
+
             if (leftPointerSprite == null)
             {
                 CreateLeftPointerSprite(16, 24, out leftPointerSprite, out leftPointerTexture);
@@ -1484,6 +1938,21 @@ namespace ArisStudio
                    string.Equals(a.SpeakerName, b.SpeakerName, StringComparison.Ordinal) &&
                    string.Equals(a.SpeakerGroup, b.SpeakerGroup, StringComparison.Ordinal) &&
                    string.Equals(a.Content, b.Content, StringComparison.Ordinal);
+        }
+
+        private static void CreateCloseCrossBar(Transform parent, int uiLayer, string name, float angleDeg)
+        {
+            var barGo = CreateUiObject(name, parent, uiLayer, out var barRt);
+            barRt.anchorMin = new Vector2(0.5f, 0.5f);
+            barRt.anchorMax = new Vector2(0.5f, 0.5f);
+            barRt.pivot = new Vector2(0.5f, 0.5f);
+            barRt.anchoredPosition = Vector2.zero;
+            barRt.sizeDelta = new Vector2(26f, 4f);
+            barRt.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
+
+            var barImg = barGo.AddComponent<UiImage>();
+            barImg.color = HeaderTitleColor;
+            barImg.raycastTarget = false;
         }
 
         private static Font ResolveFallbackFont()

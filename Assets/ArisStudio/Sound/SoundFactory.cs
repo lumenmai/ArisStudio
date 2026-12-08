@@ -21,6 +21,36 @@ namespace ArisStudio.Sound
         private string bgmDataPath, soundEffectDataPath, voiceDataPath, ambienceDataPath;
         public string VoiceDataPath => voiceDataPath;
         public bool IsVoiceBusy => l2dVoiceCoroutine != null || (voice != null && voice.IsPlaying && !voice.IsLooping);
+        public AudioClip LastPlayedVoiceClip { get; private set; }
+        public string LastPlayedVoiceId { get; private set; }
+        public int LastPlayedVoiceBeatToken { get; private set; }
+        public event Action<AudioClip, int> OnVoicePlayed;
+
+        private bool isReplayingVoiceClip;
+        public bool IsReplayingVoice
+        {
+            get
+            {
+                if (!isReplayingVoiceClip) return false;
+                var source = GetVoiceAudioSource(createIfMissing: false);
+                if (source == null || !source.isPlaying)
+                {
+                    isReplayingVoiceClip = false;
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        public AudioClip ActiveReplayVoiceClip
+        {
+            get
+            {
+                if (!IsReplayingVoice) return null;
+                var source = GetVoiceAudioSource(createIfMissing: false);
+                return source != null ? source.clip : null;
+            }
+        }
 
         private struct BgmLoopRange
         {
@@ -345,6 +375,9 @@ namespace ArisStudio.Sound
             soundEffectList.Clear();
             se.ResetState();
 
+            StopReplayVoice();
+            LastPlayedVoiceClip = null;
+            LastPlayedVoiceId = null;
             voiceList.Clear();
             voice.ResetState();
         }
@@ -1326,12 +1359,14 @@ namespace ArisStudio.Sound
                         else if (l[3].Equals("once", StringComparison.OrdinalIgnoreCase)) voice.Once();
                     }
                     voice.SetVoice(setClip);
+                    RecordPlayedVoice(setClip, l[2]);
                     debugConsole?.PrintLog($"Set Voice: <color=lime>{l[2]}</color>");
                     break;
 
                 case "play":
                     if (l.Length == 2)
                     {
+                        isReplayingVoiceClip = false;
                         voice.Play();
                         break;
                     }
@@ -1349,10 +1384,12 @@ namespace ArisStudio.Sound
                         else if (l[3].Equals("once", StringComparison.OrdinalIgnoreCase)) voice.Once();
                     }
                     voice.SetVoice(playClip);
+                    RecordPlayedVoice(playClip, l[2]);
                     debugConsole?.PrintLog($"Play Voice: <color=lime>{l[2]}</color>");
                     break;
 
                 case "stop":
+                    isReplayingVoiceClip = false;
                     CancelL2dVoiceState();
                     voice.Stop();
                     break;
@@ -1862,6 +1899,7 @@ namespace ArisStudio.Sound
 
         public void StopVoice()
         {
+            isReplayingVoiceClip = false;
             CancelL2dVoiceState();
             voice?.Stop();
         }
@@ -1872,6 +1910,7 @@ namespace ArisStudio.Sound
         /// </summary>
         public void StopNonLoopingVoice()
         {
+            isReplayingVoiceClip = false;
             CancelL2dVoiceState();
             if (voice != null && !voice.IsLooping)
             {
@@ -1882,6 +1921,70 @@ namespace ArisStudio.Sound
         public void StopL2dVoice()
         {
             StopVoice();
+        }
+
+        private AudioSource GetVoiceAudioSource(bool createIfMissing)
+        {
+            if (createIfMissing)
+            {
+                EnsureVoice();
+            }
+            if (voice == null) return null;
+            var src = voice.GetComponent<AudioSource>();
+            if (src == null && createIfMissing)
+            {
+                src = voice.gameObject.AddComponent<AudioSource>();
+                src.playOnAwake = false;
+            }
+            return src;
+        }
+
+        private void RecordPlayedVoice(AudioClip clip, string voiceId)
+        {
+            if (clip == null) return;
+            isReplayingVoiceClip = false;
+            LastPlayedVoiceClip = clip;
+            LastPlayedVoiceId = voiceId;
+            LastPlayedVoiceBeatToken++;
+            OnVoicePlayed?.Invoke(clip, LastPlayedVoiceBeatToken);
+        }
+
+        /// <summary>
+        /// Replays a cached voice clip through the Voice channel for real-time audition (e.g. DialogueLog)
+        /// without writing into OfflineAudioMixer. Calling again with the currently replaying clip stops it.
+        /// </summary>
+        public void ReplayVoiceClip(AudioClip clip)
+        {
+            if (clip == null) return;
+
+            var source = GetVoiceAudioSource(createIfMissing: true);
+            if (source == null) return;
+
+            if (isReplayingVoiceClip && source.isPlaying && source.clip == clip)
+            {
+                source.Stop();
+                isReplayingVoiceClip = false;
+                return;
+            }
+
+            CancelL2dVoiceState();
+            source.Stop();
+            source.clip = clip;
+            source.loop = false;
+            source.volume = ComputeEffectiveVoiceGain(voice != null ? voice.CurrentVolume : 1f);
+            source.Play();
+            isReplayingVoiceClip = true;
+        }
+
+        public void StopReplayVoice()
+        {
+            if (!isReplayingVoiceClip) return;
+            isReplayingVoiceClip = false;
+            var source = GetVoiceAudioSource(createIfMissing: false);
+            if (source != null && source.isPlaying)
+            {
+                source.Stop();
+            }
         }
 
         private void CancelL2dVoiceState()
@@ -1933,6 +2036,7 @@ namespace ArisStudio.Sound
                 EnsureVoice();
                 voice.Once();
                 voice.SetVoice(clip);
+                RecordPlayedVoice(clip, spec);
                 debugConsole?.PrintLog($"L2D Voice: <color=lime>{spec}</color>");
 
                 yield return null;

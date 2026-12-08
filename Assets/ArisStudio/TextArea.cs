@@ -27,7 +27,11 @@ namespace ArisStudio
 
         private string tmpContent;
         private string rawContent;
+        private int tmpContentVisibleLength;
         private bool hasCurrentSpeaker;
+        private bool hasCurrentGroup;
+        private Dictionary<int, float> currentPauseMap = new Dictionary<int, float>();
+        private List<RubySpan> currentRubySpans = new List<RubySpan>();
 
         private int currentPos;
         private float timer;
@@ -40,6 +44,8 @@ namespace ArisStudio
         private const string OfficialNextArrowResourceName = "Common_Graph_Tail";
         private const string OfficialAutoDecoResourceName = "Common_Btn_Normal_Y_S_Pt";
         private const string OfficialAutoDecoObjectName = "OfficialAutoDeco";
+        private const string OfficialDialogueGradientObjectName = "OfficialDialogueGradientBg";
+        private const string RubyContainerObjectName = "RubyOverlayContainer";
         private const string TypingIntervalPrefKey = "ArisStudio.TypingInterval";
         private const string FontNamePrefKey = "ArisStudio.FontName";
         private const string AutoSecondsPrefKey = "ArisStudio.AutoSeconds";
@@ -54,8 +60,11 @@ namespace ArisStudio
         private const float OfficialMinSideMargin1080p = 64f;
         private const float OfficialTextAreaHeight1080p = 271f;
         private const float OfficialTextTopHeight1080p = 181f;
+        private const float OfficialDialogueTotalHeight1080p = OfficialTextAreaHeight1080p + OfficialTextTopHeight1080p;
         private const float OfficialNextArrowY1080p = 90f;
+        private const float OfficialTextLineAlpha = 0.412f;
         private static readonly Color OfficialDialogueBgColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.98f);
+        private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
         private static readonly Color OfficialNextArrowColor = new Color(90f / 255f, 239f / 255f, 1f, 1f);
         private static readonly Vector2 OfficialNextArrowSize = new Vector2(34f, 21f);
         private static readonly Color OfficialAutoDecoColor = new Color(1f, 1f, 1f, 0.35f);
@@ -77,13 +86,18 @@ namespace ArisStudio
         private int boxBaseFontSize = 44;
         private UnityEngine.UI.Image textAreaBgImage;
         private UnityEngine.UI.Image textTopBgImage;
+        private UnityEngine.UI.Image dialogueGradientBgImage;
         private UnityEngine.UI.Image textLineImage;
         private Texture2D officialGradientTexture;
         private Sprite officialGradientSprite;
         private Sprite officialNextArrowSprite;
         private Sprite officialAutoDecoSprite;
-        private Outline tContentOutline;
+        private Outline8Effect tContentOutline8;
+        private Outline8Effect tNameOutline8;
+        private Outline8Effect tGroupOutline8;
         private Shadow tContentShadow;
+        private RectTransform rubyContainerRect;
+        private readonly List<Text> rubyPool = new List<Text>();
         private RectTransform brRectTransform;
         private Vector2 brBaseAnchoredPos;
         private bool hasBrBasePos;
@@ -91,6 +105,7 @@ namespace ArisStudio
         private int lastLayoutScreenWidth;
         private int lastLayoutScreenHeight;
         private float lastLayoutCanvasWidth;
+        private Rect lastLayoutSafeArea;
 
         public Font ActiveFont => activeFont;
         public float TypingInterval => typingInterval;
@@ -191,49 +206,42 @@ namespace ArisStudio
             var dialogueBgColor = OfficialDialogueBgColor;
 
             textAreaBgImage = GetComponent<UnityEngine.UI.Image>();
-            if (textAreaBgImage != null)
-            {
-                textAreaBgImage.color = dialogueBgColor;
-            }
-
             var textTopTransform = transform.Find("TextTop");
             textTopBgImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
-            if (textTopBgImage != null)
-            {
-                EnsureOfficialGradientSprite();
-                if (officialGradientSprite != null)
-                {
-                    textTopBgImage.sprite = officialGradientSprite;
-                    textTopBgImage.type = UnityEngine.UI.Image.Type.Simple;
-                }
 
-                textTopBgImage.color = dialogueBgColor;
-            }
+            EnsureOfficialGradientSprite();
+            EnsureSingleContinuousDialogueGradient(dialogueBgColor);
 
             if (tName != null)
             {
-                tName.fontSize = 62;
+                tName.fontSize = 64;
                 tName.fontStyle = FontStyle.Bold;
                 tName.verticalOverflow = VerticalWrapMode.Overflow;
                 var nameRect = tName.rectTransform;
                 if (nameRect != null)
                 {
-                    nameRect.anchoredPosition = new Vector2(4f, 4f);
-                    nameRect.sizeDelta = new Vector2(nameRect.sizeDelta.x, 104f);
+                    nameRect.anchoredPosition = new Vector2(4f, 6f);
+                    nameRect.sizeDelta = new Vector2(nameRect.sizeDelta.x, 108f);
                 }
+
+                DisableLegacyOutlines(tName.gameObject);
+                tNameOutline8 = EnsureOutline8(tName.gameObject, OfficialStrokeColor, 2.25f);
             }
             if (tGroup != null)
             {
-                tGroup.fontSize = 42;
+                tGroup.fontSize = 45;
                 tGroup.fontStyle = FontStyle.Bold;
                 tGroup.verticalOverflow = VerticalWrapMode.Overflow;
                 tGroup.color = new Color(124f / 255f, 209f / 255f, 1f, 1f);
                 var groupRect = tGroup.rectTransform;
                 if (groupRect != null)
                 {
-                    groupRect.anchoredPosition = new Vector2(19f, 6f);
-                    groupRect.sizeDelta = new Vector2(groupRect.sizeDelta.x, 84f);
+                    groupRect.anchoredPosition = new Vector2(20f, 4f);
+                    groupRect.sizeDelta = new Vector2(groupRect.sizeDelta.x, 86f);
                 }
+
+                DisableLegacyOutlines(tGroup.gameObject);
+                tGroupOutline8 = EnsureOutline8(tGroup.gameObject, OfficialStrokeColor, 2.0f);
             }
             if (tContent != null)
             {
@@ -249,10 +257,8 @@ namespace ArisStudio
                     contentRect.sizeDelta = new Vector2(-12f, 224f);
                 }
 
-                tContentOutline = tContent.GetComponent<Outline>() ?? tContent.gameObject.AddComponent<Outline>();
-                tContentOutline.effectColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
-                tContentOutline.effectDistance = new Vector2(1.8f, -1.8f);
-                tContentOutline.useGraphicAlpha = true;
+                DisableLegacyOutlines(tContent.gameObject);
+                tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, 2.0f);
 
                 tContentShadow = FindNonOutlineShadow(tContent.gameObject) ?? tContent.gameObject.AddComponent<Shadow>();
                 tContentShadow.enabled = false;
@@ -295,7 +301,7 @@ namespace ArisStudio
                 var childImages = GetComponentsInChildren<UnityEngine.UI.Image>(true);
                 foreach (var img in childImages)
                 {
-                    if (img == null || img == textAreaBgImage || img == textTopBgImage || img.sprite != null) continue;
+                    if (img == null || img == textAreaBgImage || img == textTopBgImage || img == dialogueGradientBgImage || img.sprite != null) continue;
                     var rt = img.rectTransform;
                     if (rt != null && rt.sizeDelta.y > 0f && rt.sizeDelta.y <= 6f && img.color.a < 0.5f)
                     {
@@ -309,7 +315,7 @@ namespace ArisStudio
             if (textLineImage != null)
             {
                 var dividerColor = textLineImage.color;
-                dividerColor.a = 0.45f;
+                dividerColor.a = OfficialTextLineAlpha;
                 textLineImage.color = dividerColor;
             }
 
@@ -325,6 +331,95 @@ namespace ArisStudio
             {
                 tSlider.text = $"{typingInterval:F2} s";
             }
+        }
+
+        private void EnsureSingleContinuousDialogueGradient(Color dialogueBgColor)
+        {
+            var existing = transform.Find(OfficialDialogueGradientObjectName);
+            GameObject bgGo;
+            if (existing != null)
+            {
+                bgGo = existing.gameObject;
+            }
+            else
+            {
+                bgGo = new GameObject(OfficialDialogueGradientObjectName, typeof(RectTransform), typeof(UnityEngine.UI.Image));
+                bgGo.layer = gameObject.layer;
+                bgGo.transform.SetParent(transform, false);
+            }
+
+            bgGo.transform.SetSiblingIndex(0);
+
+            var rt = bgGo.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 0f);
+            rt.anchorMax = new Vector2(1f, 0f);
+            rt.pivot = new Vector2(0.5f, 0f);
+            rt.anchoredPosition = Vector2.zero;
+            rt.sizeDelta = new Vector2(0f, OfficialDialogueTotalHeight1080p);
+            rt.localScale = Vector3.one;
+
+            dialogueGradientBgImage = bgGo.GetComponent<UnityEngine.UI.Image>();
+            dialogueGradientBgImage.raycastTarget = false;
+            if (officialGradientSprite != null)
+            {
+                dialogueGradientBgImage.sprite = officialGradientSprite;
+                dialogueGradientBgImage.type = UnityEngine.UI.Image.Type.Simple;
+            }
+            dialogueGradientBgImage.color = dialogueBgColor;
+            dialogueGradientBgImage.enabled = !isFramelessMode;
+
+            // Disable split legacy solid + top gradient images to remove the seam at y=271.
+            if (textAreaBgImage != null)
+            {
+                textAreaBgImage.enabled = false;
+            }
+            if (textTopBgImage != null)
+            {
+                textTopBgImage.enabled = false;
+            }
+        }
+
+        private static void DisableLegacyOutlines(GameObject target)
+        {
+            if (target == null) return;
+            var outlines = target.GetComponents<Outline>();
+            for (var i = 0; i < outlines.Length; i++)
+            {
+                if (outlines[i] != null)
+                {
+                    outlines[i].enabled = false;
+                }
+            }
+        }
+
+        private static Outline8Effect EnsureOutline8(GameObject target, Color color, float distance)
+        {
+            var effect = target.GetComponent<Outline8Effect>() ?? target.AddComponent<Outline8Effect>();
+            effect.effectColor = color;
+            effect.effectDistance = new Vector2(distance, distance);
+            effect.useGraphicAlpha = true;
+            effect.enabled = true;
+            return effect;
+        }
+
+        public static void GetHorizontalSafeAreaInsets(float canvasWidth, out float leftInset, out float rightInset)
+        {
+            leftInset = 0f;
+            rightInset = 0f;
+            var sw = Screen.width;
+            if (sw <= 0 || canvasWidth <= 0f)
+            {
+                return;
+            }
+
+            var safe = Screen.safeArea;
+            if (safe.width <= 0f || (safe.xMin <= 0.5f && safe.xMax >= sw - 0.5f))
+            {
+                return;
+            }
+
+            leftInset = Mathf.Max(0f, (safe.xMin / sw) * canvasWidth);
+            rightInset = Mathf.Max(0f, ((sw - safe.xMax) / sw) * canvasWidth);
         }
 
         private float GetParentCanvasWidth()
@@ -353,11 +448,13 @@ namespace ArisStudio
             var canvasWidth = GetParentCanvasWidth();
             var screenW = Screen.width;
             var screenH = Screen.height;
+            var safeArea = Screen.safeArea;
 
             if (!force &&
                 screenW == lastLayoutScreenWidth &&
                 screenH == lastLayoutScreenHeight &&
-                Mathf.Abs(canvasWidth - lastLayoutCanvasWidth) < 0.5f)
+                Mathf.Abs(canvasWidth - lastLayoutCanvasWidth) < 0.5f &&
+                safeArea == lastLayoutSafeArea)
             {
                 return;
             }
@@ -365,6 +462,11 @@ namespace ArisStudio
             lastLayoutScreenWidth = screenW;
             lastLayoutScreenHeight = screenH;
             lastLayoutCanvasWidth = canvasWidth;
+            lastLayoutSafeArea = safeArea;
+
+            GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
+            var availableWidth = Mathf.Max(320f, canvasWidth - safeLeftInset - safeRightInset);
+            var centerOffsetX = (safeLeftInset - safeRightInset) * 0.5f;
 
             var rootRect = GetComponent<RectTransform>();
             if (rootRect != null)
@@ -374,6 +476,16 @@ namespace ArisStudio
                 rootRect.pivot = new Vector2(0.5f, 0f);
                 rootRect.anchoredPosition = Vector2.zero;
                 rootRect.sizeDelta = new Vector2(0f, OfficialTextAreaHeight1080p);
+            }
+
+            if (dialogueGradientBgImage != null)
+            {
+                var gradRect = dialogueGradientBgImage.rectTransform;
+                gradRect.anchorMin = new Vector2(0f, 0f);
+                gradRect.anchorMax = new Vector2(1f, 0f);
+                gradRect.pivot = new Vector2(0.5f, 0f);
+                gradRect.anchoredPosition = Vector2.zero;
+                gradRect.sizeDelta = new Vector2(0f, OfficialDialogueTotalHeight1080p);
             }
 
             var textTopTransform = transform.Find("TextTop");
@@ -390,7 +502,7 @@ namespace ArisStudio
             var lineWidth = Mathf.Clamp(
                 OfficialLineWidth1080p,
                 320f,
-                Mathf.Max(320f, canvasWidth - OfficialMinSideMargin1080p * 2f));
+                Mathf.Max(320f, availableWidth - OfficialMinSideMargin1080p * 2f));
 
             var textLineRect = textLineImage != null
                 ? textLineImage.rectTransform
@@ -400,8 +512,22 @@ namespace ArisStudio
                 textLineRect.anchorMin = new Vector2(0.5f, 0f);
                 textLineRect.anchorMax = new Vector2(0.5f, 0f);
                 textLineRect.pivot = new Vector2(0.5f, 0f);
-                textLineRect.anchoredPosition = Vector2.zero;
+                textLineRect.anchoredPosition = new Vector2(centerOffsetX, 0f);
                 textLineRect.sizeDelta = new Vector2(lineWidth, 3f);
+            }
+
+            // Apply horizontal safe area inset to top-right Menu as well (0 offset on desktop displays).
+            if (transform.parent != null)
+            {
+                var menuTr = transform.parent.Find("Menu");
+                var menuRect = menuTr != null ? menuTr.GetComponent<RectTransform>() : null;
+                if (menuRect != null)
+                {
+                    menuRect.anchorMin = new Vector2(1f, 1f);
+                    menuRect.anchorMax = new Vector2(1f, 1f);
+                    menuRect.pivot = new Vector2(1f, 1f);
+                    menuRect.anchoredPosition = new Vector2(-27f - safeRightInset, -15f);
+                }
             }
 
             if (br != null)
@@ -418,7 +544,7 @@ namespace ArisStudio
                     brRectTransform.sizeDelta = OfficialNextArrowSize;
                     brRectTransform.localScale = Vector3.one;
                     brBaseAnchoredPos = new Vector2(
-                        Mathf.Min(lineWidth * 0.5f + 22f, canvasWidth * 0.5f - 32f),
+                        Mathf.Min(centerOffsetX + lineWidth * 0.5f + 44f, canvasWidth * 0.5f - safeRightInset - 20f),
                         OfficialNextArrowY1080p);
                     hasBrBasePos = true;
                     if (!br.activeInHierarchy)
@@ -426,6 +552,11 @@ namespace ArisStudio
                         brRectTransform.anchoredPosition = brBaseAnchoredPos;
                     }
                 }
+            }
+
+            if (currentRubySpans.Count > 0 && gameObject.activeInHierarchy)
+            {
+                UpdateRubyOverlays(typing ? currentPos : int.MaxValue);
             }
         }
 
@@ -574,6 +705,11 @@ namespace ArisStudio
             ApplyOfficialLayoutForViewport(false);
         }
 
+        private void OnDisable()
+        {
+            HideAllRubyOverlays();
+        }
+
         private static Shadow FindNonOutlineShadow(GameObject target)
         {
             if (target == null) return null;
@@ -602,6 +738,12 @@ namespace ArisStudio
                 textTopBgImage = textTopTransform != null ? textTopTransform.GetComponent<UnityEngine.UI.Image>() : null;
             }
 
+            if (dialogueGradientBgImage == null)
+            {
+                EnsureOfficialGradientSprite();
+                EnsureSingleContinuousDialogueGradient(OfficialDialogueBgColor);
+            }
+
             if (textLineImage == null)
             {
                 var dividerTransform = transform.Find("TextTop/TextLine");
@@ -610,9 +752,10 @@ namespace ArisStudio
 
             if (tContent != null)
             {
-                if (tContentOutline == null)
+                if (tContentOutline8 == null)
                 {
-                    tContentOutline = tContent.GetComponent<Outline>() ?? tContent.gameObject.AddComponent<Outline>();
+                    DisableLegacyOutlines(tContent.gameObject);
+                    tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, 2.0f);
                 }
 
                 if (tContentShadow == null)
@@ -630,10 +773,12 @@ namespace ArisStudio
             var modeChanged = isFramelessMode != frameless;
             isFramelessMode = frameless;
 
-            if (textAreaBgImage != null) textAreaBgImage.enabled = !frameless;
-            if (textTopBgImage != null) textTopBgImage.enabled = !frameless;
+            if (textAreaBgImage != null) textAreaBgImage.enabled = false;
+            if (textTopBgImage != null) textTopBgImage.enabled = false;
+            if (dialogueGradientBgImage != null) dialogueGradientBgImage.enabled = !frameless;
             if (textLineImage != null) textLineImage.enabled = !frameless;
-            if (tName != null) tName.gameObject.SetActive(!frameless);
+            if (tName != null) tName.gameObject.SetActive(!frameless && hasCurrentSpeaker);
+            if (tGroup != null) tGroup.gameObject.SetActive(!frameless && hasCurrentSpeaker && hasCurrentGroup);
             if (frameless && br != null)
             {
                 br.SetActive(false);
@@ -658,11 +803,11 @@ namespace ArisStudio
                 tContent.resizeTextMaxSize = 42;
                 tContent.lineSpacing = 1.32f;
 
-                if (tContentOutline != null)
+                if (tContentOutline8 != null)
                 {
-                    tContentOutline.effectColor = new Color(0f, 0f, 0f, 0.92f);
-                    tContentOutline.effectDistance = new Vector2(1.5f, -1.5f);
-                    tContentOutline.useGraphicAlpha = true;
+                    tContentOutline8.effectColor = new Color(0f, 0f, 0f, 0.92f);
+                    tContentOutline8.effectDistance = new Vector2(1.5f, 1.5f);
+                    tContentOutline8.useGraphicAlpha = true;
                 }
 
                 if (tContentShadow != null)
@@ -688,11 +833,11 @@ namespace ArisStudio
                 tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
                 tContent.lineSpacing = 1.24f;
 
-                if (tContentOutline != null)
+                if (tContentOutline8 != null)
                 {
-                    tContentOutline.effectColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
-                    tContentOutline.effectDistance = new Vector2(1.8f, -1.8f);
-                    tContentOutline.useGraphicAlpha = true;
+                    tContentOutline8.effectColor = OfficialStrokeColor;
+                    tContentOutline8.effectDistance = new Vector2(2.0f, 2.0f);
+                    tContentOutline8.useGraphicAlpha = true;
                 }
 
                 if (tContentShadow != null)
@@ -703,22 +848,25 @@ namespace ArisStudio
 
             if (modeChanged && rawContent != null)
             {
-                var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker);
+                var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker, out currentPauseMap, out currentRubySpans);
                 tmpContent = displayContent == string.Empty ? " " : displayContent;
+                tmpContentVisibleLength = tmpContent.RichTextLength();
                 if (typing)
                 {
-                    if (currentPos >= tmpContent.RichTextLength())
+                    if (currentPos >= tmpContentVisibleLength)
                     {
                         PlayAllText();
                     }
                     else
                     {
                         tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
+                        UpdateRubyOverlays(currentPos);
                     }
                 }
                 else
                 {
                     tContent.text = tmpContent;
+                    UpdateRubyOverlays(int.MaxValue);
                     if (br != null && gameObject.activeSelf)
                     {
                         ResetBrBounce();
@@ -993,26 +1141,79 @@ namespace ArisStudio
 
             if (!typing) return;
 
-            timer += Time.deltaTime;
-            var requiredDelay = currentPos == 0 ? typingInterval : nextCharDelay;
-            if (timer < requiredDelay) return;
-
-            timer = 0f;
-            var revealedChar = tmpContent.RichTextCharAt(currentPos);
-            currentPos++;
-            tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
-
-            if (currentPos >= tmpContent.RichTextLength())
+            if (typingInterval <= 0f && !HasPauseAtOrAfter(currentPos))
             {
-                nextCharDelay = typingInterval;
                 PlayAllText();
+                return;
             }
-            else
+
+            timer += Time.deltaTime;
+            var revealedAny = false;
+            while (typing && currentPos < tmpContentVisibleLength)
             {
-                nextCharDelay = revealedChar == '\n'
+                var requiredDelay = nextCharDelay;
+                if (requiredDelay > 0f && timer < requiredDelay)
+                {
+                    break;
+                }
+
+                if (requiredDelay > 0f)
+                {
+                    timer -= requiredDelay;
+                }
+
+                var revealedChar = tmpContent.RichTextCharAt(currentPos);
+                currentPos++;
+                revealedAny = true;
+
+                if (currentPos >= tmpContentVisibleLength)
+                {
+                    nextCharDelay = typingInterval;
+                    PlayAllText();
+                    return;
+                }
+
+                var baseDelay = revealedChar == '\n'
                     ? Mathf.Max(typingInterval, LineIntervalTime)
                     : typingInterval;
+                nextCharDelay = baseDelay + GetInlinePauseAt(currentPos);
             }
+
+            if (revealedAny && typing)
+            {
+                tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
+                UpdateRubyOverlays(currentPos);
+            }
+        }
+
+        private float GetInlinePauseAt(int visibleIndex)
+        {
+            if (currentPauseMap != null &&
+                currentPauseMap.TryGetValue(visibleIndex, out var pauseSec) &&
+                pauseSec > 0f)
+            {
+                return pauseSec;
+            }
+
+            return 0f;
+        }
+
+        private bool HasPauseAtOrAfter(int visibleIndex)
+        {
+            if (currentPauseMap == null || currentPauseMap.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var kv in currentPauseMap)
+            {
+                if (kv.Key >= visibleIndex && kv.Value > 0f)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void UpdateBrBounce()
@@ -1031,7 +1232,7 @@ namespace ArisStudio
                 hasBrBasePos = true;
             }
 
-            brBounceElapsed += Time.deltaTime;
+            brBounceElapsed += VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
             var u = Mathf.PingPong(brBounceElapsed / BrBounceHalfPeriod, 1f);
             var eased = u * u;
             brRectTransform.anchoredPosition = new Vector2(
@@ -1070,6 +1271,10 @@ namespace ArisStudio
             if (tName != null) tName.font = f;
             if (tGroup != null) tGroup.font = f;
             if (tContent != null) tContent.font = f;
+            for (var i = 0; i < rubyPool.Count; i++)
+            {
+                if (rubyPool[i] != null) rubyPool[i].font = f;
+            }
             if (s1 != null) s1.font = f;
             if (s21 != null) s21.font = f;
             if (s22 != null) s22.font = f;
@@ -1538,16 +1743,38 @@ namespace ArisStudio
                 gameObject.SetActive(true);
             }
 
+            HideAllRubyOverlays();
+
+            var resolvedName = StringExt.SubstitutePlaceholders(sName ?? string.Empty);
+            var resolvedGroup = StringExt.SubstitutePlaceholders(sGroup ?? string.Empty);
+
             timer = 0f;
             currentPos = 0;
-            nextCharDelay = typingInterval;
-            hasCurrentSpeaker = !string.IsNullOrWhiteSpace(sName);
-            tName.text = sName == string.Empty ? " " : sName;
-            tGroup.text = sGroup == string.Empty ? " " : sGroup;
+            hasCurrentSpeaker = !string.IsNullOrWhiteSpace(resolvedName);
+            hasCurrentGroup = !string.IsNullOrWhiteSpace(resolvedGroup);
+
+            if (tName != null)
+            {
+                tName.text = hasCurrentSpeaker ? resolvedName : string.Empty;
+                tName.gameObject.SetActive(!isFramelessMode && hasCurrentSpeaker);
+            }
+            if (tGroup != null)
+            {
+                tGroup.text = hasCurrentGroup ? resolvedGroup : string.Empty;
+                tGroup.gameObject.SetActive(!isFramelessMode && hasCurrentSpeaker && hasCurrentGroup);
+            }
+
             tContent.text = string.Empty;
             rawContent = string.IsNullOrEmpty(sContent) ? string.Empty : sContent.Replace("<br>", "\n");
-            var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker);
+
+            var targetFont = activeFont != null ? activeFont : (tContent != null ? tContent.font : null);
+            var logReadyRaw = NormalizeConnectedDashes(StringExt.SubstitutePlaceholders(rawContent), targetFont);
+            var logCleanContent = StringExt.PreprocessScenarioText(logReadyRaw, out _, out _);
+
+            var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker, out currentPauseMap, out currentRubySpans);
             tmpContent = displayContent == string.Empty ? " " : displayContent;
+            tmpContentVisibleLength = tmpContent.RichTextLength();
+            nextCharDelay = typingInterval + GetInlinePauseAt(0);
             typing = true;
             if (br != null)
             {
@@ -1555,7 +1782,16 @@ namespace ArisStudio
                 ResetBrBounce();
             }
 
-            OnDialogueDisplayed?.Invoke(sName ?? string.Empty, sGroup ?? string.Empty, rawContent);
+            OnDialogueDisplayed?.Invoke(resolvedName, resolvedGroup, logCleanContent);
+
+            if (typingInterval <= 0f && !HasPauseAtOrAfter(0))
+            {
+                PlayAllText();
+            }
+            else if (tmpContentVisibleLength > 0)
+            {
+                tContent.text = tmpContent.RichTextRevealWithHiddenTail(0);
+            }
         }
 
         public static string NormalizeConnectedDashes(string text, Font font)
@@ -1579,11 +1815,18 @@ namespace ArisStudio
             return result;
         }
 
-        private string BuildDisplayContent(string raw, bool frameless, bool hasSpeaker)
+        private string BuildDisplayContent(
+            string raw,
+            bool frameless,
+            bool hasSpeaker,
+            out Dictionary<int, float> pauseMap,
+            out List<RubySpan> rubySpans)
         {
-            var formatted = frameless && hasSpeaker ? FormatFramelessDialogueLines(raw) : raw;
+            var substituted = StringExt.SubstitutePlaceholders(raw);
             var targetFont = activeFont != null ? activeFont : (tContent != null ? tContent.font : null);
-            return NormalizeConnectedDashes(formatted, targetFont);
+            var dashed = NormalizeConnectedDashes(substituted, targetFont);
+            var formatted = frameless && hasSpeaker ? FormatFramelessDialogueLines(dashed) : dashed;
+            return StringExt.PreprocessScenarioText(formatted, out pauseMap, out rubySpans);
         }
 
         private static string FormatFramelessDialogueLines(string rawContent)
@@ -1619,6 +1862,14 @@ namespace ArisStudio
                             visibleIdx = closeIdx + 1;
                             continue;
                         }
+                    }
+
+                    if (visibleIdx < line.Length &&
+                        line[visibleIdx] == '[' &&
+                        StringExt.IsRecognizedBracketTag(line, visibleIdx, out var closeBracketIdx))
+                    {
+                        visibleIdx = closeBracketIdx + 1;
+                        continue;
                     }
 
                     break;
@@ -1695,7 +1946,185 @@ namespace ArisStudio
             currentPos = 0;
             nextCharDelay = typingInterval;
             tContent.text = tmpContent;
+            UpdateRubyOverlays(int.MaxValue);
             mainControl.SetTyping(false);
+        }
+
+        private void EnsureRubyContainer()
+        {
+            if (rubyContainerRect != null || tContent == null) return;
+
+            var existing = tContent.transform.Find(RubyContainerObjectName);
+            GameObject go;
+            if (existing != null)
+            {
+                go = existing.gameObject;
+            }
+            else
+            {
+                go = new GameObject(RubyContainerObjectName, typeof(RectTransform));
+                go.layer = tContent.gameObject.layer;
+                go.transform.SetParent(tContent.transform, false);
+            }
+
+            rubyContainerRect = go.GetComponent<RectTransform>();
+            rubyContainerRect.anchorMin = Vector2.zero;
+            rubyContainerRect.anchorMax = Vector2.one;
+            rubyContainerRect.pivot = tContent.rectTransform.pivot;
+            rubyContainerRect.offsetMin = Vector2.zero;
+            rubyContainerRect.offsetMax = Vector2.zero;
+            rubyContainerRect.localScale = Vector3.one;
+        }
+
+        private Text GetOrCreateRubyText(int poolIndex)
+        {
+            EnsureRubyContainer();
+            while (rubyPool.Count <= poolIndex)
+            {
+                var go = new GameObject($"RubyItem_{rubyPool.Count}", typeof(RectTransform), typeof(Text));
+                go.layer = tContent.gameObject.layer;
+                go.transform.SetParent(rubyContainerRect, false);
+
+                var rt = go.GetComponent<RectTransform>();
+                rt.anchorMin = new Vector2(0.5f, 0.5f);
+                rt.anchorMax = new Vector2(0.5f, 0.5f);
+                rt.pivot = new Vector2(0.5f, 0f);
+                rt.sizeDelta = new Vector2(240f, 36f);
+                rt.localScale = Vector3.one;
+
+                var txt = go.GetComponent<Text>();
+                txt.font = activeFont != null ? activeFont : tContent.font;
+                txt.fontStyle = FontStyle.Normal;
+                txt.alignment = TextAnchor.LowerCenter;
+                txt.horizontalOverflow = HorizontalWrapMode.Overflow;
+                txt.verticalOverflow = VerticalWrapMode.Overflow;
+                txt.color = Color.white;
+                txt.supportRichText = false;
+                txt.raycastTarget = false;
+
+                EnsureOutline8(go, OfficialStrokeColor, 1.2f);
+                go.SetActive(false);
+                rubyPool.Add(txt);
+            }
+
+            return rubyPool[poolIndex];
+        }
+
+        private void HideAllRubyOverlays()
+        {
+            for (var i = 0; i < rubyPool.Count; i++)
+            {
+                if (rubyPool[i] != null && rubyPool[i].gameObject.activeSelf)
+                {
+                    rubyPool[i].gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private void UpdateRubyOverlays(int revealedVisibleCount)
+        {
+            if (currentRubySpans == null || currentRubySpans.Count == 0 || tContent == null)
+            {
+                HideAllRubyOverlays();
+                return;
+            }
+
+            var currentText = tContent.text;
+            if (string.IsNullOrEmpty(currentText))
+            {
+                HideAllRubyOverlays();
+                return;
+            }
+
+            var extents = tContent.rectTransform.rect.size;
+            if (extents.x <= 1f || extents.y <= 1f)
+            {
+                HideAllRubyOverlays();
+                return;
+            }
+
+            var gen = tContent.cachedTextGenerator;
+            var settings = tContent.GetGenerationSettings(extents);
+            gen.Populate(currentText, settings);
+
+            var chars = gen.characters;
+            var charCount = gen.characterCount;
+            if (chars == null || charCount <= 0)
+            {
+                HideAllRubyOverlays();
+                return;
+            }
+
+            var ppu = tContent.pixelsPerUnit > 0f ? tContent.pixelsPerUnit : 1f;
+            var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : tContent.fontSize;
+            var rubyFontSize = Mathf.Max(15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
+            var lines = gen.lines;
+            var lineCount = gen.lineCount;
+
+            var activeIdx = 0;
+            for (var i = 0; i < currentRubySpans.Count; i++)
+            {
+                var span = currentRubySpans[i];
+                if (revealedVisibleCount < span.EndVisibleIndex)
+                {
+                    continue;
+                }
+
+                var startRaw = StringExt.MapVisibleIndexToRawIndex(currentText, span.StartVisibleIndex);
+                var endRaw = StringExt.MapVisibleIndexToRawIndex(currentText, span.EndVisibleIndex - 1);
+                if (startRaw < 0 || endRaw < 0 || startRaw >= charCount || endRaw >= charCount)
+                {
+                    continue;
+                }
+
+                var startInfo = chars[startRaw];
+                var endInfo = chars[endRaw];
+                var leftX = startInfo.cursorPos.x / ppu;
+                var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
+                // If the span wraps across lines, anchor over the start line's first character.
+                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
+                    ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
+                    : (leftX + rightX) * 0.5f;
+
+                var topY = startInfo.cursorPos.y / ppu;
+                if (lines != null && lineCount > 0)
+                {
+                    for (var li = lineCount - 1; li >= 0; li--)
+                    {
+                        if (startRaw >= lines[li].startCharIdx)
+                        {
+                            topY = lines[li].topY / ppu;
+                            break;
+                        }
+                    }
+                }
+
+                var rubyText = GetOrCreateRubyText(activeIdx++);
+                rubyText.text = span.RubyText;
+                rubyText.font = activeFont != null ? activeFont : tContent.font;
+                rubyText.fontSize = rubyFontSize;
+                rubyText.color = tContent.color;
+
+                var outline8 = rubyText.GetComponent<Outline8Effect>();
+                if (outline8 != null)
+                {
+                    outline8.effectColor = isFramelessMode ? new Color(0f, 0f, 0f, 0.92f) : OfficialStrokeColor;
+                }
+
+                rubyText.rectTransform.localPosition = new Vector3(centerX, topY + 1f, 0f);
+                if (!rubyText.gameObject.activeSelf)
+                {
+                    rubyText.gameObject.SetActive(true);
+                }
+            }
+
+            for (var i = activeIdx; i < rubyPool.Count; i++)
+            {
+                if (rubyPool[i] != null && rubyPool[i].gameObject.activeSelf)
+                {
+                    rubyPool[i].gameObject.SetActive(false);
+                }
+            }
         }
 
         public void TextCommand(string textCommand)

@@ -27,7 +27,8 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘角色（无需 Spine，可用 `s <id> state <文件名>` 切换差分） |
 | `load charC <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 同 `load char`，启用 `signal` 全息扫描线材质 |
 | `load bgm <id> <filename>` | `Data/Bgm/` | 预加载背景音乐（`.ogg` / `.wav` / `.mp3`） |
-| `load se <id> <filename>` | `Data/SoundEffect/` | 预加载音效或环境音（`.wav` / `.ogg` / `.mp3`） |
+| `load amb <id> <filename>` | `Data/Ambience/`（回退 `SoundEffect/`、`Bgm/`） | 预加载独立循环环境音轨（不受 `se stop` 影响） |
+| `load se <id> <filename>` | `Data/SoundEffect/` | 预加载音效（`.wav` / `.ogg` / `.mp3`） |
 | `load voice <id> <rel_path>` | `Data/Voice/<folder>/` | 预加载角色语音（支持子目录相对路径，如 `JP_Aris/Aris_Lobby_1.ogg`） |
 | `load l2d <id> <Asset_home> [scale] [anim] [bgm=<file>]` | `Data/L2D/` | 预加载记忆大厅 L2D（自动关联同名前缀 `*_timeline.json`） |
 | `load spinebg <id> <Asset> [scale] [anim]` | `Data/L2D/SpineBG/` | 预加载 Spine 动态背景 |
@@ -128,6 +129,7 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `s <id> hide` | `0.6s` Linear | 淡出隐藏角色并移出活跃舞台 |
 | `s <id> hideD` | `0.0s` | 瞬时隐藏角色 |
 | `s hide all` / `s hideD all` | `0.6s` / `0.0s` | 淡出或瞬时隐藏全部在场角色 |
+| `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、滤镜或隐藏（兼容 `#all`/`all_front`/`all_back`） |
 | `s <id> al [slot]` | `0.6s` EaseOutQuad | **Appear moving Left**：从**右侧屏外 (`+22`)** 向左滑入目标槽位 |
 | `s <id> ar [slot]` | `0.6s` EaseOutQuad | **Appear moving Right**：从**左侧屏外 (`-22`)** 向右滑入目标槽位 |
 | `s <id> dl` | `0.6s` EaseOutQuad | **Disappear Left**：向**左侧屏外 (`-22`)** 滑出并隐藏 |
@@ -148,13 +150,13 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `Idle` | `s <id> empty` | `Empty` | `0.000s` | 否 | 重置当前程序动作姿态，恢复自然待机 |
 | `Shake` | `s <id> shake` | `UIAni_SC_Char_Shake_2` | `0.483s` | 否 | 受击/震惊水平衰减大震（`0 -> -40 -> +40 -> -10 -> +10 -> -5 -> +5 -> 0 px`） |
 | `Greeting` | `s <id> greeting` | `UIAni_SC_Char_Greeting` | `0.717s` | 否 | 礼貌鞠躬/点头（`Y: 0 -> -100 px -> 0`，微压缩 `scale.y 0.99`） |
-| `FalldownLeft` | `s <id> falldownL` | `UIAni_SC_Char_FallDownL` | `1.783s` | 是 | 向左摇晃倾倒（最大 `-41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`）并隐藏复位 |
-| `FalldownRight` | `s <id> falldownR` | `UIAni_SC_Char_FallDownR` | `1.783s` | 是 | 向右摇晃倾倒（最大 `+41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`）并隐藏复位 |
+| `FalldownLeft` | `s <id> falldownL` / `falldownLAuto` | `UIAni_SC_Char_FallDownL` | `1.783s` | 是 | 向左摇晃倾倒（最大 `-41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`）并自动隐藏复位 |
+| `FalldownRight` | `s <id> falldownR` / `falldownRAuto` | `UIAni_SC_Char_FallDownR` | `1.783s` | 是 | 向右摇晃倾倒（最大 `+41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`）并自动隐藏复位 |
+| `FalldownLeftKeep` | `s <id> falldownLKeep` | `UIAni_SC_Char_FallDownL` | `1.783s` | 否 | 向左倒地后保持退场外状态不自动移除舞台列表（需手动 `hide` 或复位） |
+| `FalldownRightKeep` | `s <id> falldownRKeep` | `UIAni_SC_Char_FallDownR` | `1.783s` | 否 | 向右倒地后保持退场外状态不自动移除舞台列表（需手动 `hide` 或复位） |
 | `Stiff` | `s <id> stiff` | `UIAni_SC_Char_Shake_1` | `0.783s` | 否 | 紧张/害怕高频微颤（`X ±7 px` 快速抖动） |
 | `Hophop` | `s <id> hophop` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
 | `Jump` | `s <id> jump` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
-| `FalldownLeftAuto` | `s <id> falldownL` | `UIAni_SC_Char_FallDownL` | `1.783s` | 是 | 向左倒地并在结束后自动退场（`falldownL` 运行时原生行为） |
-| `FalldownRightAuto` | `s <id> falldownR` | `UIAni_SC_Char_FallDownR` | `1.783s` | 是 | 向右倒地并在结束后自动退场（`falldownR` 运行时原生行为） |
 
 > 提示：若需精确触发 0.483s 官方受击大震 `UIAni_SC_Char_Shake_2`，请在台词前单独写 `s <id> shake`。
 
@@ -167,6 +169,7 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | 黑色剪影 | `s <id> silhouette [on\|off]` | 是 | 纯黑剪影填充（与 `white` 互斥） |
 | 白色剪影 | `s <id> white [on\|off]` | 是 | 纯白剪影填充（与 `silhouette` 互斥） |
 | 色差故障 | `s <id> glitch [on\|off]` | 否 | 官方 20-tap RGB 色差撕裂故障特效 |
+| 单角色滤镜 | `s <id> filter gray\|sepia\|none [amount]` | 否 | 仅对单个角色立绘施加灰阶或暖棕滤镜（`amount` 范围 `0..1`，默认 `1.0`；传 `none` 或 `0` 清除） |
 | 高亮亮度 | `s <id> hl <0..1>` | — | 手动设置亮度（`1.0` = 发言高亮，`0.7` = 听众变暗；冒号对话与 `th` 会自动管理） |
 | Spine 皮肤 | `s <id> skin <skin_name>` | — | 切换立绘 Spine Skin（需先在 `characters_and_spr_index.json` 中确认支持） |
 
@@ -174,15 +177,15 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 
 ## 4. 官方 20 情绪气泡
 
-触发方式：独立指令 `s <id> emo <EmoticonName>`，或写在冒号对话修饰符内 `<id>(<expr>, <EmoticonName>): "..."`。
+触发方式：独立指令 `s <id> emo <EmoticonName>`，或写在冒号对话修饰符内 `<id>(<expr>, <EmoticonName>): "..."`。全部 20 个官方情绪气泡均已绑定 **20/20 独立官方音效**（兼容旧脚本别名 `Action`→`Respond`、`Anxiety`→`Upset`、`Idea`→`Dot`）。
 
 | 情绪名 | 时长 | 自动配套 SFX | 音量倍率 | 适用语境 |
 | :--- | ---: | :--- | ---: | :--- |
 | `Heart` | `1.300s` | `SFX_Emoticon_Motion_Heart` | `1.00` | 喜爱、心动、愉悦 |
-| `Respond` | `1.683s` | `SFX_Emoticon_Motion_Respond` | `1.00` | 回应、倾听、察觉 |
+| `Respond` | `1.117s` | `SFX_Emoticon_Motion_Respond` | `1.00` | 三线爆发、回应、察觉 |
 | `Music` | `1.383s` | `SFX_Emoticon_Motion_Music` | `1.00` | 哼歌、轻快、俏皮 |
 | `Twinkle` | `2.500s` | `SFX_Emoticon_Motion_Twinkle` | `1.00` | 闪亮、得意、满怀期待 |
-| `Upset` | `1.767s` | `SFX_Emoticon_Motion_Upset` | `1.00` | 慌乱、困扰、漩涡烦躁 |
+| `Upset` | `1.767s` | `SFX_Emoticon_Motion_Upset` | `1.00` | 慌乱、焦虑、漩涡烦躁 |
 | `Sweat` | `1.283s` | `SFX_Emoticon_Motion_Sweat` | `1.00` | 尴尬、冷汗、苦笑 |
 | `Dot` | `1.683s` | `SFX_Emoticon_Motion_Dot` | `1.00` | 无语、沉默省略号 `...` |
 | `Chat` | `1.283s` | `SFX_Emoticon_Motion_Chat` | `1.00` | 健谈、热络交谈 |
@@ -191,13 +194,13 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `Question` | `1.483s` | `SFX_Emoticon_Motion_Question` | `1.00` | 疑惑、好奇 `?` |
 | `Shy` | `1.250s` | `SFX_Emoticon_Motion_Shy` | `1.00` | 害羞、脸红、腼腆 |
 | `Angry` | `1.033s` | `SFX_Emoticon_Motion_Angry` | `0.65` | 生气、恼怒、青筋 |
-| `Steam` | `1.083s` | 场景默认 | `1.00` | 气炸、怒气喷发蒸汽 |
-| `Sigh` | `1.083s` | 场景默认 | `1.00` | 叹气、无奈、松一口气 |
-| `Sad` | `1.667s` | 场景默认 | `1.00` | 失落、消沉黑线 |
-| `Bulb` | `1.667s` | 场景默认 | `1.00` | 灵光一闪、想到主意 |
-| `Anxiety` | `1.767s` | 场景默认 | `1.00` | 焦虑、不安涂鸦 |
-| `Think` | `1.300s` | `SFX_Emoticon_Motion_Chat` | `1.00` | 思索、思考气泡 |
-| `Zzz` | `2.833s` | 无（静音） | `1.00` | 犯困、熟睡 |
+| `Steam` | `1.083s` | `SFX_Emoticon_Motion_Steam` | `1.00` | 气炸、怒气喷发蒸汽 |
+| `Sigh` | `1.083s` | `SFX_Emoticon_Motion_Sigh` | `1.00` | 叹气、无奈、松一口气 |
+| `Sad` | `1.667s` | `SFX_Emoticon_Motion_Sad` | `1.00` | 失落、消沉黑线 |
+| `Bulb` | `1.667s` | `SFX_Emoticon_Motion_Bulb` | `1.00` | 灵光一闪、想到主意 |
+| `Tear` | `1.200s` | `SFX_Emoticon_Motion_Tear` | `1.00` | 落泪、含泪、委屈哭泣 |
+| `Think` | `1.300s` | `SFX_Emoticon_Motion_Think` | `1.00` | 思索、思考气泡 |
+| `Zzz` | `2.833s` | `SFX_Emoticon_Motion_Zzz` | `1.00` | 犯困、熟睡 |
 
 ---
 
@@ -248,6 +251,8 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 | `cam zoom <scale> [sec=1.0] [linear\|smooth]` | `scale: 0.25..5.0` | 主镜头与背景同步推拉缩放 |
 | `cam move <x> <y> [sec=1.0] [linear\|smooth]` | 世界坐标偏移 | 镜头平移 |
 | `cam shake <intensity> [sec=1.0]` | 强度浮点值 | 25Hz Perlin 噪声阻尼镜头震动 |
+| `cam shake official [intensity=1.0] [sec=0.6]` | 强度倍率 | 官方 8 关键帧 Hermite 阻尼震动（基准振幅 `100px@1440p`，默认 `0.6s`） |
+| `zmc\|zmlt\|zmlb\|zmrt\|zmrb [move\|instant] <posX> <posY> <sizeX> [sec=1.0]` | 官方 1440p 像素 | 官方 5 锚点推拉平移（居中/左上/左下/右上/右下，`zoom = 2960 / sizeX`，`EaseOutQuad`；支持 `zmc reset [sec=0.5]` 及官方分号语法 `#zmc;move;posX,posY;sizeX;dur`） |
 | `cam reset [sec=1.0] [linear\|smooth]` | — | 复位镜头缩放至 `1.0`、偏移至 `(0, 0)` |
 
 ### 5.5 全屏滤镜 (`filter`) 与仅背景滤镜 (`filter bg`)
@@ -282,12 +287,13 @@ ArisStudio 采用与 Blue Archive 1440p NGUI 严格一致的坐标系换算：
 ### 6.1 `BG_*` 视觉特效指令与核心规则
 
 - `fx show <BG_Name> [intensity=1.0] [bg|front]`：生成官方 BGFX 预制体；传 `bg` 强制整体置于角色后方，省略则按官方 `BG` / `FG` / `Mixed` 分层自动拆分。
-- `fx hide <BG_Name>`：移除指定特效及其自动伴随滤镜。
-- `fx clear`：移除当前全部活跃 BGFX。
+- `fx hide <BG_Name>`：移除指定特效及其自动伴随滤镜与音轨。
+- `fx audio on|off`：全局开启或静音官方 BGFX 自动伴随音轨（默认 `on`）。
+- `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。
 
 **关键运行规则**：
 1. 标记为 **One-Shot** 的特效播完后会**定格在最后一帧**，必须显式调用 `fx hide <BG_Name>` 或 `fx clear` 清理。
-2. 官方 BGFX 预制体内置音轨默认静音；使用 `*_Sound` 变体时如需声音，请另行配合 `se play`。
+2. 32 个官方 BGFX 伴随音轨已自动联动（遵循 SE 音量与静音设置并同步离线导出），支持 `fx audio on|off` 控制。
 3. `Mixed` 层级会自动将子节点拆分为角色后方（Back）与角色前方、对话框下方（Front）双层渲染。
 
 ### 6.2 完整 73 种官方 `BG_*` 清单（按类别分组）
@@ -430,10 +436,14 @@ wait 1.0
   - `` tc `<名称>` `<社团>` `<正文>` ``：非阻塞更新对话框文本
 - **对话框样式与富文本**：
   - `text mode auto|box|frameless`：`auto` 在进入 L2D 时自动切换为无框风格（无框模式下仅在存在说话人姓名时加 `— ` 前缀，纯旁白不加横杠）；**Blue Archive 官方记忆大厅（MemorialLobby）剧情推荐显式使用 `text mode box`** 以保持原版暗色渐变底部对话框质感
-  - `text size small|medium|big`：字号分别对应 `32` / `40`（默认）/ `60`
+  - `text size small|medium|big`：字号分别对应 `32` / `44`（默认）/ `60`
   - `text interval <sec>`：逐字打字间隔（默认 `0.04s`，换行停顿 `0.2s`）
   - `text hide`：隐藏底部对话框
-  - 富文本标签：`\n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
+  - 富文本与内联标记：
+    - Unity 富文本：`\n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
+    - 官方 BBCode：`[RRGGBB]...[-]` 十六进制染色、`[b]...[/b]` 加粗、`[i]...[/i]` 斜体
+    - 玩家称呼占位符：`[USERNAME]`（默认 `Sensei`）、`[CALLNAME]`（默认 `老师`），配合 `user name` / `user callname` 动态替换
+    - 注音与停顿：`[ruby=注音]本体[/ruby]`（行内注音）、`[wa:ms]`（逐字打字中途停顿指定毫秒，如 `[wa:300]`）
 
 ### 7.2 老师回复与分支跳转
 
@@ -445,6 +455,9 @@ wait 1.0
 | `` button `<文案1>` `<目标1>` [`<文案2>` `<目标2>` ...] `` | 底层显式分支按钮（支持数字键 1–9） |
 | `` buttonS <1基序号> `<文案1>` `<目标1>` ... `` | 定时分支按钮，`2.0s` 后自动选中指定序号 |
 | `target <label>` / `jump <label>` | 定义跳转锚点 / 无条件跳转至锚点 |
+| `bookmark <id>` / `loop <id>` | 定义循环书签 / 回跳至指定书签（兼容跳回 `target` 锚点） |
+| `option showscript on\|off` | 选中选项后是否在对话框复述显示该选项文本（默认 `off`） |
+| `auto select on\|off` | Auto 播放遇到选项分支时是否自动选择第一项（默认 `off`） |
 
 ### 7.3 地点牌 (`label`)、章节卡 (`banner`) 与无框字幕 (`st` / `stm`)
 
@@ -470,7 +483,10 @@ wait 1.0
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
 | `auto waitvoice on\|off` | Auto 模式下是否等待当前语音 / L2D 对话语音播完后再计时（默认 `on`） |
-| `ui hide [all\|menu\|text]` / `ui show [all\|menu\|text]` | 隐藏或恢复指定 UI 层 |
+| `auto select on\|off` | Auto 模式下遇到分支选项时是否自动选择首项（默认 `off`） |
+| `user name "<名称>"` / `user callname "<称呼>"` | 设定玩家名称与称呼（持久化保存，替换 `[USERNAME]` / `[CALLNAME]` 占位符） |
+| `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
+| `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |
 | `video play <id> [loop] [full]` / `video stop` | 播放或停止预加载视频（`full` 覆盖在对话框上方） |
 | `ChangeTxt <script_name>` | 跳转加载 `0Txt/` 下的另一份剧本 |
 
@@ -486,17 +502,22 @@ wait 1.0
 
 ## 8. 音频系统与完整 L2D 记忆大厅演出
 
-### 8.1 背景音乐 (`bgm`)、音效 (`se`) 与语音 (`voice`)
+### 8.1 背景音乐 (`bgm`)、环境音 (`amb`)、音效 (`se`) 与语音 (`voice`)
 
 | 通道 | 指令语法 | 说明 |
 | :--- | :--- | :--- |
 | BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM；不加 `fade` 时旧 BGM 自动在 **`0.5s`** 内淡出、新曲立即起播；加 `fade` 则按 `sec` 淡出后淡入 |
+| BGM | `bgm crossfade <id> [sec=1.0]` | 双通道平滑交叉淡入淡出切换至新 BGM |
+| BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | 设定逻辑音量（默认 `0.3`）、线性渐变、或 `1.0s` 淡至静音 |
 | BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 配置自定义循环区间或设为单次播放 |
+| Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`） |
+| Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
+| Ambience | `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 平滑淡出停止或调整环境音音量 |
 | SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
 | SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
-| Voice | `voice play <id> [once\|loop]` | 播放角色语音（`auto waitvoice on` 时阻塞 Auto 推进） |
+| Voice | `voice play <id> [once\|loop]` | 播放角色语音（`auto waitvoice on` 时阻塞 Auto 推进；已播语音可在对话记录中点击重播） |
 | Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
 
 **语音路径规则**：语音文件按角色存放于 `Data/Voice/<folder>/`（例如 `Data/Voice/JP_Aris/Aris_MemorialLobby_1.ogg`）。在 `load voice` 或 `voice=` 修饰符中填写相对 `Data/Voice/` 的路径（如 `JP_Aris/Aris_MemorialLobby_1.ogg`）。

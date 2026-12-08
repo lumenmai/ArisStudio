@@ -18,6 +18,7 @@ namespace ArisStudio
         private float ctrlSkipTimer;
         private SelectButton cachedSelectButton;
         private ScreenSetting cachedScreenSetting;
+        private SettingMenu cachedSettingMenu;
 
         private void Update()
         {
@@ -65,7 +66,28 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.M))
             {
-                settingArea.SetActive(!settingArea.activeSelf);
+                if (cachedSettingMenu == null)
+                {
+                    cachedSettingMenu = FindObjectOfType<SettingMenu>(true);
+                }
+
+                if (cachedSettingMenu != null)
+                {
+                    cachedSettingMenu.ChangeMenuState();
+                }
+                else if (settingArea != null)
+                {
+                    settingArea.SetActive(!settingArea.activeSelf);
+                }
+
+                ctrlSkipTimer = 0f;
+                return;
+            }
+
+            if (mainControl != null && mainControl.IsTopBarPopupOpen)
+            {
+                ctrlSkipTimer = 0f;
+                return;
             }
 
             if (Input.GetKeyDown(KeyCode.D))

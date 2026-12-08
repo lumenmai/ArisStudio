@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using ArisStudio.Spr;
 using RichText;
 using UnityEngine;
@@ -15,6 +16,7 @@ namespace ArisStudio
         private const float SubtitleWidth = 1560f;
         private const int DefaultFontSize = 46;
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
+        private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
 
         private GameObject overlayRoot;
         private RectTransform subtitleRect;
@@ -110,8 +112,10 @@ namespace ArisStudio
             var normalizedContent = string.IsNullOrEmpty(content)
                 ? string.Empty
                 : content.Replace("<br>", "\n");
+            normalizedContent = StringExt.SubstitutePlaceholders(normalizedContent);
             var targetFont = subtitleText.font != null ? subtitleText.font : currentFont;
             normalizedContent = TextArea.NormalizeConnectedDashes(normalizedContent, targetFont);
+            normalizedContent = StringExt.PreprocessScenarioText(normalizedContent, out var pauseMap, out _);
             fullContent = normalizedContent;
 
             var normalizedMode = string.IsNullOrWhiteSpace(mode)
@@ -132,7 +136,7 @@ namespace ArisStudio
                     {
                         subtitleText.text = string.Empty;
                         isTyping = true;
-                        activeCoroutine = StartCoroutine(SerialTypeRoutine(normalizedContent, totalLength));
+                        activeCoroutine = StartCoroutine(SerialTypeRoutine(normalizedContent, totalLength, pauseMap));
                     }
                     break;
 
@@ -245,13 +249,14 @@ namespace ArisStudio
             }
         }
 
-        private IEnumerator SerialTypeRoutine(string text, int totalLength)
+        private IEnumerator SerialTypeRoutine(string text, int totalLength, Dictionary<int, float> pauseMap)
         {
             var currentPos = 0;
             var timer = 0f;
-            var nextDelay = ResolveTypingInterval();
+            var initialInterval = ResolveTypingInterval();
+            var nextDelay = initialInterval + GetInlinePauseAt(pauseMap, 0);
 
-            if (nextDelay <= 0f)
+            if (initialInterval <= 0f && !HasPauseAtOrAfter(pauseMap, 0))
             {
                 subtitleText.text = text;
                 isTyping = false;
@@ -264,29 +269,45 @@ namespace ArisStudio
             while (currentPos < totalLength)
             {
                 var interval = ResolveTypingInterval();
-                if (interval <= 0f)
+                if (interval <= 0f && !HasPauseAtOrAfter(pauseMap, currentPos))
                 {
                     subtitleText.text = text;
                     break;
                 }
 
                 timer += Time.deltaTime;
+                var revealedAny = false;
                 while (currentPos < totalLength)
                 {
-                    var requiredDelay = currentPos == 0 ? interval : nextDelay;
-                    if (timer < requiredDelay)
+                    var requiredDelay = nextDelay;
+                    if (requiredDelay > 0f && timer < requiredDelay)
                     {
                         break;
                     }
 
-                    timer -= requiredDelay;
+                    if (requiredDelay > 0f)
+                    {
+                        timer -= requiredDelay;
+                    }
+
                     var revealedChar = text.RichTextCharAt(currentPos);
                     currentPos++;
-                    subtitleText.text = text.RichTextRevealWithHiddenTail(currentPos);
+                    revealedAny = true;
 
-                    nextDelay = revealedChar == '\n'
+                    var baseDelay = revealedChar == '\n'
                         ? Mathf.Max(interval, LineIntervalTime)
                         : interval;
+                    nextDelay = baseDelay + GetInlinePauseAt(pauseMap, currentPos);
+                }
+
+                if (revealedAny)
+                {
+                    subtitleText.text = text.RichTextRevealWithHiddenTail(currentPos);
+                }
+
+                if (currentPos >= totalLength)
+                {
+                    break;
                 }
 
                 yield return null;
@@ -295,6 +316,34 @@ namespace ArisStudio
             subtitleText.text = text;
             isTyping = false;
             activeCoroutine = null;
+        }
+
+        private static float GetInlinePauseAt(Dictionary<int, float> pauseMap, int visibleIndex)
+        {
+            if (pauseMap != null && pauseMap.TryGetValue(visibleIndex, out var pauseSec) && pauseSec > 0f)
+            {
+                return pauseSec;
+            }
+
+            return 0f;
+        }
+
+        private static bool HasPauseAtOrAfter(Dictionary<int, float> pauseMap, int visibleIndex)
+        {
+            if (pauseMap == null || pauseMap.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var kv in pauseMap)
+            {
+                if (kv.Key >= visibleIndex && kv.Value > 0f)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private IEnumerator SmoothFadeRoutine()
@@ -404,15 +453,10 @@ namespace ArisStudio
             subtitleText.verticalOverflow = VerticalWrapMode.Overflow;
             subtitleText.raycastTarget = false;
 
-            var outline = textGo.AddComponent<Outline>();
-            outline.effectColor = new Color(0f, 0f, 0f, 0.92f);
-            outline.effectDistance = new Vector2(2f, -2f);
-            outline.useGraphicAlpha = true;
-
-            var shadow = textGo.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.65f);
-            shadow.effectDistance = new Vector2(0f, -2f);
-            shadow.useGraphicAlpha = true;
+            var outline8 = textGo.AddComponent<Outline8Effect>();
+            outline8.effectColor = OfficialStrokeColor;
+            outline8.effectDistance = new Vector2(1.5f, 1.5f);
+            outline8.useGraphicAlpha = true;
 
             overlayRoot.SetActive(false);
         }
