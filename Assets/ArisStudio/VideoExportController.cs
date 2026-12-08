@@ -8,9 +8,12 @@ using System.Reflection;
 using System.Text;
 using System.Threading;
 using ArisStudio.Core;
+using ArisStudio.Image;
 using ArisStudio.ScreenEffect;
 using ArisStudio.Sound;
+using ArisStudio.Spr;
 using UnityEngine;
+using UnityEngine.UI;
 using Debug = UnityEngine.Debug;
 
 namespace ArisStudio
@@ -77,6 +80,9 @@ namespace ArisStudio
         private RenderTexture captureRT;
         private RenderTexture resolveRT;
         private Texture2D readbackTex;
+        private ImageFactory cachedImageFactory;
+        private Canvas[] cachedExportCanvases;
+        private CanvasScaler[] cachedExportScalers;
 
         private Process ffmpegVideoProc;
         private Stream ffmpegVideoStdin;
@@ -571,10 +577,78 @@ namespace ArisStudio
             }
         }
 
+        private void EnsureExportCanvasCache()
+        {
+            if (cachedImageFactory == null)
+            {
+                cachedImageFactory = mainControl != null
+                    ? mainControl.GetComponent<ImageFactory>()
+                    : FindObjectOfType<ImageFactory>(true);
+            }
+
+            if (cachedExportCanvases != null && cachedExportCanvases.Length > 0)
+            {
+                var allValid = true;
+                for (var i = 0; i < cachedExportCanvases.Length; i++)
+                {
+                    if (cachedExportCanvases[i] == null)
+                    {
+                        allValid = false;
+                        break;
+                    }
+                }
+                if (allValid) return;
+            }
+
+            var allCanvases = FindObjectsOfType<Canvas>(true);
+            var list = new List<Canvas>(allCanvases.Length);
+            var scalers = new List<CanvasScaler>(allCanvases.Length);
+            for (var i = 0; i < allCanvases.Length; i++)
+            {
+                var c = allCanvases[i];
+                if (c == null || !c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                list.Add(c);
+                scalers.Add(c.GetComponent<CanvasScaler>());
+            }
+
+            cachedExportCanvases = list.ToArray();
+            cachedExportScalers = scalers.ToArray();
+        }
+
+        private static float ComputeCanvasScaleFactor(CanvasScaler scaler, int targetWidth, int targetHeight)
+        {
+            if (scaler == null || scaler.uiScaleMode != CanvasScaler.ScaleMode.ScaleWithScreenSize)
+            {
+                return scaler != null ? scaler.scaleFactor : 1f;
+            }
+
+            var refRes = scaler.referenceResolution;
+            var refW = Mathf.Max(1f, refRes.x);
+            var refH = Mathf.Max(1f, refRes.y);
+
+            switch (scaler.screenMatchMode)
+            {
+                case CanvasScaler.ScreenMatchMode.MatchWidthOrHeight:
+                {
+                    var logW = Mathf.Log(targetWidth / refW, 2f);
+                    var logH = Mathf.Log(targetHeight / refH, 2f);
+                    var logWeighted = Mathf.Lerp(logW, logH, scaler.matchWidthOrHeight);
+                    return Mathf.Pow(2f, logWeighted);
+                }
+                case CanvasScaler.ScreenMatchMode.Expand:
+                    return Mathf.Min(targetWidth / refW, targetHeight / refH);
+                case CanvasScaler.ScreenMatchMode.Shrink:
+                    return Mathf.Max(targetWidth / refW, targetHeight / refH);
+                default:
+                    return 1f;
+            }
+        }
+
         private void CaptureCurrentFrame(Camera mainCam, int expectedBytes)
         {
             UiCameraSeparation.EnsureInitialized();
             UiCameraSeparation.SyncOverlayCameras();
+            EnsureExportCanvasCache();
 
             var uiCam = UiCameraSeparation.UiOverlayCamera;
             var aboveAllCam = UiCameraSeparation.AboveAllFxCamera;
@@ -583,13 +657,59 @@ namespace ArisStudio
             var prevUiTarget = uiCam != null ? uiCam.targetTexture : null;
             var prevAboveTarget = aboveAllCam != null ? aboveAllCam.targetTexture : null;
             var prevActive = RenderTexture.active;
+
+            var prevMainOrtho = mainCam.orthographicSize;
+            var prevUiOrtho = uiCam != null ? uiCam.orthographicSize : prevMainOrtho;
+            var prevAboveOrtho = aboveAllCam != null ? aboveAllCam.orthographicSize : prevMainOrtho;
+
+            var canvasCount = cachedExportCanvases != null ? cachedExportCanvases.Length : 0;
+            var prevCanvasScales = canvasCount > 0 ? new float[canvasCount] : null;
+            var prevScalerEnabled = canvasCount > 0 ? new bool[canvasCount] : null;
+
             try
             {
                 mainCam.targetTexture = captureRT;
                 if (uiCam != null) uiCam.targetTexture = captureRT;
                 if (aboveAllCam != null) aboveAllCam.targetTexture = captureRT;
 
+                // Keep official FitWidth/FitHeight camera framing consistent when export aspect differs from window aspect.
+                var windowAspect = Screen.height > 0 ? (float)Screen.width / Screen.height : (16f / 9f);
+                var exportAspect = config.height > 0 ? (float)config.width / config.height : (16f / 9f);
+                var windowBaseOrtho = OfficialScenarioSpace.ComputeFitOrthoSize(windowAspect);
+                var exportBaseOrtho = OfficialScenarioSpace.ComputeFitOrthoSize(exportAspect);
+                if (windowBaseOrtho > 1e-4f && Mathf.Abs(exportBaseOrtho - windowBaseOrtho) > 1e-4f)
+                {
+                    mainCam.orthographicSize = prevMainOrtho * (exportBaseOrtho / windowBaseOrtho);
+                    if (uiCam != null) uiCam.orthographicSize = exportBaseOrtho;
+                    if (aboveAllCam != null) aboveAllCam.orthographicSize = exportBaseOrtho;
+                }
+
+                // Unity CanvasScaler reads Screen.width/height (small export window, e.g. 960x540) rather than
+                // camera.targetTexture dimensions. Temporarily override root ScreenSpaceCamera Canvas scaleFactors
+                // to the exact offscreen captureRT dimensions so BackSide backgrounds fill the frame and FrontSide UI
+                // stays at true 1:1 scale for any export resolution (720p/1080p/2K/4K/ultrawide).
+                for (var i = 0; i < canvasCount; i++)
+                {
+                    var canvas = cachedExportCanvases[i];
+                    var scaler = cachedExportScalers[i];
+                    if (canvas == null) continue;
+
+                    prevCanvasScales[i] = canvas.scaleFactor;
+                    if (scaler != null)
+                    {
+                        prevScalerEnabled[i] = scaler.enabled;
+                        scaler.enabled = false;
+                        canvas.scaleFactor = ComputeCanvasScaleFactor(scaler, config.width, config.height);
+                    }
+                }
+
                 Canvas.ForceUpdateCanvases();
+                if (cachedImageFactory != null)
+                {
+                    cachedImageFactory.RefreshBackSideLayout();
+                    Canvas.ForceUpdateCanvases();
+                }
+
                 mainCam.Render();
                 if (uiCam != null && uiCam.enabled)
                 {
@@ -624,6 +744,27 @@ namespace ArisStudio
                 mainCam.targetTexture = prevTarget;
                 if (uiCam != null) uiCam.targetTexture = prevUiTarget;
                 if (aboveAllCam != null) aboveAllCam.targetTexture = prevAboveTarget;
+
+                mainCam.orthographicSize = prevMainOrtho;
+                if (uiCam != null) uiCam.orthographicSize = prevUiOrtho;
+                if (aboveAllCam != null) aboveAllCam.orthographicSize = prevAboveOrtho;
+
+                for (var i = 0; i < canvasCount; i++)
+                {
+                    var canvas = cachedExportCanvases[i];
+                    var scaler = cachedExportScalers[i];
+                    if (canvas != null)
+                    {
+                        canvas.scaleFactor = prevCanvasScales[i];
+                    }
+                    if (scaler != null)
+                    {
+                        scaler.enabled = prevScalerEnabled[i];
+                    }
+                }
+
+                Canvas.ForceUpdateCanvases();
+                cachedImageFactory?.RefreshBackSideLayout();
             }
         }
 

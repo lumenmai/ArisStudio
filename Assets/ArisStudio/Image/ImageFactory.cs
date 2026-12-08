@@ -902,6 +902,11 @@ namespace ArisStudio.Image
             refH = 1080f;
         }
 
+        public void RefreshBackSideLayout()
+        {
+            CheckBackSideCanvasResize();
+        }
+
         private void CheckBackSideCanvasResize()
         {
             GetBackSideCanvasSize(out var refW, out var refH);
