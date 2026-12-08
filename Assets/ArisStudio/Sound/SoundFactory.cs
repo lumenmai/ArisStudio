@@ -60,15 +60,23 @@ namespace ArisStudio.Sound
             }
         }
 
+        /// <summary>
+        /// Official MX.Audio BGM loop descriptor (mirrors the <co_Play>d__43 fields loopBeginTime /
+        /// loopDurationTime / transitionBeginDspTime / offsetDspTime of the retail client).
+        /// </summary>
         private struct BgmLoopRange
         {
             public readonly float startSec;
             public readonly float endSec;
+            public readonly float transitionSec;
+            public readonly float offsetSec;
 
-            public BgmLoopRange(float startSec, float endSec)
+            public BgmLoopRange(float startSec, float endSec, float transitionSec = 0.2f, float offsetSec = 0f)
             {
                 this.startSec = startSec;
                 this.endSec = endSec;
+                this.transitionSec = transitionSec;
+                this.offsetSec = offsetSec;
             }
         }
 
@@ -1022,18 +1030,35 @@ namespace ArisStudio.Sound
                 return false;
             }
 
+            // loopEnd <= loopStart means "full track loop" (no interval) in the official table.
             if (entry.loopStart < 0f || entry.loopEnd <= entry.loopStart + 0.05f)
             {
                 return false;
             }
 
-            var clampedEnd = Mathf.Min(entry.loopEnd, clip.length);
-            if (clampedEnd <= entry.loopStart + 0.05f)
+            // Defensive validation: reject corrupted/overwritten entries instead of hard-chopping audio.
+            if (entry.loopEnd - entry.loopStart < 1.0f)
             {
                 return false;
             }
 
-            range = new BgmLoopRange(entry.loopStart, clampedEnd);
+            if (entry.loopEnd > clip.length + 0.5f)
+            {
+                return false;
+            }
+
+            var clampedStart = Mathf.Clamp(entry.loopStart, 0f, Mathf.Max(0f, clip.length - 1.5f));
+            var clampedEnd = Mathf.Min(entry.loopEnd, clip.length);
+            if (clampedEnd - clampedStart < 1.0f)
+            {
+                return false;
+            }
+
+            range = new BgmLoopRange(
+                clampedStart,
+                clampedEnd,
+                Mathf.Clamp(entry.loopTransition, 0f, 3f),
+                Mathf.Clamp(entry.loopOffset, -2f, 2f));
             return true;
         }
 
@@ -1244,7 +1269,7 @@ namespace ArisStudio.Sound
                     bgm.SetBgm(bgmClip);
                     if (bgmLoopPoints.TryGetValue(l[2], out var presetLoop))
                     {
-                        bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                        bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec, presetLoop.transitionSec, presetLoop.offsetSec);
                     }
                     debugConsole?.PrintLog($"Set Bgm: <color=lime>{l[2]}</color>");
                     break;
@@ -1400,7 +1425,7 @@ namespace ArisStudio.Sound
             bgm.SetBgmCrossFade(bgmClip, duration);
             if (bgmLoopPoints.TryGetValue(bgmId, out var presetLoop))
             {
-                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec, presetLoop.transitionSec, presetLoop.offsetSec);
             }
             debugConsole?.PrintLog($"Crossfade Bgm: <color=lime>{bgmId}</color> ({duration:F2}s)");
         }
@@ -2003,7 +2028,7 @@ namespace ArisStudio.Sound
                 (!bgmManualLoopOverrides.Contains(bgmIdOrFile) &&
                  TryResolveOfficialBgmLoopRange(bgmIdOrFile, clip, out presetLoop)))
             {
-                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec, presetLoop.transitionSec, presetLoop.offsetSec);
             }
 
             var clampedTarget = Mathf.Clamp01(targetVolume);
@@ -2044,7 +2069,7 @@ namespace ArisStudio.Sound
                 }
                 else if (TryFindLoopRangeForClip(savedClip, out var presetLoop))
                 {
-                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec, presetLoop.transitionSec, presetLoop.offsetSec);
                 }
 
                 yield return FadeBgmVolumeCoroutine(0f, baselineVolume, fadeDuration * 0.5f, version);

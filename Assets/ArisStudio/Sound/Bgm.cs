@@ -12,6 +12,13 @@ namespace ArisStudio.Sound
         private const float ChangeDownTime = 1f;
         private const double LoopScheduleLeadTime = 0.15;
         private const double DspStartSafetyDelay = 0.04;
+        private const float DefaultLoopTransitionSec = 0.2f;
+        // An outgoing loop tail is faded over its final stretch so files that were cut mid-phrase
+        // (ending at full level) never produce an end-of-clip click.
+        private const float TailEndOfClipFadeSec = 0.6f;
+        // loopOffset is a scheduling nudge, not a musical shift: keep it well inside the lead time.
+        private const float MaxLoopOffsetSec = 0.5f;
+
 
         public Slider vSlider;
         public Text vText;
@@ -30,11 +37,24 @@ namespace ArisStudio.Sound
         private bool hasLoopInterval;
         private float loopStartSec;
         private float loopEndSec;
+        private float loopTransitionSec = DefaultLoopTransitionSec;
+        private float loopOffsetSec;
         private bool dspLoopActive;
         private double currentSegmentEndDsp;
         private bool nextSegmentScheduled;
         private double nextSegmentStartDsp;
         private double nextSegmentEndDsp;
+
+        // Outgoing "ring tail" source: keeps playing past loopEndSec so the natural reverb / outro
+        // baked into the file is never hard-chopped (official MX.Audio.BGMPlayer behaviour).
+        private AudioSource tailSrc;
+        private float tailFadeElapsed;
+        private float tailFadeDuration;
+
+        // DSP anchor of the currently playing primary source, used to attach a loop interval
+        // without re-anchoring (SetBgm + SetLoopInterval are called back-to-back).
+        private double primaryPlayStartDsp;
+        private float primaryPlayStartOffsetSec;
 
         // Overlapping fade-out source state (for default 0.5s switch & true crossfade)
         private bool isFadingOutOldBgm;
@@ -227,6 +247,7 @@ namespace ArisStudio.Sound
 
         private void ResetDspLoopRuntimeState()
         {
+            ClearLoopTail();
             dspLoopActive = false;
             nextSegmentScheduled = false;
             currentSegmentEndDsp = 0.0;
@@ -250,6 +271,75 @@ namespace ArisStudio.Sound
             return Mathf.Clamp(target, 0, Math.Max(0, clip.samples - 1));
         }
 
+        private float LoopOffsetClamped => Mathf.Clamp(loopOffsetSec, -MaxLoopOffsetSec, MaxLoopOffsetSec);
+
+        private float TailGainScale(AudioSource src)
+        {
+            if (src == null || !ReferenceEquals(src, tailSrc)) return 1f;
+
+            var scale = 1f;
+            if (tailFadeDuration > 0f)
+            {
+                scale *= 1f - Mathf.Clamp01(tailFadeElapsed / tailFadeDuration);
+            }
+
+            var clip = src.clip;
+            if (clip != null && clip.length > TailEndOfClipFadeSec * 2f)
+            {
+                var remaining = clip.length - src.time;
+                if (remaining < TailEndOfClipFadeSec)
+                {
+                    scale *= Mathf.Clamp01(remaining / TailEndOfClipFadeSec);
+                }
+            }
+
+            return Mathf.Clamp01(scale);
+        }
+
+        private void ClearLoopTail()
+        {
+            tailSrc = null;
+            tailFadeElapsed = 0f;
+            tailFadeDuration = 0f;
+        }
+
+        /// <summary>
+        /// Official dual-source handoff: the outgoing segment keeps playing past loopEndSec as a
+        /// ring tail so the natural reverb / outro baked into the file is never chopped, while the
+        /// incoming segment starts cleanly on the loopStart downbeat.
+        /// </summary>
+        private void BeginOutgoingLoopTail(AudioSource outgoing)
+        {
+            var clip = currentClip;
+            if (outgoing == null || clip == null)
+            {
+                ClearLoopTail();
+                return;
+            }
+
+            var tailRoom = clip.length - loopEndSec;
+            if (tailRoom <= 0.05f || !outgoing.isPlaying)
+            {
+                outgoing.Stop();
+                ClearLoopTail();
+                return;
+            }
+
+            tailSrc = outgoing;
+            tailFadeElapsed = 0f;
+
+            // Explicit transition cut, or not enough audio left to ring out: fade instead of
+            // letting two melodies clash. Otherwise the tail simply decays to the end of the clip.
+            if (loopTransitionSec > 0.25f || tailRoom <= 0.3f)
+            {
+                tailFadeDuration = Mathf.Clamp(Mathf.Max(0.02f, loopTransitionSec), 0.02f, tailRoom);
+            }
+            else
+            {
+                tailFadeDuration = 0f;
+            }
+        }
+
         private void ScheduleNextLoopSegment()
         {
             if (!hasLoopInterval || currentClip == null || loopEndSec <= loopStartSec) return;
@@ -258,8 +348,16 @@ namespace ArisStudio.Sound
             if (nextSrc == null) return;
 
             var nowDsp = AudioSettings.dspTime;
-            var startDsp = Math.Max(nowDsp + 0.02, currentSegmentEndDsp);
+            // Boundaries advance by exactly one loop length, so the loop never drifts even
+            // when loopOffset nudges the scheduled start.
+            var boundary = Math.Max(nowDsp + 0.05, currentSegmentEndDsp);
+            var startDsp = Math.Max(nowDsp + 0.02, boundary - LoopOffsetClamped);
             var segDur = Math.Max(0.02, (double)loopEndSec - loopStartSec);
+
+            if (ReferenceEquals(tailSrc, nextSrc))
+            {
+                ClearLoopTail();
+            }
 
             nextSrc.Stop();
             nextSrc.clip = currentClip;
@@ -267,10 +365,9 @@ namespace ArisStudio.Sound
             nextSrc.volume = ComputeRealtimeEffectiveVolume();
             nextSrc.timeSamples = SecondsToClampedSamples(currentClip, loopStartSec);
             nextSrc.PlayScheduled(startDsp);
-            nextSrc.SetScheduledEndTime(startDsp + segDur);
 
             nextSegmentStartDsp = startDsp;
-            nextSegmentEndDsp = startDsp + segDur;
+            nextSegmentEndDsp = boundary + segDur;
             nextSegmentScheduled = true;
         }
 
@@ -299,7 +396,9 @@ namespace ArisStudio.Sound
             src.volume = ComputeRealtimeEffectiveVolume();
             src.timeSamples = SecondsToClampedSamples(currentClip, clampedStart);
             src.PlayScheduled(startDsp);
-            src.SetScheduledEndTime(startDsp + segDur);
+
+            primaryPlayStartDsp = startDsp;
+            primaryPlayStartOffsetSec = clampedStart;
 
             dspLoopActive = true;
             currentSegmentEndDsp = startDsp + segDur;
@@ -320,7 +419,7 @@ namespace ArisStudio.Sound
             var other = InactiveSource;
             if (src == null) return;
 
-            if (other != null)
+            if (other != null && !ReferenceEquals(other, tailSrc))
             {
                 other.Stop();
             }
@@ -338,17 +437,25 @@ namespace ArisStudio.Sound
                 return;
             }
 
-            // Keep seamless continuity on the already-playing source and schedule exact end at loopEndSec.
-            var remaining = Math.Max(0.02, (double)loopEndSec - curSec);
+            // Attach on the DSP timeline the source was actually started on instead of
+            // re-anchoring on "now". SetBgm + SetLoopInterval are issued back-to-back within one
+            // frame, and re-anchoring there was the source of the audible initial-loop jitter.
             var nowDsp = AudioSettings.dspTime;
-            src.loop = false;
-            src.SetScheduledEndTime(nowDsp + remaining);
+            var anchoredEnd = primaryPlayStartDsp > 0.0
+                ? primaryPlayStartDsp + (double)loopEndSec - primaryPlayStartOffsetSec
+                : nowDsp + Math.Max(0.02, (double)loopEndSec - curSec);
 
+            if (anchoredEnd <= nowDsp + 0.02)
+            {
+                anchoredEnd = nowDsp + Math.Max(0.02, (double)loopEndSec - curSec);
+            }
+
+            src.loop = false;
             dspLoopActive = true;
-            currentSegmentEndDsp = nowDsp + remaining;
+            currentSegmentEndDsp = anchoredEnd;
             nextSegmentScheduled = false;
 
-            if (remaining <= LoopScheduleLeadTime + 0.05)
+            if (anchoredEnd - nowDsp <= LoopScheduleLeadTime + 0.05)
             {
                 ScheduleNextLoopSegment();
             }
@@ -372,6 +479,27 @@ namespace ArisStudio.Sound
                 }
             }
 
+            if (tailSrc != null)
+            {
+                if (!tailSrc.isPlaying)
+                {
+                    ClearLoopTail();
+                }
+                else if (tailFadeDuration > 0f)
+                {
+                    tailFadeElapsed += Time.deltaTime;
+                    if (tailFadeElapsed >= tailFadeDuration)
+                    {
+                        tailSrc.Stop();
+                        ClearLoopTail();
+                    }
+                    else
+                    {
+                        ApplyRealtimeVolumesOnly();
+                    }
+                }
+            }
+
             if (dspLoopActive && !isPaused && hasLoopInterval && currentClip != null)
             {
                 var nowDsp = AudioSettings.dspTime;
@@ -383,9 +511,11 @@ namespace ArisStudio.Sound
 
                 if (nextSegmentScheduled && nowDsp >= nextSegmentStartDsp + 0.01)
                 {
+                    var outgoing = ActiveSource;
                     activeSlot = 1 - activeSlot;
                     currentSegmentEndDsp = nextSegmentEndDsp;
                     nextSegmentScheduled = false;
+                    BeginOutgoingLoopTail(outgoing);
                 }
 
                 // Defensive recovery if a long frame hitch or focus stall causes both scheduled segments to expire.
@@ -458,6 +588,8 @@ namespace ArisStudio.Sound
             ApplyRealtimeVolumesOnly();
             if (src != null && ac != null)
             {
+                primaryPlayStartDsp = AudioSettings.dspTime;
+                primaryPlayStartOffsetSec = 0f;
                 src.Play();
             }
             OfflineAudioMixer.SetBgm(ac, 0f, true, baseGain, switchFadeOutSec);
@@ -523,6 +655,8 @@ namespace ArisStudio.Sound
             ApplyRealtimeVolumesOnly();
             if (src != null)
             {
+                primaryPlayStartDsp = AudioSettings.dspTime;
+                primaryPlayStartOffsetSec = 0f;
                 src.Play();
             }
 
@@ -571,6 +705,8 @@ namespace ArisStudio.Sound
             ApplyVolumeUI(logicalVolume);
             var baseGain = ComputeBaseEffectiveVolume();
             ApplyRealtimeVolumesOnly();
+            primaryPlayStartDsp = AudioSettings.dspTime;
+            primaryPlayStartOffsetSec = clampedTime;
             src.Play();
             OfflineAudioMixer.SetBgm(clip, clampedTime, true, baseGain);
         }
@@ -713,16 +849,23 @@ namespace ArisStudio.Sound
             OfflineAudioMixer.SetBgmLoop(false);
         }
 
-        public bool SetLoopInterval(float startSec, float endSec)
+        public bool SetLoopInterval(
+            float startSec,
+            float endSec,
+            float transitionSec = DefaultLoopTransitionSec,
+            float offsetSec = 0f)
         {
             EnsureSources();
             var clip = CurrentClip;
             if (clip == null) return false;
             if (startSec < 0f || startSec >= endSec || endSec > clip.length + 0.001f) return false;
+            if (endSec - startSec < 0.1f) return false;
 
             hasLoopInterval = true;
             loopStartSec = startSec;
             loopEndSec = Mathf.Min(endSec, clip.length);
+            loopTransitionSec = Mathf.Clamp(transitionSec, 0f, 3f);
+            loopOffsetSec = Mathf.Clamp(offsetSec, -2f, 2f);
             loopEnabled = true;
 
             if (IsPlaying && !isPaused)
@@ -730,7 +873,7 @@ namespace ArisStudio.Sound
                 AttachDspLoopToActivePlayback();
             }
 
-            OfflineAudioMixer.SetBgmLoopInterval(loopStartSec, loopEndSec);
+            OfflineAudioMixer.SetBgmLoopInterval(loopStartSec, loopEndSec, loopTransitionSec, loopOffsetSec);
             return true;
         }
 
@@ -747,6 +890,8 @@ namespace ArisStudio.Sound
             hasLoopInterval = false;
             loopStartSec = 0f;
             loopEndSec = 0f;
+            loopTransitionSec = DefaultLoopTransitionSec;
+            loopOffsetSec = 0f;
             ResetDspLoopRuntimeState();
 
             if (wasDspActive && resumeWithoutInterval && !isPaused && currentClip != null)
@@ -815,8 +960,8 @@ namespace ArisStudio.Sound
         private void ApplyRealtimeVolumesOnly()
         {
             var realtimeVol = ComputeRealtimeEffectiveVolume();
-            if (bgm != null) bgm.volume = realtimeVol;
-            if (loopCompanionSource != null) loopCompanionSource.volume = realtimeVol;
+            if (bgm != null) bgm.volume = realtimeVol * TailGainScale(bgm);
+            if (loopCompanionSource != null) loopCompanionSource.volume = realtimeVol * TailGainScale(loopCompanionSource);
             if (isFadingOutOldBgm && fadeOutSource != null)
             {
                 var t = oldBgmFadeDuration > 0f ? Mathf.Clamp01(oldBgmFadeElapsed / oldBgmFadeDuration) : 1f;

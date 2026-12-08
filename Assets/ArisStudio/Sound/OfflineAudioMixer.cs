@@ -14,6 +14,7 @@ namespace ArisStudio.Sound
     {
         private const int OutputChannels = 2;
         private const int MaxSeVoices = 32;
+        private const float TailEndOfClipFadeSec = 0.6f;
 
         private sealed class CachedClip
         {
@@ -66,6 +67,16 @@ namespace ArisStudio.Sound
         private static bool bgmHasLoopInterval;
         private static double bgmLoopStartFrame;
         private static double bgmLoopEndFrame;
+        private static float bgmLoopTransitionSec = 0.2f;
+        private static float bgmLoopOffsetSec;
+
+        // Outgoing loop "ring tail" voice: when the main BGM wraps back to the loop start, the
+        // outgoing stream keeps playing here so its natural reverb / outro is never chopped.
+        private static CachedClip loopTailClip;
+        private static double loopTailFramePos;
+        private static bool loopTailActive;
+        private static long loopTailPlayedSamples;
+        private static long loopTailFadeTotalSamples;
         private static float bgmTargetGain;
         private static float bgmLastGain;
 
@@ -161,8 +172,11 @@ namespace ArisStudio.Sound
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
             bgmLoopEndFrame = 0;
+            bgmLoopTransitionSec = 0.2f;
+            bgmLoopOffsetSec = 0f;
             bgmTargetGain = 0f;
             bgmLastGain = 0f;
+            ResetLoopTail();
 
             fadeOutBgmClip = null;
             fadeOutBgmFramePos = 0;
@@ -280,12 +294,43 @@ namespace ArisStudio.Sound
             bgmTargetGain = Mathf.Clamp01(effectiveGain);
             bgmLastGain = bgmTargetGain;
             bgmPlaying = bgmClip != null;
+            ResetLoopTail();
         }
 
         public static void PlayBgm()
         {
             if (!isRecording || bgmClip == null) return;
             bgmPlaying = true;
+        }
+
+        private static void ResetLoopTail()
+        {
+            loopTailClip = null;
+            loopTailFramePos = 0;
+            loopTailActive = false;
+            loopTailPlayedSamples = 0;
+            loopTailFadeTotalSamples = 0;
+        }
+
+        private static void StartLoopTail(CachedClip clip, double startFrame)
+        {
+            if (clip == null || startFrame >= clip.Frames - 1)
+            {
+                ResetLoopTail();
+                return;
+            }
+
+            loopTailClip = clip;
+            loopTailFramePos = startFrame;
+            loopTailActive = true;
+            loopTailPlayedSamples = 0;
+
+            var roomFrames = clip.Frames - startFrame;
+            var transitionFrames = (long)Math.Round(Mathf.Clamp(bgmLoopTransitionSec, 0f, 3f) * clip.Frequency);
+            var wantsExplicitFade = bgmLoopTransitionSec > 0.25f || roomFrames <= 0.3 * clip.Frequency;
+            loopTailFadeTotalSamples = wantsExplicitFade
+                ? Math.Min(Math.Max(1L, transitionFrames), (long)roomFrames)
+                : 0L;
         }
 
         public static void PauseBgm()
@@ -301,6 +346,7 @@ namespace ArisStudio.Sound
             bgmFramePos = 0.0;
             bgmLastGain = 0f;
             fadeOutBgmClip = null;
+            ResetLoopTail();
         }
 
         public static void SetBgmLoop(bool loop)
@@ -313,7 +359,7 @@ namespace ArisStudio.Sound
             }
         }
 
-        public static void SetBgmLoopInterval(float startSec, float endSec)
+        public static void SetBgmLoopInterval(float startSec, float endSec, float transitionSec = 0.2f, float offsetSec = 0f)
         {
             if (!isRecording || bgmClip == null) return;
             if (startSec < 0f || startSec >= endSec) return;
@@ -321,6 +367,9 @@ namespace ArisStudio.Sound
             bgmLoop = true;
             bgmLoopStartFrame = startSec * bgmClip.Frequency;
             bgmLoopEndFrame = Math.Min(endSec * bgmClip.Frequency, bgmClip.Frames);
+            bgmLoopTransitionSec = Mathf.Clamp(transitionSec, 0f, 3f);
+            bgmLoopOffsetSec = Mathf.Clamp(offsetSec, -2f, 2f);
+            ResetLoopTail();
             if (bgmFramePos >= bgmLoopEndFrame)
             {
                 bgmFramePos = bgmLoopStartFrame;
@@ -333,6 +382,7 @@ namespace ArisStudio.Sound
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
             bgmLoopEndFrame = 0;
+            ResetLoopTail();
         }
 
         public static void SetBgmEffectiveGain(float effectiveGain)
@@ -823,9 +873,14 @@ namespace ArisStudio.Sound
                 {
                     if (bgmHasLoopInterval && bgmLoopEndFrame > bgmLoopStartFrame)
                     {
-                        if (bgmFramePos >= bgmLoopEndFrame)
+                        var wrapFrame = bgmLoopEndFrame - bgmLoopOffsetSec * bgmClip.Frequency;
+                        if (wrapFrame <= bgmLoopStartFrame) wrapFrame = bgmLoopEndFrame;
+                        if (bgmFramePos >= wrapFrame)
                         {
-                            bgmFramePos = bgmLoopStartFrame + (bgmFramePos - bgmLoopEndFrame);
+                            // Hand the outgoing stream to the ring-tail voice so its reverb / outro
+                            // keeps sounding underneath the freshly restarted loop pass.
+                            StartLoopTail(bgmClip, wrapFrame);
+                            bgmFramePos = bgmLoopStartFrame + (bgmFramePos - wrapFrame);
                         }
                     }
                     else if (bgmFramePos >= bgmClip.Frames)
@@ -847,6 +902,47 @@ namespace ArisStudio.Sound
                         mixL += l * g;
                         mixR += r * g;
                         bgmFramePos += bgmStep;
+                    }
+                }
+
+                if (bgmPlaying && loopTailActive && loopTailClip != null)
+                {
+                    if (loopTailFramePos >= loopTailClip.Frames)
+                    {
+                        loopTailActive = false;
+                    }
+                    else
+                    {
+                        var tailScale = 1f;
+                        if (loopTailFadeTotalSamples > 0)
+                        {
+                            if (loopTailPlayedSamples >= loopTailFadeTotalSamples)
+                            {
+                                loopTailActive = false;
+                                tailScale = 0f;
+                            }
+                            else
+                            {
+                                tailScale = 1f - (float)((double)loopTailPlayedSamples / loopTailFadeTotalSamples);
+                            }
+                        }
+
+                        if (loopTailActive)
+                        {
+                            var tailFadeFrames = TailEndOfClipFadeSec * loopTailClip.Frequency;
+                            var remainingFrames = loopTailClip.Frames - loopTailFramePos;
+                            if (remainingFrames < tailFadeFrames)
+                            {
+                                tailScale *= (float)Math.Max(0.0, remainingFrames / tailFadeFrames);
+                            }
+
+                            SampleStereo(loopTailClip, loopTailFramePos, out var tL, out var tR);
+                            var tailGain = (bgmStartGain + (bgmEndGain - bgmStartGain) * t) * bgmDuckCurrentScale * tailScale;
+                            mixL += tL * tailGain;
+                            mixR += tR * tailGain;
+                            loopTailFramePos += bgmStep;
+                            loopTailPlayedSamples++;
+                        }
                     }
                 }
 
