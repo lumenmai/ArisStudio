@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
+using ArisStudio.ScreenEffect;
 using ArisStudio.Sound;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
@@ -64,6 +65,7 @@ namespace ArisStudio
         private MainControl mainControl;
         private VideoExportConfig config;
         private RenderTexture captureRT;
+        private RenderTexture resolveRT;
         private Texture2D readbackTex;
 
         private Process ffmpegVideoProc;
@@ -398,12 +400,22 @@ namespace ArisStudio
                     Directory.CreateDirectory(outDir);
                 }
 
+                var msaaSamples = Mathf.Min(4, SystemInfo.maxTextureSize > 0 ? 4 : 1);
                 captureRT = new RenderTexture(config.width, config.height, 24, RenderTextureFormat.ARGB32)
                 {
-                    antiAliasing = 1,
+                    antiAliasing = msaaSamples,
                     filterMode = FilterMode.Bilinear
                 };
                 captureRT.Create();
+                if (captureRT.antiAliasing > 1)
+                {
+                    resolveRT = new RenderTexture(config.width, config.height, 0, RenderTextureFormat.ARGB32)
+                    {
+                        antiAliasing = 1,
+                        filterMode = FilterMode.Bilinear
+                    };
+                    resolveRT.Create();
+                }
                 readbackTex = new Texture2D(config.width, config.height, TextureFormat.RGBA32, false);
 
                 frameQueue = new BlockingCollection<byte[]>(8);
@@ -467,15 +479,41 @@ namespace ArisStudio
 
         private void CaptureCurrentFrame(Camera mainCam, int expectedBytes)
         {
+            UiCameraSeparation.EnsureInitialized();
+            UiCameraSeparation.SyncOverlayCameras();
+
+            var uiCam = UiCameraSeparation.UiOverlayCamera;
+            var aboveAllCam = UiCameraSeparation.AboveAllFxCamera;
+
             var prevTarget = mainCam.targetTexture;
+            var prevUiTarget = uiCam != null ? uiCam.targetTexture : null;
+            var prevAboveTarget = aboveAllCam != null ? aboveAllCam.targetTexture : null;
             var prevActive = RenderTexture.active;
             try
             {
                 mainCam.targetTexture = captureRT;
+                if (uiCam != null) uiCam.targetTexture = captureRT;
+                if (aboveAllCam != null) aboveAllCam.targetTexture = captureRT;
+
                 Canvas.ForceUpdateCanvases();
                 mainCam.Render();
+                if (uiCam != null && uiCam.enabled)
+                {
+                    uiCam.Render();
+                }
+                if (aboveAllCam != null && aboveAllCam.enabled)
+                {
+                    aboveAllCam.Render();
+                }
 
-                RenderTexture.active = captureRT;
+                var readbackSource = captureRT;
+                if (captureRT.antiAliasing > 1 && resolveRT != null)
+                {
+                    Graphics.Blit(captureRT, resolveRT);
+                    readbackSource = resolveRT;
+                }
+
+                RenderTexture.active = readbackSource;
                 readbackTex.ReadPixels(new Rect(0, 0, config.width, config.height), 0, 0, false);
 
                 var nativeData = readbackTex.GetRawTextureData<byte>();
@@ -490,6 +528,8 @@ namespace ArisStudio
             {
                 RenderTexture.active = prevActive;
                 mainCam.targetTexture = prevTarget;
+                if (uiCam != null) uiCam.targetTexture = prevUiTarget;
+                if (aboveAllCam != null) aboveAllCam.targetTexture = prevAboveTarget;
             }
         }
 
@@ -683,6 +723,12 @@ namespace ArisStudio
                 captureRT.Release();
                 Destroy(captureRT);
                 captureRT = null;
+            }
+            if (resolveRT != null)
+            {
+                resolveRT.Release();
+                Destroy(resolveRT);
+                resolveRT = null;
             }
             if (readbackTex != null)
             {

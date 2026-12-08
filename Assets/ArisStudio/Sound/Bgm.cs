@@ -1,4 +1,5 @@
-﻿using System.Collections;
+﻿using System;
+using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -7,38 +8,79 @@ namespace ArisStudio.Sound
     public class Bgm : MonoBehaviour
     {
         private const string BgmVolumePrefKey = "ArisStudio.BgmVolume";
+        private const float DefaultSwitchFadeOutSeconds = 0.5f;
+        private const float ChangeDownTime = 1f;
+        private const double LoopScheduleLeadTime = 0.15;
+        private const double DspStartSafetyDelay = 0.04;
 
         public Slider vSlider;
         public Text vText;
 
         private AudioSource bgm;
+        private AudioSource loopCompanionSource;
         private AudioSource fadeOutSource;
-        private bool isFadingOutOldBgm;
-        private float oldBgmFadeElapsed;
-        private float oldBgmFadeDuration;
-        private float oldBgmFadeStartVol;
-        private const float DefaultSwitchFadeOutSeconds = 0.5f;
 
-        private bool down;
-        private float downTime;
-        private const float ChangeDownTime = 1;
-        private float ov;
-        private float logicalVolume = 0.3f;
-        private float fadeScale = 1f;
-        private bool isRestoring;
+        private AudioClip currentClip;
+        private int activeSlot;
+        private bool loopEnabled = true;
+        private bool isPaused;
+        private float pausedTimeSec;
 
+        // DSP sample-accurate dual-source intro+loop scheduler state
         private bool hasLoopInterval;
         private float loopStartSec;
         private float loopEndSec;
-        private float lastPlaybackTime;
+        private bool dspLoopActive;
+        private double currentSegmentEndDsp;
+        private bool nextSegmentScheduled;
+        private double nextSegmentStartDsp;
+        private double nextSegmentEndDsp;
+
+        // Overlapping fade-out source state (for default 0.5s switch & true crossfade)
+        private bool isFadingOutOldBgm;
+        private float oldBgmFadeElapsed;
+        private float oldBgmFadeDuration;
+        private float oldBgmFadeStartBaseVol;
+        private bool oldBgmFadeHasLoopInterval;
+        private float oldBgmFadeLoopStartSec;
+        private float oldBgmFadeLoopEndSec;
+
+        private bool down;
+        private float downTime;
+        private float ov;
+        private float logicalVolume = 0.3f;
+        private float fadeScale = 1f;
+        private float duckScale = 1f;
+        private bool isRestoring;
+
         private Coroutine fadeCoroutine;
+
+        private AudioSource ActiveSource
+        {
+            get
+            {
+                EnsureSources();
+                return activeSlot == 0 ? bgm : loopCompanionSource;
+            }
+        }
+
+        private AudioSource InactiveSource
+        {
+            get
+            {
+                EnsureSources();
+                return activeSlot == 0 ? loopCompanionSource : bgm;
+            }
+        }
 
         public AudioClip CurrentClip
         {
             get
             {
-                EnsureSource();
-                return bgm != null ? bgm.clip : null;
+                EnsureSources();
+                if (currentClip != null) return currentClip;
+                var src = ActiveSource;
+                return src != null ? src.clip : null;
             }
         }
 
@@ -46,8 +88,11 @@ namespace ArisStudio.Sound
         {
             get
             {
-                EnsureSource();
-                return bgm != null && bgm.isPlaying;
+                EnsureSources();
+                if (isPaused) return false;
+                if (dspLoopActive && currentClip != null) return true;
+                return (bgm != null && bgm.isPlaying) ||
+                       (loopCompanionSource != null && loopCompanionSource.isPlaying);
             }
         }
 
@@ -55,25 +100,51 @@ namespace ArisStudio.Sound
         {
             get
             {
-                EnsureSource();
-                return bgm != null ? bgm.time : 0f;
+                EnsureSources();
+                if (isPaused) return pausedTimeSec;
+                var src = ActiveSource;
+                if (src != null && src.isPlaying) return src.time;
+                var other = InactiveSource;
+                if (other != null && other.isPlaying) return other.time;
+                return src != null ? src.time : 0f;
             }
         }
 
         public float CurrentVolume => logicalVolume;
         public float FadeScale => fadeScale;
+        public float DuckScale => duckScale;
+        public bool HasLoopInterval => hasLoopInterval;
+        public float LoopStartSec => loopStartSec;
+        public float LoopEndSec => loopEndSec;
 
         private void Awake()
         {
-            EnsureSource();
+            EnsureSources();
             RestoreSavedVolume();
         }
 
-        private void EnsureSource()
+        private void EnsureSources()
         {
             if (bgm == null)
             {
                 bgm = GetComponent<AudioSource>();
+            }
+
+            if (loopCompanionSource == null)
+            {
+                var existing = transform.Find("BgmLoopCompanion");
+                if (existing != null)
+                {
+                    loopCompanionSource = existing.GetComponent<AudioSource>();
+                }
+                if (loopCompanionSource == null)
+                {
+                    var go = existing != null ? existing.gameObject : new GameObject("BgmLoopCompanion");
+                    go.transform.SetParent(transform, false);
+                    loopCompanionSource = go.GetComponent<AudioSource>() ?? go.AddComponent<AudioSource>();
+                }
+                loopCompanionSource.playOnAwake = false;
+                loopCompanionSource.spatialBlend = 0f;
             }
         }
 
@@ -95,12 +166,25 @@ namespace ArisStudio.Sound
             fadeOutSource.spatialBlend = 0f;
         }
 
+        private float ComputeBaseEffectiveVolume()
+        {
+            return SoundFactory.ComputeEffectiveBgmGain(logicalVolume * fadeScale);
+        }
+
+        private float ComputeRealtimeEffectiveVolume()
+        {
+            return Mathf.Clamp01(ComputeBaseEffectiveVolume() * duckScale);
+        }
+
         private void StopOldBgmFadeOut()
         {
             isFadingOutOldBgm = false;
             oldBgmFadeElapsed = 0f;
             oldBgmFadeDuration = 0f;
-            oldBgmFadeStartVol = 0f;
+            oldBgmFadeStartBaseVol = 0f;
+            oldBgmFadeHasLoopInterval = false;
+            oldBgmFadeLoopStartSec = 0f;
+            oldBgmFadeLoopEndSec = 0f;
             if (fadeOutSource != null)
             {
                 fadeOutSource.Stop();
@@ -108,9 +192,17 @@ namespace ArisStudio.Sound
             }
         }
 
-        private void StartOldBgmFadeOut(AudioClip oldClip, float oldTime, bool oldLoop, float startVol, float duration)
+        private void StartOldBgmFadeOut(
+            AudioClip oldClip,
+            float oldTime,
+            bool oldLoop,
+            float startBaseVol,
+            float duration,
+            bool oldHasLoopInterval,
+            float oldLoopStart,
+            float oldLoopEnd)
         {
-            if (oldClip == null || startVol <= 0.0001f || duration <= 0f)
+            if (oldClip == null || startBaseVol <= 0.0001f || duration <= 0f)
             {
                 StopOldBgmFadeOut();
                 return;
@@ -121,40 +213,187 @@ namespace ArisStudio.Sound
             fadeOutSource.clip = oldClip;
             fadeOutSource.loop = oldLoop;
             fadeOutSource.time = Mathf.Clamp(oldTime, 0f, Mathf.Max(0f, oldClip.length - 0.02f));
-            fadeOutSource.volume = startVol;
+            fadeOutSource.volume = Mathf.Clamp01(startBaseVol * duckScale);
             fadeOutSource.Play();
 
-            oldBgmFadeStartVol = startVol;
+            oldBgmFadeStartBaseVol = startBaseVol;
             oldBgmFadeDuration = duration;
             oldBgmFadeElapsed = 0f;
+            oldBgmFadeHasLoopInterval = oldHasLoopInterval && oldLoopEnd > oldLoopStart;
+            oldBgmFadeLoopStartSec = oldLoopStart;
+            oldBgmFadeLoopEndSec = oldLoopEnd;
             isFadingOutOldBgm = true;
+        }
+
+        private void ResetDspLoopRuntimeState()
+        {
+            dspLoopActive = false;
+            nextSegmentScheduled = false;
+            currentSegmentEndDsp = 0.0;
+            nextSegmentStartDsp = 0.0;
+            nextSegmentEndDsp = 0.0;
+        }
+
+        private void StopPrimarySources()
+        {
+            EnsureSources();
+            ResetDspLoopRuntimeState();
+            if (bgm != null) bgm.Stop();
+            if (loopCompanionSource != null) loopCompanionSource.Stop();
+            activeSlot = 0;
+        }
+
+        private static int SecondsToClampedSamples(AudioClip clip, float sec)
+        {
+            if (clip == null || clip.samples <= 0) return 0;
+            var target = Mathf.RoundToInt(sec * clip.frequency);
+            return Mathf.Clamp(target, 0, Math.Max(0, clip.samples - 1));
+        }
+
+        private void ScheduleNextLoopSegment()
+        {
+            if (!hasLoopInterval || currentClip == null || loopEndSec <= loopStartSec) return;
+
+            var nextSrc = InactiveSource;
+            if (nextSrc == null) return;
+
+            var nowDsp = AudioSettings.dspTime;
+            var startDsp = Math.Max(nowDsp + 0.02, currentSegmentEndDsp);
+            var segDur = Math.Max(0.02, (double)loopEndSec - loopStartSec);
+
+            nextSrc.Stop();
+            nextSrc.clip = currentClip;
+            nextSrc.loop = false;
+            nextSrc.volume = ComputeRealtimeEffectiveVolume();
+            nextSrc.timeSamples = SecondsToClampedSamples(currentClip, loopStartSec);
+            nextSrc.PlayScheduled(startDsp);
+            nextSrc.SetScheduledEndTime(startDsp + segDur);
+
+            nextSegmentStartDsp = startDsp;
+            nextSegmentEndDsp = startDsp + segDur;
+            nextSegmentScheduled = true;
+        }
+
+        private void StartDspLoopFromTime(float startTimeSec)
+        {
+            EnsureSources();
+            if (!hasLoopInterval || currentClip == null || loopEndSec <= loopStartSec) return;
+
+            StopPrimarySources();
+
+            var clampedStart = Mathf.Clamp(startTimeSec, 0f, Mathf.Max(0f, currentClip.length - 0.01f));
+            if (clampedStart >= loopEndSec - 0.01f)
+            {
+                clampedStart = loopStartSec;
+            }
+
+            var src = ActiveSource;
+            if (src == null) return;
+
+            var nowDsp = AudioSettings.dspTime;
+            var startDsp = nowDsp + DspStartSafetyDelay;
+            var segDur = Math.Max(0.02, (double)loopEndSec - clampedStart);
+
+            src.clip = currentClip;
+            src.loop = false;
+            src.volume = ComputeRealtimeEffectiveVolume();
+            src.timeSamples = SecondsToClampedSamples(currentClip, clampedStart);
+            src.PlayScheduled(startDsp);
+            src.SetScheduledEndTime(startDsp + segDur);
+
+            dspLoopActive = true;
+            currentSegmentEndDsp = startDsp + segDur;
+            nextSegmentScheduled = false;
+
+            if (segDur <= LoopScheduleLeadTime + 0.05)
+            {
+                ScheduleNextLoopSegment();
+            }
+        }
+
+        private void AttachDspLoopToActivePlayback()
+        {
+            EnsureSources();
+            if (!hasLoopInterval || currentClip == null || loopEndSec <= loopStartSec) return;
+
+            var src = ActiveSource;
+            var other = InactiveSource;
+            if (src == null) return;
+
+            if (other != null)
+            {
+                other.Stop();
+            }
+
+            if (!src.isPlaying)
+            {
+                StartDspLoopFromTime(loopStartSec);
+                return;
+            }
+
+            var curSec = src.time;
+            if (curSec >= loopEndSec - 0.02f)
+            {
+                StartDspLoopFromTime(loopStartSec);
+                return;
+            }
+
+            // Keep seamless continuity on the already-playing source and schedule exact end at loopEndSec.
+            var remaining = Math.Max(0.02, (double)loopEndSec - curSec);
+            var nowDsp = AudioSettings.dspTime;
+            src.loop = false;
+            src.SetScheduledEndTime(nowDsp + remaining);
+
+            dspLoopActive = true;
+            currentSegmentEndDsp = nowDsp + remaining;
+            nextSegmentScheduled = false;
+
+            if (remaining <= LoopScheduleLeadTime + 0.05)
+            {
+                ScheduleNextLoopSegment();
+            }
         }
 
         private void Update()
         {
-            if (isFadingOutOldBgm && fadeOutSource != null)
+            if (isFadingOutOldBgm && !isPaused && fadeOutSource != null)
             {
+                if (oldBgmFadeHasLoopInterval && fadeOutSource.isPlaying && fadeOutSource.time >= oldBgmFadeLoopEndSec)
+                {
+                    fadeOutSource.time = oldBgmFadeLoopStartSec;
+                }
+
                 oldBgmFadeElapsed += Time.deltaTime;
                 var t = oldBgmFadeDuration > 0f ? Mathf.Clamp01(oldBgmFadeElapsed / oldBgmFadeDuration) : 1f;
-                fadeOutSource.volume = oldBgmFadeStartVol * (1f - t);
+                fadeOutSource.volume = Mathf.Clamp01(oldBgmFadeStartBaseVol * (1f - t) * duckScale);
                 if (t >= 1f || !fadeOutSource.isPlaying)
                 {
                     StopOldBgmFadeOut();
                 }
             }
 
-            if (bgm != null && hasLoopInterval && bgm.isPlaying && bgm.clip != null)
+            if (dspLoopActive && !isPaused && hasLoopInterval && currentClip != null)
             {
-                var currentTime = bgm.time;
-                // Handle both crossing endSec and wrap-around at clip end when endSec is near clip.length.
-                if (currentTime >= loopEndSec || (lastPlaybackTime > currentTime && lastPlaybackTime >= loopStartSec))
+                var nowDsp = AudioSettings.dspTime;
+
+                if (!nextSegmentScheduled && nowDsp >= currentSegmentEndDsp - LoopScheduleLeadTime)
                 {
-                    bgm.time = loopStartSec;
-                    lastPlaybackTime = loopStartSec;
+                    ScheduleNextLoopSegment();
                 }
-                else
+
+                if (nextSegmentScheduled && nowDsp >= nextSegmentStartDsp + 0.01)
                 {
-                    lastPlaybackTime = currentTime;
+                    activeSlot = 1 - activeSlot;
+                    currentSegmentEndDsp = nextSegmentEndDsp;
+                    nextSegmentScheduled = false;
+                }
+
+                // Defensive recovery if a long frame hitch or focus stall causes both scheduled segments to expire.
+                if (nowDsp > currentSegmentEndDsp + 0.25 &&
+                    (bgm == null || !bgm.isPlaying) &&
+                    (loopCompanionSource == null || !loopCompanionSource.isPlaying))
+                {
+                    StartDspLoopFromTime(loopStartSec);
                 }
             }
 
@@ -177,15 +416,24 @@ namespace ArisStudio.Sound
 
         public void SetBgm(AudioClip ac, float initialFadeScale = 1f)
         {
-            EnsureSource();
+            EnsureSources();
             StopFade();
             down = false;
+            isPaused = false;
 
             var switchFadeOutSec = 0f;
-            if (initialFadeScale > 0f && bgm.isPlaying && bgm.clip != null && bgm.clip != ac)
+            if (initialFadeScale > 0f && IsPlaying && currentClip != null && currentClip != ac)
             {
                 switchFadeOutSec = DefaultSwitchFadeOutSeconds;
-                StartOldBgmFadeOut(bgm.clip, bgm.time, bgm.loop, bgm.volume, switchFadeOutSec);
+                StartOldBgmFadeOut(
+                    currentClip,
+                    CurrentTime,
+                    loopEnabled,
+                    ComputeBaseEffectiveVolume(),
+                    switchFadeOutSec,
+                    hasLoopInterval,
+                    loopStartSec,
+                    loopEndSec);
             }
             else if (initialFadeScale <= 0f)
             {
@@ -193,46 +441,207 @@ namespace ArisStudio.Sound
             }
 
             fadeScale = Mathf.Clamp01(initialFadeScale);
-            ClearLoopInterval();
-            bgm.clip = ac;
-            bgm.loop = true;
-            lastPlaybackTime = 0f;
+            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            StopPrimarySources();
+
+            currentClip = ac;
+            loopEnabled = true;
+            var src = ActiveSource;
+            if (src != null)
+            {
+                src.clip = ac;
+                src.loop = true;
+                src.time = 0f;
+            }
+
+            var baseGain = ComputeBaseEffectiveVolume();
+            ApplyRealtimeVolumesOnly();
+            if (src != null && ac != null)
+            {
+                src.Play();
+            }
+            OfflineAudioMixer.SetBgm(ac, 0f, true, baseGain, switchFadeOutSec);
+        }
+
+        /// <summary>
+        /// True dual-source overlapping crossfade: old track fades out smoothly on fadeOutSource
+        /// while the new track simultaneously fades in from 0 to target volume on the primary source.
+        /// </summary>
+        public void SetBgmCrossFade(AudioClip ac, float duration)
+        {
+            EnsureSources();
+            StopFade();
+            down = false;
+            isPaused = false;
+
+            if (ac == null)
+            {
+                Stop();
+                return;
+            }
+
+            if (duration <= 0.001f)
+            {
+                SetBgm(ac, initialFadeScale: 1f);
+                return;
+            }
+
+            var oldFadeOutSec = 0f;
+            if (IsPlaying && currentClip != null && currentClip != ac)
+            {
+                oldFadeOutSec = duration;
+                StartOldBgmFadeOut(
+                    currentClip,
+                    CurrentTime,
+                    loopEnabled,
+                    ComputeBaseEffectiveVolume(),
+                    oldFadeOutSec,
+                    hasLoopInterval,
+                    loopStartSec,
+                    loopEndSec);
+            }
+            else
+            {
+                StopOldBgmFadeOut();
+            }
+
+            fadeScale = 0f;
+            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            StopPrimarySources();
+
+            currentClip = ac;
+            loopEnabled = true;
+            var src = ActiveSource;
+            if (src != null)
+            {
+                src.clip = ac;
+                src.loop = true;
+                src.time = 0f;
+            }
+
+            var baseGain = ComputeBaseEffectiveVolume();
+            ApplyRealtimeVolumesOnly();
+            if (src != null)
+            {
+                src.Play();
+            }
+
+            OfflineAudioMixer.SetBgm(ac, 0f, true, baseGain, oldFadeOutSec);
+            fadeCoroutine = StartCoroutine(CrossFadeInRoutine(duration));
+        }
+
+        private IEnumerator CrossFadeInRoutine(float duration)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                fadeScale = Mathf.Clamp01(elapsed / duration);
+                ApplyEffectiveVolume();
+                yield return null;
+            }
+
+            fadeScale = 1f;
             ApplyEffectiveVolume();
-            bgm.Play();
-            OfflineAudioMixer.SetBgm(ac, 0f, true, bgm.volume, switchFadeOutSec);
+            fadeCoroutine = null;
         }
 
         public void PlayClipAtTime(AudioClip clip, float startTime, float volume)
         {
-            EnsureSource();
+            EnsureSources();
             if (bgm == null || clip == null) return;
             StopFade();
             down = false;
+            isPaused = false;
             fadeScale = 1f;
-            ClearLoopInterval();
-            bgm.clip = clip;
-            bgm.loop = true;
+            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: false);
+            StopPrimarySources();
+
+            currentClip = clip;
+            loopEnabled = true;
             var clampedTime = Mathf.Clamp(startTime, 0f, Mathf.Max(0f, clip.length - 0.05f));
-            bgm.time = clampedTime;
-            lastPlaybackTime = clampedTime;
+
+            var src = ActiveSource;
+            src.clip = clip;
+            src.loop = true;
+            src.time = clampedTime;
+
             logicalVolume = Mathf.Clamp01(volume);
             ApplyVolumeUI(logicalVolume);
-            ApplyEffectiveVolume();
-            bgm.Play();
-            OfflineAudioMixer.SetBgm(clip, clampedTime, true, bgm.volume);
+            var baseGain = ComputeBaseEffectiveVolume();
+            ApplyRealtimeVolumesOnly();
+            src.Play();
+            OfflineAudioMixer.SetBgm(clip, clampedTime, true, baseGain);
         }
 
         public void Play()
         {
-            EnsureSource();
-            bgm.Play();
+            EnsureSources();
+            if (currentClip == null && ActiveSource != null)
+            {
+                currentClip = ActiveSource.clip;
+            }
+            if (currentClip == null) return;
+
+            if (isPaused)
+            {
+                isPaused = false;
+                if (fadeOutSource != null && isFadingOutOldBgm)
+                {
+                    fadeOutSource.UnPause();
+                }
+
+                if (hasLoopInterval)
+                {
+                    StartDspLoopFromTime(pausedTimeSec);
+                }
+                else
+                {
+                    ActiveSource?.UnPause();
+                }
+            }
+            else if (!IsPlaying)
+            {
+                if (hasLoopInterval)
+                {
+                    StartDspLoopFromTime(0f);
+                }
+                else
+                {
+                    var src = ActiveSource;
+                    if (src != null)
+                    {
+                        src.clip = currentClip;
+                        src.loop = loopEnabled;
+                        src.volume = ComputeRealtimeEffectiveVolume();
+                        src.Play();
+                    }
+                }
+            }
+
             OfflineAudioMixer.PlayBgm();
         }
 
         public void Pause()
         {
-            EnsureSource();
-            bgm.Pause();
+            EnsureSources();
+            if (!IsPlaying) return;
+
+            pausedTimeSec = CurrentTime;
+            isPaused = true;
+
+            if (dspLoopActive)
+            {
+                // Cancel any scheduled companion segment so paused audio never fires spuriously.
+                InactiveSource?.Stop();
+                ActiveSource?.Pause();
+                ResetDspLoopRuntimeState();
+            }
+            else
+            {
+                ActiveSource?.Pause();
+            }
+
             if (fadeOutSource != null && fadeOutSource.isPlaying)
             {
                 fadeOutSource.Pause();
@@ -242,12 +651,13 @@ namespace ArisStudio.Sound
 
         public void Stop()
         {
-            EnsureSource();
+            EnsureSources();
             StopFade();
             StopOldBgmFadeOut();
             down = false;
-            lastPlaybackTime = 0f;
-            bgm.Stop();
+            isPaused = false;
+            pausedTimeSec = 0f;
+            StopPrimarySources();
             fadeScale = 1f;
             ApplyEffectiveVolume();
             OfflineAudioMixer.StopBgm();
@@ -255,56 +665,87 @@ namespace ArisStudio.Sound
 
         public void Loop()
         {
-            EnsureSource();
-            bgm.loop = true;
+            EnsureSources();
+            loopEnabled = true;
+            if (!dspLoopActive && ActiveSource != null)
+            {
+                ActiveSource.loop = true;
+            }
             OfflineAudioMixer.SetBgmLoop(true);
         }
 
         public void Once()
         {
-            EnsureSource();
-            ClearLoopInterval();
-            bgm.loop = false;
+            EnsureSources();
+            loopEnabled = false;
+            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: true);
+            if (ActiveSource != null)
+            {
+                ActiveSource.loop = false;
+            }
             OfflineAudioMixer.SetBgmLoop(false);
         }
 
         public bool SetLoopInterval(float startSec, float endSec)
         {
-            EnsureSource();
-            if (bgm.clip == null) return false;
-            if (startSec < 0f || startSec >= endSec || endSec > bgm.clip.length) return false;
+            EnsureSources();
+            var clip = CurrentClip;
+            if (clip == null) return false;
+            if (startSec < 0f || startSec >= endSec || endSec > clip.length + 0.001f) return false;
 
             hasLoopInterval = true;
             loopStartSec = startSec;
-            loopEndSec = endSec;
-            bgm.loop = true;
+            loopEndSec = Mathf.Min(endSec, clip.length);
+            loopEnabled = true;
 
-            if (bgm.isPlaying && bgm.time >= loopEndSec)
+            if (IsPlaying && !isPaused)
             {
-                bgm.time = loopStartSec;
-                lastPlaybackTime = loopStartSec;
-            }
-            else
-            {
-                lastPlaybackTime = bgm.time;
+                AttachDspLoopToActivePlayback();
             }
 
-            OfflineAudioMixer.SetBgmLoopInterval(startSec, endSec);
+            OfflineAudioMixer.SetBgmLoopInterval(loopStartSec, loopEndSec);
             return true;
         }
 
         public void ClearLoopInterval()
         {
+            ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: true);
+        }
+
+        private void ClearLoopIntervalInternal(bool notifyOffline, bool resumeWithoutInterval)
+        {
+            var wasDspActive = dspLoopActive;
+            var resumeTime = wasDspActive && !isPaused ? CurrentTime : pausedTimeSec;
+
             hasLoopInterval = false;
             loopStartSec = 0f;
             loopEndSec = 0f;
-            lastPlaybackTime = 0f;
-            OfflineAudioMixer.ClearBgmLoopInterval();
+            ResetDspLoopRuntimeState();
+
+            if (wasDspActive && resumeWithoutInterval && !isPaused && currentClip != null)
+            {
+                // Re-start active source without SetScheduledEndTime so Unity does not stop at old loopEndSec.
+                StopPrimarySources();
+                var src = ActiveSource;
+                if (src != null)
+                {
+                    src.clip = currentClip;
+                    src.loop = loopEnabled;
+                    src.time = Mathf.Clamp(resumeTime, 0f, Mathf.Max(0f, currentClip.length - 0.02f));
+                    src.volume = ComputeRealtimeEffectiveVolume();
+                    src.Play();
+                }
+            }
+
+            if (notifyOffline)
+            {
+                OfflineAudioMixer.ClearBgmLoopInterval();
+            }
         }
 
         public void SetVolume(float v)
         {
-            EnsureSource();
+            EnsureSources();
             StopFade();
             down = false;
             fadeScale = 1f;
@@ -315,17 +756,45 @@ namespace ArisStudio.Sound
 
         public void SetFadeScale(float scale)
         {
-            EnsureSource();
+            EnsureSources();
             fadeScale = Mathf.Clamp01(scale);
             ApplyEffectiveVolume();
         }
 
+        public void SetDuckScale(float scale)
+        {
+            EnsureSources();
+            var clamped = Mathf.Clamp(scale, 0.05f, 1f);
+            if (Mathf.Approximately(duckScale, clamped)) return;
+            duckScale = clamped;
+            ApplyRealtimeVolumesOnly();
+        }
+
         public void ApplyEffectiveVolume()
         {
-            EnsureSource();
-            if (bgm == null) return;
-            bgm.volume = SoundFactory.ComputeEffectiveBgmGain(logicalVolume * fadeScale);
-            OfflineAudioMixer.SetBgmEffectiveGain(bgm.volume);
+            ApplyEffectiveVolumeAndReturnBase();
+        }
+
+        private float ApplyEffectiveVolumeAndReturnBase()
+        {
+            EnsureSources();
+            var baseGain = ComputeBaseEffectiveVolume();
+            ApplyRealtimeVolumesOnly();
+            // Pass un-ducked base gain to OfflineAudioMixer; it applies its own sample-accurate ducking envelope.
+            OfflineAudioMixer.SetBgmEffectiveGain(baseGain);
+            return baseGain;
+        }
+
+        private void ApplyRealtimeVolumesOnly()
+        {
+            var realtimeVol = ComputeRealtimeEffectiveVolume();
+            if (bgm != null) bgm.volume = realtimeVol;
+            if (loopCompanionSource != null) loopCompanionSource.volume = realtimeVol;
+            if (isFadingOutOldBgm && fadeOutSource != null)
+            {
+                var t = oldBgmFadeDuration > 0f ? Mathf.Clamp01(oldBgmFadeElapsed / oldBgmFadeDuration) : 1f;
+                fadeOutSource.volume = Mathf.Clamp01(oldBgmFadeStartBaseVol * (1f - t) * duckScale);
+            }
         }
 
         public void ChangeVolume()
@@ -340,7 +809,7 @@ namespace ArisStudio.Sound
 
         private void ApplySliderVolume(bool saveToPrefs)
         {
-            EnsureSource();
+            EnsureSources();
             StopFade();
             down = false;
             fadeScale = 1f;
@@ -384,7 +853,7 @@ namespace ArisStudio.Sound
 
         public void Fade(float targetVol, float duration)
         {
-            EnsureSource();
+            EnsureSources();
             StopFade();
             down = false;
             targetVol = Mathf.Clamp01(targetVol);
@@ -436,7 +905,7 @@ namespace ArisStudio.Sound
 
         public void Down()
         {
-            EnsureSource();
+            EnsureSources();
             StopFade();
             ov = logicalVolume * fadeScale;
             fadeScale = 1f;

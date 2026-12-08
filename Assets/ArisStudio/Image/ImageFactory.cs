@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using ArisStudio.Spr;
 using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
@@ -33,7 +34,13 @@ namespace ArisStudio.Image
         private const float DefaultBgTransformDuration = 1.0f;
         private Vector3 defaultBgScale = Vector3.one;
         private Vector2 currentBgScrollOffset;
+        private Vector3 defaultBgShakeLocalPos;
+        private bool bgShakeDefaultsCaptured;
+        private bool wasBgShaking;
         private bool bgDefaultsCaptured;
+        private RectTransform backSideCanvasRect;
+        private Vector2 lastBackSideCanvasSize = Vector2.zero;
+        private BgSprFactory bgSprFactoryCache;
 
         private static readonly int BgGrayProp = Shader.PropertyToID("_Gray");
         private static readonly int BgSepiaProp = Shader.PropertyToID("_Sepia");
@@ -41,6 +48,8 @@ namespace ArisStudio.Image
         private static readonly int BgTintColorProp = Shader.PropertyToID("_TintColor");
 
         private const float DefaultCoverFadeDuration = 0.22f;
+        private const float OfficialCoverCenterY = 174f * (1080f / 1665f);
+        private const float OfficialCoverSizeScale = 1.13f * (1080f / 1665f);
         private Vector2 defaultCoverAnchoredPos;
         private Vector3 defaultCoverScale = Vector3.one;
         private bool coverDefaultsCaptured;
@@ -71,6 +80,18 @@ namespace ArisStudio.Image
 
         private void Update()
         {
+            CheckBackSideCanvasResize();
+
+            if (bgShake != null)
+            {
+                var shaking = bgShake.IsShaking;
+                if (shaking || wasBgShaking)
+                {
+                    SyncBgTransformToBgSpr();
+                }
+                wasBgShaking = shaking;
+            }
+
             if (bgShowing)
             {
                 bgShowTimer += Time.deltaTime;
@@ -296,12 +317,12 @@ namespace ArisStudio.Image
 
                             if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgSetTmp)) break;
                             StopBgCrossfade(clearOverlay: true);
+                            bgShowing = false;
+                            bgHiding = false;
+                            bgShowTimer = 0f;
                             backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgSetTmp.width, bgSetTmp.height);
                             backgroundImage.texture = bgSetTmp;
-                            backgroundImage.color = new Color(1, 1, 1, 0);
-                            bgShowTimer = 0f;
-                            bgHiding = false;
-                            bgShowing = true;
+                            backgroundImage.color = Color.white;
                             break;
 
                         case "crossfade":
@@ -353,10 +374,14 @@ namespace ArisStudio.Image
                             break;
 
                         case "shakeX":
+                            CaptureBgDefaults();
                             bgShake.ShakeX(float.Parse(l[2], CultureInfo.InvariantCulture), float.Parse(l[3], CultureInfo.InvariantCulture), float.Parse(l[4], CultureInfo.InvariantCulture));
+                            SyncBgTransformToBgSpr();
                             break;
                         case "shakeY":
+                            CaptureBgDefaults();
                             bgShake.ShakeY(float.Parse(l[2], CultureInfo.InvariantCulture), float.Parse(l[3], CultureInfo.InvariantCulture), float.Parse(l[4], CultureInfo.InvariantCulture));
+                            SyncBgTransformToBgSpr();
                             break;
 
                         case "scale":
@@ -387,7 +412,7 @@ namespace ArisStudio.Image
                                 dur = Mathf.Max(0f, parsedSetDur);
                             }
                             StopCoverCoroutines(coverImage);
-                            coverImage.rectTransform.sizeDelta = new Vector2(coverTmp.width, coverTmp.height) / 1.5f;
+                            coverImage.rectTransform.sizeDelta = new Vector2(coverTmp.width, coverTmp.height) * OfficialCoverSizeScale;
                             coverImage.rectTransform.anchoredPosition = defaultCoverAnchoredPos;
                             coverTargetScales[coverImage] = defaultCoverScale;
                             coverImage.texture = coverTmp;
@@ -453,6 +478,7 @@ namespace ArisStudio.Image
             if (bgOverlayImage != null || backgroundImage == null) return;
 
             var overlayGo = new GameObject("BackgroundOverlay", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+            overlayGo.layer = backgroundImage.gameObject.layer;
             overlayGo.transform.SetParent(backgroundImage.transform.parent, false);
             overlayGo.transform.SetSiblingIndex(backgroundImage.transform.GetSiblingIndex() + 1);
 
@@ -528,7 +554,7 @@ namespace ArisStudio.Image
                     var prevTex = bgOverlayImage.texture;
                     backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(prevTex.width, prevTex.height);
                     backgroundImage.texture = prevTex;
-                    backgroundImage.color = new Color(1, 1, 1, bgOverlayImage.color.a);
+                    backgroundImage.color = Color.white;
                 }
             }
 
@@ -552,10 +578,56 @@ namespace ArisStudio.Image
             bgCrossfadeCoroutine = StartCoroutine(CrossfadeBackgroundCoroutine(nextTex, duration));
         }
 
-        private static Vector2 ComputeBgAspectFillSize(float texWidth, float texHeight)
+        private RectTransform ResolveBackSideCanvasRect()
         {
-            const float refW = 1920f;
-            const float refH = 1080f;
+            if (backSideCanvasRect != null) return backSideCanvasRect;
+            if (backgroundImage == null) return null;
+
+            var canvas = backgroundImage.GetComponentInParent<Canvas>();
+            if (canvas != null)
+            {
+                backSideCanvasRect = canvas.rootCanvas.transform as RectTransform;
+            }
+            return backSideCanvasRect;
+        }
+
+        private void GetBackSideCanvasSize(out float refW, out float refH)
+        {
+            var rt = ResolveBackSideCanvasRect();
+            if (rt != null && rt.rect.width > 1f && rt.rect.height > 1f)
+            {
+                refW = rt.rect.width;
+                refH = rt.rect.height;
+                return;
+            }
+
+            refW = 1920f;
+            refH = 1080f;
+        }
+
+        private void CheckBackSideCanvasResize()
+        {
+            GetBackSideCanvasSize(out var refW, out var refH);
+            if (Mathf.Abs(refW - lastBackSideCanvasSize.x) <= 0.5f &&
+                Mathf.Abs(refH - lastBackSideCanvasSize.y) <= 0.5f)
+            {
+                return;
+            }
+
+            lastBackSideCanvasSize = new Vector2(refW, refH);
+            if (backgroundImage != null && backgroundImage.texture != null)
+            {
+                backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(backgroundImage.texture.width, backgroundImage.texture.height);
+            }
+            if (bgOverlayImage != null && bgOverlayImage.gameObject.activeSelf && bgOverlayImage.texture != null)
+            {
+                bgOverlayImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgOverlayImage.texture.width, bgOverlayImage.texture.height);
+            }
+        }
+
+        private Vector2 ComputeBgAspectFillSize(float texWidth, float texHeight)
+        {
+            GetBackSideCanvasSize(out var refW, out var refH);
             const float shakeMargin = 2048f / 1920f; // ~1.0667f
             if (texWidth <= 0f || texHeight <= 0f) return new Vector2(refW * shakeMargin, refH * shakeMargin);
             var scale = Mathf.Max(refW / texWidth, refH / texHeight) * shakeMargin;
@@ -571,14 +643,20 @@ namespace ArisStudio.Image
             bgOverlayImage.color = new Color(1, 1, 1, 0);
             bgOverlayImage.gameObject.SetActive(true);
 
-            var startBgColor = backgroundImage.color;
-            var elapsed = 0f;
+            // 保持底层旧图始终不透明 (alpha = 1)，仅上层新图从 0 -> 1 淡入，消除中点 25% 透黑。
+            var hasVisibleBaseBg = backgroundImage.texture != null &&
+                                   backgroundImage.color.a > 0.001f &&
+                                   (backgroundImage.color.r > 0.001f || backgroundImage.color.g > 0.001f || backgroundImage.color.b > 0.001f);
+            if (hasVisibleBaseBg)
+            {
+                backgroundImage.color = Color.white;
+            }
 
+            var elapsed = 0f;
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
                 var t = Mathf.Clamp01(elapsed / duration);
-                backgroundImage.color = new Color(startBgColor.r, startBgColor.g, startBgColor.b, Mathf.Lerp(startBgColor.a, 0f, t));
                 bgOverlayImage.color = new Color(1f, 1f, 1f, t);
                 yield return null;
             }
@@ -594,10 +672,50 @@ namespace ArisStudio.Image
 
         private void CaptureBgDefaults()
         {
+            if (bgShake != null && !bgShakeDefaultsCaptured)
+            {
+                defaultBgShakeLocalPos = bgShake.transform.localPosition;
+                bgShakeDefaultsCaptured = true;
+            }
             if (bgDefaultsCaptured || backgroundImage == null) return;
             defaultBgScale = backgroundImage.rectTransform.localScale;
             currentBgScrollOffset = Vector2.zero;
             bgDefaultsCaptured = true;
+        }
+
+        private BgSprFactory ResolveBgSprFactory()
+        {
+            if (bgSprFactoryCache == null)
+            {
+                bgSprFactoryCache = GetComponent<BgSprFactory>() ?? FindObjectOfType<BgSprFactory>();
+            }
+            return bgSprFactoryCache;
+        }
+
+        private void SyncBgTransformToBgSpr()
+        {
+            var bgSpr = ResolveBgSprFactory();
+            if (bgSpr == null || backgroundImage == null) return;
+
+            var shakeDelta = bgShake != null && bgShakeDefaultsCaptured
+                ? (Vector2)(bgShake.transform.localPosition - defaultBgShakeLocalPos)
+                : Vector2.zero;
+            var totalCanvasOffset = currentBgScrollOffset + shakeDelta;
+
+            GetBackSideCanvasSize(out _, out var canvasH);
+            var cam = Camera.main;
+            var aspect = cam != null && cam.aspect > 0.001f
+                ? cam.aspect
+                : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+            var baseOrtho = OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
+            var worldPerCanvasPx = canvasH > 1f ? (2f * baseOrtho) / canvasH : (2f * baseOrtho) / 1080f;
+
+            var worldOffset = totalCanvasOffset * worldPerCanvasPx;
+            var scaleMul = Mathf.Abs(defaultBgScale.x) > 1e-4f
+                ? backgroundImage.rectTransform.localScale.x / defaultBgScale.x
+                : 1f;
+
+            bgSpr.SetBgTransformOffset(worldOffset, scaleMul);
         }
 
         private void HandleBgScale(string[] tokens)
@@ -651,8 +769,17 @@ namespace ArisStudio.Image
         {
             CaptureBgDefaults();
             if (backgroundImage == null) return;
+            if (duration <= 0f && bgShake != null)
+            {
+                bgShake.StopShake();
+                wasBgShaking = false;
+            }
             StartBgScaleTween(defaultBgScale, duration);
             StartBgScrollTween(Vector2.zero, duration);
+            if (duration <= 0f)
+            {
+                SyncBgTransformToBgSpr();
+            }
         }
 
         private void StartBgScaleTween(Vector3 targetScale, float duration)
@@ -735,6 +862,7 @@ namespace ArisStudio.Image
             {
                 bgOverlayImage.rectTransform.localScale = scale;
             }
+            SyncBgTransformToBgSpr();
         }
 
         private void ApplyBgScrollOffset(Vector2 nextOffset)
@@ -749,14 +877,16 @@ namespace ArisStudio.Image
                     bgOverlayImage.rectTransform.anchoredPosition += delta;
                 }
                 currentBgScrollOffset = nextOffset;
+                SyncBgTransformToBgSpr();
             }
         }
 
         private void CaptureCoverDefaults()
         {
             if (coverDefaultsCaptured || coverImage == null) return;
-            defaultCoverAnchoredPos = coverImage.rectTransform.anchoredPosition;
+            defaultCoverAnchoredPos = new Vector2(0f, OfficialCoverCenterY);
             defaultCoverScale = coverImage.rectTransform.localScale;
+            coverImage.rectTransform.anchoredPosition = defaultCoverAnchoredPos;
             coverDefaultsCaptured = true;
         }
 
@@ -794,7 +924,7 @@ namespace ArisStudio.Image
             StopCoverCoroutines(targetCover);
             var targetScaleVec = defaultCoverScale * scale;
             coverTargetScales[targetCover] = targetScaleVec;
-            targetCover.rectTransform.sizeDelta = new Vector2(coverTex.width, coverTex.height) / 1.5f;
+            targetCover.rectTransform.sizeDelta = new Vector2(coverTex.width, coverTex.height) * OfficialCoverSizeScale;
             targetCover.rectTransform.anchoredPosition = defaultCoverAnchoredPos + new Vector2(x, y);
             targetCover.texture = coverTex;
             FadeCoverIn(targetCover, targetScaleVec, dur);

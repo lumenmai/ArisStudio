@@ -84,10 +84,10 @@ namespace ArisStudio
                     Clear();
                     if (endText != null) endText.text = finishTitle;
 
+                    soundFactory?.StopVoice();
                     if (!keepBgm)
                     {
                         soundFactory?.FadeOutAndStopBgm(EndingBgmFadeDurationSeconds);
-                        soundFactory?.StopVoice();
                     }
 
                     if (isActiveAndEnabled)
@@ -104,6 +104,7 @@ namespace ArisStudio
                 case "continue":
                     Clear();
 
+                    soundFactory?.StopVoice();
                     if (!keepBgm)
                     {
                         soundFactory?.FadeOutAndStopBgm(EndingBgmFadeDurationSeconds);

@@ -86,11 +86,13 @@ namespace ArisStudio.ScreenEffect
                 imageFactory = imgFactory;
             }
             EnsureMaterial();
+            UiCameraSeparation.EnsureInitialized();
         }
 
         private void Awake()
         {
             EnsureMaterial();
+            UiCameraSeparation.EnsureInitialized();
         }
 
         private void OnDestroy()
@@ -828,6 +830,236 @@ namespace ArisStudio.ScreenEffect
         private static bool TryParseFloat(string s, out float value)
         {
             return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+    }
+
+    /// <summary>
+    /// 运行时多相机分层隔离（零 .unity 修改）：
+    /// - Main Camera (Layer 0 Default 等)：渲染 BackSide 背景、L2D/SpineBG、AboveBg/AboveChar 特效、角色立绘，并挂载 ScreenFilterEffect / SpeedLine 后处理；
+    /// - UiOverlayCamera (Layer 5 UI, depth = main + 1, clearFlags = Depth)：独立渲染 FrontSide Canvas UI（对话框、选项、菜单、Banner、Label、Log 等），彻底隔绝全屏后处理污染；
+    /// - AboveAllFxCamera (Layer 30, depth = main + 2, clearFlags = Depth)：渲染官方第 3 层 AboveAll 特效（位于对话框之上）。
+    /// </summary>
+    public static class UiCameraSeparation
+    {
+        public const int BackLayer = 0;
+        public const int UiLayer = 5;
+        public const int AboveAllFxLayer = 30;
+
+        private static Camera mainCam;
+        private static Camera uiOverlayCamera;
+        private static Camera aboveAllFxCamera;
+        private static Canvas backSideCanvas;
+        private static Canvas frontSideCanvas;
+        private static Vector3 capturedUiCamPos;
+        private static Quaternion capturedUiCamRot;
+        private static float capturedUiCamOrtho = 10f;
+        private static bool uiPoseCaptured;
+        private static UiCameraSeparationDriver driver;
+
+        public static Camera UiOverlayCamera => uiOverlayCamera;
+        public static Camera AboveAllFxCamera => aboveAllFxCamera;
+        public static bool IsInitialized => uiOverlayCamera != null && aboveAllFxCamera != null;
+
+        public static void EnsureInitialized()
+        {
+            if (!Application.isPlaying) return;
+
+            if (mainCam == null)
+            {
+                mainCam = Camera.main;
+            }
+            if (mainCam == null) return;
+
+            if (!uiPoseCaptured)
+            {
+                capturedUiCamPos = mainCam.transform.position;
+                capturedUiCamRot = mainCam.transform.rotation;
+                capturedUiCamOrtho = mainCam.orthographic && mainCam.orthographicSize > 0.01f
+                    ? mainCam.orthographicSize
+                    : 10f;
+                uiPoseCaptured = true;
+            }
+
+            if (uiOverlayCamera == null)
+            {
+                var existing = GameObject.Find("UiOverlayCamera");
+                if (existing != null)
+                {
+                    uiOverlayCamera = existing.GetComponent<Camera>() ?? existing.AddComponent<Camera>();
+                }
+                else
+                {
+                    var go = new GameObject("UiOverlayCamera");
+                    uiOverlayCamera = go.AddComponent<Camera>();
+                }
+
+                uiOverlayCamera.clearFlags = CameraClearFlags.Depth;
+                uiOverlayCamera.cullingMask = 1 << UiLayer;
+                uiOverlayCamera.orthographic = true;
+                uiOverlayCamera.orthographicSize = capturedUiCamOrtho;
+                uiOverlayCamera.transform.position = capturedUiCamPos;
+                uiOverlayCamera.transform.rotation = capturedUiCamRot;
+                uiOverlayCamera.useOcclusionCulling = false;
+            }
+
+            if (aboveAllFxCamera == null)
+            {
+                var existing = GameObject.Find("AboveAllFxCamera");
+                if (existing != null)
+                {
+                    aboveAllFxCamera = existing.GetComponent<Camera>() ?? existing.AddComponent<Camera>();
+                }
+                else
+                {
+                    var go = new GameObject("AboveAllFxCamera");
+                    aboveAllFxCamera = go.AddComponent<Camera>();
+                }
+
+                aboveAllFxCamera.clearFlags = CameraClearFlags.Depth;
+                aboveAllFxCamera.cullingMask = 1 << AboveAllFxLayer;
+                aboveAllFxCamera.orthographic = mainCam.orthographic;
+                aboveAllFxCamera.orthographicSize = mainCam.orthographicSize;
+                aboveAllFxCamera.transform.position = mainCam.transform.position;
+                aboveAllFxCamera.transform.rotation = mainCam.transform.rotation;
+                aboveAllFxCamera.useOcclusionCulling = false;
+            }
+
+            if (driver == null && uiOverlayCamera != null)
+            {
+                driver = uiOverlayCamera.GetComponent<UiCameraSeparationDriver>()
+                         ?? uiOverlayCamera.gameObject.AddComponent<UiCameraSeparationDriver>();
+            }
+
+            SyncOverlayCameras();
+        }
+
+        public static void SyncOverlayCameras()
+        {
+            if (!Application.isPlaying) return;
+
+            if (mainCam == null)
+            {
+                mainCam = Camera.main;
+            }
+            if (mainCam == null) return;
+
+            ResolveCanvases();
+
+            if (backSideCanvas != null)
+            {
+                if (backSideCanvas.worldCamera != mainCam)
+                {
+                    backSideCanvas.worldCamera = mainCam;
+                }
+                SetLayerRecursively(backSideCanvas.transform, BackLayer);
+            }
+
+            if (frontSideCanvas != null && uiOverlayCamera != null)
+            {
+                if (frontSideCanvas.worldCamera != uiOverlayCamera)
+                {
+                    frontSideCanvas.worldCamera = uiOverlayCamera;
+                }
+                SetLayerRecursively(frontSideCanvas.transform, UiLayer);
+                mainCam.cullingMask &= ~(1 << UiLayer);
+            }
+
+            mainCam.cullingMask &= ~(1 << AboveAllFxLayer);
+
+            if (uiOverlayCamera != null)
+            {
+                uiOverlayCamera.clearFlags = CameraClearFlags.Depth;
+                uiOverlayCamera.cullingMask = 1 << UiLayer;
+                uiOverlayCamera.depth = mainCam.depth + 1f;
+                uiOverlayCamera.nearClipPlane = mainCam.nearClipPlane;
+                uiOverlayCamera.farClipPlane = mainCam.farClipPlane;
+                uiOverlayCamera.allowHDR = mainCam.allowHDR;
+                uiOverlayCamera.allowMSAA = mainCam.allowMSAA;
+                uiOverlayCamera.renderingPath = mainCam.renderingPath;
+                uiOverlayCamera.targetDisplay = mainCam.targetDisplay;
+                uiOverlayCamera.rect = mainCam.rect;
+                uiOverlayCamera.orthographic = true;
+                uiOverlayCamera.orthographicSize = capturedUiCamOrtho;
+                uiOverlayCamera.transform.position = capturedUiCamPos;
+                uiOverlayCamera.transform.rotation = capturedUiCamRot;
+            }
+
+            if (aboveAllFxCamera != null)
+            {
+                aboveAllFxCamera.clearFlags = CameraClearFlags.Depth;
+                aboveAllFxCamera.cullingMask = 1 << AboveAllFxLayer;
+                aboveAllFxCamera.depth = mainCam.depth + 2f;
+                aboveAllFxCamera.nearClipPlane = mainCam.nearClipPlane;
+                aboveAllFxCamera.farClipPlane = mainCam.farClipPlane;
+                aboveAllFxCamera.allowHDR = mainCam.allowHDR;
+                aboveAllFxCamera.allowMSAA = mainCam.allowMSAA;
+                aboveAllFxCamera.renderingPath = mainCam.renderingPath;
+                aboveAllFxCamera.targetDisplay = mainCam.targetDisplay;
+                aboveAllFxCamera.rect = mainCam.rect;
+                aboveAllFxCamera.orthographic = mainCam.orthographic;
+                aboveAllFxCamera.orthographicSize = mainCam.orthographicSize;
+                aboveAllFxCamera.transform.position = mainCam.transform.position;
+                aboveAllFxCamera.transform.rotation = mainCam.transform.rotation;
+            }
+        }
+
+        public static void SetLayerRecursively(Transform root, int targetLayer)
+        {
+            if (root == null) return;
+            if (root.gameObject.layer != targetLayer)
+            {
+                root.gameObject.layer = targetLayer;
+            }
+
+            var count = root.childCount;
+            for (var i = 0; i < count; i++)
+            {
+                SetLayerRecursively(root.GetChild(i), targetLayer);
+            }
+        }
+
+        private static void ResolveCanvases()
+        {
+            if (backSideCanvas == null)
+            {
+                var backGo = GameObject.Find("BackSide");
+                if (backGo != null)
+                {
+                    backSideCanvas = backGo.GetComponent<Canvas>();
+                }
+            }
+
+            if (frontSideCanvas == null)
+            {
+                var frontGo = GameObject.Find("FrontSide");
+                if (frontGo != null)
+                {
+                    frontSideCanvas = frontGo.GetComponent<Canvas>();
+                }
+            }
+        }
+
+        [DefaultExecutionOrder(500)]
+        private sealed class UiCameraSeparationDriver : MonoBehaviour
+        {
+            private void LateUpdate()
+            {
+                SyncOverlayCameras();
+            }
+
+            private void OnDestroy()
+            {
+                if (driver == this)
+                {
+                    driver = null;
+                    uiOverlayCamera = null;
+                    aboveAllFxCamera = null;
+                    backSideCanvas = null;
+                    frontSideCanvas = null;
+                    mainCam = null;
+                    uiPoseCaptured = false;
+                }
+            }
         }
     }
 }

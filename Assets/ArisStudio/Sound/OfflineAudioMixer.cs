@@ -79,6 +79,26 @@ namespace ArisStudio.Sound
         private static long fadeOutBgmElapsedSamples;
         private static long fadeOutBgmTotalSamples;
 
+        // BGM voice ducking state (0.20s attack, 0.35s release)
+        private const double BgmDuckAttackSeconds = 0.20;
+        private const double BgmDuckReleaseSeconds = 0.35;
+        private static bool bgmDuckEnabled;
+        private static float bgmDuckFactor = 0.55f;
+        private static float bgmDuckCurrentScale = 1f;
+
+        // Independent Ambience dual-slot crossfade track (unaffected by SE stop)
+        private static CachedClip ambClip;
+        private static double ambFramePos;
+        private static bool ambPlaying;
+        private static float ambTargetGain;
+        private static float ambLastGain;
+
+        private static CachedClip fadeOutAmbClip;
+        private static double fadeOutAmbFramePos;
+        private static float fadeOutAmbStartGain;
+        private static long fadeOutAmbElapsedSamples;
+        private static long fadeOutAmbTotalSamples;
+
         // Voice state
         private static CachedClip voiceClip;
         private static double voiceFramePos;
@@ -150,6 +170,22 @@ namespace ArisStudio.Sound
             fadeOutBgmStartGain = 0f;
             fadeOutBgmElapsedSamples = 0;
             fadeOutBgmTotalSamples = 0;
+
+            bgmDuckEnabled = false;
+            bgmDuckFactor = 0.55f;
+            bgmDuckCurrentScale = 1f;
+
+            ambClip = null;
+            ambFramePos = 0.0;
+            ambPlaying = false;
+            ambTargetGain = 0f;
+            ambLastGain = 0f;
+
+            fadeOutAmbClip = null;
+            fadeOutAmbFramePos = 0.0;
+            fadeOutAmbStartGain = 0f;
+            fadeOutAmbElapsedSamples = 0;
+            fadeOutAmbTotalSamples = 0;
 
             voiceClip = null;
             voiceFramePos = 0;
@@ -298,6 +334,73 @@ namespace ArisStudio.Sound
         {
             if (!isRecording) return;
             bgmTargetGain = Mathf.Clamp01(effectiveGain);
+        }
+
+        public static void SetBgmDucking(bool enabled, float factor)
+        {
+            bgmDuckEnabled = enabled;
+            bgmDuckFactor = Mathf.Clamp(factor, 0.05f, 1f);
+            if (!enabled)
+            {
+                bgmDuckCurrentScale = 1f;
+            }
+        }
+
+        #endregion
+
+        #region Ambience Hooks
+
+        public static void SetAmbience(AudioClip clip, float effectiveGain, float oldFadeOutSec = 0f)
+        {
+            if (!isRecording) return;
+            var nextClip = GetOrDecodeClip(clip);
+            if (oldFadeOutSec > 0f && ambPlaying && ambClip != null && ambTargetGain > 0.0001f)
+            {
+                fadeOutAmbClip = ambClip;
+                fadeOutAmbFramePos = ambFramePos;
+                fadeOutAmbStartGain = ambTargetGain;
+                fadeOutAmbElapsedSamples = 0;
+                fadeOutAmbTotalSamples = Math.Max(1L, (long)Math.Round(oldFadeOutSec * outputSampleRate));
+            }
+            else if (oldFadeOutSec <= 0f)
+            {
+                fadeOutAmbClip = null;
+            }
+
+            ambClip = nextClip;
+            ambFramePos = 0.0;
+            ambTargetGain = Mathf.Clamp01(effectiveGain);
+            ambLastGain = ambTargetGain;
+            ambPlaying = ambClip != null;
+        }
+
+        public static void SetAmbienceEffectiveGain(float effectiveGain)
+        {
+            if (!isRecording) return;
+            ambTargetGain = Mathf.Clamp01(effectiveGain);
+        }
+
+        public static void StopAmbience(float fadeOutSec = 0f)
+        {
+            if (!isRecording) return;
+            if (fadeOutSec > 0f && ambPlaying && ambClip != null && ambTargetGain > 0.0001f)
+            {
+                fadeOutAmbClip = ambClip;
+                fadeOutAmbFramePos = ambFramePos;
+                fadeOutAmbStartGain = ambTargetGain;
+                fadeOutAmbElapsedSamples = 0;
+                fadeOutAmbTotalSamples = Math.Max(1L, (long)Math.Round(fadeOutSec * outputSampleRate));
+            }
+            else if (fadeOutSec <= 0f)
+            {
+                fadeOutAmbClip = null;
+            }
+
+            ambPlaying = false;
+            ambClip = null;
+            ambFramePos = 0.0;
+            ambTargetGain = 0f;
+            ambLastGain = 0f;
         }
 
         #endregion
@@ -613,9 +716,18 @@ namespace ArisStudio.Sound
             var voiceEndGain = voiceTargetGain;
             voiceLastGain = voiceEndGain;
 
+            var ambStartGain = ambLastGain;
+            var ambEndGain = ambTargetGain;
+            ambLastGain = ambEndGain;
+
             var bgmStep = bgmClip != null ? (double)bgmClip.Frequency / outputSampleRate : 0.0;
             var fadeOutBgmStep = fadeOutBgmClip != null ? (double)fadeOutBgmClip.Frequency / outputSampleRate : 0.0;
+            var ambStep = ambClip != null ? (double)ambClip.Frequency / outputSampleRate : 0.0;
+            var fadeOutAmbStep = fadeOutAmbClip != null ? (double)fadeOutAmbClip.Frequency / outputSampleRate : 0.0;
             var voiceStep = voiceClip != null ? (double)voiceClip.Frequency / outputSampleRate : 0.0;
+
+            var duckAttackStep = (float)((1.0 - bgmDuckFactor) / Math.Max(1.0, BgmDuckAttackSeconds * outputSampleRate));
+            var duckReleaseStep = (float)((1.0 - bgmDuckFactor) / Math.Max(1.0, BgmDuckReleaseSeconds * outputSampleRate));
 
             var invCount = sampleCount > 1 ? 1.0f / (sampleCount - 1) : 1.0f;
 
@@ -625,6 +737,25 @@ namespace ArisStudio.Sound
                 var t = s * invCount;
                 float mixL = 0f;
                 float mixR = 0f;
+
+                var voiceActiveForDuck = voicePlaying && !voicePaused && !voiceLoop &&
+                                         voiceClip != null && voiceFramePos < voiceClip.Frames;
+                if (bgmDuckEnabled)
+                {
+                    var duckTarget = voiceActiveForDuck ? bgmDuckFactor : 1f;
+                    if (bgmDuckCurrentScale > duckTarget)
+                    {
+                        bgmDuckCurrentScale = Math.Max(duckTarget, bgmDuckCurrentScale - duckAttackStep);
+                    }
+                    else if (bgmDuckCurrentScale < duckTarget)
+                    {
+                        bgmDuckCurrentScale = Math.Min(duckTarget, bgmDuckCurrentScale + duckReleaseStep);
+                    }
+                }
+                else
+                {
+                    bgmDuckCurrentScale = 1f;
+                }
 
                 if (bgmPlaying && bgmClip != null)
                 {
@@ -650,7 +781,7 @@ namespace ArisStudio.Sound
                     if (bgmPlaying)
                     {
                         SampleStereo(bgmClip, bgmFramePos, out var l, out var r);
-                        var g = bgmStartGain + (bgmEndGain - bgmStartGain) * t;
+                        var g = (bgmStartGain + (bgmEndGain - bgmStartGain) * t) * bgmDuckCurrentScale;
                         mixL += l * g;
                         mixR += r * g;
                         bgmFramePos += bgmStep;
@@ -687,13 +818,60 @@ namespace ArisStudio.Sound
                         if (fadeOutBgmClip != null)
                         {
                             var fadeRatio = 1f - (float)((double)fadeOutBgmElapsedSamples / fadeOutBgmTotalSamples);
-                            var g = fadeOutBgmStartGain * Mathf.Clamp01(fadeRatio);
+                            var g = fadeOutBgmStartGain * Mathf.Clamp01(fadeRatio) * bgmDuckCurrentScale;
                             SampleStereo(fadeOutBgmClip, fadeOutBgmFramePos, out var l, out var r);
                             mixL += l * g;
                             mixR += r * g;
                             fadeOutBgmFramePos += fadeOutBgmStep;
                             fadeOutBgmElapsedSamples++;
                         }
+                    }
+                }
+
+                if (ambPlaying && ambClip != null)
+                {
+                    if (ambFramePos >= ambClip.Frames)
+                    {
+                        if (ambClip.Frames > 0)
+                        {
+                            ambFramePos %= ambClip.Frames;
+                        }
+                        else
+                        {
+                            ambPlaying = false;
+                        }
+                    }
+
+                    if (ambPlaying)
+                    {
+                        SampleStereo(ambClip, ambFramePos, out var l, out var r);
+                        var g = ambStartGain + (ambEndGain - ambStartGain) * t;
+                        mixL += l * g;
+                        mixR += r * g;
+                        ambFramePos += ambStep;
+                    }
+                }
+
+                if (fadeOutAmbClip != null && fadeOutAmbTotalSamples > 0)
+                {
+                    if (fadeOutAmbElapsedSamples >= fadeOutAmbTotalSamples)
+                    {
+                        fadeOutAmbClip = null;
+                    }
+                    else
+                    {
+                        if (fadeOutAmbFramePos >= fadeOutAmbClip.Frames && fadeOutAmbClip.Frames > 0)
+                        {
+                            fadeOutAmbFramePos %= fadeOutAmbClip.Frames;
+                        }
+
+                        var fadeRatio = 1f - (float)((double)fadeOutAmbElapsedSamples / fadeOutAmbTotalSamples);
+                        var g = fadeOutAmbStartGain * Mathf.Clamp01(fadeRatio);
+                        SampleStereo(fadeOutAmbClip, fadeOutAmbFramePos, out var l, out var r);
+                        mixL += l * g;
+                        mixR += r * g;
+                        fadeOutAmbFramePos += fadeOutAmbStep;
+                        fadeOutAmbElapsedSamples++;
                     }
                 }
 

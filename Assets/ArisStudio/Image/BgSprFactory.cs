@@ -50,6 +50,7 @@ namespace ArisStudio.Image
         private string sprDataPath;
 
         private GameObject bgSprBase;
+        private GameObject bgSprTransformPivot;
         private GameObject l2dBackdropGo;
         private Material l2dBackdropMaterial;
         private Material bgSprTemplateMaterial;
@@ -62,6 +63,8 @@ namespace ArisStudio.Image
         private int lastViewportHeight;
         private float lastCamAspect;
         private float lastCamOrthoSize;
+        private Vector2 bgTransformOffset = Vector2.zero;
+        private float bgTransformScaleMul = 1f;
 
         private const float DefaultMoveDuration = 0.5f;
         private const float DefaultScaleDuration = 0.5f;
@@ -172,6 +175,7 @@ namespace ArisStudio.Image
             }
 
             bgSprList.Clear();
+            SetBgTransformOffset(Vector2.zero, 1f);
             SyncBackdropVisibility();
         }
 
@@ -212,10 +216,28 @@ namespace ArisStudio.Image
             }
 
             activeL2dId = null;
+            SetBgTransformOffset(Vector2.zero, 1f);
             SyncBackdropVisibility();
             onL2dHideUiChanged?.Invoke(false);
             soundFactory?.KeepL2dBgm();
             soundFactory?.StopL2dVoice();
+        }
+
+        /// <summary>
+        /// 响应 ImageFactory 传来的 bg shake / scale / scroll 变换，同步驱动激活的 L2D / SpineBG。
+        /// </summary>
+        public void SetBgTransformOffset(Vector2 worldOffset, float scaleMul)
+        {
+            bgTransformOffset = worldOffset;
+            bgTransformScaleMul = Mathf.Max(0.01f, scaleMul);
+            ApplyBgTransformToPivot();
+        }
+
+        private void ApplyBgTransformToPivot()
+        {
+            if (bgSprTransformPivot == null) return;
+            bgSprTransformPivot.transform.localPosition = new Vector3(bgTransformOffset.x, bgTransformOffset.y, 0f);
+            bgSprTransformPivot.transform.localScale = new Vector3(bgTransformScaleMul, bgTransformScaleMul, 1f);
         }
 
         public void LoadBgSpr(string id, string name, float scale = 0f, string anim = null, string boundBgm = null)
@@ -233,10 +255,14 @@ namespace ArisStudio.Image
         private static void GetLiveCameraViewSize(out float viewW, out float viewH)
         {
             var cam = Camera.main;
-            if (cam != null && cam.orthographic && cam.orthographicSize > 0.001f && cam.aspect > 0.001f)
+            var aspect = cam != null && cam.aspect > 0.001f
+                ? cam.aspect
+                : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+            var fitOrtho = Spr.OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
+            if (fitOrtho > 0.001f && aspect > 0.001f)
             {
-                viewH = cam.orthographicSize * 2f;
-                viewW = viewH * cam.aspect;
+                viewH = fitOrtho * 2f;
+                viewW = viewH * aspect;
                 return;
             }
 
@@ -404,20 +430,22 @@ namespace ArisStudio.Image
         private void CheckViewportChange()
         {
             var cam = Camera.main;
-            var camAspect = cam != null ? cam.aspect : 0f;
-            var camOrtho = cam != null ? cam.orthographicSize : 0f;
+            var camAspect = cam != null && cam.aspect > 0.001f
+                ? cam.aspect
+                : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+            var fitOrtho = Spr.OfficialScenarioSpace.ComputeFitOrthoSize(camAspect);
             var w = Screen.width;
             var h = Screen.height;
 
             if (w != lastViewportWidth ||
                 h != lastViewportHeight ||
                 Mathf.Abs(camAspect - lastCamAspect) > 0.0001f ||
-                Mathf.Abs(camOrtho - lastCamOrthoSize) > 0.0001f)
+                Mathf.Abs(fitOrtho - lastCamOrthoSize) > 0.0001f)
             {
                 lastViewportWidth = w;
                 lastViewportHeight = h;
                 lastCamAspect = camAspect;
-                lastCamOrthoSize = camOrtho;
+                lastCamOrthoSize = fitOrtho;
                 RefreshAllEntriesForViewport();
                 UpdateBackdropScale();
             }
@@ -726,6 +754,11 @@ namespace ArisStudio.Image
                 go.transform.localPosition = new Vector3(-localCenterOffset.x, -localCenterOffset.y, 0f);
             }
 
+            if (bgSprTransformPivot != null)
+            {
+                go.transform.SetParent(bgSprTransformPivot.transform, false);
+            }
+
             var entry = new BgSprEntry
             {
                 gameObject = go,
@@ -753,7 +786,7 @@ namespace ArisStudio.Image
             if (sceneSkeletonDataAsset != null)
             {
                 var sceneGo = new GameObject(id + "_scene");
-                sceneGo.transform.SetParent(bgSprBase.transform, false);
+                sceneGo.transform.SetParent((bgSprTransformPivot != null ? bgSprTransformPivot : bgSprBase).transform, false);
                 sceneGo.transform.localPosition = entry.baseLocalPosition;
                 sceneGo.transform.localScale = entry.baseLocalScale;
 
@@ -948,6 +981,11 @@ namespace ArisStudio.Image
                 go.transform.localPosition = new Vector3(-localCenterOffset.x, -localCenterOffset.y, 0f);
             }
 
+            if (bgSprTransformPivot != null)
+            {
+                go.transform.SetParent(bgSprTransformPivot.transform, false);
+            }
+
             var entry = new BgSprEntry
             {
                 gameObject = go,
@@ -1048,6 +1086,58 @@ namespace ArisStudio.Image
         public void HideActiveSpineBgs()
         {
             HideActiveSpineBgsExcept(null);
+        }
+
+        /// <summary>
+        /// 一键隐藏所有激活的普通 L2D 和 SpineBG，供 bg set 切回普通背景时避免 L2D 遮挡。
+        /// </summary>
+        public void HideActiveAllL2d()
+        {
+            var hadActiveL2d = false;
+            foreach (var kv in bgSprList)
+            {
+                var entry = kv.Value;
+                if (entry == null) continue;
+
+                var wasActive = (entry.gameObject != null && entry.gameObject.activeSelf) ||
+                                (entry.introSceneGo != null && entry.introSceneGo.activeSelf) ||
+                                entry.timelinePlaying;
+                if (!wasActive) continue;
+
+                if (!entry.isSpineBg)
+                {
+                    hadActiveL2d = true;
+                }
+
+                entry.animVersion++;
+                entry.allowSpineVoiceEvents = false;
+                entry.activeVoicePartFilter = null;
+                entry.timelinePlaying = false;
+                StopPatMotion(entry);
+                StopEntryCoroutines(entry);
+                if (entry.gameObject != null)
+                {
+                    entry.gameObject.SetActive(false);
+                }
+                if (entry.introSceneGo != null)
+                {
+                    entry.introSceneGo.SetActive(false);
+                }
+            }
+
+            activeL2dId = null;
+            SyncBackdropVisibility();
+            if (hadActiveL2d)
+            {
+                onL2dHideUiChanged?.Invoke(false);
+                HandleL2dExitAudio(keepBgm: false, restoreBgm: false, stopBgm: false, keepVoice: false);
+            }
+        }
+
+        /// <summary>同 <see cref="HideActiveAllL2d"/>。</summary>
+        public void HideActiveL2dAndSpineBgs()
+        {
+            HideActiveAllL2d();
         }
 
         private void HideActiveSpineBgsExcept(string exceptId)
@@ -4187,6 +4277,21 @@ namespace ArisStudio.Image
 
             bgSprBase.transform.position = BgSprBasePosition;
             bgSprBase.transform.localScale = Vector3.one;
+
+            if (bgSprTransformPivot == null)
+            {
+                var existingPivot = bgSprBase.transform.Find("BgSprTransformPivot");
+                if (existingPivot != null)
+                {
+                    bgSprTransformPivot = existingPivot.gameObject;
+                }
+                else
+                {
+                    bgSprTransformPivot = new GameObject("BgSprTransformPivot");
+                    bgSprTransformPivot.transform.SetParent(bgSprBase.transform, false);
+                }
+            }
+            ApplyBgTransformToPivot();
             EnsureL2dBackdrop();
         }
 

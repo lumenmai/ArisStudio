@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using ArisStudio.Image;
 using ArisStudio.ScreenEffect;
@@ -64,11 +65,80 @@ namespace ArisStudio
         private bool uiTextWasActiveBeforeHotkey;
         private bool uiLabelWasActiveBeforeHotkey;
         private bool l2dAutoHidUi;
+        private const float UiFadeDuration = 0.5f;
+        private CanvasGroup textAreaCanvasGroup;
+        private Coroutine textAreaFadeCoroutine;
+        private CanvasGroup menuCanvasGroup;
+        private Coroutine menuFadeCoroutine;
 
         private bool isAuto;
         private float autoTimer;
         private float autoSeconds = 1.5f;
         private bool autoWaitVoice = true;
+        private bool autoSelectEnabled;
+        private bool optionShowScriptOnSelection;
+
+        private const int MaxCommandsPerFrame = 64;
+        private const string PlayerUserNamePrefKey = "ArisStudio.PlayerUserName";
+        private const string PlayerCallNamePrefKey = "ArisStudio.PlayerCallName";
+        public const string DefaultPlayerUserName = "Sensei";
+        public const string DefaultPlayerCallName = "老师";
+        private static bool playerNamesLoaded;
+        private static string playerUserName = DefaultPlayerUserName;
+        private static string playerCallName = DefaultPlayerCallName;
+
+        private static bool textAreaAutoUiReflectionInit;
+        private static PropertyInfo textAreaAutoSecondsProp;
+        private static FieldInfo textAreaAutoSliderField;
+        private static FieldInfo textAreaAutoValueTextField;
+
+        private static void EnsurePlayerNamesLoaded()
+        {
+            if (playerNamesLoaded) return;
+            playerNamesLoaded = true;
+            if (PlayerPrefs.HasKey(PlayerUserNamePrefKey))
+            {
+                var saved = PlayerPrefs.GetString(PlayerUserNamePrefKey, DefaultPlayerUserName);
+                playerUserName = string.IsNullOrWhiteSpace(saved) ? DefaultPlayerUserName : saved.Trim();
+            }
+            if (PlayerPrefs.HasKey(PlayerCallNamePrefKey))
+            {
+                var saved = PlayerPrefs.GetString(PlayerCallNamePrefKey, DefaultPlayerCallName);
+                playerCallName = string.IsNullOrWhiteSpace(saved) ? DefaultPlayerCallName : saved.Trim();
+            }
+        }
+
+        public static string PlayerUserName
+        {
+            get
+            {
+                EnsurePlayerNamesLoaded();
+                return string.IsNullOrEmpty(playerUserName) ? DefaultPlayerUserName : playerUserName;
+            }
+            set
+            {
+                EnsurePlayerNamesLoaded();
+                playerUserName = string.IsNullOrWhiteSpace(value) ? DefaultPlayerUserName : value.Trim();
+                PlayerPrefs.SetString(PlayerUserNamePrefKey, playerUserName);
+                PlayerPrefs.Save();
+            }
+        }
+
+        public static string PlayerCallName
+        {
+            get
+            {
+                EnsurePlayerNamesLoaded();
+                return string.IsNullOrEmpty(playerCallName) ? DefaultPlayerCallName : playerCallName;
+            }
+            set
+            {
+                EnsurePlayerNamesLoaded();
+                playerCallName = string.IsNullOrWhiteSpace(value) ? DefaultPlayerCallName : value.Trim();
+                PlayerPrefs.SetString(PlayerCallNamePrefKey, playerCallName);
+                PlayerPrefs.Save();
+            }
+        }
 
         private bool isWaiting;
         private float waitTimer;
@@ -118,6 +188,7 @@ namespace ArisStudio
 
         // List
         Dictionary<string, int> targetList = new Dictionary<string, int>();
+        readonly Dictionary<string, int> bookmarkList = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         private void Start()
         {
@@ -404,6 +475,7 @@ namespace ArisStudio
                     if (autoTimer > autoSeconds)
                     {
                         autoTimer = 0;
+                        StopPreviousBeatVoice();
                         isPlaying = true;
                     }
                 }
@@ -411,9 +483,20 @@ namespace ArisStudio
 
             if (!isPlaying) return;
 
-            if (runLineNumber < textsLength)
+            var executed = 0;
+            while (isPlaying &&
+                   !isWaiting &&
+                   !isWaitingL2dTimeline &&
+                   !isTyping &&
+                   (subtitleOverlay == null || !subtitleOverlay.IsTyping) &&
+                   !isSelecting &&
+                   !isBanner &&
+                   !IsPendingStartupReplay &&
+                   executed < MaxCommandsPerFrame &&
+                   runLineNumber < textsLength)
             {
                 RunText(textsData[runLineNumber].Trim());
+                executed++;
             }
         }
 
@@ -1239,6 +1322,7 @@ namespace ArisStudio
 
         public void EnsureExportMenuHidden()
         {
+            StopMenuFade();
             if (menuGo != null && menuGo.activeSelf)
             {
                 menuGo.SetActive(false);
@@ -1328,6 +1412,8 @@ namespace ArisStudio
             isBanner = false;
             autoTimer = 0f;
             autoWaitVoice = true;
+            autoSelectEnabled = false;
+            optionShowScriptOnSelection = false;
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;
             voiceTriggeredInCurrentBeat = false;
@@ -1344,7 +1430,7 @@ namespace ArisStudio
                 {
                     textArea.PlayAllText();
                 }
-                textArea.gameObject.SetActive(false);
+                SetTextAreaVisibleImmediate(false);
             }
             isTyping = false;
 
@@ -1511,6 +1597,12 @@ namespace ArisStudio
 
                 try
                 {
+                    if (TryExtractZmcAnchor(tokens[0], out _))
+                    {
+                        HandleZmcCommand(trimmed, forceInstant: true);
+                        continue;
+                    }
+
                     var cmd = tokens[0].ToLowerInvariant();
                     switch (cmd)
                     {
@@ -1549,6 +1641,24 @@ namespace ArisStudio
                             ReplayBgmCommand(tokens);
                             break;
 
+                        case "amb":
+                        case "ambience":
+                            ReplayAmbienceCommand(tokens);
+                            break;
+
+                        case "option":
+                            HandleOptionCommand(tokens, logToConsole: false);
+                            break;
+
+                        case "auto":
+                            if (tokens.Length >= 3 && tokens[1].Equals("select", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var flag = tokens[2].ToLowerInvariant();
+                                if (flag == "on" || flag == "true") autoSelectEnabled = true;
+                                else if (flag == "off" || flag == "false") autoSelectEnabled = false;
+                            }
+                            break;
+
                         case "spr":
                             ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: true, isImplicitSCommand: false);
                             break;
@@ -1582,7 +1692,9 @@ namespace ArisStudio
                         case "load":
                         case "char":
                         case "target":
-                        case "auto":
+                        case "bookmark":
+                        case "loop":
+                        case "user":
                         case "label":
                         case "screen":
                         case "curtain":
@@ -1688,19 +1800,19 @@ namespace ArisStudio
             {
                 if (tokens.Length >= 3)
                 {
-                    bgSprFactory?.HideActiveSpineBgs();
+                    bgSprFactory?.HideActiveAllL2d();
                     imageFactory?.ImageCommand($"bg change {tokens[2]}");
                     imageFactory?.ImageCommand("bg showD");
                 }
             }
             else if (bgAction == "show" || bgAction == "showd")
             {
-                bgSprFactory?.HideActiveSpineBgs();
+                bgSprFactory?.HideActiveAllL2d();
                 imageFactory?.ImageCommand("bg showD");
             }
             else if (bgAction == "hide" || bgAction == "hided")
             {
-                bgSprFactory?.HideActiveSpineBgs();
+                bgSprFactory?.HideActiveAllL2d();
                 imageFactory?.ImageCommand("bg hideD");
             }
         }
@@ -1830,7 +1942,7 @@ namespace ArisStudio
             if (l2dVerb == "show" || l2dVerb == "start")
             {
                 bgSprFactory?.BgSprCommand(trimmed);
-                if (bgSprFactory != null && bgSprFactory.HasActiveL2d())
+                if (!HasL2dBgPresetToken(tokens) && bgSprFactory != null && bgSprFactory.HasActiveL2d())
                 {
                     sprFactory?.SprCommand("s hideD all");
                 }
@@ -1855,10 +1967,18 @@ namespace ArisStudio
             switch (bgmAction)
             {
                 case "set":
+                case "crossfade":
                     if (tokens.Length >= 3)
                     {
                         soundFactory.SoundCommand($"bgm set {tokens[2]}");
                         soundFactory.SoundCommand("bgm play");
+                    }
+                    break;
+
+                case "duck":
+                    if (tokens.Length >= 3)
+                    {
+                        soundFactory.SoundCommand(string.Join(" ", tokens));
                     }
                     break;
 
@@ -2088,7 +2208,7 @@ namespace ArisStudio
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;
             voiceTriggeredInCurrentBeat = false;
-            textArea.gameObject.SetActive(false);
+            SetTextAreaVisibleImmediate(false);
             dialogueLog?.Clear();
             subtitleOverlay?.Clear();
             sprFactory.Initialize();
@@ -2106,6 +2226,7 @@ namespace ArisStudio
             selectButton.Initialize();
 
             targetList.Clear();
+            bookmarkList.Clear();
             loadedAssetSignatures.Clear();
             expandedToSourceLine = Array.Empty<int>();
             currentSourceLineNumber = 0;
@@ -2116,6 +2237,8 @@ namespace ArisStudio
 
             autoTimer = 0;
             autoWaitVoice = true;
+            autoSelectEnabled = false;
+            optionShowScriptOnSelection = false;
             runLineNumber = 0;
             isPlaying = false;
             isTyping = false;
@@ -2168,6 +2291,9 @@ namespace ArisStudio
                     return $"se:{assetId}";
                 case "voice":
                     return $"voice:{assetId}";
+                case "amb":
+                case "ambience":
+                    return $"amb:{assetId}";
                 case "bgs":
                 case "l2d":
                 case "spinebg":
@@ -2249,6 +2375,9 @@ namespace ArisStudio
                     return soundFactory != null && soundFactory.HasLoadedSe(assetId);
                 case "voice":
                     return soundFactory != null && soundFactory.HasLoadedVoice(assetId);
+                case "amb":
+                case "ambience":
+                    return soundFactory != null && soundFactory.HasLoadedAmbience(assetId);
                 case "bgs":
                 case "bgspr":
                 case "l2d":
@@ -2356,6 +2485,14 @@ namespace ArisStudio
                         startedAsyncLoad = true;
                         break;
                     }
+                    case "amb":
+                    case "ambience":
+                    {
+                        var ambRelPath = string.Join(" ", textSplit, 3, textSplit.Length - 3);
+                        soundFactory.LoadAmbience(assetId, ambRelPath);
+                        startedAsyncLoad = true;
+                        break;
+                    }
                     case "bgs":
                     case "l2d":
                     {
@@ -2454,6 +2591,7 @@ namespace ArisStudio
         private int PreLoadIncremental(string[] texts, List<string> implicitPreloadCommands)
         {
             targetList.Clear();
+            bookmarkList.Clear();
             return ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: false);
         }
 
@@ -2513,6 +2651,28 @@ namespace ArisStudio
                             targetList[targetName] = lineIndex;
                         }
                     }
+                    else if (text.StartsWith("bookmark ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("bookmark\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var bookmarkId = text.Substring(9).Trim();
+                        if (string.IsNullOrEmpty(bookmarkId))
+                        {
+                            var emptyMsg = $"{FormatSourceLinePrefix(lineIndex)}Empty bookmark id.";
+                            Debug.LogWarning(emptyMsg);
+                            debugConsole?.PrintLog($"<color=yellow>{emptyMsg}</color>");
+                        }
+                        else
+                        {
+                            if (bookmarkList.TryGetValue(bookmarkId, out var existingBookmarkLine))
+                            {
+                                var dupMsg = $"{FormatSourceLinePrefix(lineIndex)}Duplicate bookmark '{bookmarkId}' (overwriting line {existingBookmarkLine} with {lineIndex}).";
+                                Debug.LogWarning(dupMsg);
+                                debugConsole?.PrintLog($"<color=yellow>{dupMsg}</color>");
+                            }
+
+                            bookmarkList[bookmarkId] = lineIndex;
+                        }
+                    }
                     else if (handleLoadEnd &&
                              (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
                               text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
@@ -2528,6 +2688,20 @@ namespace ArisStudio
                         if (PreLoad(text, lineIndex, skipIfLoaded))
                         {
                             newLoadsStarted++;
+                        }
+                    }
+                    else if (text.StartsWith("amb load ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("amb\tload ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("amb load\t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var ambTokens = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (ambTokens.Length >= 4)
+                        {
+                            var normalizedLoad = $"load amb {ambTokens[2]} {string.Join(" ", ambTokens, 3, ambTokens.Length - 3)}";
+                            if (PreLoad(normalizedLoad, lineIndex, skipIfLoaded))
+                            {
+                                newLoadsStarted++;
+                            }
                         }
                     }
                 }
@@ -2580,6 +2754,12 @@ namespace ArisStudio
                 return;
             }
 
+            if (TryExtractZmcAnchor(l[0], out _))
+            {
+                HandleZmcCommand(trimmed, forceInstant: false);
+                return;
+            }
+
             string[] tt;
             switch (l[0].ToLowerInvariant())
             {
@@ -2588,9 +2768,57 @@ namespace ArisStudio
                     case "target":
                         break;
 
+                    case "bookmark":
+                        if (l.Length >= 2 && !string.IsNullOrWhiteSpace(l[1]))
+                        {
+                            bookmarkList[l[1]] = runLineNumber;
+                        }
+                        break;
+
+                    case "loop":
+                    {
+                        if (l.Length < 2 || string.IsNullOrWhiteSpace(l[1]))
+                        {
+                            var msg = $"{FormatCurrentSourceLinePrefix()}Missing bookmark id in loop command: {trimmed}";
+                            Debug.LogWarning(msg);
+                            debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
+                            break;
+                        }
+
+                        var bookmarkId = l[1];
+                        if (bookmarkList.TryGetValue(bookmarkId, out var bookmarkLine) ||
+                            targetList.TryGetValue(bookmarkId, out bookmarkLine))
+                        {
+                            runLineNumber = bookmarkLine;
+                            UpdateCurrentSourceLineNumber(bookmarkLine, currentSourceLineNumber);
+                            debugConsole?.PrintLog($"Loop to Bookmark: <color=lime>{bookmarkId}</color>");
+                        }
+                        else
+                        {
+                            var msg = $"{FormatCurrentSourceLinePrefix()}Bookmark not found for loop: '{bookmarkId}'";
+                            Debug.LogWarning(msg);
+                            debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
+                        }
+                        break;
+                    }
+
+                    case "user":
+                        HandleUserCommand(trimmed);
+                        break;
+
+                    case "option":
+                        HandleOptionCommand(l, logToConsole: true);
+                        break;
+
                     // End
                     case "end":
                         subtitleOverlay?.Clear();
+                        if (l.Length >= 2 &&
+                            (l[1].Equals("finish", StringComparison.OrdinalIgnoreCase) ||
+                             l[1].Equals("continue", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            StopPreviousBeatVoice();
+                        }
                         end.EndCommand(trimmed);
                         if (l.Length >= 2)
                         {
@@ -2633,7 +2861,9 @@ namespace ArisStudio
                             break;
                         }
 
+                        waitTimer = 0f;
                         isWaiting = true;
+                        isPlaying = false;
                         debugConsole.PrintLog($"Wait: <color=lime>{waitSeconds} s</color>");
                         break;
                     }
@@ -2647,41 +2877,66 @@ namespace ArisStudio
                             if (flag == "on" || flag == "true")
                             {
                                 autoWaitVoice = true;
-                                debugConsole.PrintLog("Auto WaitVoice: <color=lime>ON</color>");
+                                debugConsole?.PrintLog("Auto WaitVoice: <color=lime>ON</color>");
                             }
                             else if (flag == "off" || flag == "false")
                             {
                                 autoWaitVoice = false;
-                                debugConsole.PrintLog("Auto WaitVoice: <color=lime>OFF</color>");
+                                debugConsole?.PrintLog("Auto WaitVoice: <color=lime>OFF</color>");
+                            }
+                        }
+                        else if (autoTokens.Length >= 3 && autoTokens[1].Equals("select", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var flag = autoTokens[2].ToLowerInvariant();
+                            if (flag == "on" || flag == "true")
+                            {
+                                autoSelectEnabled = true;
+                                debugConsole?.PrintLog("Auto Select: <color=lime>ON</color>");
+                            }
+                            else if (flag == "off" || flag == "false")
+                            {
+                                autoSelectEnabled = false;
+                                debugConsole?.PrintLog("Auto Select: <color=lime>OFF</color>");
                             }
                         }
                         else if (autoTokens.Length >= 2)
                         {
                             var preset = autoTokens[1].ToLowerInvariant();
+                            var updatedSeconds = false;
                             if (preset == "long")
                             {
                                 autoSeconds = 3.0f;
+                                updatedSeconds = true;
                                 debugConsole?.PrintLog($"Auto Seconds (long): <color=lime>{autoSeconds} s</color>");
                             }
                             else if (preset == "default")
                             {
                                 autoSeconds = 1.5f;
+                                updatedSeconds = true;
                                 debugConsole?.PrintLog($"Auto Seconds (default): <color=lime>{autoSeconds} s</color>");
                             }
                             else if (preset == "short")
                             {
                                 autoSeconds = 0.75f;
+                                updatedSeconds = true;
                                 debugConsole?.PrintLog($"Auto Seconds (short): <color=lime>{autoSeconds} s</color>");
                             }
                             else if (preset == "veryshort" || preset == "very_short" || preset == "very-short")
                             {
                                 autoSeconds = 0.375f;
+                                updatedSeconds = true;
                                 debugConsole?.PrintLog($"Auto Seconds (veryshort): <color=lime>{autoSeconds} s</color>");
                             }
                             else if (float.TryParse(autoTokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedAuto))
                             {
-                                autoSeconds = parsedAuto;
+                                autoSeconds = Mathf.Max(0.05f, parsedAuto);
+                                updatedSeconds = true;
                                 debugConsole?.PrintLog($"Auto Seconds: <color=lime>{autoSeconds} s</color>");
+                            }
+
+                            if (updatedSeconds)
+                            {
+                                SyncTextAreaAutoSecondsUi(autoSeconds);
                             }
                         }
                         break;
@@ -2721,6 +2976,7 @@ namespace ArisStudio
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
                         OnEnterNewDialogueBeat();
                         isPlaying = false;
+                        RestoreTextAreaCanvasGroupForDialogue();
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
                         break;
@@ -2731,6 +2987,7 @@ namespace ArisStudio
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
                         OnEnterNewDialogueBeat();
                         isPlaying = false;
+                        RestoreTextAreaCanvasGroupForDialogue();
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
                         break;
@@ -2740,6 +2997,7 @@ namespace ArisStudio
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, out tt)) break;
                         OnEnterNewDialogueBeat();
+                        RestoreTextAreaCanvasGroupForDialogue();
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
                         break;
@@ -2756,6 +3014,7 @@ namespace ArisStudio
                         isPlaying = false;
                         try
                         {
+                            RestoreTextAreaCanvasGroupForDialogue();
                             ApplyDialogueDisplayMode();
                             textArea.SetText(tt[1], tt[3], tt[5]);
                         }
@@ -2808,22 +3067,27 @@ namespace ArisStudio
 
                     // Button
                     case "button":
+                    {
                         OnEnterNewDialogueBeat();
                         subtitleOverlay?.Clear();
-                        isSelecting = selectButton != null && selectButton.SelectCommand(trimmed);
+                        var useAutoSelect = autoSelectEnabled && isAuto && !VideoExportController.IsActive;
+                        isSelecting = selectButton != null && (useAutoSelect
+                            ? selectButton.SelectCommandWithSelect(1, trimmed)
+                            : selectButton.SelectCommand(trimmed));
                         if (isSelecting && textArea != null)
                         {
                             if (isTyping)
                             {
                                 textArea.PlayAllText();
                             }
-                            if (textArea.gameObject.activeSelf)
+                            if (!optionShowScriptOnSelection && textArea.gameObject.activeSelf)
                             {
-                                textArea.gameObject.SetActive(false);
+                                SetTextAreaVisibleImmediate(false);
                             }
                         }
                         isPlaying = !isSelecting;
                         break;
+                    }
                     case "buttons":
                     {
                         OnEnterNewDialogueBeat();
@@ -2845,9 +3109,9 @@ namespace ArisStudio
                             {
                                 textArea.PlayAllText();
                             }
-                            if (textArea.gameObject.activeSelf)
+                            if (!optionShowScriptOnSelection && textArea.gameObject.activeSelf)
                             {
-                                textArea.gameObject.SetActive(false);
+                                SetTextAreaVisibleImmediate(false);
                             }
                         }
                         isPlaying = !isSelecting;
@@ -2956,7 +3220,11 @@ namespace ArisStudio
                                 bgAction.Equals("showD", StringComparison.OrdinalIgnoreCase) ||
                                 bgAction.Equals("hideD", StringComparison.OrdinalIgnoreCase))
                             {
-                                bgSprFactory?.HideActiveSpineBgs();
+                                bgSprFactory?.HideActiveAllL2d();
+                                if (textArea != null && textArea.gameObject.activeSelf)
+                                {
+                                    ApplyDialogueDisplayMode();
+                                }
                             }
                         }
 
@@ -2973,6 +3241,10 @@ namespace ArisStudio
                     // Sound
                     case "bgm":
                         soundFactory.SoundCommand(trimmed);
+                        break;
+                    case "amb":
+                    case "ambience":
+                        soundFactory?.AmbienceCommand(trimmed);
                         break;
                     case "se":
                         soundFactory.SoundCommand(trimmed);
@@ -3015,9 +3287,10 @@ namespace ArisStudio
                             voiceTriggeredInCurrentBeat = true;
                         }
                         bgSprFactory.BgSprCommand(trimmed);
-                        if (isEntryVerb && bgSprFactory != null && bgSprFactory.HasActiveL2d())
+                        if (isEntryVerb && !HasL2dBgPresetToken(l2dTokens) && bgSprFactory != null && bgSprFactory.HasActiveL2d())
                         {
                             // Entering Memorial Lobby L2D clears standing sprites so they do not overlap the scene.
+                            // L2D in background preset (`l2d show <id> bg`) preserves active standing sprites.
                             sprFactory?.SprCommand("s hideD all");
                         }
                         break;
@@ -3140,26 +3413,77 @@ namespace ArisStudio
             var subCommand = trimmed.Substring(i).Trim();
             if (string.IsNullOrEmpty(subCommand)) return;
 
-            if (delaySeconds <= 0f)
+            var linePrefix = FormatCurrentSourceLinePrefix();
+            if (IsBlockedDelayedSubCommand(subCommand))
             {
-                ParseTextIntoCommand(subCommand);
+                var msg = $"{linePrefix}Ignored blocking/flow-control command inside at/delay: '{subCommand}'";
+                Debug.LogWarning(msg);
+                debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
                 return;
             }
 
-            StartCoroutine(RunDelayedCommandCoroutine(delaySeconds, subCommand, scheduleSessionVersion, FormatCurrentSourceLinePrefix()));
-        }
-
-        private IEnumerator RunDelayedCommandCoroutine(float delaySeconds, string subCommand, int expectedSessionVersion, string sourceLinePrefix)
-        {
-            var elapsed = 0f;
-            while (elapsed < delaySeconds)
+            if (delaySeconds <= 0f)
             {
-                if (expectedSessionVersion != scheduleSessionVersion) yield break;
-                elapsed += Time.deltaTime;
-                yield return null;
+                ExecuteDelayedSubCommand(subCommand, linePrefix);
+                return;
             }
 
-            if (expectedSessionVersion != scheduleSessionVersion) yield break;
+            StartCoroutine(RunDelayedCommandCoroutine(delaySeconds, subCommand, scheduleSessionVersion, linePrefix));
+        }
+
+        private static bool IsBlockedDelayedSubCommand(string subCommand)
+        {
+            if (string.IsNullOrWhiteSpace(subCommand)) return true;
+            var trimmed = subCommand.TrimStart();
+            if (trimmed.StartsWith("=", StringComparison.Ordinal)) return true;
+
+            var tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0) return true;
+
+            var cmd = tokens[0].ToLowerInvariant();
+            switch (cmd)
+            {
+                case "wait":
+                case "jump":
+                case "loop":
+                case "bookmark":
+                case "target":
+                case "changetxt":
+                case "end":
+                case "t":
+                case "txt":
+                case "tc":
+                case "th":
+                case "st":
+                case "stm":
+                case "button":
+                case "buttons":
+                case "banner":
+                case "banner2":
+                case "nextepisode":
+                case "load":
+                case "char":
+                    return true;
+
+                case "l2d":
+                case "bgs":
+                    return tokens.Length >= 2 && tokens[1].Equals("wait", StringComparison.OrdinalIgnoreCase);
+
+                default:
+                    return false;
+            }
+        }
+
+        private void ExecuteDelayedSubCommand(string subCommand, string sourceLinePrefix)
+        {
+            // Snapshot and restore main playback loop state so async delayed cues never corrupt blocking/line flow.
+            var savedPlaying = isPlaying;
+            var savedWaiting = isWaiting;
+            var savedWaitingL2d = isWaitingL2dTimeline;
+            var savedSelecting = isSelecting;
+            var savedBanner = isBanner;
+            var savedLine = runLineNumber;
+            var savedVoiceFlag = voiceTriggeredInCurrentBeat;
 
             try
             {
@@ -3177,12 +3501,269 @@ namespace ArisStudio
                     Debug.LogException(e);
                 }
             }
+            finally
+            {
+                isPlaying = savedPlaying;
+                isWaiting = savedWaiting;
+                isWaitingL2dTimeline = savedWaitingL2d;
+                isSelecting = savedSelecting;
+                isBanner = savedBanner;
+                runLineNumber = savedLine;
+                voiceTriggeredInCurrentBeat = savedVoiceFlag;
+            }
+        }
+
+        private IEnumerator RunDelayedCommandCoroutine(float delaySeconds, string subCommand, int expectedSessionVersion, string sourceLinePrefix)
+        {
+            var elapsed = 0f;
+            while (elapsed < delaySeconds)
+            {
+                if (expectedSessionVersion != scheduleSessionVersion) yield break;
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+
+            if (expectedSessionVersion != scheduleSessionVersion) yield break;
+
+            ExecuteDelayedSubCommand(subCommand, sourceLinePrefix);
         }
 
         #region UI Visibility
 
+        private CanvasGroup EnsureTextAreaCanvasGroup()
+        {
+            if (textArea == null) return null;
+            if (textAreaCanvasGroup == null)
+            {
+                textAreaCanvasGroup = textArea.GetComponent<CanvasGroup>() ?? textArea.gameObject.AddComponent<CanvasGroup>();
+            }
+            return textAreaCanvasGroup;
+        }
+
+        private CanvasGroup EnsureMenuCanvasGroup()
+        {
+            if (menuGo == null) return null;
+            if (menuCanvasGroup == null)
+            {
+                menuCanvasGroup = menuGo.GetComponent<CanvasGroup>() ?? menuGo.AddComponent<CanvasGroup>();
+            }
+            return menuCanvasGroup;
+        }
+
+        private void StopTextAreaFade()
+        {
+            if (textAreaFadeCoroutine != null)
+            {
+                StopCoroutine(textAreaFadeCoroutine);
+                textAreaFadeCoroutine = null;
+            }
+        }
+
+        private void StopMenuFade()
+        {
+            if (menuFadeCoroutine != null)
+            {
+                StopCoroutine(menuFadeCoroutine);
+                menuFadeCoroutine = null;
+            }
+        }
+
+        private void RestoreTextAreaCanvasGroupForDialogue()
+        {
+            StopTextAreaFade();
+            var cg = EnsureTextAreaCanvasGroup();
+            if (cg != null)
+            {
+                cg.alpha = 1f;
+                cg.interactable = true;
+                cg.blocksRaycasts = true;
+            }
+        }
+
+        private void SetTextAreaVisibleImmediate(bool visible)
+        {
+            StopTextAreaFade();
+            if (textArea == null) return;
+            var cg = EnsureTextAreaCanvasGroup();
+            if (visible)
+            {
+                textArea.gameObject.SetActive(true);
+                if (cg != null)
+                {
+                    cg.alpha = 1f;
+                    cg.interactable = true;
+                    cg.blocksRaycasts = true;
+                }
+            }
+            else
+            {
+                if (cg != null)
+                {
+                    cg.alpha = 0f;
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
+                }
+                textArea.gameObject.SetActive(false);
+            }
+        }
+
+        private void SetMenuVisibleImmediate(bool visible)
+        {
+            StopMenuFade();
+            if (menuGo == null) return;
+            var cg = EnsureMenuCanvasGroup();
+            if (visible)
+            {
+                menuGo.SetActive(true);
+                if (cg != null)
+                {
+                    cg.alpha = 1f;
+                    cg.interactable = true;
+                    cg.blocksRaycasts = true;
+                }
+            }
+            else
+            {
+                if (cg != null)
+                {
+                    cg.alpha = 0f;
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
+                }
+                menuGo.SetActive(false);
+            }
+        }
+
+        private void FadeTextAreaVisibility(bool show, float duration)
+        {
+            if (textArea == null) return;
+            if (duration <= 0f || !isActiveAndEnabled)
+            {
+                SetTextAreaVisibleImmediate(show);
+                return;
+            }
+
+            StopTextAreaFade();
+            var cg = EnsureTextAreaCanvasGroup();
+            if (cg == null)
+            {
+                textArea.gameObject.SetActive(show);
+                return;
+            }
+
+            if (show)
+            {
+                if (!textArea.gameObject.activeSelf)
+                {
+                    cg.alpha = 0f;
+                    textArea.gameObject.SetActive(true);
+                }
+                cg.interactable = true;
+                cg.blocksRaycasts = true;
+                textAreaFadeCoroutine = StartCoroutine(FadeCanvasGroupRoutine(cg, textArea.gameObject, 1f, duration, deactivateOnEnd: false, isTextArea: true));
+            }
+            else
+            {
+                cg.interactable = false;
+                cg.blocksRaycasts = false;
+                if (!textArea.gameObject.activeSelf)
+                {
+                    cg.alpha = 0f;
+                    return;
+                }
+                textAreaFadeCoroutine = StartCoroutine(FadeCanvasGroupRoutine(cg, textArea.gameObject, 0f, duration, deactivateOnEnd: true, isTextArea: true));
+            }
+        }
+
+        private void FadeMenuVisibility(bool show, float duration)
+        {
+            if (menuGo == null) return;
+            if (duration <= 0f || !isActiveAndEnabled)
+            {
+                SetMenuVisibleImmediate(show);
+                return;
+            }
+
+            StopMenuFade();
+            var cg = EnsureMenuCanvasGroup();
+            if (cg == null)
+            {
+                menuGo.SetActive(show);
+                return;
+            }
+
+            if (show)
+            {
+                if (!menuGo.activeSelf)
+                {
+                    cg.alpha = 0f;
+                    menuGo.SetActive(true);
+                }
+                cg.interactable = true;
+                cg.blocksRaycasts = true;
+                menuFadeCoroutine = StartCoroutine(FadeCanvasGroupRoutine(cg, menuGo, 1f, duration, deactivateOnEnd: false, isTextArea: false));
+            }
+            else
+            {
+                cg.interactable = false;
+                cg.blocksRaycasts = false;
+                if (!menuGo.activeSelf)
+                {
+                    cg.alpha = 0f;
+                    return;
+                }
+                menuFadeCoroutine = StartCoroutine(FadeCanvasGroupRoutine(cg, menuGo, 0f, duration, deactivateOnEnd: true, isTextArea: false));
+            }
+        }
+
+        private IEnumerator FadeCanvasGroupRoutine(
+            CanvasGroup cg,
+            GameObject targetGo,
+            float targetAlpha,
+            float duration,
+            bool deactivateOnEnd,
+            bool isTextArea)
+        {
+            var startAlpha = cg != null ? cg.alpha : (deactivateOnEnd ? 1f : 0f);
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (cg == null || targetGo == null) break;
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                cg.alpha = Mathf.Lerp(startAlpha, targetAlpha, t);
+                yield return null;
+            }
+
+            if (cg != null)
+            {
+                cg.alpha = targetAlpha;
+                if (!deactivateOnEnd)
+                {
+                    cg.interactable = true;
+                    cg.blocksRaycasts = true;
+                }
+            }
+
+            if (deactivateOnEnd && targetGo != null)
+            {
+                targetGo.SetActive(false);
+            }
+
+            if (isTextArea)
+            {
+                textAreaFadeCoroutine = null;
+            }
+            else
+            {
+                menuFadeCoroutine = null;
+            }
+        }
+
         private void ResetUiVisibility()
         {
+            StopTextAreaFade();
+            StopMenuFade();
             uiMenuHidden = false;
             uiTextHidden = false;
             uiHotkeyHidden = false;
@@ -3193,7 +3774,14 @@ namespace ArisStudio
 
             if (menuGo != null)
             {
-                menuGo.SetActive(true);
+                SetMenuVisibleImmediate(true);
+            }
+            var cg = EnsureTextAreaCanvasGroup();
+            if (cg != null)
+            {
+                cg.alpha = 1f;
+                cg.interactable = true;
+                cg.blocksRaycasts = true;
             }
         }
 
@@ -3209,11 +3797,19 @@ namespace ArisStudio
             {
                 case "hide":
                     l2dAutoHidUi = false;
-                    ApplyUiHide(scope);
+                    ApplyUiHide(scope, immediate: false);
+                    break;
+                case "hided":
+                    l2dAutoHidUi = false;
+                    ApplyUiHide(scope, immediate: true);
                     break;
                 case "show":
                     l2dAutoHidUi = false;
-                    ApplyUiShow(scope);
+                    ApplyUiShow(scope, immediate: false);
+                    break;
+                case "showd":
+                    l2dAutoHidUi = false;
+                    ApplyUiShow(scope, immediate: true);
                     break;
                 case "toggle":
                     ToggleUiVisibility();
@@ -3226,13 +3822,13 @@ namespace ArisStudio
             if (hide)
             {
                 l2dAutoHidUi = true;
-                ApplyUiHide("all");
+                ApplyUiHide("all", immediate: false);
             }
             else if (l2dAutoHidUi)
             {
                 l2dAutoHidUi = false;
                 uiTextWasActiveBeforeHide = false;
-                ApplyUiShow("all");
+                ApplyUiShow("all", immediate: false);
             }
         }
 
@@ -3244,8 +3840,8 @@ namespace ArisStudio
                 uiTextWasActiveBeforeHotkey = textArea != null && textArea.gameObject.activeSelf;
                 uiLabelWasActiveBeforeHotkey = label != null && label.gameObject.activeSelf;
 
-                if (menuGo != null) menuGo.SetActive(false);
-                if (textArea != null) textArea.gameObject.SetActive(false);
+                SetMenuVisibleImmediate(false);
+                SetTextAreaVisibleImmediate(false);
                 if (label != null) label.gameObject.SetActive(false);
 
                 debugConsole?.PrintLog("UI Hidden (Press H to restore)");
@@ -3256,11 +3852,11 @@ namespace ArisStudio
 
                 if (menuGo != null && !uiMenuHidden)
                 {
-                    menuGo.SetActive(true);
+                    SetMenuVisibleImmediate(true);
                 }
                 if (textArea != null && uiTextWasActiveBeforeHotkey && !uiTextHidden)
                 {
-                    textArea.gameObject.SetActive(true);
+                    SetTextAreaVisibleImmediate(true);
                 }
                 if (label != null && uiLabelWasActiveBeforeHotkey)
                 {
@@ -3271,12 +3867,19 @@ namespace ArisStudio
             }
         }
 
-        private void ApplyUiHide(string scope)
+        private void ApplyUiHide(string scope, bool immediate)
         {
             if (scope == "all" || scope == "menu")
             {
                 uiMenuHidden = true;
-                if (menuGo != null) menuGo.SetActive(false);
+                if (immediate)
+                {
+                    SetMenuVisibleImmediate(false);
+                }
+                else
+                {
+                    FadeMenuVisibility(false, UiFadeDuration);
+                }
             }
 
             if (scope == "all" || scope == "text")
@@ -3284,7 +3887,14 @@ namespace ArisStudio
                 if (textArea != null && textArea.gameObject.activeSelf)
                 {
                     uiTextWasActiveBeforeHide = true;
-                    textArea.gameObject.SetActive(false);
+                    if (immediate)
+                    {
+                        SetTextAreaVisibleImmediate(false);
+                    }
+                    else
+                    {
+                        FadeTextAreaVisibility(false, UiFadeDuration);
+                    }
                 }
                 uiTextHidden = true;
             }
@@ -3295,7 +3905,7 @@ namespace ArisStudio
             }
         }
 
-        private void ApplyUiShow(string scope)
+        private void ApplyUiShow(string scope, bool immediate)
         {
             if (scope == "all")
             {
@@ -3307,7 +3917,14 @@ namespace ArisStudio
                 uiMenuHidden = false;
                 if (menuGo != null && !uiHotkeyHidden)
                 {
-                    menuGo.SetActive(true);
+                    if (immediate)
+                    {
+                        SetMenuVisibleImmediate(true);
+                    }
+                    else
+                    {
+                        FadeMenuVisibility(true, UiFadeDuration);
+                    }
                 }
             }
 
@@ -3316,7 +3933,14 @@ namespace ArisStudio
                 uiTextHidden = false;
                 if (textArea != null && uiTextWasActiveBeforeHide && !uiHotkeyHidden)
                 {
-                    textArea.gameObject.SetActive(true);
+                    if (immediate)
+                    {
+                        SetTextAreaVisibleImmediate(true);
+                    }
+                    else
+                    {
+                        FadeTextAreaVisibility(true, UiFadeDuration);
+                    }
                     uiTextWasActiveBeforeHide = false;
                 }
             }
@@ -3561,7 +4185,7 @@ namespace ArisStudio
                 }
                 if (textArea.gameObject.activeSelf)
                 {
-                    textArea.gameObject.SetActive(false);
+                    SetTextAreaVisibleImmediate(false);
                 }
             }
 
@@ -3569,5 +4193,293 @@ namespace ArisStudio
             dialogueLog?.AddDialogue(string.Empty, string.Empty, content);
             isPlaying = false;
         }
+
+        #region Official Script Extensions (ZMC / User / Option / Auto UI / Ambience Replay)
+
+        private static bool HasL2dBgPresetToken(string[] l2dTokens)
+        {
+            if (l2dTokens == null || l2dTokens.Length < 4) return false;
+            for (var i = 3; i < l2dTokens.Length; i++)
+            {
+                var tok = l2dTokens[i];
+                if (tok.Equals("bg", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("preset=bg", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryExtractZmcAnchor(string firstToken, out string anchor)
+        {
+            anchor = null;
+            if (string.IsNullOrEmpty(firstToken)) return false;
+
+            var semiIdx = firstToken.IndexOf(';');
+            var head = semiIdx >= 0 ? firstToken.Substring(0, semiIdx) : firstToken;
+            if (head.StartsWith("#", StringComparison.Ordinal))
+            {
+                head = head.Substring(1);
+            }
+
+            var lower = head.ToLowerInvariant();
+            switch (lower)
+            {
+                case "zmc":
+                case "zmlt":
+                case "zmlb":
+                case "zmrt":
+                case "zmrb":
+                    anchor = lower;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private void HandleZmcCommand(string trimmed, bool forceInstant)
+        {
+            if (cameraController == null || string.IsNullOrWhiteSpace(trimmed)) return;
+
+            // Support both official semicolon syntax (`#zmc;move;posX,posY;sizeX;dur`)
+            // and ArisStudio whitespace syntax (`zmc instant posX posY sizeX` / `zmc move posX,posY sizeX dur`).
+            var isSemicolonFormat = trimmed.IndexOf(';') >= 0;
+            var rawParts = isSemicolonFormat
+                ? trimmed.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
+                : trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (rawParts.Length == 0 || !TryExtractZmcAnchor(rawParts[0].Trim(), out var anchor)) return;
+
+            var instant = forceInstant;
+            var duration = 1.0f;
+            var posX = 0f;
+            var posY = 0f;
+            var sizeX = 2560f;
+
+            var idx = 1;
+            if (idx < rawParts.Length)
+            {
+                var modeTok = rawParts[idx].Trim().ToLowerInvariant();
+                if (modeTok == "instant" || modeTok == "set" || modeTok == "snap")
+                {
+                    instant = true;
+                    duration = 0f;
+                    idx++;
+                }
+                else if (modeTok == "move" || modeTok == "smooth")
+                {
+                    if (!forceInstant) instant = false;
+                    idx++;
+                }
+                else if (modeTok == "reset")
+                {
+                    idx++;
+                    var resetDur = 0.5f;
+                    if (idx < rawParts.Length &&
+                        float.TryParse(rawParts[idx].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedResetDur))
+                    {
+                        resetDur = NormalizeZmcDuration(parsedResetDur, isSemicolonFormat);
+                    }
+                    if (forceInstant || resetDur <= 0f)
+                    {
+                        cameraController.ApplyZmc("zmc", true, 0f, 0f, 0f, 2560f);
+                    }
+                    else
+                    {
+                        cameraController.ApplyZmc("zmc", false, resetDur, 0f, 0f, 2560f);
+                    }
+                    return;
+                }
+            }
+
+            // Collect remaining numeric args (splitting comma-separated `posX,posY` pairs).
+            var nums = new List<float>(4);
+            for (var p = idx; p < rawParts.Length; p++)
+            {
+                var part = rawParts[p].Trim();
+                if (string.IsNullOrEmpty(part)) continue;
+                var subParts = part.Split(',');
+                for (var s = 0; s < subParts.Length; s++)
+                {
+                    var valStr = subParts[s].Trim();
+                    if (float.TryParse(valStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var num))
+                    {
+                        nums.Add(num);
+                    }
+                }
+            }
+
+            if (nums.Count >= 2)
+            {
+                posX = nums[0];
+                posY = nums[1];
+            }
+            if (nums.Count >= 3)
+            {
+                sizeX = nums[2];
+            }
+            if (nums.Count >= 4)
+            {
+                duration = NormalizeZmcDuration(nums[3], isSemicolonFormat);
+                if (duration <= 0f) instant = true;
+            }
+            else if (instant)
+            {
+                duration = 0f;
+            }
+
+            if (forceInstant)
+            {
+                instant = true;
+                duration = 0f;
+            }
+
+            cameraController.ApplyZmc(anchor, instant, duration, posX, posY, sizeX);
+        }
+
+        private static float NormalizeZmcDuration(float rawDuration, bool isSemicolonFormat)
+        {
+            if (rawDuration <= 0f) return 0f;
+            // Official semicolon syntax sometimes specifies duration in milliseconds (e.g. 500, 1000).
+            if (isSemicolonFormat && rawDuration > 30f)
+            {
+                return rawDuration / 1000f;
+            }
+            return rawDuration;
+        }
+
+        private void HandleUserCommand(string trimmed)
+        {
+            if (string.IsNullOrWhiteSpace(trimmed)) return;
+            var i = 0;
+            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) return;
+
+            var keyStart = i;
+            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
+            var key = trimmed.Substring(keyStart, i - keyStart).ToLowerInvariant();
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) return;
+
+            var value = trimmed.Substring(i).Trim();
+            if (value.Length >= 2 &&
+                ((value[0] == '`' && value[value.Length - 1] == '`') ||
+                 (value[0] == '"' && value[value.Length - 1] == '"')))
+            {
+                value = value.Substring(1, value.Length - 2).Trim();
+            }
+
+            if (string.IsNullOrEmpty(value)) return;
+
+            if (key == "name" || key == "username")
+            {
+                PlayerUserName = value;
+                debugConsole?.PrintLog($"User Name: <color=lime>{PlayerUserName}</color>");
+            }
+            else if (key == "callname" || key == "call")
+            {
+                PlayerCallName = value;
+                debugConsole?.PrintLog($"User CallName: <color=lime>{PlayerCallName}</color>");
+            }
+        }
+
+        private void HandleOptionCommand(string[] tokens, bool logToConsole)
+        {
+            if (tokens == null || tokens.Length < 3) return;
+            if (tokens[1].Equals("showscript", StringComparison.OrdinalIgnoreCase))
+            {
+                var flag = tokens[2].ToLowerInvariant();
+                if (flag == "on" || flag == "true")
+                {
+                    optionShowScriptOnSelection = true;
+                    if (logToConsole) debugConsole?.PrintLog("Option ShowScript: <color=lime>ON</color>");
+                }
+                else if (flag == "off" || flag == "false")
+                {
+                    optionShowScriptOnSelection = false;
+                    if (logToConsole) debugConsole?.PrintLog("Option ShowScript: <color=lime>OFF</color>");
+                }
+            }
+        }
+
+        private void ReplayAmbienceCommand(string[] tokens)
+        {
+            if (tokens == null || tokens.Length < 2 || soundFactory == null) return;
+            var action = tokens[1].ToLowerInvariant();
+            switch (action)
+            {
+                case "play":
+                case "set":
+                case "crossfade":
+                    if (tokens.Length >= 3)
+                    {
+                        var volPart = tokens.Length >= 5 ? $" {tokens[4]}" : string.Empty;
+                        soundFactory.AmbienceCommand($"amb play {tokens[2]} 0{volPart}");
+                    }
+                    break;
+
+                case "stop":
+                    soundFactory.AmbienceCommand("amb stop 0");
+                    break;
+
+                case "v":
+                case "vol":
+                    if (tokens.Length >= 3)
+                    {
+                        soundFactory.AmbienceCommand($"amb vol {tokens[2]} 0");
+                    }
+                    break;
+            }
+        }
+
+        private void SyncTextAreaAutoSecondsUi(float seconds)
+        {
+            if (textArea == null) return;
+            try
+            {
+                if (!textAreaAutoUiReflectionInit)
+                {
+                    textAreaAutoUiReflectionInit = true;
+                    var t = typeof(TextArea);
+                    textAreaAutoSecondsProp = t.GetProperty("AutoSeconds", BindingFlags.Instance | BindingFlags.Public);
+                    textAreaAutoSliderField = t.GetField("autoSecondsSlider", BindingFlags.Instance | BindingFlags.NonPublic);
+                    textAreaAutoValueTextField = t.GetField("autoSecondsValueText", BindingFlags.Instance | BindingFlags.NonPublic);
+                }
+
+                var clamped = Mathf.Clamp(seconds, 0.375f, 5.0f);
+                var setter = textAreaAutoSecondsProp?.GetSetMethod(true);
+                setter?.Invoke(textArea, new object[] { clamped });
+
+                var slider = textAreaAutoSliderField?.GetValue(textArea) as Slider;
+                if (slider != null)
+                {
+                    slider.SetValueWithoutNotify(Mathf.Clamp(seconds, slider.minValue, slider.maxValue));
+                }
+
+                var valueText = textAreaAutoValueTextField?.GetValue(textArea) as Text;
+                if (valueText != null)
+                {
+                    if (Mathf.Abs(seconds - Mathf.Round(seconds * 10f) / 10f) < 0.001f)
+                    {
+                        valueText.text = $"{seconds:F1} s";
+                    }
+                    else if (Mathf.Abs(seconds - Mathf.Round(seconds * 100f) / 100f) < 0.001f)
+                    {
+                        valueText.text = $"{seconds:F2} s";
+                    }
+                    else
+                    {
+                        valueText.text = $"{seconds:F3} s";
+                    }
+                }
+            }
+            catch
+            {
+                // Safely ignore reflection mismatch if TextArea internals change.
+            }
+        }
+
+        #endregion
     }
 }

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -7,12 +8,29 @@ namespace ArisStudio
     public class ScreenSetting : MonoBehaviour
     {
         private const string ResolutionIndexPrefKey = "ArisStudio.ResolutionIndex";
+        private const string ResolutionValuePrefKey = "ArisStudio.ResolutionValue";
         private const string FpsIndexPrefKey = "ArisStudio.FpsIndex";
         private const string FullScreenPrefKey = "ArisStudio.FullScreen";
         private const string VSyncPrefKey = "ArisStudio.VSync";
         private const float CursorHideDelaySeconds = 3.0f;
         private const float MouseMoveSqrThreshold = 4f;
         private const float ScrollThreshold = 0.01f;
+
+        private const int DefaultWindowWidth = 1600;
+        private const int DefaultWindowHeight = 900;
+        private const int FallbackWindowWidth = 1280;
+        private const int FallbackWindowHeight = 720;
+        private const int MinSystemWidthForDefault = 1660;
+        private const int MinSystemHeightForDefault = 960;
+
+        private static readonly string[] StandardResolutions =
+        {
+            "1280x720",
+            "1600x900",
+            "1920x1080",
+            "2560x1440",
+            "3840x2160"
+        };
 
         public static Func<bool> KeepCursorVisiblePredicate;
 
@@ -26,6 +44,7 @@ namespace ArisStudio
         private void Awake()
         {
             EnsureCursorDriver();
+            EnsureResolutionDropdownOptions();
         }
 
         private void Start()
@@ -33,6 +52,8 @@ namespace ArisStudio
             isRestoring = true;
             try
             {
+                EnsureResolutionDropdownOptions();
+
                 var cliFullscreen = HasCommandLineArg("-screen-fullscreen");
                 var cliResolution = HasCommandLineArg("-screen-width") || HasCommandLineArg("-screen-height");
 
@@ -59,16 +80,34 @@ namespace ArisStudio
                     shouldApplyNativeFullscreen = true;
                 }
 
-                if (!cliResolution && PlayerPrefs.HasKey(ResolutionIndexPrefKey) && resolutionDropdown != null)
+                if (cliResolution)
                 {
-                    var resolutionIndex = PlayerPrefs.GetInt(ResolutionIndexPrefKey);
-                    if (resolutionIndex >= 0 && resolutionIndex < resolutionDropdown.options.Count)
+                    SyncResolutionDropdownToCliOrScreen();
+                }
+                else if (TryResolveSavedResolutionIndex(out var savedIndex))
+                {
+                    if (resolutionDropdown != null)
                     {
-                        resolutionDropdown.SetValueWithoutNotify(resolutionIndex);
-                        if (!targetFullscreen)
-                        {
-                            ApplyResolution(resolutionIndex);
-                        }
+                        resolutionDropdown.SetValueWithoutNotify(savedIndex);
+                        resolutionDropdown.RefreshShownValue();
+                    }
+                    if (!targetFullscreen)
+                    {
+                        ApplyResolution(savedIndex);
+                    }
+                }
+                else
+                {
+                    GetWorkspaceDefaultResolution(out var defaultW, out var defaultH);
+                    var defaultIndex = FindResolutionOptionIndex(defaultW, defaultH);
+                    if (resolutionDropdown != null && defaultIndex >= 0)
+                    {
+                        resolutionDropdown.SetValueWithoutNotify(defaultIndex);
+                        resolutionDropdown.RefreshShownValue();
+                    }
+                    if (!targetFullscreen && !Application.isBatchMode)
+                    {
+                        Screen.SetResolution(defaultW, defaultH, FullScreenMode.Windowed);
                     }
                 }
 
@@ -220,8 +259,7 @@ namespace ArisStudio
             {
                 if (!TryGetSelectedResolution(out var width, out var height))
                 {
-                    width = 1280;
-                    height = 720;
+                    GetWorkspaceDefaultResolution(out width, out height);
                 }
 
                 Screen.SetResolution(width, height, FullScreenMode.Windowed);
@@ -250,6 +288,10 @@ namespace ArisStudio
             if (!isRestoring)
             {
                 PlayerPrefs.SetInt(ResolutionIndexPrefKey, index);
+                if (TryGetResolutionOption(index, out var w, out var h))
+                {
+                    PlayerPrefs.SetString(ResolutionValuePrefKey, $"{w}x{h}");
+                }
                 PlayerPrefs.Save();
             }
         }
@@ -281,6 +323,136 @@ namespace ArisStudio
             if (debugConsole != null)
             {
                 debugConsole.PrintLog($"VSync = {QualitySettings.vSyncCount != 0}");
+            }
+        }
+
+        private void EnsureResolutionDropdownOptions()
+        {
+            if (resolutionDropdown == null) return;
+
+            var matchesStandard = resolutionDropdown.options.Count == StandardResolutions.Length;
+            if (matchesStandard)
+            {
+                for (var i = 0; i < StandardResolutions.Length; i++)
+                {
+                    if (!string.Equals(resolutionDropdown.options[i].text.Trim(), StandardResolutions[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchesStandard = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!matchesStandard)
+            {
+                var prevValue = resolutionDropdown.value;
+                resolutionDropdown.ClearOptions();
+                var opts = new List<string>(StandardResolutions);
+                resolutionDropdown.AddOptions(opts);
+                resolutionDropdown.SetValueWithoutNotify(Mathf.Clamp(prevValue, 0, StandardResolutions.Length - 1));
+                resolutionDropdown.RefreshShownValue();
+            }
+        }
+
+        private static void GetWorkspaceDefaultResolution(out int width, out int height)
+        {
+            var sysWidth = Display.main != null && Display.main.systemWidth > 0
+                ? Display.main.systemWidth
+                : Screen.currentResolution.width;
+            var sysHeight = Display.main != null && Display.main.systemHeight > 0
+                ? Display.main.systemHeight
+                : Screen.currentResolution.height;
+
+            if (sysWidth > 0 && sysHeight > 0 &&
+                (sysWidth < MinSystemWidthForDefault || sysHeight < MinSystemHeightForDefault))
+            {
+                width = FallbackWindowWidth;
+                height = FallbackWindowHeight;
+            }
+            else
+            {
+                width = DefaultWindowWidth;
+                height = DefaultWindowHeight;
+            }
+        }
+
+        private int FindResolutionOptionIndex(int width, int height)
+        {
+            if (resolutionDropdown == null || width <= 0 || height <= 0) return -1;
+            for (var i = 0; i < resolutionDropdown.options.Count; i++)
+            {
+                if (TryGetResolutionOption(i, out var optW, out var optH) && optW == width && optH == height)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private bool TryResolveSavedResolutionIndex(out int index)
+        {
+            index = -1;
+            if (resolutionDropdown == null) return false;
+
+            if (PlayerPrefs.HasKey(ResolutionValuePrefKey))
+            {
+                var savedText = PlayerPrefs.GetString(ResolutionValuePrefKey, string.Empty).Trim();
+                if (!string.IsNullOrEmpty(savedText))
+                {
+                    var parts = savedText.Split('x');
+                    if (parts.Length >= 2 && int.TryParse(parts[0], out var w) && int.TryParse(parts[1], out var h))
+                    {
+                        var matched = FindResolutionOptionIndex(w, h);
+                        if (matched >= 0)
+                        {
+                            index = matched;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            if (PlayerPrefs.HasKey(ResolutionIndexPrefKey))
+            {
+                var savedIdx = PlayerPrefs.GetInt(ResolutionIndexPrefKey);
+                if (savedIdx >= 0 && savedIdx < resolutionDropdown.options.Count)
+                {
+                    index = savedIdx;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void SyncResolutionDropdownToCliOrScreen()
+        {
+            if (resolutionDropdown == null) return;
+
+            var targetW = Screen.width;
+            var targetH = Screen.height;
+            if (TryGetCommandLineArgValue("-screen-width", out var cliWStr) &&
+                int.TryParse(cliWStr, out var cliW) && cliW > 0)
+            {
+                targetW = cliW;
+            }
+            if (TryGetCommandLineArgValue("-screen-height", out var cliHStr) &&
+                int.TryParse(cliHStr, out var cliH) && cliH > 0)
+            {
+                targetH = cliH;
+            }
+
+            var matched = FindResolutionOptionIndex(targetW, targetH);
+            if (matched < 0)
+            {
+                matched = FindResolutionOptionIndex(Screen.width, Screen.height);
+            }
+
+            if (matched >= 0)
+            {
+                resolutionDropdown.SetValueWithoutNotify(matched);
+                resolutionDropdown.RefreshShownValue();
             }
         }
 

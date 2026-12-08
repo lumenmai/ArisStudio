@@ -18,7 +18,7 @@ namespace ArisStudio.Sound
         public SoundEffect se;
         public Voice voice;
 
-        private string bgmDataPath, soundEffectDataPath, voiceDataPath;
+        private string bgmDataPath, soundEffectDataPath, voiceDataPath, ambienceDataPath;
         public string VoiceDataPath => voiceDataPath;
         public bool IsVoiceBusy => l2dVoiceCoroutine != null || (voice != null && voice.IsPlaying && !voice.IsLooping);
 
@@ -37,12 +37,41 @@ namespace ArisStudio.Sound
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> soundEffectList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> voiceList = new Dictionary<string, AudioClip>();
+        readonly Dictionary<string, AudioClip> ambienceList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, BgmLoopRange> bgmLoopPoints = new Dictionary<string, BgmLoopRange>();
 
         private bool hasSavedL2dBgm;
         private AudioClip savedL2dBgmClip;
         private bool savedL2dBgmWasPlaying;
         private float savedL2dBgmVolume = 1f;
+        private bool savedL2dBgmHasLoop;
+        private float savedL2dBgmLoopStart;
+        private float savedL2dBgmLoopEnd;
+
+        // Optional BGM voice auto-ducking (default off to match official snapshots)
+        private const float BgmDuckAttackSeconds = 0.20f;
+        private const float BgmDuckReleaseSeconds = 0.35f;
+        private bool bgmDuckEnabled;
+        private float bgmDuckFactor = 0.55f;
+        private float bgmDuckCurrentScale = 1f;
+
+        // Independent Ambience dual-source crossfade track (unaffected by SE stop)
+        private AudioSource ambiencePrimarySource;
+        private AudioSource ambienceSecondarySource;
+        private int ambienceActiveSlot;
+        private float ambienceVolume = 1f;
+        private float ambienceClipVolume = 1f;
+        private float ambienceFadeScale = 1f;
+        private bool ambienceIsFadingOut;
+        private float ambienceFadeOutElapsed;
+        private float ambienceFadeOutDuration;
+        private float ambienceFadeOutStartScale;
+        private Coroutine ambienceFadeCoroutine;
+        private Coroutine ambienceVolCoroutine;
+        private Coroutine ambienceLoadCoroutine;
+        private int ambienceRequestVersion;
+        private int ambienceVolVersion;
+        private int ambienceSessionVersion;
         private bool hasL2dBgmBaselineVolume;
         private float l2dBgmBaselineVolume = 0.3f;
         private int l2dBgmRequestVersion;
@@ -166,6 +195,9 @@ namespace ArisStudio.Sound
 
         private void Update()
         {
+            UpdateBgmDucking();
+            UpdateAmbienceFadeOut();
+
             if (fxAudioChannels.Count == 0) return;
 
             var effectiveScale = ComputeEffectiveFxGain(1f);
@@ -173,6 +205,30 @@ namespace ArisStudio.Sound
             {
                 ApplyFxAudioVolumes();
             }
+        }
+
+        private void UpdateBgmDucking()
+        {
+            if (bgm == null) return;
+
+            if (!bgmDuckEnabled)
+            {
+                if (!Mathf.Approximately(bgmDuckCurrentScale, 1f))
+                {
+                    bgmDuckCurrentScale = 1f;
+                    bgm.SetDuckScale(1f);
+                }
+                return;
+            }
+
+            var target = IsVoiceBusy ? bgmDuckFactor : 1f;
+            if (Mathf.Approximately(bgmDuckCurrentScale, target)) return;
+
+            var span = Mathf.Max(0.01f, 1f - bgmDuckFactor);
+            var duration = target < bgmDuckCurrentScale ? BgmDuckAttackSeconds : BgmDuckReleaseSeconds;
+            var step = (span / duration) * Time.deltaTime;
+            bgmDuckCurrentScale = Mathf.MoveTowards(bgmDuckCurrentScale, target, step);
+            bgm.SetDuckScale(bgmDuckCurrentScale);
         }
 
         private static void EnsureSharedAudioPrefsLoaded()
@@ -214,11 +270,18 @@ namespace ArisStudio.Sound
             return ComputeEffectiveGain(logicalVolume, voiceMuted);
         }
 
+        public static float ComputeEffectiveAmbienceGain(float logicalVolume)
+        {
+            EnsureSharedAudioPrefsLoaded();
+            return ComputeEffectiveGain(logicalVolume, false);
+        }
+
         public void RefreshAllVolumes()
         {
             bgm?.ApplyEffectiveVolume();
             se?.ApplyVolumes();
             voice?.ApplyEffectiveVolume();
+            ApplyAmbienceVolumes();
             ApplyFxAudioVolumes();
         }
 
@@ -253,6 +316,7 @@ namespace ArisStudio.Sound
             bgmDataPath = Path.Combine(rootPath, "Bgm");
             soundEffectDataPath = nextSoundEffectDataPath;
             voiceDataPath = Path.Combine(rootPath, "Voice");
+            ambienceDataPath = Path.Combine(rootPath, "Ambience");
         }
 
         public void Initialize()
@@ -264,6 +328,13 @@ namespace ArisStudio.Sound
             CancelL2dVoiceState();
             l2dSfxSessionVersion++;
             StopAllFxAudio();
+            ResetAmbienceState();
+
+            bgmDuckEnabled = false;
+            bgmDuckFactor = 0.55f;
+            bgmDuckCurrentScale = 1f;
+            bgm?.SetDuckScale(1f);
+            OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor);
 
             bgmList.Clear();
             bgmLoopPoints.Clear();
@@ -687,6 +758,11 @@ namespace ArisStudio.Sound
             return !string.IsNullOrEmpty(id) && voiceList.TryGetValue(id, out var clip) && clip != null;
         }
 
+        public bool HasLoadedAmbience(string id)
+        {
+            return !string.IsNullOrEmpty(id) && TryGetCachedAmbienceClip(id, out _);
+        }
+
         public void LoadBgm(string nameId, string bgmName)
         {
             StartCoroutine(LoadSound(nameId, bgmName, "Bgm"));
@@ -700,6 +776,12 @@ namespace ArisStudio.Sound
         public void LoadVoice(string nameId, string voiceName)
         {
             StartCoroutine(LoadSound(nameId, voiceName, "Voice"));
+        }
+
+        public void LoadAmbience(string nameId, string fileName)
+        {
+            if (string.IsNullOrEmpty(nameId) || string.IsNullOrEmpty(fileName)) return;
+            StartCoroutine(LoadAmbienceClipCoroutine(nameId, fileName, ambienceSessionVersion, null));
         }
 
         private AudioType SelectAudioType(string soundName)
@@ -797,7 +879,7 @@ namespace ArisStudio.Sound
             var l = soundCommand.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (l.Length < 2) return;
 
-            switch (l[0])
+            switch (l[0].ToLowerInvariant())
             {
                 case "bgm":
                     HandleBgmCommand(l);
@@ -807,6 +889,10 @@ namespace ArisStudio.Sound
                     break;
                 case "voice":
                     HandleVoiceCommand(l);
+                    break;
+                case "amb":
+                case "ambience":
+                    AmbienceCommand(soundCommand);
                     break;
             }
         }
@@ -921,6 +1007,28 @@ namespace ArisStudio.Sound
                     bgm.Once();
                     break;
 
+                case "crossfade":
+                    if (l.Length < 3) break;
+                    if (!bgmList.TryGetValue(l[2], out var cfClip))
+                    {
+                        debugConsole?.PrintLog($"<color=red>Bgm not found: {l[2]}</color>");
+                        break;
+                    }
+
+                    CancelEndingBgmFade();
+                    CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
+                    var cfDuration = 1.0f;
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var parsedCfDur))
+                    {
+                        cfDuration = parsedCfDur;
+                    }
+                    StartBgmSetFade(l[2], cfClip, cfDuration);
+                    break;
+
+                case "duck":
+                    HandleBgmDuckCommand(l);
+                    break;
+
                 case "down":
                     CancelBgmCommandFade(restoreFadeScale: false);
                     CancelEndingBgmFade();
@@ -930,12 +1038,53 @@ namespace ArisStudio.Sound
             }
         }
 
+        private void HandleBgmDuckCommand(string[] l)
+        {
+            if (l.Length < 3) return;
+            var mode = l[2].ToLowerInvariant();
+            if (mode == "on" || mode == "true")
+            {
+                if (l.Length >= 4 && TryParseFloat(l[3], out var parsedFactor))
+                {
+                    bgmDuckFactor = Mathf.Clamp(parsedFactor, 0.05f, 1f);
+                }
+                bgmDuckEnabled = true;
+                OfflineAudioMixer.SetBgmDucking(true, bgmDuckFactor);
+                debugConsole?.PrintLog($"BGM Ducking: <color=lime>ON</color> (factor={bgmDuckFactor:F2})");
+            }
+            else if (mode == "off" || mode == "false")
+            {
+                bgmDuckEnabled = false;
+                bgmDuckCurrentScale = 1f;
+                bgm?.SetDuckScale(1f);
+                OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor);
+                debugConsole?.PrintLog("BGM Ducking: <color=lime>OFF</color>");
+            }
+            else if (TryParseFloat(l[2], out var directFactor))
+            {
+                bgmDuckFactor = Mathf.Clamp(directFactor, 0.05f, 1f);
+                bgmDuckEnabled = bgmDuckFactor < 0.999f;
+                if (!bgmDuckEnabled)
+                {
+                    bgmDuckCurrentScale = 1f;
+                    bgm?.SetDuckScale(1f);
+                }
+                OfflineAudioMixer.SetBgmDucking(bgmDuckEnabled, bgmDuckFactor);
+                debugConsole?.PrintLog($"BGM Ducking: <color=lime>{(bgmDuckEnabled ? "ON" : "OFF")}</color> (factor={bgmDuckFactor:F2})");
+            }
+        }
+
         private void StartBgmSetFade(string bgmId, AudioClip bgmClip, float duration)
         {
             CancelBgmCommandFade(restoreFadeScale: false);
-            bgmCommandFadeVersion++;
-            bgmCommandFadeCoroutine = StartCoroutine(
-                BgmSetFadeCoroutine(bgmId, bgmClip, duration, bgmCommandFadeVersion));
+            if (bgm == null || bgmClip == null) return;
+
+            bgm.SetBgmCrossFade(bgmClip, duration);
+            if (bgmLoopPoints.TryGetValue(bgmId, out var presetLoop))
+            {
+                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+            }
+            debugConsole?.PrintLog($"Crossfade Bgm: <color=lime>{bgmId}</color> ({duration:F2}s)");
         }
 
         private void StartBgmStopFade(float duration)
@@ -959,67 +1108,6 @@ namespace ArisStudio.Sound
             {
                 bgm.SetFadeScale(1f);
             }
-        }
-
-        private IEnumerator BgmSetFadeCoroutine(string bgmId, AudioClip bgmClip, float duration, int version)
-        {
-            if (bgm == null || bgmClip == null) yield break;
-
-            if (bgm.IsPlaying)
-            {
-                var halfDur = duration * 0.5f;
-                var startScale = bgm.FadeScale;
-                var elapsedOut = 0f;
-                while (elapsedOut < halfDur)
-                {
-                    if (version != bgmCommandFadeVersion || bgm == null) yield break;
-                    elapsedOut += Time.deltaTime;
-                    var t = Mathf.Clamp01(elapsedOut / halfDur);
-                    bgm.SetFadeScale(Mathf.Lerp(startScale, 0f, t));
-                    yield return null;
-                }
-
-                if (version != bgmCommandFadeVersion || bgm == null) yield break;
-
-                bgm.SetBgm(bgmClip, initialFadeScale: 0f);
-                if (bgmLoopPoints.TryGetValue(bgmId, out var presetLoop))
-                {
-                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
-                }
-
-                var elapsedIn = 0f;
-                while (elapsedIn < halfDur)
-                {
-                    if (version != bgmCommandFadeVersion || bgm == null) yield break;
-                    elapsedIn += Time.deltaTime;
-                    var t = Mathf.Clamp01(elapsedIn / halfDur);
-                    bgm.SetFadeScale(Mathf.Lerp(0f, 1f, t));
-                    yield return null;
-                }
-            }
-            else
-            {
-                bgm.SetBgm(bgmClip, initialFadeScale: 0f);
-                if (bgmLoopPoints.TryGetValue(bgmId, out var presetLoop))
-                {
-                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
-                }
-
-                var elapsedIn = 0f;
-                while (elapsedIn < duration)
-                {
-                    if (version != bgmCommandFadeVersion || bgm == null) yield break;
-                    elapsedIn += Time.deltaTime;
-                    var t = Mathf.Clamp01(elapsedIn / duration);
-                    bgm.SetFadeScale(Mathf.Lerp(0f, 1f, t));
-                    yield return null;
-                }
-            }
-
-            if (version != bgmCommandFadeVersion || bgm == null) yield break;
-            bgm.SetFadeScale(1f);
-            bgmCommandFadeCoroutine = null;
-            debugConsole?.PrintLog($"Set Bgm: <color=lime>{bgmId}</color>");
         }
 
         private IEnumerator BgmStopFadeCoroutine(float startScale, float duration, int version)
@@ -1373,6 +1461,9 @@ namespace ArisStudio.Sound
                 savedL2dBgmClip = isAudiblyPlaying ? bgm.CurrentClip : null;
                 savedL2dBgmWasPlaying = isAudiblyPlaying;
                 savedL2dBgmVolume = Mathf.Clamp01(baselineVol);
+                savedL2dBgmHasLoop = isAudiblyPlaying && bgm.HasLoopInterval;
+                savedL2dBgmLoopStart = savedL2dBgmHasLoop ? bgm.LoopStartSec : 0f;
+                savedL2dBgmLoopEnd = savedL2dBgmHasLoop ? bgm.LoopEndSec : 0f;
                 hasSavedL2dBgm = true;
             }
 
@@ -1395,6 +1486,9 @@ namespace ArisStudio.Sound
             hasSavedL2dBgm = false;
             savedL2dBgmClip = null;
             savedL2dBgmWasPlaying = false;
+            savedL2dBgmHasLoop = false;
+            savedL2dBgmLoopStart = 0f;
+            savedL2dBgmLoopEnd = 0f;
         }
 
         public void ExitL2dBgm(bool restorePrevious = false, float fadeDuration = 0.6f)
@@ -1425,7 +1519,7 @@ namespace ArisStudio.Sound
                     l2dBgmBaselineVolume = fallbackBaseline;
                     hasL2dBgmBaselineVolume = true;
                     l2dBgmCoroutine = StartCoroutine(ExitL2dBgmCoroutine(
-                        null, false, fallbackBaseline, false, fadeDuration, l2dBgmRequestVersion));
+                        null, false, fallbackBaseline, false, fadeDuration, l2dBgmRequestVersion, false, 0f, 0f));
                     return;
                 }
 
@@ -1436,6 +1530,9 @@ namespace ArisStudio.Sound
             var savedClip = savedL2dBgmClip;
             var savedWasPlaying = savedL2dBgmWasPlaying;
             var savedVolume = savedL2dBgmVolume;
+            var savedHasLoop = savedL2dBgmHasLoop;
+            var savedLoopStart = savedL2dBgmLoopStart;
+            var savedLoopEnd = savedL2dBgmLoopEnd;
 
             var baselineVolume = savedVolume;
             if (!wasTransitioning && bgm.vSlider != null)
@@ -1452,12 +1549,16 @@ namespace ArisStudio.Sound
             savedL2dBgmClip = null;
             savedL2dBgmWasPlaying = false;
             savedL2dBgmVolume = 1f;
+            savedL2dBgmHasLoop = false;
+            savedL2dBgmLoopStart = 0f;
+            savedL2dBgmLoopEnd = 0f;
 
             l2dBgmBaselineVolume = baselineVolume;
             hasL2dBgmBaselineVolume = true;
 
             l2dBgmCoroutine = StartCoroutine(ExitL2dBgmCoroutine(
-                savedClip, savedWasPlaying, baselineVolume, restorePrevious, fadeDuration, l2dBgmRequestVersion));
+                savedClip, savedWasPlaying, baselineVolume, restorePrevious, fadeDuration, l2dBgmRequestVersion,
+                savedHasLoop, savedLoopStart, savedLoopEnd));
         }
 
         public void RestorePreL2dBgm(float fadeDuration = 0.6f)
@@ -1485,6 +1586,9 @@ namespace ArisStudio.Sound
             savedL2dBgmClip = null;
             savedL2dBgmWasPlaying = false;
             savedL2dBgmVolume = 1f;
+            savedL2dBgmHasLoop = false;
+            savedL2dBgmLoopStart = 0f;
+            savedL2dBgmLoopEnd = 0f;
             hasL2dBgmBaselineVolume = false;
         }
 
@@ -1563,7 +1667,10 @@ namespace ArisStudio.Sound
             float baselineVolume,
             bool restorePrevious,
             float fadeDuration,
-            int version)
+            int version,
+            bool savedHasLoop,
+            float savedLoopStart,
+            float savedLoopEnd)
         {
             var shouldRestore = restorePrevious && savedWasPlaying && savedClip != null;
             var fadeOutDuration = shouldRestore ? fadeDuration * 0.5f : fadeDuration;
@@ -1577,6 +1684,15 @@ namespace ArisStudio.Sound
             if (shouldRestore)
             {
                 bgm.PlayClipAtTime(savedClip, 0f, 0f);
+                if (savedHasLoop && savedLoopEnd > savedLoopStart)
+                {
+                    bgm.SetLoopInterval(savedLoopStart, savedLoopEnd);
+                }
+                else if (TryFindLoopRangeForClip(savedClip, out var presetLoop))
+                {
+                    bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec);
+                }
+
                 yield return FadeBgmVolumeCoroutine(0f, baselineVolume, fadeDuration * 0.5f, version);
                 if (version != l2dBgmRequestVersion) yield break;
             }
@@ -1591,6 +1707,23 @@ namespace ArisStudio.Sound
                 l2dBgmCoroutine = null;
                 hasL2dBgmBaselineVolume = false;
             }
+        }
+
+        private bool TryFindLoopRangeForClip(AudioClip clip, out BgmLoopRange range)
+        {
+            if (clip != null)
+            {
+                foreach (var kv in bgmList)
+                {
+                    if (kv.Value == clip && bgmLoopPoints.TryGetValue(kv.Key, out range))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            range = default;
+            return false;
         }
 
         private IEnumerator FadeBgmVolumeCoroutine(float startVol, float targetVol, float duration, int version)
@@ -1936,8 +2069,17 @@ namespace ArisStudio.Sound
 
             if (cachedSelectButton != null && cachedSelectButton.selectSound != null)
             {
-                cachedSelectButton.selectSound.volume = ComputeEffectiveSeGain(se != null ? se.GlobalVolume : 1f);
+                var effectiveGain = ComputeEffectiveSeGain(se != null ? se.GlobalVolume : 1f);
+                cachedSelectButton.selectSound.volume = effectiveGain;
                 cachedSelectButton.selectSound.Play();
+                if (cachedSelectButton.selectSound.clip != null)
+                {
+                    OfflineAudioMixer.PlayOneShotDirect(
+                        "ui:select",
+                        cachedSelectButton.selectSound.clip,
+                        effectiveGain,
+                        cachedSelectButton.selectSound.pitch);
+                }
             }
         }
 
@@ -2231,6 +2373,541 @@ namespace ArisStudio.Sound
                 }
 
                 PlayFxClipImmediate(fxKey, clip, loop, volume);
+            }
+        }
+
+        #endregion
+
+        #region Ambience Track
+
+        private AudioSource AmbienceActiveSource
+        {
+            get
+            {
+                EnsureAmbienceSources();
+                return ambienceActiveSlot == 0 ? ambiencePrimarySource : ambienceSecondarySource;
+            }
+        }
+
+        private AudioSource AmbienceFadeOutSource
+        {
+            get
+            {
+                EnsureAmbienceSources();
+                return ambienceActiveSlot == 0 ? ambienceSecondarySource : ambiencePrimarySource;
+            }
+        }
+
+        private void EnsureAmbienceSources()
+        {
+            if (ambiencePrimarySource == null)
+            {
+                var existing = transform.Find("Ambience_A");
+                var go = existing != null ? existing.gameObject : new GameObject("Ambience_A");
+                go.transform.SetParent(transform, false);
+                ambiencePrimarySource = go.GetComponent<AudioSource>() ?? go.AddComponent<AudioSource>();
+                ambiencePrimarySource.playOnAwake = false;
+                ambiencePrimarySource.loop = true;
+                ambiencePrimarySource.spatialBlend = 0f;
+            }
+
+            if (ambienceSecondarySource == null)
+            {
+                var existing = transform.Find("Ambience_B");
+                var go = existing != null ? existing.gameObject : new GameObject("Ambience_B");
+                go.transform.SetParent(transform, false);
+                ambienceSecondarySource = go.GetComponent<AudioSource>() ?? go.AddComponent<AudioSource>();
+                ambienceSecondarySource.playOnAwake = false;
+                ambienceSecondarySource.loop = true;
+                ambienceSecondarySource.spatialBlend = 0f;
+            }
+        }
+
+        private void ResetAmbienceState()
+        {
+            ambienceSessionVersion++;
+            ambienceRequestVersion++;
+            ambienceVolVersion++;
+
+            if (ambienceFadeCoroutine != null)
+            {
+                StopCoroutine(ambienceFadeCoroutine);
+                ambienceFadeCoroutine = null;
+            }
+
+            if (ambienceVolCoroutine != null)
+            {
+                StopCoroutine(ambienceVolCoroutine);
+                ambienceVolCoroutine = null;
+            }
+
+            if (ambienceLoadCoroutine != null)
+            {
+                StopCoroutine(ambienceLoadCoroutine);
+                ambienceLoadCoroutine = null;
+            }
+
+            ambienceIsFadingOut = false;
+            ambienceFadeOutElapsed = 0f;
+            ambienceFadeOutDuration = 0f;
+            ambienceFadeOutStartScale = 0f;
+            ambienceVolume = 1f;
+            ambienceClipVolume = 1f;
+            ambienceFadeScale = 1f;
+            ambienceActiveSlot = 0;
+
+            if (ambiencePrimarySource != null)
+            {
+                ambiencePrimarySource.Stop();
+                ambiencePrimarySource.clip = null;
+            }
+
+            if (ambienceSecondarySource != null)
+            {
+                ambienceSecondarySource.Stop();
+                ambienceSecondarySource.clip = null;
+            }
+
+            ambienceList.Clear();
+            OfflineAudioMixer.StopAmbience(0f);
+        }
+
+        public void AmbienceCommand(string ambCommand)
+        {
+            if (string.IsNullOrWhiteSpace(ambCommand)) return;
+            var l = ambCommand.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (l.Length < 2) return;
+
+            switch (l[1].ToLowerInvariant())
+            {
+                case "load":
+                    if (l.Length >= 4)
+                    {
+                        var fileRelPath = string.Join(" ", l, 3, l.Length - 3);
+                        LoadAmbience(l[2], fileRelPath);
+                    }
+                    break;
+
+                case "play":
+                case "set":
+                {
+                    if (l.Length < 3) break;
+                    var id = l[2];
+                    var fadeSec = 0.5f;
+                    var clipVol = 1.0f;
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var parsedFade))
+                    {
+                        fadeSec = Mathf.Max(0f, parsedFade);
+                    }
+                    if (l.Length >= 5 && TryParseFloat(l[4], out var parsedVol))
+                    {
+                        clipVol = Mathf.Clamp01(parsedVol);
+                    }
+                    PlayAmbience(id, fadeSec, clipVol);
+                    break;
+                }
+
+                case "crossfade":
+                {
+                    if (l.Length < 3) break;
+                    var id = l[2];
+                    var fadeSec = 1.0f;
+                    var clipVol = ambienceClipVolume;
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var parsedFade))
+                    {
+                        fadeSec = Mathf.Max(0f, parsedFade);
+                    }
+                    if (l.Length >= 5 && TryParseFloat(l[4], out var parsedVol))
+                    {
+                        clipVol = Mathf.Clamp01(parsedVol);
+                    }
+                    PlayAmbience(id, fadeSec, clipVol);
+                    break;
+                }
+
+                case "stop":
+                {
+                    var fadeSec = 0.5f;
+                    if (l.Length >= 3 && TryParseFloat(l[2], out var parsedFade))
+                    {
+                        fadeSec = Mathf.Max(0f, parsedFade);
+                    }
+                    StopAmbience(fadeSec);
+                    break;
+                }
+
+                case "v":
+                case "vol":
+                {
+                    if (l.Length < 3 || !TryParseFloat(l[2], out var targetVol)) break;
+                    var fadeSec = 0.3f;
+                    if (l.Length >= 4 && TryParseFloat(l[3], out var parsedFade))
+                    {
+                        fadeSec = Mathf.Max(0f, parsedFade);
+                    }
+                    SetAmbienceVolume(targetVol, fadeSec);
+                    break;
+                }
+            }
+        }
+
+        public void PlayAmbience(string idOrFile, float fadeSec = 0.5f, float clipVol = 1f)
+        {
+            if (string.IsNullOrEmpty(idOrFile)) return;
+            EnsureAmbienceSources();
+
+            ambienceRequestVersion++;
+            var version = ambienceRequestVersion;
+            if (ambienceLoadCoroutine != null)
+            {
+                StopCoroutine(ambienceLoadCoroutine);
+                ambienceLoadCoroutine = null;
+            }
+
+            if (TryGetCachedAmbienceClip(idOrFile, out var clip))
+            {
+                StartAmbiencePlayback(idOrFile, clip, fadeSec, clipVol, version);
+                return;
+            }
+
+            var session = ambienceSessionVersion;
+            ambienceLoadCoroutine = StartCoroutine(LoadAmbienceClipCoroutine(
+                idOrFile,
+                idOrFile,
+                session,
+                loadedClip =>
+                {
+                    ambienceLoadCoroutine = null;
+                    if (version != ambienceRequestVersion || session != ambienceSessionVersion || loadedClip == null)
+                    {
+                        return;
+                    }
+                    StartAmbiencePlayback(idOrFile, loadedClip, fadeSec, clipVol, version);
+                }));
+        }
+
+        public void StopAmbience(float fadeSec = 0.5f)
+        {
+            ambienceRequestVersion++;
+            var version = ambienceRequestVersion;
+
+            if (ambienceLoadCoroutine != null)
+            {
+                StopCoroutine(ambienceLoadCoroutine);
+                ambienceLoadCoroutine = null;
+            }
+
+            if (ambienceFadeCoroutine != null)
+            {
+                StopCoroutine(ambienceFadeCoroutine);
+                ambienceFadeCoroutine = null;
+            }
+
+            EnsureAmbienceSources();
+            var active = AmbienceActiveSource;
+            if (fadeSec <= 0.001f || active == null || !active.isPlaying)
+            {
+                StopAmbienceImmediate();
+                return;
+            }
+
+            ambienceFadeCoroutine = StartCoroutine(AmbienceStopFadeCoroutine(ambienceFadeScale, fadeSec, version));
+        }
+
+        public void SetAmbienceVolume(float targetVol, float fadeSec = 0.3f)
+        {
+            ambienceVolVersion++;
+            var version = ambienceVolVersion;
+            if (ambienceVolCoroutine != null)
+            {
+                StopCoroutine(ambienceVolCoroutine);
+                ambienceVolCoroutine = null;
+            }
+
+            var clamped = Mathf.Clamp01(targetVol);
+            if (fadeSec <= 0.001f)
+            {
+                ambienceVolume = clamped;
+                ApplyAmbienceVolumes();
+                return;
+            }
+
+            ambienceVolCoroutine = StartCoroutine(AmbienceVolumeFadeCoroutine(ambienceVolume, clamped, fadeSec, version));
+        }
+
+        private void StartAmbiencePlayback(string id, AudioClip clip, float fadeSec, float clipVol, int version)
+        {
+            if (clip == null) return;
+            EnsureAmbienceSources();
+
+            if (ambienceFadeCoroutine != null)
+            {
+                StopCoroutine(ambienceFadeCoroutine);
+                ambienceFadeCoroutine = null;
+            }
+
+            var prevSource = AmbienceActiveSource;
+            var prevPlaying = prevSource != null && prevSource.isPlaying && prevSource.clip != null;
+            var prevScale = ambienceClipVolume * ambienceFadeScale;
+
+            var clampedClipVol = Mathf.Clamp01(clipVol);
+            var safeFade = Mathf.Max(0f, fadeSec);
+
+            if (prevPlaying && safeFade > 0.001f)
+            {
+                // Swap slots so previous clip continues seamlessly while fading out on the secondary slot.
+                ambienceActiveSlot = 1 - ambienceActiveSlot;
+                ambienceIsFadingOut = true;
+                ambienceFadeOutStartScale = prevScale;
+                ambienceFadeOutDuration = safeFade;
+                ambienceFadeOutElapsed = 0f;
+            }
+            else
+            {
+                StopAmbienceFadeOutSlot();
+            }
+
+            ambienceClipVolume = clampedClipVol;
+            var nextSource = AmbienceActiveSource;
+            nextSource.Stop();
+            nextSource.clip = clip;
+            nextSource.loop = true;
+            nextSource.time = 0f;
+
+            if (safeFade > 0.001f)
+            {
+                ambienceFadeScale = 0f;
+                var initialGain = ComputeEffectiveAmbienceGain(0f);
+                nextSource.volume = initialGain;
+                nextSource.Play();
+                OfflineAudioMixer.SetAmbience(clip, initialGain, prevPlaying ? safeFade : 0f);
+                ambienceFadeCoroutine = StartCoroutine(AmbienceFadeInCoroutine(safeFade, version));
+            }
+            else
+            {
+                ambienceFadeScale = 1f;
+                var fullGain = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceClipVolume);
+                nextSource.volume = fullGain;
+                nextSource.Play();
+                OfflineAudioMixer.SetAmbience(clip, fullGain, 0f);
+            }
+
+            debugConsole?.PrintLog($"Ambience: <color=lime>{id}</color>");
+        }
+
+        private void StopAmbienceFadeOutSlot()
+        {
+            ambienceIsFadingOut = false;
+            ambienceFadeOutElapsed = 0f;
+            ambienceFadeOutDuration = 0f;
+            ambienceFadeOutStartScale = 0f;
+
+            var fadeOut = AmbienceFadeOutSource;
+            if (fadeOut != null)
+            {
+                fadeOut.Stop();
+                fadeOut.clip = null;
+            }
+        }
+
+        private void StopAmbienceImmediate()
+        {
+            StopAmbienceFadeOutSlot();
+            var active = AmbienceActiveSource;
+            if (active != null)
+            {
+                active.Stop();
+                active.clip = null;
+            }
+            ambienceFadeScale = 1f;
+            OfflineAudioMixer.StopAmbience(0f);
+        }
+
+        private void UpdateAmbienceFadeOut()
+        {
+            if (!ambienceIsFadingOut) return;
+            var fadeOut = AmbienceFadeOutSource;
+            if (fadeOut == null || !fadeOut.isPlaying)
+            {
+                StopAmbienceFadeOutSlot();
+                return;
+            }
+
+            ambienceFadeOutElapsed += Time.deltaTime;
+            var t = ambienceFadeOutDuration > 0f ? Mathf.Clamp01(ambienceFadeOutElapsed / ambienceFadeOutDuration) : 1f;
+            fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));
+            if (t >= 1f)
+            {
+                StopAmbienceFadeOutSlot();
+            }
+        }
+
+        private void ApplyAmbienceVolumes()
+        {
+            var active = ambiencePrimarySource != null || ambienceSecondarySource != null ? AmbienceActiveSource : null;
+            var activeGain = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceClipVolume * ambienceFadeScale);
+            if (active != null && active.isPlaying)
+            {
+                active.volume = activeGain;
+                OfflineAudioMixer.SetAmbienceEffectiveGain(activeGain);
+            }
+
+            if (ambienceIsFadingOut)
+            {
+                var fadeOut = AmbienceFadeOutSource;
+                if (fadeOut != null && fadeOut.isPlaying)
+                {
+                    var t = ambienceFadeOutDuration > 0f ? Mathf.Clamp01(ambienceFadeOutElapsed / ambienceFadeOutDuration) : 1f;
+                    fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));
+                }
+            }
+        }
+
+        private IEnumerator AmbienceFadeInCoroutine(float duration, int version)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (version != ambienceRequestVersion) yield break;
+                elapsed += Time.deltaTime;
+                ambienceFadeScale = Mathf.Clamp01(elapsed / duration);
+                ApplyAmbienceVolumes();
+                yield return null;
+            }
+
+            if (version != ambienceRequestVersion) yield break;
+            ambienceFadeScale = 1f;
+            ApplyAmbienceVolumes();
+            ambienceFadeCoroutine = null;
+        }
+
+        private IEnumerator AmbienceStopFadeCoroutine(float startScale, float duration, int version)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (version != ambienceRequestVersion) yield break;
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                ambienceFadeScale = Mathf.Lerp(startScale, 0f, t);
+                ApplyAmbienceVolumes();
+                yield return null;
+            }
+
+            if (version != ambienceRequestVersion) yield break;
+            StopAmbienceImmediate();
+            ambienceFadeCoroutine = null;
+        }
+
+        private IEnumerator AmbienceVolumeFadeCoroutine(float startVol, float targetVol, float duration, int version)
+        {
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                if (version != ambienceVolVersion) yield break;
+                elapsed += Time.deltaTime;
+                var t = Mathf.Clamp01(elapsed / duration);
+                ambienceVolume = Mathf.Lerp(startVol, targetVol, t);
+                ApplyAmbienceVolumes();
+                yield return null;
+            }
+
+            if (version != ambienceVolVersion) yield break;
+            ambienceVolume = targetVol;
+            ApplyAmbienceVolumes();
+            ambienceVolCoroutine = null;
+        }
+
+        private bool TryGetCachedAmbienceClip(string idOrFile, out AudioClip clip)
+        {
+            if (string.IsNullOrEmpty(idOrFile))
+            {
+                clip = null;
+                return false;
+            }
+
+            if (ambienceList.TryGetValue(idOrFile, out clip) && clip != null) return true;
+            var stem = Path.GetFileNameWithoutExtension(idOrFile);
+            if (!string.IsNullOrEmpty(stem) && ambienceList.TryGetValue(stem, out clip) && clip != null) return true;
+
+            if (TryGetCachedSoundEffect(idOrFile, out clip)) return true;
+            if (TryGetCachedBgm(idOrFile, out clip)) return true;
+
+            clip = null;
+            return false;
+        }
+
+        private string ResolveAmbienceFullPath(string fileName, out string resolvedFileName)
+        {
+            resolvedFileName = fileName;
+            string[] roots = { ambienceDataPath, soundEffectDataPath, bgmDataPath };
+            string[] candidates = SelectAudioType(fileName) != AudioType.UNKNOWN
+                ? new[] { fileName }
+                : new[] { fileName, $"{fileName}.ogg", $"{fileName}.wav", $"{fileName}.mp3" };
+
+            for (var r = 0; r < roots.Length; r++)
+            {
+                var root = roots[r];
+                if (string.IsNullOrEmpty(root)) continue;
+
+                var isHttp = root.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                             root.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+                if (isHttp)
+                {
+                    resolvedFileName = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
+                    return BuildSoundPath(root, resolvedFileName);
+                }
+
+                for (var c = 0; c < candidates.Length; c++)
+                {
+                    var fullPath = BuildSoundPath(root, candidates[c]);
+                    if (File.Exists(ToLocalFilePath(fullPath)))
+                    {
+                        resolvedFileName = candidates[c];
+                        return fullPath;
+                    }
+                }
+            }
+
+            var fallbackRoot = !string.IsNullOrEmpty(ambienceDataPath) ? ambienceDataPath : soundEffectDataPath;
+            if (string.IsNullOrEmpty(fallbackRoot)) return null;
+            resolvedFileName = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
+            return BuildSoundPath(fallbackRoot, resolvedFileName);
+        }
+
+        private IEnumerator LoadAmbienceClipCoroutine(string nameId, string fileName, int sessionVersion, Action<AudioClip> onLoaded)
+        {
+            var fullPath = ResolveAmbienceFullPath(fileName, out var resolvedName);
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                debugConsole?.PrintLog($"<color=red>Ambience path not configured: {fileName}</color>");
+                onLoaded?.Invoke(null);
+                yield break;
+            }
+
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(ToRequestUrl(fullPath), SelectAudioType(resolvedName)))
+            {
+                yield return www.SendWebRequest();
+                if (sessionVersion != ambienceSessionVersion) yield break;
+
+                if (www.result != UnityWebRequest.Result.Success)
+                {
+                    debugConsole?.PrintLog($"<color=red>Failed to load Ambience: {resolvedName} ({www.error})</color>");
+                    onLoaded?.Invoke(null);
+                    yield break;
+                }
+
+                var clip = DownloadHandlerAudioClip.GetContent(www);
+                if (clip == null)
+                {
+                    debugConsole?.PrintLog($"<color=red>Failed to decode Ambience: {resolvedName}</color>");
+                    onLoaded?.Invoke(null);
+                    yield break;
+                }
+
+                ambienceList[nameId] = clip;
+                debugConsole?.PrintLog($"Load Ambience: <color=lime>{resolvedName}</color>");
+                onLoaded?.Invoke(clip);
             }
         }
 

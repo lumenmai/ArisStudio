@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Globalization;
 using ArisStudio.Image;
+using ArisStudio.Spr;
 using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
@@ -13,7 +14,8 @@ namespace ArisStudio.ScreenEffect
 
         private Camera mainCam;
         private Vector3 baseCamPos;
-        private float baseOrthoSize = 10f;
+        private float baseOrthoSize = OfficialScenarioSpace.ReferenceOrthographicSize;
+        private float lastAspect = -1f;
         private bool cameraCaptured;
 
         private RectTransform bgPivot;
@@ -32,6 +34,15 @@ namespace ArisStudio.ScreenEffect
         private const float MinZoom = 0.25f;
         private const float MaxZoom = 5f;
         private const float DefaultDuration = 1.0f;
+        private const float OfficialShakeWorldAmplitude =
+            ImageShake.OfficialAmplitudePx * OfficialScenarioSpace.WorldUnitsPerPixel;
+
+        private enum EaseMode
+        {
+            Linear,
+            SmoothStep,
+            EaseOutQuad
+        }
 
         public void Configure(DebugConsole console, ImageFactory imgFactory)
         {
@@ -57,11 +68,14 @@ namespace ArisStudio.ScreenEffect
 
         private void LateUpdate()
         {
+            EnsureCameraAndStage();
+            var aspectChanged = SyncAspectOrthoSize();
+
             var isAtIdentity = Mathf.Approximately(currentZoom, 1f) &&
                                currentOffset == Vector2.zero &&
                                shakeOffset == Vector2.zero;
 
-            if (isAtIdentity && !needsIdentitySync) return;
+            if (isAtIdentity && !needsIdentitySync && !aspectChanged) return;
 
             ApplyLockstepTransform();
 
@@ -69,6 +83,76 @@ namespace ArisStudio.ScreenEffect
             {
                 needsIdentitySync = false;
             }
+        }
+
+        /// <summary>
+        /// 官方 5 锚点 ZMC (Zoom/Move Camera)：
+        /// anchor 支持 Center / LeftTop / LeftBottom / RightTop / RightBottom；
+        /// sizeX1440 相对官方基准宽 2960 计算缩放 zoom = 2960 / sizeX1440；
+        /// posX1440 / posY1440 以官方 1440p 像素为单位换算为世界坐标偏移。
+        /// </summary>
+        public void ApplyZmc(string anchor, bool instant, float duration, float posX1440, float posY1440, float sizeX1440)
+        {
+            EnsureCameraAndStage();
+            SyncAspectOrthoSize();
+
+            var targetZoom = sizeX1440 > 0.001f
+                ? Mathf.Clamp(OfficialScenarioSpace.ReferenceDesignWidth / sizeX1440, MinZoom, MaxZoom)
+                : 1f;
+
+            var aspect = ResolveCurrentAspect();
+            var halfH = baseOrthoSize;
+            var halfW = halfH * aspect;
+            var spanFactor = 1f - 1f / targetZoom;
+
+            var anchorOffsetX = 0f;
+            var anchorOffsetY = 0f;
+            if (!string.IsNullOrEmpty(anchor))
+            {
+                var normalized = anchor.Trim().ToLowerInvariant();
+                switch (normalized)
+                {
+                    case "lefttop":
+                    case "topleft":
+                    case "lt":
+                        anchorOffsetX = -halfW * spanFactor;
+                        anchorOffsetY = halfH * spanFactor;
+                        break;
+                    case "leftbottom":
+                    case "bottomleft":
+                    case "lb":
+                        anchorOffsetX = -halfW * spanFactor;
+                        anchorOffsetY = -halfH * spanFactor;
+                        break;
+                    case "righttop":
+                    case "topright":
+                    case "rt":
+                        anchorOffsetX = halfW * spanFactor;
+                        anchorOffsetY = halfH * spanFactor;
+                        break;
+                    case "rightbottom":
+                    case "bottomright":
+                    case "rb":
+                        anchorOffsetX = halfW * spanFactor;
+                        anchorOffsetY = -halfH * spanFactor;
+                        break;
+                }
+            }
+
+            var targetOffset = new Vector2(
+                anchorOffsetX + posX1440 * OfficialScenarioSpace.WorldUnitsPerPixel,
+                anchorOffsetY + posY1440 * OfficialScenarioSpace.WorldUnitsPerPixel);
+
+            var effectiveDuration = instant ? 0f : Mathf.Max(0f, duration);
+            ZoomTo(targetZoom, effectiveDuration, EaseMode.EaseOutQuad);
+            MoveTo(targetOffset, effectiveDuration, EaseMode.EaseOutQuad);
+        }
+
+        public void ShakeOfficial(float intensity = 1f, float duration = ImageShake.OfficialDuration)
+        {
+            EnsureCameraAndStage();
+            var dur = duration > 0f ? duration : ImageShake.OfficialDuration;
+            StartOfficialShake(intensity * OfficialShakeWorldAmplitude, dur);
         }
 
         public void CameraCommand(string commandText)
@@ -79,48 +163,94 @@ namespace ArisStudio.ScreenEffect
 
             EnsureCameraAndStage();
 
-            switch (tokens[1])
+            switch (tokens[1].ToLowerInvariant())
             {
                 case "zoom":
                     if (tokens.Length < 3 || !TryParseFloat(tokens[2], out var targetZoom)) return;
-                    ParseDurationAndEasing(tokens, 3, out var zoomDur, out var zoomSmooth);
-                    ZoomTo(Mathf.Clamp(targetZoom, MinZoom, MaxZoom), zoomDur, zoomSmooth);
+                    ParseDurationAndEasing(tokens, 3, out var zoomDur, out var zoomEase);
+                    ZoomTo(Mathf.Clamp(targetZoom, MinZoom, MaxZoom), zoomDur, zoomEase);
                     break;
 
                 case "move":
                     if (tokens.Length < 4 || !TryParseFloat(tokens[2], out var x) || !TryParseFloat(tokens[3], out var y)) return;
-                    ParseDurationAndEasing(tokens, 4, out var moveDur, out var moveSmooth);
-                    MoveTo(new Vector2(x, y), moveDur, moveSmooth);
+                    ParseDurationAndEasing(tokens, 4, out var moveDur, out var moveEase);
+                    MoveTo(new Vector2(x, y), moveDur, moveEase);
                     break;
 
                 case "shake":
-                    if (tokens.Length < 3 || !TryParseFloat(tokens[2], out var intensity)) return;
-                    var shakeDur = tokens.Length >= 4 && TryParseFloat(tokens[3], out var sd) ? sd : DefaultDuration;
-                    StartShake(intensity, shakeDur);
+                    if (tokens.Length < 3) return;
+                    if (tokens[2].Equals("official", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var strength = tokens.Length >= 4 && TryParseFloat(tokens[3], out var parsedStrength) ? parsedStrength : 1f;
+                        var officialDur = tokens.Length >= 5 && TryParseFloat(tokens[4], out var parsedOfficialDur) && parsedOfficialDur > 0f
+                            ? parsedOfficialDur
+                            : ImageShake.OfficialDuration;
+                        StartOfficialShake(strength * OfficialShakeWorldAmplitude, officialDur);
+                        break;
+                    }
+
+                    if (!TryParseFloat(tokens[2], out var intensity)) return;
+                    if (tokens.Length >= 4 && TryParseFloat(tokens[3], out var sd))
+                    {
+                        if (sd <= 0f)
+                        {
+                            StartOfficialShake(intensity, ImageShake.OfficialDuration);
+                        }
+                        else
+                        {
+                            StartShake(intensity, sd);
+                        }
+                    }
+                    else
+                    {
+                        StartShake(intensity, DefaultDuration);
+                    }
+                    break;
+
+                case "zmc":
+                    if (tokens.Length >= 7 &&
+                        TryParseFloat(tokens[4], out var zmcDur) &&
+                        TryParseFloat(tokens[5], out var zmcX) &&
+                        TryParseFloat(tokens[6], out var zmcY))
+                    {
+                        var zmcAnchor = tokens[2];
+                        var zmcInstant = tokens[3].Equals("instant", StringComparison.OrdinalIgnoreCase) ||
+                                         tokens[3].Equals("true", StringComparison.OrdinalIgnoreCase);
+                        var zmcSizeX = tokens.Length >= 8 && TryParseFloat(tokens[7], out var parsedSizeX)
+                            ? parsedSizeX
+                            : OfficialScenarioSpace.ReferenceDesignWidth;
+                        ApplyZmc(zmcAnchor, zmcInstant, zmcDur, zmcX, zmcY, zmcSizeX);
+                    }
                     break;
 
                 case "reset":
-                    ParseDurationAndEasing(tokens, 2, out var resetDur, out var resetSmooth);
-                    ResetCamera(resetDur, resetSmooth);
+                    ParseDurationAndEasing(tokens, 2, out var resetDur, out var resetEase);
+                    ResetCamera(resetDur, resetEase);
                     break;
             }
         }
 
-        private static void ParseDurationAndEasing(string[] tokens, int startIndex, out float duration, out bool smooth)
+        private static void ParseDurationAndEasing(string[] tokens, int startIndex, out float duration, out EaseMode easeMode)
         {
             duration = DefaultDuration;
-            smooth = false;
+            easeMode = EaseMode.Linear;
             for (var i = startIndex; i < tokens.Length; i++)
             {
                 var tok = tokens[i];
                 if (tok.Equals("smooth", StringComparison.OrdinalIgnoreCase) ||
                     tok.Equals("smoothstep", StringComparison.OrdinalIgnoreCase))
                 {
-                    smooth = true;
+                    easeMode = EaseMode.SmoothStep;
+                }
+                else if (tok.Equals("easeout", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("easeoutquad", StringComparison.OrdinalIgnoreCase) ||
+                         tok.Equals("official", StringComparison.OrdinalIgnoreCase))
+                {
+                    easeMode = EaseMode.EaseOutQuad;
                 }
                 else if (tok.Equals("linear", StringComparison.OrdinalIgnoreCase))
                 {
-                    smooth = false;
+                    easeMode = EaseMode.Linear;
                 }
                 else if (TryParseFloat(tok, out var parsedDur))
                 {
@@ -129,13 +259,21 @@ namespace ArisStudio.ScreenEffect
             }
         }
 
-        private static float EvaluateEase(float progress, bool smooth)
+        private static float EvaluateEase(float progress, EaseMode easeMode)
         {
             var clamped = Mathf.Clamp01(progress);
-            return smooth ? Mathf.SmoothStep(0f, 1f, clamped) : clamped;
+            switch (easeMode)
+            {
+                case EaseMode.SmoothStep:
+                    return Mathf.SmoothStep(0f, 1f, clamped);
+                case EaseMode.EaseOutQuad:
+                    return OfficialScenarioSpace.EaseOutQuad(clamped);
+                default:
+                    return clamped;
+            }
         }
 
-        private void ZoomTo(float targetZoom, float duration, bool smooth = false)
+        private void ZoomTo(float targetZoom, float duration, EaseMode easeMode = EaseMode.Linear)
         {
             StopCoroutineSafe(ref resetCoroutine);
             StopCoroutineSafe(ref zoomCoroutine);
@@ -148,10 +286,10 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
-            zoomCoroutine = StartCoroutine(ZoomCoroutine(targetZoom, duration, smooth));
+            zoomCoroutine = StartCoroutine(ZoomCoroutine(targetZoom, duration, easeMode));
         }
 
-        private void MoveTo(Vector2 targetOffset, float duration, bool smooth = false)
+        private void MoveTo(Vector2 targetOffset, float duration, EaseMode easeMode = EaseMode.Linear)
         {
             StopCoroutineSafe(ref resetCoroutine);
             StopCoroutineSafe(ref moveCoroutine);
@@ -164,7 +302,7 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
-            moveCoroutine = StartCoroutine(MoveCoroutine(targetOffset, duration, smooth));
+            moveCoroutine = StartCoroutine(MoveCoroutine(targetOffset, duration, easeMode));
         }
 
         private void StartShake(float intensity, float duration)
@@ -183,11 +321,28 @@ namespace ArisStudio.ScreenEffect
             shakeCoroutine = StartCoroutine(ShakeCoroutine(intensity, duration));
         }
 
-        private void ResetCamera(float duration, bool smooth = false)
+        private void StartOfficialShake(float worldAmplitude, float duration)
+        {
+            StopCoroutineSafe(ref resetCoroutine);
+            StopCoroutineSafe(ref shakeCoroutine);
+            needsIdentitySync = true;
+
+            if (worldAmplitude <= 0f || duration <= 0f)
+            {
+                shakeOffset = Vector2.zero;
+                ApplyLockstepTransform();
+                return;
+            }
+
+            shakeCoroutine = StartCoroutine(OfficialShakeCoroutine(worldAmplitude, duration));
+        }
+
+        private void ResetCamera(float duration, EaseMode easeMode = EaseMode.Linear)
         {
             StopAllCameraCoroutines();
             shakeOffset = Vector2.zero;
             needsIdentitySync = true;
+            imageFactory?.ResetBgTransform(duration);
 
             if (duration <= 0f)
             {
@@ -197,10 +352,10 @@ namespace ArisStudio.ScreenEffect
                 return;
             }
 
-            resetCoroutine = StartCoroutine(ResetCoroutine(duration, smooth));
+            resetCoroutine = StartCoroutine(ResetCoroutine(duration, easeMode));
         }
 
-        private IEnumerator ZoomCoroutine(float targetZoom, float duration, bool smooth)
+        private IEnumerator ZoomCoroutine(float targetZoom, float duration, EaseMode easeMode)
         {
             var startZoom = currentZoom;
             var elapsed = 0f;
@@ -208,7 +363,7 @@ namespace ArisStudio.ScreenEffect
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                var t = EvaluateEase(elapsed / duration, smooth);
+                var t = EvaluateEase(elapsed / duration, easeMode);
                 currentZoom = Mathf.LerpUnclamped(startZoom, targetZoom, t);
                 needsIdentitySync = true;
                 yield return null;
@@ -219,7 +374,7 @@ namespace ArisStudio.ScreenEffect
             zoomCoroutine = null;
         }
 
-        private IEnumerator MoveCoroutine(Vector2 targetOffset, float duration, bool smooth)
+        private IEnumerator MoveCoroutine(Vector2 targetOffset, float duration, EaseMode easeMode)
         {
             var startOffset = currentOffset;
             var elapsed = 0f;
@@ -227,7 +382,7 @@ namespace ArisStudio.ScreenEffect
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                var t = EvaluateEase(elapsed / duration, smooth);
+                var t = EvaluateEase(elapsed / duration, easeMode);
                 currentOffset = Vector2.LerpUnclamped(startOffset, targetOffset, t);
                 needsIdentitySync = true;
                 yield return null;
@@ -236,6 +391,26 @@ namespace ArisStudio.ScreenEffect
             currentOffset = targetOffset;
             needsIdentitySync = true;
             moveCoroutine = null;
+        }
+
+        private IEnumerator OfficialShakeCoroutine(float worldAmplitude, float duration)
+        {
+            var elapsed = 0f;
+            var curve = ImageShake.OfficialCurve;
+
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                var progress = Mathf.Clamp01(elapsed / duration);
+                var offsetX = worldAmplitude * curve.Evaluate(progress);
+                shakeOffset = new Vector2(offsetX, 0f);
+                needsIdentitySync = true;
+                yield return null;
+            }
+
+            shakeOffset = Vector2.zero;
+            needsIdentitySync = true;
+            shakeCoroutine = null;
         }
 
         private IEnumerator ShakeCoroutine(float intensity, float duration)
@@ -262,7 +437,7 @@ namespace ArisStudio.ScreenEffect
             shakeCoroutine = null;
         }
 
-        private IEnumerator ResetCoroutine(float duration, bool smooth)
+        private IEnumerator ResetCoroutine(float duration, EaseMode easeMode)
         {
             var startZoom = currentZoom;
             var startOffset = currentOffset;
@@ -271,7 +446,7 @@ namespace ArisStudio.ScreenEffect
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                var t = EvaluateEase(elapsed / duration, smooth);
+                var t = EvaluateEase(elapsed / duration, easeMode);
                 currentZoom = Mathf.LerpUnclamped(startZoom, 1f, t);
                 currentOffset = Vector2.LerpUnclamped(startOffset, Vector2.zero, t);
                 needsIdentitySync = true;
@@ -283,6 +458,31 @@ namespace ArisStudio.ScreenEffect
             shakeOffset = Vector2.zero;
             needsIdentitySync = true;
             resetCoroutine = null;
+        }
+
+        private float ResolveCurrentAspect()
+        {
+            if (mainCam != null && mainCam.aspect > 0.001f)
+            {
+                return mainCam.aspect;
+            }
+
+            return Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
+        }
+
+        private bool SyncAspectOrthoSize(bool force = false)
+        {
+            if (mainCam == null) return false;
+            var aspect = ResolveCurrentAspect();
+            if (!force && lastAspect > 0f && Mathf.Abs(aspect - lastAspect) <= 0.0001f)
+            {
+                return false;
+            }
+
+            lastAspect = aspect;
+            baseOrthoSize = OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
+            needsIdentitySync = true;
+            return true;
         }
 
         private void ApplyLockstepTransform()
@@ -314,8 +514,9 @@ namespace ArisStudio.ScreenEffect
             if (mainCam != null && !cameraCaptured)
             {
                 baseCamPos = mainCam.transform.position;
-                baseOrthoSize = mainCam.orthographicSize;
                 cameraCaptured = true;
+                SyncAspectOrthoSize(force: true);
+                mainCam.orthographicSize = baseOrthoSize / Mathf.Max(0.01f, currentZoom);
             }
 
             if (bgPivot == null && imageFactory != null && imageFactory.backgroundImage != null)
@@ -340,6 +541,7 @@ namespace ArisStudio.ScreenEffect
                 var siblingIndex = bgTransform.GetSiblingIndex();
 
                 var pivotGo = new GameObject("CamStageBgPivot", typeof(RectTransform));
+                pivotGo.layer = backSide.gameObject.layer;
                 bgPivot = pivotGo.GetComponent<RectTransform>();
                 bgPivot.SetParent(backSide, false);
                 bgPivot.SetSiblingIndex(siblingIndex);
