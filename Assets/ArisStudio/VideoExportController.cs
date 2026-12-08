@@ -30,6 +30,8 @@ namespace ArisStudio
         public int fps = 60;
         public int crf = 18;
         public string preset = "medium";
+        public string videoCodec = "h264";
+        public int audioBitrateKbps = 192;
         public float autoSeconds = 1.5f;
         public bool waitVoice = true;
         public float choiceDelaySeconds = 2.0f;
@@ -133,6 +135,11 @@ namespace ArisStudio
                 config.fps = Mathf.Clamp(config.fps > 0 ? config.fps : 60, 15, 60);
                 config.crf = Mathf.Clamp(config.crf > 0 ? config.crf : 18, 10, 35);
                 config.preset = SafePathResolver.NormalizeFfmpegPreset(config.preset, "medium");
+                var normalizedCodec = (config.videoCodec ?? string.Empty).Trim().ToLowerInvariant();
+                config.videoCodec = (normalizedCodec == "h265" || normalizedCodec == "hevc" || normalizedCodec == "libx265")
+                    ? "h265"
+                    : "h264";
+                config.audioBitrateKbps = Mathf.Clamp(config.audioBitrateKbps > 0 ? config.audioBitrateKbps : 192, 64, 320);
                 config.autoSeconds = Mathf.Clamp(config.autoSeconds > 0f ? config.autoSeconds : 1.5f, 0.2f, 15f);
                 config.choiceDelaySeconds = Mathf.Clamp(config.choiceDelaySeconds > 0f ? config.choiceDelaySeconds : 2.0f, 0.2f, 10f);
                 config.tailSeconds = Mathf.Clamp(config.tailSeconds >= 0f ? config.tailSeconds : 4.3f, 0f, 15f);
@@ -523,9 +530,13 @@ namespace ArisStudio
                 writerError = null;
 
                 var safePreset = SafePathResolver.NormalizeFfmpegPreset(config.preset, "medium");
+                var gopFrames = Mathf.Clamp(config.fps * 5, 60, 600);
+                var codecArgs = config.videoCodec == "h265"
+                    ? $"-c:v libx265 -preset {safePreset} -crf {config.crf} -tag:v hvc1 -x265-params log-level=warning:keyint={gopFrames}"
+                    : $"-c:v libx264 -preset {safePreset} -tune animation -crf {config.crf} -g {gopFrames}";
                 var args =
                     $"-y -loglevel warning -f rawvideo -pix_fmt rgba -s {config.width}x{config.height} -r {config.fps} -i pipe:0 " +
-                    $"-vf vflip -c:v libx264 -preset {safePreset} -crf {config.crf} -pix_fmt yuv420p -an {SafePathResolver.QuoteCommandArgument(tempVideoPath)}";
+                    $"-vf vflip {codecArgs} -pix_fmt yuv420p -an {SafePathResolver.QuoteCommandArgument(tempVideoPath)}";
 
                 var psi = new ProcessStartInfo
                 {
@@ -843,9 +854,10 @@ namespace ArisStudio
             error = string.Empty;
             try
             {
+                var videoCopyTag = config.videoCodec == "h265" ? " -tag:v hvc1" : string.Empty;
                 var args =
                     $"-y -loglevel warning -i {SafePathResolver.QuoteCommandArgument(tempVideoPath)} -i {SafePathResolver.QuoteCommandArgument(tempWavPath)} " +
-                    $"-c:v copy -c:a aac -b:a 192k -movflags +faststart -shortest {SafePathResolver.QuoteCommandArgument(config.outputPath)}";
+                    $"-c:v copy{videoCopyTag} -c:a aac -b:a {config.audioBitrateKbps}k -movflags +faststart -shortest {SafePathResolver.QuoteCommandArgument(config.outputPath)}";
 
                 var psi = new ProcessStartInfo
                 {
