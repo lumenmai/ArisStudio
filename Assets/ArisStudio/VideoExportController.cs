@@ -33,7 +33,7 @@ namespace ArisStudio
         public int[] choices;
         public int[] choiceLines;
         public int[] choiceOptions;
-        public float tailSeconds = 6.4f;
+        public float tailSeconds = 4.3f;
         public int startLine;
         public bool hideUiMenu = false;
         public int maxDurationSeconds = 1800;
@@ -95,6 +95,7 @@ namespace ArisStudio
         private readonly Dictionary<int, int> choiceBySourceLine = new Dictionary<int, int>();
         private float choiceWaitTimer;
         private float tailTimer;
+        private float effectiveTailSeconds;
         private bool enteringTail;
         private bool finished;
         private Stopwatch wallClock;
@@ -128,7 +129,7 @@ namespace ArisStudio
                 config.preset = SafePathResolver.NormalizeFfmpegPreset(config.preset, "medium");
                 config.autoSeconds = Mathf.Clamp(config.autoSeconds > 0f ? config.autoSeconds : 1.5f, 0.2f, 15f);
                 config.choiceDelaySeconds = Mathf.Clamp(config.choiceDelaySeconds > 0f ? config.choiceDelaySeconds : 2.0f, 0.2f, 10f);
-                config.tailSeconds = Mathf.Clamp(config.tailSeconds >= 0f ? config.tailSeconds : 6.4f, 0f, 15f);
+                config.tailSeconds = Mathf.Clamp(config.tailSeconds >= 0f ? config.tailSeconds : 4.3f, 0f, 15f);
                 config.maxDurationSeconds = Mathf.Clamp(config.maxDurationSeconds > 0 ? config.maxDurationSeconds : 1800, 30, 7200);
 
                 choiceBySourceLine.Clear();
@@ -288,6 +289,7 @@ namespace ArisStudio
             choiceEncounterIndex = 0;
             choiceWaitTimer = 0f;
             tailTimer = 0f;
+            effectiveTailSeconds = config.tailSeconds;
             enteringTail = false;
 
             // Start playback cleanly from line 0 (or configured startLine).
@@ -343,12 +345,37 @@ namespace ArisStudio
                     {
                         enteringTail = true;
                         tailTimer = 0f;
+                        effectiveTailSeconds = config.tailSeconds;
+
+                        if (reachedEndCmd)
+                        {
+                            var endComp = mainControl != null ? mainControl.GetComponent<End>() : null;
+                            if (endComp == null)
+                            {
+                                endComp = FindObjectOfType<End>(true);
+                            }
+                            var actualEndDur = endComp != null ? endComp.LastTriggeredTotalDurationSeconds : 0f;
+                            if (actualEndDur > 0f)
+                            {
+                                var isDefaultPreset =
+                                    Mathf.Abs(config.tailSeconds - 4.3f) < 0.05f ||
+                                    Mathf.Abs(config.tailSeconds - 6.4f) < 0.05f;
+                                if (isDefaultPreset)
+                                {
+                                    effectiveTailSeconds = actualEndDur + 0.15f;
+                                }
+                                else if (config.tailSeconds > 0f && actualEndDur > 4.3f)
+                                {
+                                    effectiveTailSeconds = Mathf.Max(config.tailSeconds, actualEndDur + 0.1f);
+                                }
+                            }
+                        }
                     }
                 }
                 else
                 {
                     tailTimer += Time.deltaTime;
-                    if (tailTimer >= config.tailSeconds)
+                    if (tailTimer >= effectiveTailSeconds)
                     {
                         break;
                     }

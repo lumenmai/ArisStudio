@@ -1816,7 +1816,9 @@ namespace ArisStudio
         {
             return token.Equals("keepbgm", StringComparison.OrdinalIgnoreCase) ||
                    token.Equals("mute", StringComparison.OrdinalIgnoreCase) ||
-                   token.Equals("official", StringComparison.OrdinalIgnoreCase);
+                   token.Equals("official", StringComparison.OrdinalIgnoreCase) ||
+                   token.Equals("extended", StringComparison.OrdinalIgnoreCase) ||
+                   token.Equals("slow", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string NormalizeEndCommand(string line, int sourceLine, List<string> diagnostics)

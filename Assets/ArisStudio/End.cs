@@ -19,13 +19,13 @@ namespace ArisStudio
         // Official UIScenarioEnding sequential timings (TIMING_SELECTION_ENDING_BGM_AUDIT.md)
         private const float FrontUiFadeDuration = 0.50f;
         private const float ToBeContinuedTotalDuration = 2.50f;
-        private const float FinishTotalDuration = 5.80f; // Default workspace video-export contract
-        private const float OfficialFinishTotalDuration = 3.667f; // Official 0.667s + 3.000s (1.200s stamp hold)
+        private const float OfficialFinishTotalDuration = 3.667f; // Official default: 0.667s + 3.000s (1.200s stamp hold)
+        private const float ExtendedFinishTotalDuration = 5.80f; // Extended/slow mode: 1.000s + 4.800s (3.000s stamp hold)
 
-        private const float DefaultFinishStampPhaseOffset = 1.000f;
         private const float OfficialFinishStampPhaseOffset = 0.667f;
-        private const float DefaultFinishStampHoldDuration = 3.000f;
+        private const float ExtendedFinishStampPhaseOffset = 1.000f;
         private const float OfficialFinishStampHoldDuration = 1.200f;
+        private const float ExtendedFinishStampHoldDuration = 3.000f;
         private const float StampAfterimageStartOffset = 0.483f;
         private const float StampAlphaStartOffset = 0.550f;
         private const float StampScaleStartOffset = 0.633f;
@@ -57,6 +57,7 @@ namespace ArisStudio
 
         public bool IsPlayingSequence => endingCoroutine != null;
         public bool HasActiveTransition => endingCoroutine != null;
+        public float LastTriggeredTotalDurationSeconds { get; private set; }
 
         private SoundFactory soundFactory;
         private ScreenFilterEffect screenFilterEffect;
@@ -115,7 +116,7 @@ namespace ArisStudio
 
             var keepBgm = false;
             var mute = false;
-            var officialSpeed = false;
+            var useExtended = false;
             for (var i = 2; i < tokens.Length; i++)
             {
                 if (tokens[i].Equals("keepbgm", StringComparison.OrdinalIgnoreCase))
@@ -126,9 +127,14 @@ namespace ArisStudio
                 {
                     mute = true;
                 }
+                else if (tokens[i].Equals("extended", StringComparison.OrdinalIgnoreCase) ||
+                         tokens[i].Equals("slow", StringComparison.OrdinalIgnoreCase))
+                {
+                    useExtended = true;
+                }
                 else if (tokens[i].Equals("official", StringComparison.OrdinalIgnoreCase))
                 {
-                    officialSpeed = true;
+                    useExtended = false;
                 }
             }
 
@@ -138,6 +144,8 @@ namespace ArisStudio
                 case "finish":
                 {
                     Clear();
+                    LastTriggeredTotalDurationSeconds =
+                        FrontUiFadeDuration + (useExtended ? ExtendedFinishTotalDuration : OfficialFinishTotalDuration);
                     var processedTitle = PreprocessEndText(finishTitle);
                     var finishText = ResolveFinishText();
                     ApplyOfficialEndTextStyle(finishText);
@@ -151,7 +159,7 @@ namespace ArisStudio
 
                     if (isActiveAndEnabled)
                     {
-                        endingCoroutine = StartCoroutine(PlayFinishSequence(processedTitle, mute, officialSpeed));
+                        endingCoroutine = StartCoroutine(PlayFinishSequence(processedTitle, mute, useExtended));
                     }
                     else if (endFinish != null)
                     {
@@ -164,6 +172,7 @@ namespace ArisStudio
                 case "continue":
                 {
                     Clear();
+                    LastTriggeredTotalDurationSeconds = FrontUiFadeDuration + ToBeContinuedTotalDuration;
                     ApplyContinueTextContent();
 
                     sf?.StopVoice();
@@ -198,6 +207,7 @@ namespace ArisStudio
                 endingCoroutine = null;
             }
             snapToEndAction = null;
+            LastTriggeredTotalDurationSeconds = 0f;
 
             ClearEndingScreenBlur(0f);
 
@@ -431,11 +441,11 @@ namespace ArisStudio
             endingCoroutine = null;
         }
 
-        private IEnumerator PlayFinishSequence(string finishTitle, bool mute, bool officialSpeed)
+        private IEnumerator PlayFinishSequence(string finishTitle, bool mute, bool useExtended)
         {
-            var stampPhaseOffset = officialSpeed ? OfficialFinishStampPhaseOffset : DefaultFinishStampPhaseOffset;
-            var stampHoldDuration = officialSpeed ? OfficialFinishStampHoldDuration : DefaultFinishStampHoldDuration;
-            var totalDuration = officialSpeed ? OfficialFinishTotalDuration : FinishTotalDuration;
+            var stampPhaseOffset = useExtended ? ExtendedFinishStampPhaseOffset : OfficialFinishStampPhaseOffset;
+            var stampHoldDuration = useExtended ? ExtendedFinishStampHoldDuration : OfficialFinishStampHoldDuration;
+            var totalDuration = useExtended ? ExtendedFinishTotalDuration : OfficialFinishTotalDuration;
 
             var afterimageStart = stampPhaseOffset + StampAfterimageStartOffset;
             var stampAlphaStart = stampPhaseOffset + StampAlphaStartOffset;
@@ -732,7 +742,7 @@ namespace ArisStudio
                     SetGraphicAlpha(afterimage, afterAlpha);
                 }
 
-                // Trigger stamp SFX at exact 0.9x impact/rebound frame (1.817s default / 1.484s official)
+                // Trigger stamp SFX at exact 0.9x impact/rebound frame (1.484s official default / 1.817s extended)
                 if (!mute && !stampSfxPlayed && elapsed >= stampImpactTime)
                 {
                     stampSfxPlayed = true;

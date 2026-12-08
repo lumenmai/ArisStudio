@@ -497,7 +497,7 @@ wait 1.0
 | 指令语法 | 总时长 | 演出细节 |
 | :--- | ---: | :--- |
 | `end continue [keepbgm]` | `3.000s` | 官方 "To Be Continued..." 过场（0.5s 前景 UI 淡出 + 2.5s 压暗/模糊/文字滑入/黑边）；默认 1.2s 淡出 BGM，传 `keepbgm` 保留音乐 |
-| `end finish "<标题>" [official] [keepbgm] [mute]` | 默认 `5.800s` / `official` `3.667s` | 官方章节完结盖章过场（全舞台毛玻璃模糊、粗体投影文字、印章 `0.9x` 落定帧精确触发 `UI_Stamp_ST_01.wav`）；默认 `5.800s` 契合离线视频导出尾帧契约，传 `official` 切换为官方原速 `3.667s`；播放期间锁定常规点击推进（支持 `Ctrl` 快进归位） |
+| `end finish "<标题>" [extended] [keepbgm] [mute]` | 默认 `4.167s`（主体 `3.667s`） / `extended` `6.300s`（主体 `5.800s`） | 官方章节完结盖章过场（`0.50s` 前景 UI 淡出 + 官方原速 `3.667s` 主体，全舞台毛玻璃模糊、粗体投影文字、印章 `0.9x` 落定帧 `1.484s` 精确触发 `UI_Stamp_ST_01.wav`）；传 `extended`（或别名 `slow`）切换为延长停留版 `6.300s`（主体 `5.800s`，含 `3.0s` 盖章停留），同时向后兼容显式 `official` 标记；默认 `1.2s` 淡出 BGM，播放期间锁定常规点击推进（支持 `Ctrl` 快进归位） |
 | `end clear` | `0.000s` | 清除结局画面并恢复前景 UI |
 
 ---
@@ -611,7 +611,7 @@ l2d hide aris_home restorebgm
 | `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 非阻塞 |
 | `l2d talk` 结束回 `Idle_01` | `0.800s` | Spine Mix | 非阻塞 |
 | `auto`（`long` / `default` / `short` / `veryshort`） | `3.0s` / `1.5s` / `0.75s` / `0.375s` | Timer | 自动推进 |
-| `end continue` / `end finish` | `3.000s` / `6.300s`（主体 `5.800s`，含 `3.0s` 盖章停留） | Official Sequence | 结束播放 |
+| `end continue` / `end finish` | `3.000s` / 默认 `4.167s`（主体 `3.667s`；`extended` `6.300s`，主体 `5.800s`） | Official Sequence | 结束播放 |
 
 ---
 
