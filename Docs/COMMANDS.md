@@ -382,7 +382,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 ### 6.3 完整 22 种官方转场 (`transition`)
 
-指令语法：`transition <OfficialName> [duration] [color]`（可选颜色：`black` 默认、`white`、`#RRGGBB`；亦可写作 `UI_FX_<OfficialName>`）；亦可直接用 `fx show <OfficialName>` 或 `fx show UI_FX_<OfficialName>` 按默认时长调用；清理用 `transition clear`。
+指令语法：`transition <OfficialName> [duration] [color]`（可选颜色：`black` 默认、`white`、`#RRGGBB`；亦可写作 `UI_FX_<OfficialName>`）；亦可直接用 `fx show <OfficialName>` 或 `fx show UI_FX_<OfficialName>` 按默认时长调用；清理用 `transition clear`。显式时长须为有限数值，非法时长会标记源行并继续执行。
 
 | 官方转场名 | 标准指令 | 方向 | 默认时长 | 结束自动隐藏 |
 | :--- | :--- | :--- | ---: | :--- |
@@ -438,7 +438,7 @@ wait 1.0
   - `text mode auto|box|frameless`：`auto` 在进入 L2D 时自动切换为无框风格（无框模式下仅在存在说话人姓名时加 `— ` 前缀，纯旁白不加横杠）；**Blue Archive 官方记忆大厅（MemorialLobby）剧情推荐显式使用 `text mode box`** 以保持原版暗色渐变底部对话框质感
   - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，亦支持直接传入任意正整数字号；`text font <FontName>` 可切换动态系统字体
   - `text interval <sec>`：逐字打字间隔（默认 `0.04s`，换行停顿 `0.2s`）
-  - `text hide`：隐藏底部对话框
+  - `text hide`：结束当前打字并隐藏底部对话框
   - 富文本与内联标记：
     - Unity 富文本：`\n`、`#n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
     - 官方 NGUI / BBCode：`[RRGGBB]...[-]` 十六进制染色、`[b]...[/b]` 加粗、`[i]...[/i]` 斜体、`[size=N]...[/size]` 字号；自动识别并静默剥离 `[c]`/`[/c]`、`[u]`/`[/u]`、`[s]`/`[/s]`、`[sub]`/`[/sub]`、`[sup]`/`[/sup]`、`[url]`/`[/url]`、`[SUF=...]`
@@ -470,7 +470,7 @@ wait 1.0
 | `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发左对齐无框屏幕大字（自动分配空闲槽位叠加显示，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；支持 `x=` `y=` `size=` `mode=` `slot=0..9` `align=left\|center\|right` `solo` 及 `[ruby=...]` 注音，自适应 21:9/4:3 SafeArea） |
 | `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发水平居中无框屏幕大字 |
 | `str [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发右对齐无框屏幕大字 |
-| `st fadeout [sec=2.0]` | `2.0s` 非阻塞 | 以 EaseOutQuad 非阻塞平滑淡出全部活跃无框字幕（可与随后紧接的常规对话并行自然淡出） |
+| `st fadeout [2.0]` | `2.0s` 淡出，等待输入或 Auto 推进 | 以 EaseOutQuad 平滑淡出全部活跃无框字幕。可在同一 `beat:` 内与正数等待合用，由等待时长决定下一行何时开始 |
 | `st clear` | `0.0s` | 立即清除全部 10 槽无框字幕 |
 
 > 说明：连续调用 `st` / `stm` / `str` 会在最多 10 个槽位上并发叠加展示（传 `solo` 或 `clear=true` 可单条覆盖清空）；若未正在执行 `st fadeout`，进入常规对话、按钮、章节卡或结局时会自动清除静止的无框字幕。
@@ -479,8 +479,9 @@ wait 1.0
 
 | 指令语法 | 说明 |
 | :--- | :--- |
-| `wait <sec>` | 阻塞等待指定秒数 |
+| `wait <sec>` | 等待有限的非负秒数。独立使用时占一行，在 beat 内声明整行等待 |
 | `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令 |
+| `next` | 等待显式输入。Auto 开启时仍需输入。只接受进入本行后下一帧起的输入。离线导出按导出的 Auto 秒数模拟输入 |
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
 | `auto waitvoice on\|off` | 旧指令，无效果。Auto 等待当前剧情语音源停止播放后用实时计时。L2D 待播队列不参与等待，离线导出使用逐帧时钟 |
@@ -489,9 +490,38 @@ wait 1.0
 | `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
 | `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |
 | `video play <id> [full]` / `video stop` | 播放预加载剧情视频前停止 BGM、剧情音效和语音。视频结束、跳过或失败后继续执行。`full` 覆盖对话框。离线导出会录入视频画面，视频内嵌音轨只在实时播放中输出 |
-| `ChangeTxt <script_name>` | 跳转加载 `0Txt/` 下的另一份剧本 |
+| `video pause` / `video resume` | 视频占行期间，剧本暂停须有可达的恢复或停止，例如仍待触发的定时恢复，或当前 beat 后续子命令中的恢复。视频行之后的串行恢复须等该行完成。若暂停触发时缺少可达路径，播放器会略过暂停并提示源行。交互播放时可在调试台直接暂停，再由操作员恢复 |
+| `ChangeTxt <script_name>` | 加载 `0Txt/` 下的另一份剧本。Auto 和离线导出加载成功后从首行继续。导出设置中的分支选项只适用于起始剧本，换稿后使用各选择的第 1 项。导出遇到换稿错误会报告源行、目标剧本及原因 |
+
+#### 同一剧情行（beat）
+
+`beat:` 与 `end beat` 把多条本地命令合成一条剧情行。子命令按书写次序执行，全部执行后由本行的推进条件决定何时继续。没有推进条件的演出行会直接继续。大型 beat 分帧执行子指令，所有子指令执行完成后才提交本行。
+
+```text
+beat:
+  se play SE_Book_02
+  wait 1.5
+end beat
+beat:
+  transition CircleTransition 1.0
+end beat
+stm 500 smooth 64 "連邦捜査部の先生へ"
+next
+end finish
+```
+
+- 一行最多一条 `wait`。标题、单个交互控件、`next` 和作者断点 `=` 优先于正数等待。正数等待优先于文字、转场和媒体，并独立于 Auto 计时。
+- 同行的媒体、转场、文字按该顺序占用推进权。相应媒体或转场结束时继续。文字打字期间点击会补全显示，后续点击或语音结束后的 Auto 计时可推进。
+- 每个块最多放一条文字或屏幕文字、一条转场和一个媒体。`next`、`=`、标题与选择控件共用一个交互位置。分支块、跳转和标签声明、循环、换稿与结尾指令需独立成行。`at` 和 `delay` 可嵌套，每层依次计时。子指令限于不持有推进权的命令，包含阻塞子指令的宏整条拒绝。
+- `--line`、编辑器预览和导出从块内源行开始时，统一从该块开头执行。
+- 离线导出的选项行号指向剧情行行首。beat 含老师回复时，从 `beat:` 所在行配置回复，等块内子命令全部执行后开始计选择等待时间。
+
+- 点击、快捷键、滚轮和快进都从剧情行进入后的下一帧起响应。跳章跳到已装载剧本的跳过位置，并取消在途的换稿或预览启动。
+- `bookmark` 注册本地书签后立即推进。回到同一书签时会生成新的入行序号。
 
 ### 7.5 官方结局 (`end`)
+
+离线导出的尾长从结尾触发帧起算。即使设为 0 秒，也会保留完整的 `end finish` 或 `end continue` 动画。
 
 | 指令语法 | 总时长 | 演出细节 |
 | :--- | ---: | :--- |

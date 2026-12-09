@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -15,29 +15,12 @@ namespace ArisStudio
     {
         public void ApplyHotPreview(string scriptName, string rawContent, int targetLine)
         {
-            if (cliAutoStartCoroutine != null)
-            {
-                StopCoroutine(cliAutoStartCoroutine);
-                cliAutoStartCoroutine = null;
-            }
-
-            if (hotPreviewCoroutine != null)
-            {
-                StopCoroutine(hotPreviewCoroutine);
-                hotPreviewCoroutine = null;
-            }
-
-            cliAutoStartPending = false;
-            cliAutoEnablePending = false;
-            cliStartLinePending = 0;
-            cliStartTargetPending = null;
             ClearPendingDelayedCues();
-            scheduleSessionVersion++;
+            CancelScenarioLine();
+            InvalidateScenarioStartup();
+            hasReachedEndCommand = false;
 
             isPlaying = false;
-            isWaiting = false;
-            waitTimer = 0f;
-            waitSeconds = 0f;
             isWaitingL2dTimeline = false;
             isWaitingScenarioVideo = false;
             isSelecting = false;
@@ -56,15 +39,7 @@ namespace ArisStudio
             }
             SyncAutoButtonUi(false);
 
-            if (textArea != null)
-            {
-                if (isTyping)
-                {
-                    textArea.PlayAllText();
-                }
-                SetTextAreaVisibleImmediate(false);
-            }
-            isTyping = false;
+            SetTextAreaVisibleImmediate(false);
 
             selectButton?.Initialize();
             if (label != null) label.gameObject.SetActive(false);
@@ -104,6 +79,9 @@ namespace ArisStudio
             var processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
             textsData = processed.ExpandedLines ?? Array.Empty<string>();
             textsLength = textsData.Length;
+            scenarioLines = processed.ScenarioLines;
+            ScenarioScriptVersion++;
+            totalSourceLines = rawLines.Length;
             expandedToSourceLine = processed.ExpandedToSourceLine ?? Array.Empty<int>();
 
             if (processed.Diagnostics != null && processed.Diagnostics.Count > 0)
@@ -125,23 +103,8 @@ namespace ArisStudio
             }
 
             var clampedTargetLine = targetLine > 0 ? targetLine : 1;
-            var jumpIdx = -1;
-            for (var i = 0; i < textsLength; i++)
-            {
-                var srcLine = GetSourceLineNumber(i);
-                if (srcLine >= clampedTargetLine)
-                {
-                    jumpIdx = i;
-                    break;
-                }
-            }
-
-            if (jumpIdx < 0)
-            {
-                jumpIdx = textsLength - 1;
-            }
-
-            jumpIdx = Mathf.Clamp(jumpIdx, 0, textsLength - 1);
+            var jumpIdx = ResolveScenarioSourceLine(clampedTargetLine);
+            if (jumpIdx < 0) jumpIdx = GetScenarioLine(textsLength - 1).Start;
             runLineNumber = jumpIdx;
             UpdateCurrentSourceLineNumber(jumpIdx, clampedTargetLine);
 
@@ -181,42 +144,17 @@ namespace ArisStudio
                 ReplayStageStateBeforeLine(jumpIdx);
             }
 
-            var targetSrcLine = GetSourceLineNumber(jumpIdx);
             runLineNumber = jumpIdx;
             UpdateCurrentSourceLineNumber(jumpIdx, fallbackLine);
             ApplyDialogueDisplayMode();
-            isPlaying = true;
-
-            if (targetSrcLine > 0)
-            {
-                var guard = 0;
-                while (runLineNumber < textsLength &&
-                       GetSourceLineNumber(runLineNumber) == targetSrcLine &&
-                       isPlaying &&
-                       !isWaiting &&
-                       !isWaitingL2dTimeline &&
-                       !isWaitingScenarioVideo &&
-                       !isTyping &&
-                       (subtitleOverlay == null || !subtitleOverlay.IsTyping) &&
-                       !isSelecting &&
-                       !isBanner &&
-                       guard < MaxCommandsPerFrame)
-                {
-                    RunText(textsData[runLineNumber].Trim());
-                    guard++;
-                }
-                isPlaying = false;
-                currentSourceLineNumber = targetSrcLine;
-            }
-            else
-            {
-                RunText(textsData[runLineNumber].Trim());
-                isPlaying = false;
-            }
+            BeginScenarioLine(standalonePreview: true);
+            ExecuteScenarioLineCommands(MaxCommandsPerFrame);
         }
 
         private void ReplayStageStateBeforeLine(int exclusiveEndIndex)
         {
+            CancelScenarioLine();
+            if (exclusiveEndIndex < textsLength) exclusiveEndIndex = GetScenarioLine(exclusiveEndIndex).Start;
             if (textsData == null || exclusiveEndIndex <= 0)
             {
                 return;
@@ -233,43 +171,32 @@ namespace ArisStudio
                 ? compiledScript.ComputeReplayPathBefore(limit)
                 : null;
             var stepCount = replayIndices != null ? replayIndices.Count : limit;
-
+            var visitedRows = new HashSet<int>();
             for (var step = 0; step < stepCount; step++)
             {
-                var i = replayIndices != null ? replayIndices[step] : step;
-                if (i < 0 || i >= limit) continue;
-
-                var rawLine = textsData[i];
-                if (string.IsNullOrWhiteSpace(rawLine))
+                var index = replayIndices != null ? replayIndices[step] : step;
+                if (index < 0 || index >= limit) continue;
+                var row = GetScenarioLine(index);
+                if (!visitedRows.Add(row.Start)) continue;
+                for (var i = row.Start; i < row.End && i < limit; i++)
                 {
-                    continue;
-                }
-
-                var trimmed = rawLine.Trim();
-                if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (trimmed.StartsWith("=", StringComparison.Ordinal))
-                {
-                    pendingL2dTalk = null;
-                    continue;
-                }
-
-                var tokens = CommandTokenizer.SplitValues(trimmed);
-                if (tokens.Length == 0)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, 0);
-                }
-                catch (Exception e)
-                {
-                    Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
+                    var trimmed = textsData[i].Trim();
+                    if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
+                    if (trimmed.StartsWith("=", StringComparison.Ordinal))
+                    {
+                        pendingL2dTalk = null;
+                        continue;
+                    }
+                    var tokens = CommandTokenizer.SplitValues(trimmed);
+                    if (tokens.Length == 0) continue;
+                    try
+                    {
+                        ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
+                    }
                 }
             }
 
@@ -284,20 +211,12 @@ namespace ArisStudio
             }
         }
 
-        // Matches ScriptPreprocessor's delayed-wrapper expansion depth; deeper nesting is dropped.
-        private const int MaxReplayDelayedNesting = 4;
-
         // Replays one already-tokenized source line onto the persistent stage state.
-        // Delayed wrappers (`at <sec> <inner>` / `delay <sec> <inner>`, possibly nested) recurse
-        // back into this dispatcher, so a hot-preview jump keeps every persistent change a delayed
-        // cue would have made; transient cues (se / voice / cam / transition / video / wait ...)
-        // stay skipped exactly as in the non-delayed replay path.
         private void ReplayStageStateLine(
             string trimmed,
             string[] tokens,
             List<string> fxReplayCommands,
-            ref string pendingL2dTalk,
-            int delayedNestingDepth)
+            ref string pendingL2dTalk)
         {
             if (TryExtractZmcAnchor(tokens[0], out _))
             {
@@ -429,18 +348,26 @@ namespace ArisStudio
                 case "video":
                     if (tokens.Length >= 2 && tokens[1].Equals("play", StringComparison.OrdinalIgnoreCase))
                     {
-                        soundFactory?.StopForScenarioVideo();
-                        bgSprFactory?.StopActiveTalkVoice();
+                        StopAudioForScenarioVideo();
+                        pendingL2dTalk = null;
                     }
+                    break;
+
+                case "timeline":
+                case "timelinens":
+                case "touch":
+                case "question":
                     break;
 
                 case "at":
                 case "delay":
-                    // `at <sec> <inner>` / `delay <sec> <inner>` are deferred wrappers, not stage state.
-                    // Unwrap them and re-dispatch the inner command so a hot-preview jump past a
-                    // delayed persistent change (`at 0.3 s aru state 05`, `at 0.5 fx show rain`,
-                    // `delay 0.2 bgm play ...`) still lands on the state live playback would have.
-                    ReplayDelayedSubCommands(trimmed, fxReplayCommands, ref pendingL2dTalk, delayedNestingDepth);
+                    if (ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var subCommand) &&
+                        !ScenarioAdvanceRules.IsForbiddenDelayedCommand(subCommand))
+                    {
+                        var subTokens = CommandTokenizer.SplitValues(subCommand);
+                        if (subTokens.Length > 0)
+                            ReplayStageStateLine(subCommand, subTokens, fxReplayCommands, ref pendingL2dTalk);
+                    }
                     break;
 
                 case "fx":
@@ -459,98 +386,6 @@ namespace ArisStudio
                     break;
             }
         }
-
-        private void ReplayDelayedSubCommands(
-            string trimmed,
-            List<string> fxReplayCommands,
-            ref string pendingL2dTalk,
-            int delayedNestingDepth)
-        {
-            if (delayedNestingDepth >= MaxReplayDelayedNesting)
-            {
-                return;
-            }
-
-            if (!TrySplitReplayDelayedCommand(trimmed, out var subCommand))
-            {
-                return;
-            }
-
-            if (IsBlockedDelayedSubCommand(subCommand))
-            {
-                // Same guard rail as live playback: flow-control / blocking sub commands are
-                // rejected inside at/delay, so replay must not apply them either.
-                return;
-            }
-
-            var subTokens = CommandTokenizer.SplitValues(subCommand);
-            if (subTokens.Length == 0)
-            {
-                return;
-            }
-
-            ReplayStageStateLine(subCommand, subTokens, fxReplayCommands, ref pendingL2dTalk, delayedNestingDepth + 1);
-        }
-
-        // Mirrors ScriptPreprocessor.TrySplitDelayedCommand for already-expanded script lines:
-        // splits `<at|delay> <sec> <inner>`, and rejects malformed wrappers defensively so a
-        // typo like `at` or `at 0.3` can never be replayed as if it were stage state.
-        private static bool TrySplitReplayDelayedCommand(string line, out string subCommand)
-        {
-            subCommand = string.Empty;
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                return false;
-            }
-
-            var keywordEnd = 0;
-            while (keywordEnd < line.Length && !char.IsWhiteSpace(line[keywordEnd]))
-            {
-                keywordEnd++;
-            }
-
-            var keyword = line.Substring(0, keywordEnd);
-            if (!keyword.Equals("at", StringComparison.OrdinalIgnoreCase) &&
-                !keyword.Equals("delay", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var i = keywordEnd;
-            while (i < line.Length && char.IsWhiteSpace(line[i]))
-            {
-                i++;
-            }
-            if (i >= line.Length)
-            {
-                return false;
-            }
-
-            var secStart = i;
-            while (i < line.Length && !char.IsWhiteSpace(line[i]))
-            {
-                i++;
-            }
-
-            var secStr = line.Substring(secStart, i - secStart);
-            if (!float.TryParse(secStr, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-            {
-                return false;
-            }
-
-            while (i < line.Length && char.IsWhiteSpace(line[i]))
-            {
-                i++;
-            }
-            if (i >= line.Length)
-            {
-                return false;
-            }
-
-            subCommand = line.Substring(i).Trim();
-            return subCommand.Length > 0;
-        }
-
 
         private void ReplayFxCommands(List<string> fxCommands)
         {

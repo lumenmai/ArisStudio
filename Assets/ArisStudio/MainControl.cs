@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -135,19 +135,12 @@ namespace ArisStudio
             }
         }
 
-        private bool isWaiting;
-        private float waitTimer;
-        private float waitSeconds;
         private bool isWaitingL2dTimeline;
         private bool isWaitingScenarioVideo;
         private const string LastScriptPrefKey = "ArisStudio.LastScript";
 
         private int scheduleSessionVersion;
-        private bool cliAutoStartPending;
-        private bool cliAutoEnablePending;
-        private int cliStartLinePending;
-        private string cliStartTargetPending;
-        private Coroutine cliAutoStartCoroutine;
+        private Coroutine scenarioStartupCoroutine;
         private Coroutine hotPreviewCoroutine;
         private string lastCliScriptUri;
         private string lastCliScriptDisplayName;
@@ -161,7 +154,6 @@ namespace ArisStudio
         private volatile int currentSourceLineNumber;
         private int totalSourceLines;
         private bool hasReachedEndCommand;
-        private bool videoExportLoadFailed;
         private readonly Dictionary<string, string> loadedAssetSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public string CurrentScriptName => currentScriptName ?? string.Empty;
@@ -171,14 +163,19 @@ namespace ArisStudio
         public int TextsLength => textsLength;
         public bool IsPlaying => isPlaying;
         public bool IsTyping => isTyping || (subtitleOverlay != null && subtitleOverlay.IsTyping);
-        public bool IsWaiting => isWaiting;
+        public bool IsWaiting => activeScenarioLine?.Owner == ScenarioAdvanceOwner.Wait;
         public bool IsSelecting => isSelecting;
         public bool IsBanner => isBanner;
         public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
         public bool IsWaitingScenarioVideo => isWaitingScenarioVideo;
         public bool IsPreparingScenarioVideo => isWaitingScenarioVideo && videoFactory != null && videoFactory.IsPreparing;
         public bool HasReachedEndCommand => hasReachedEndCommand;
-        public bool VideoExportLoadFailed => videoExportLoadFailed;
+        internal int ScenarioEndingFrame { get; private set; }
+        internal float ScenarioEndingDuration => end != null ? end.LastTriggeredTotalDurationSeconds : 0f;
+        internal string VideoExportLoadError { get; private set; }
+        public bool VideoExportLoadFailed => !string.IsNullOrEmpty(VideoExportLoadError);
+        internal bool IsScenarioStartupPending =>
+            scenarioLoadInProgress || scenarioStartupCoroutine != null || hotPreviewCoroutine != null;
         public bool IsShowScriptOnSelection => optionShowScriptOnSelection;
         public bool IsUiMenuHiddenByScript => uiMenuHidden;
         public bool IsUiTextHiddenByScript => uiTextHidden;
@@ -319,11 +316,6 @@ namespace ArisStudio
                 autoSeconds = textArea.AutoSeconds;
             }
 
-            if (selectButton != null)
-            {
-                selectButton.OnOptionSelected += choiceText => dialogueLog?.AddChoice(choiceText);
-            }
-
             var shortcut = FindObjectOfType<OtherShortcut>(true);
             var settingMenu = FindObjectOfType<SettingMenu>(true);
             settingAreaGo = shortcut != null && shortcut.settingArea != null
@@ -423,7 +415,6 @@ namespace ArisStudio
         }
 
         public bool IsDialogueLogOpen => dialogueLog != null && dialogueLog.IsOpen;
-        private bool IsPendingStartupReplay => cliAutoStartPending || cliAutoStartCoroutine != null || hotPreviewCoroutine != null;
         public void OpenDialogueLog()
         {
             if (VideoExportController.IsActive) return;
@@ -438,156 +429,19 @@ namespace ArisStudio
 
         private void Update()
         {
-            if (IsPendingStartupReplay)
+            if (IsScenarioStartupPending) return;
+
+            var remaining = MaxCommandsPerFrame;
+            if (activeScenarioLine?.Executing == true)
+                remaining -= ExecuteScenarioLineCommands(remaining);
+            CheckScenarioLineCompletion();
+            if (HasActiveScenarioLine && !CommitScenarioLine()) return;
+
+            while (isPlaying && runLineNumber < textsLength && remaining > 0)
             {
-                autoAdvanceAt = null;
-                isPlaying = false;
-                return;
-            }
-
-            if (isWaitingScenarioVideo)
-            {
-                autoAdvanceAt = null;
-                if (videoFactory != null && videoFactory.HasActiveTransition) return;
-                isWaitingScenarioVideo = false;
-                isPlaying = true;
-            }
-
-            if (isWaiting)
-            {
-                autoAdvanceAt = null;
-                isPlaying = false;
-
-                waitTimer += Time.deltaTime;
-                if (waitTimer < waitSeconds) return;
-
-                isWaiting = false;
-                waitTimer = 0;
-                isPlaying = true;
-                return;
-            }
-
-            if (isWaitingL2dTimeline)
-            {
-                autoAdvanceAt = null;
-                isPlaying = false;
-
-                if (bgSprFactory == null || !bgSprFactory.IsAnyTimelinePlaying())
-                {
-                    isWaitingL2dTimeline = false;
-                    isPlaying = true;
-                }
-                return;
-            }
-
-            if (isTyping || (subtitleOverlay != null && subtitleOverlay.IsTyping))
-            {
-                autoAdvanceAt = null;
-                return;
-            }
-
-            if (isSelecting)
-            {
-                autoAdvanceAt = null;
-                isPlaying = false;
-                return;
-            }
-
-            if (isBanner)
-            {
-                autoAdvanceAt = null;
-                if (isBannerClosing)
-                {
-                    if (banner == null || !banner.HasActiveTransition)
-                    {
-                        isBannerClosing = false;
-                        isBanner = false;
-                        isPlaying = true;
-                        // Fall through so the first post-banner command executes immediately after the 0.5s fade-out.
-                    }
-                    else if (isPlaying)
-                    {
-                        // Second click during 0.5s fade-out snaps banner close cleanly without click penetration.
-                        banner.CloseBannerImmediate();
-                        isBannerClosing = false;
-                        isBanner = false;
-                        isPlaying = true;
-                    }
-                    else
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    if (isPlaying)
-                    {
-                        isPlaying = false;
-                        if (banner != null)
-                        {
-                            banner.CloseBanner();
-                            isBannerClosing = banner.HasActiveTransition;
-                        }
-                        if (!isBannerClosing)
-                        {
-                            isBanner = false;
-                            isPlaying = true;
-                        }
-                        return;
-                    }
-
-                    if (isAuto && banner != null && banner.IsIntroFinished && !banner.IsAutoClosing)
-                    {
-                        banner.CloseBanner();
-                        isBannerClosing = banner.HasActiveTransition;
-                        if (!isBannerClosing)
-                        {
-                            isBanner = false;
-                            isPlaying = true;
-                        }
-                        return;
-                    }
-
-                    return;
-                }
-            }
-
-            if (isPlaying)
-            {
-                autoAdvanceAt = null;
-            }
-            else if (isAuto)
-            {
-                var now = VideoExportController.IsActive ? Time.timeAsDouble : Time.realtimeSinceStartupAsDouble;
-                if (!autoAdvanceAt.HasValue && (soundFactory == null || !soundFactory.IsScenarioVoicePlaying))
-                {
-                    autoAdvanceAt = now + autoSeconds;
-                }
-                if (autoAdvanceAt.HasValue && now >= autoAdvanceAt.Value)
-                {
-                    autoAdvanceAt = null;
-                    StopPreviousBeatVoice();
-                    isPlaying = true;
-                }
-            }
-
-            if (!isPlaying) return;
-
-            var executed = 0;
-            while (isPlaying &&
-                   !isWaiting &&
-                   !isWaitingL2dTimeline &&
-                   !isWaitingScenarioVideo &&
-                   !isTyping &&
-                   (subtitleOverlay == null || !subtitleOverlay.IsTyping) &&
-                   !isSelecting &&
-                   !isBanner &&
-                   !IsPendingStartupReplay &&
-                   executed < MaxCommandsPerFrame &&
-                   runLineNumber < textsLength)
-            {
-                RunText(textsData[runLineNumber].Trim());
-                executed++;
+                BeginScenarioLine();
+                remaining -= ExecuteScenarioLineCommands(remaining);
+                if (!CommitScenarioLine()) break;
             }
         }
 
@@ -643,57 +497,70 @@ namespace ArisStudio
             if (isAuto != b) autoAdvanceAt = null;
             isAuto = b;
             selectButton?.NotifyAutoStateChanged(isAuto, autoSelectEnabled && !VideoExportController.IsActive);
+            if (isAuto) StartScenarioPlaybackIfIdle();
             debugConsole.PrintLog($"Auto {(isAuto ? "On" : "Off")}");
         }
 
         public void SetPlay()
         {
-            if (IsDialogueLogOpen || IsPendingStartupReplay || IsTopBarPopupOpen)
-            {
+            if (VideoExportController.IsActive || IsDialogueLogOpen || IsScenarioStartupPending || IsTopBarPopupOpen)
                 return;
-            }
+            HandleScenarioInput(false);
+        }
 
-            if (end != null && end.IsPlayingSequence)
-            {
-                // Official End sequence locks normal click advance; Ctrl FastForwardStep can still snap it.
-                return;
-            }
-
-            if (isWaitingScenarioVideo)
-            {
-                videoFactory?.SnapActiveTransitionsToEnd();
-                return;
-            }
-
-            if (isWaitingL2dTimeline)
-            {
-                bgSprFactory?.SkipActiveTimeline();
-                isWaitingL2dTimeline = false;
+        private void StartScenarioPlaybackIfIdle()
+        {
+            if (!IsScenarioStartupPending && !HasActiveScenarioLine &&
+                !hasReachedEndCommand && runLineNumber < textsLength)
                 isPlaying = true;
+        }
+
+        private void HandleScenarioInput(bool fastForward)
+        {
+            var line = activeScenarioLine;
+            if (line == null)
+            {
+                StartScenarioPlaybackIfIdle();
                 return;
             }
+            if (line.Executing || line.PendingCause.HasValue || line.EnteredFrame == Time.frameCount) return;
 
-            if (isTyping)
+            switch (line.Owner)
             {
-                textArea.PlayAllText();
-                return;
+                case ScenarioAdvanceOwner.Manual:
+                case ScenarioAdvanceOwner.Text:
+                    if (IsScenarioTextTyping)
+                    {
+                        if (isTyping) textArea?.PlayAllText();
+                        if (subtitleOverlay != null && subtitleOverlay.IsTyping) subtitleOverlay.CompleteTyping();
+                        if (!fastForward) return;
+                    }
+                    FlushPendingDelayedCues();
+                    SnapActiveStageTransitions();
+                    TryCompleteScenarioLine(line.Token, fastForward ? ScenarioAdvanceCause.FastForward : ScenarioAdvanceCause.Input);
+                    break;
+                case ScenarioAdvanceOwner.Title:
+                    CloseScenarioTitle(line.Token, fastForward);
+                    break;
+                case ScenarioAdvanceOwner.Video:
+                    videoFactory?.SnapActiveTransitionsToEnd();
+                    break;
+                case ScenarioAdvanceOwner.L2d:
+                    bgSprFactory?.SkipActiveTimeline();
+                    TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.L2dComplete);
+                    break;
+                case ScenarioAdvanceOwner.Transition when fastForward:
+                    transitionController?.SnapActiveTransitionsToEnd();
+                    break;
+                case ScenarioAdvanceOwner.Wait when fastForward:
+                    FlushPendingDelayedCues();
+                    SnapActiveStageTransitions();
+                    TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.FastForward);
+                    break;
+                case ScenarioAdvanceOwner.End when fastForward:
+                    end?.SnapActiveTransitionsToEnd();
+                    break;
             }
-
-            if (subtitleOverlay != null && subtitleOverlay.IsTyping)
-            {
-                subtitleOverlay.CompleteTyping();
-                return;
-            }
-
-            if (!isBanner)
-            {
-                FlushPendingDelayedCues();
-                SnapActiveStageTransitions(includeEnding: false);
-            }
-
-            StopPreviousBeatVoice();
-            isPlaying = true;
-            // debugConsole.PrintLog("Play Once");
         }
 
         public void SnapActiveStageTransitions(bool includeEnding = false)
@@ -722,6 +589,13 @@ namespace ArisStudio
             {
                 subtitleOverlay.Clear();
             }
+        }
+
+        private void StopAudioForScenarioVideo()
+        {
+            soundFactory?.StopForScenarioVideo();
+            bgSprFactory?.StopActiveTalkVoice();
+            voiceTriggeredInCurrentBeat = false;
         }
 
         private void StopPreviousBeatVoice()
@@ -760,72 +634,9 @@ namespace ArisStudio
 
         public void FastForwardStep()
         {
-            if (IsDialogueLogOpen || isSelecting || IsPendingStartupReplay || IsTopBarPopupOpen)
-            {
+            if (VideoExportController.IsActive || IsDialogueLogOpen || IsScenarioStartupPending || IsTopBarPopupOpen)
                 return;
-            }
-
-            if (end != null && end.IsPlayingSequence)
-            {
-                end.SnapActiveTransitionsToEnd();
-                return;
-            }
-
-            FlushPendingDelayedCues();
-            SnapActiveStageTransitions(includeEnding: false);
-
-            if (isBanner)
-            {
-                if (banner != null)
-                {
-                    banner.CloseBannerImmediate();
-                }
-                isBannerClosing = false;
-                isBanner = false;
-                isPlaying = true;
-                return;
-            }
-
-            if (isWaitingL2dTimeline)
-            {
-                bgSprFactory?.SkipActiveTimeline();
-                isWaitingL2dTimeline = false;
-                isPlaying = true;
-                return;
-            }
-
-            if (isWaiting)
-            {
-                isWaiting = false;
-                waitTimer = 0f;
-                isPlaying = true;
-                return;
-            }
-
-            if (subtitleOverlay != null && subtitleOverlay.IsTyping)
-            {
-                subtitleOverlay.CompleteTyping();
-                StopPreviousBeatVoice();
-                isPlaying = true;
-                return;
-            }
-
-            if (isTyping)
-            {
-                if (textArea != null)
-                {
-                    textArea.PlayAllText();
-                }
-                else
-                {
-                    isTyping = false;
-                }
-                StopPreviousBeatVoice();
-                isPlaying = true;
-                return;
-            }
-
-            SetPlay();
+            HandleScenarioInput(true);
         }
 
         public void SetTyping(bool b)
@@ -863,67 +674,68 @@ namespace ArisStudio
             currentSourceLineNumber = src > 0 ? src : (fallbackLine > 0 ? fallbackLine : 0);
         }
 
-        public void SetSelect(string tName)
+        internal void SetSelect(ScenarioLineToken token, string targetName, string choiceText)
         {
-            if (string.IsNullOrEmpty(tName) || !targetList.TryGetValue(tName, out var targetLine))
-            {
-                var msg = $"{FormatCurrentSourceLinePrefix()}Target not found for selection: '{tName}'";
-                Debug.LogWarning(msg);
-                debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
-                isSelecting = false;
-                isPlaying = true;
+            if (!TryGetActiveScenarioLine(token, out var line) || line.Owner != ScenarioAdvanceOwner.Selection)
                 return;
+
+            if (!string.IsNullOrEmpty(targetName) && targetList.TryGetValue(targetName, out var targetLine))
+            {
+                // A sensei reply expands to a button and an internal label. The whole row has
+                // already executed by the time a reply is selected, including commands after it.
+                if (targetName.StartsWith("__sensei_", StringComparison.OrdinalIgnoreCase) &&
+                    targetLine > line.Info.Start && targetLine < line.Info.End)
+                    targetLine = line.Info.End;
+
+                if (TryCompleteScenarioLine(token, ScenarioAdvanceCause.Selection, targetLine))
+                {
+                    line.OnCommitted = () =>
+                    {
+                        if (!string.IsNullOrEmpty(choiceText)) dialogueLog?.AddChoice(choiceText);
+                        debugConsole?.PrintLog($"Select: <color=lime>{targetName}</color>");
+                    };
+                }
+                if (IsScenarioLineDestination(targetLine)) return;
             }
 
-            runLineNumber = targetLine;
-            UpdateCurrentSourceLineNumber(targetLine, currentSourceLineNumber);
-            StopPreviousBeatVoice();
-            isSelecting = false;
-            isPlaying = true;
-            debugConsole?.PrintLog($"Select: <color=lime>{tName}</color>");
+            var msg = $"[Script L{line.Info.SourceStart}] Target not found for selection: '{targetName}'";
+            Debug.LogWarning(msg);
+            debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
+            TryCompleteScenarioLine(token, ScenarioAdvanceCause.SelectionUnavailable);
         }
 
         # endregion
 
-        // ReSharper disable Unity.PerformanceAnalysis
         public void RunText(string text)
+        {
+            // The debug console can run stage commands without moving the scenario cursor.
+            if (!ScenarioAdvanceRules.IsForbiddenDelayedCommand(text.Trim())) ExecuteScenarioCommand(text, fromScript: false);
+        }
+
+        private void ExecuteScenarioCommand(string text, bool fromScript = true)
         {
             UpdateCurrentSourceLineNumber(runLineNumber, currentSourceLineNumber);
             try
             {
-                ParseTextIntoCommand(text);
+                ParseTextIntoCommand(text, fromScript);
             }
             catch (Exception e)
             {
                 var prefix = FormatCurrentSourceLinePrefix();
                 debugConsole?.PrintLog($"{prefix}{e.Message}");
-                if (!string.IsNullOrEmpty(prefix))
-                {
-                    Debug.LogError($"{prefix}Exception while running '{text}': {e}");
-                }
-                else
-                {
-                    Debug.LogException(e);
-                }
-            }
-            finally
-            {
-                runLineNumber++;
+                Debug.LogError($"{prefix}Exception while running '{text}': {e}");
             }
         }
 
         public void LoadTextData()
         {
-            cliStartLinePending = 0;
-            cliStartTargetPending = null;
             var rawInput = loadTxtInputField != null ? loadTxtInputField.text : string.Empty;
             var trimmed = (rawInput ?? string.Empty).Trim().Trim('"');
 
             if (!string.IsNullOrEmpty(lastCliScriptUri) &&
                 string.Equals(trimmed, lastCliScriptDisplayName, StringComparison.Ordinal))
             {
-                currentScriptName = lastCliScriptDisplayName ?? string.Empty;
-                StartCoroutine(SetTextData(lastCliScriptUri));
+                StartCoroutine(SetTextData(lastCliScriptUri, scriptName: lastCliScriptDisplayName));
                 return;
             }
 
@@ -934,7 +746,6 @@ namespace ArisStudio
             {
                 lastExternalScriptUri = null;
                 lastExternalScriptPath = null;
-                currentScriptName = string.Empty;
                 StartCoroutine(SetTextData(Path.Combine(textDataPath ?? string.Empty, ".txt")));
                 return;
             }
@@ -943,8 +754,8 @@ namespace ArisStudio
                 !string.IsNullOrEmpty(lastExternalScriptPath) &&
                 string.Equals(trimmed, lastExternalScriptPath, StringComparison.OrdinalIgnoreCase))
             {
-                currentScriptName = Path.GetFileNameWithoutExtension(lastExternalScriptPath) ?? string.Empty;
-                StartCoroutine(SetTextData(lastExternalScriptUri, true, lastExternalScriptPath));
+                StartCoroutine(SetTextData(lastExternalScriptUri, true, lastExternalScriptPath,
+                    Path.GetFileNameWithoutExtension(lastExternalScriptPath)));
                 return;
             }
 
@@ -956,15 +767,13 @@ namespace ArisStudio
                     var uri = new Uri(fullPath).AbsoluteUri;
                     lastExternalScriptPath = fullPath;
                     lastExternalScriptUri = uri;
-                    currentScriptName = Path.GetFileNameWithoutExtension(fullPath) ?? string.Empty;
-                    StartCoroutine(SetTextData(uri, true, fullPath));
+                    StartCoroutine(SetTextData(uri, true, fullPath, Path.GetFileNameWithoutExtension(fullPath)));
                 }
                 else
                 {
                     lastExternalScriptUri = null;
                     lastExternalScriptPath = null;
-                    currentScriptName = Path.GetFileNameWithoutExtension(trimmed) ?? string.Empty;
-                    StartCoroutine(SetTextData(trimmed));
+                    StartCoroutine(SetTextData(trimmed, scriptName: Path.GetFileNameWithoutExtension(trimmed)));
                 }
 
                 return;
@@ -982,18 +791,17 @@ namespace ArisStudio
                 var uri = new Uri(fullPath).AbsoluteUri;
                 lastExternalScriptPath = fullPath;
                 lastExternalScriptUri = uri;
-                currentScriptName = Path.GetFileNameWithoutExtension(fullPath) ?? string.Empty;
-                StartCoroutine(SetTextData(uri, true, fullPath));
+                StartCoroutine(SetTextData(uri, true, fullPath, Path.GetFileNameWithoutExtension(fullPath)));
                 return;
             }
 
             lastExternalScriptUri = null;
             lastExternalScriptPath = null;
-            currentScriptName = relativeName ?? string.Empty;
-            StartCoroutine(SetTextData(txtRootCandidate, true, relativeName));
+            StartCoroutine(SetTextData(txtRootCandidate, true, relativeName, relativeName));
         }
 
-        private void LoadTextData(string txtName)
+        private void LoadTextData(string txtName, ScenarioPlaybackIntent playback = ScenarioPlaybackIntent.WhenAuto,
+            int startLine = 0, string startTarget = null, string changeSource = null)
         {
             lastCliScriptUri = null;
             lastCliScriptDisplayName = null;
@@ -1004,14 +812,12 @@ namespace ArisStudio
                 string.IsNullOrEmpty(textDataPath) ||
                 !SafePathResolver.TryResolveUnderRoot(textDataPath, $"{relativeName}.txt", out var resolvedScriptPath))
             {
-                var errMsg = $"Rejected unsafe or invalid ChangeTxt script path: '{txtName}'";
-                Debug.LogWarning(errMsg);
-                debugConsole?.PrintLog($"<color=red>{errMsg}</color>");
+                ReportScenarioLoadError($"{changeSource}Rejected unsafe or invalid script path: '{txtName}'");
                 return;
             }
 
-            currentScriptName = relativeName;
-            StartCoroutine(SetTextData(resolvedScriptPath));
+            StartCoroutine(SetTextData(resolvedScriptPath, scriptName: relativeName, playback: playback,
+                startLine: startLine, startTarget: startTarget, changeSource: changeSource));
         }
 
         private void RestoreLastScriptInput()
@@ -1188,31 +994,22 @@ namespace ArisStudio
             {
                 SetAuto(true);
                 SyncAutoButtonUi(true);
-                cliAutoEnablePending = true;
             }
 
             if (string.IsNullOrWhiteSpace(scriptArg))
             {
-                cliAutoEnablePending = false;
-                cliStartLinePending = 0;
-                cliStartTargetPending = null;
                 return hasManagedPreview;
             }
 
             var cleaned = scriptArg.Trim().Trim('"');
             if (string.IsNullOrEmpty(cleaned))
             {
-                cliAutoEnablePending = false;
-                cliStartLinePending = 0;
-                cliStartTargetPending = null;
                 return hasManagedPreview;
             }
 
             // Close the startup Run/Settings panel immediately on frame 0 when a script is explicitly provided.
             CloseTransientPanels();
-            cliAutoStartPending = true;
-            cliStartLinePending = lineArg > 0 ? lineArg : 0;
-            cliStartTargetPending = !string.IsNullOrWhiteSpace(targetArg) ? targetArg.Trim().Trim('"') : null;
+            var startTarget = !string.IsNullOrWhiteSpace(targetArg) ? targetArg.Trim().Trim('"') : null;
 
             var scriptName = cleaned.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
                 ? cleaned.Substring(0, cleaned.Length - 4)
@@ -1225,12 +1022,12 @@ namespace ArisStudio
                 var displayName = Path.GetFileNameWithoutExtension(fullPath);
                 lastCliScriptUri = uri;
                 lastCliScriptDisplayName = displayName;
-                currentScriptName = displayName ?? string.Empty;
                 if (loadTxtInputField != null)
                 {
                     loadTxtInputField.text = displayName;
                 }
-                StartCoroutine(SetTextData(uri));
+                StartCoroutine(SetTextData(uri, scriptName: displayName, playback: ScenarioPlaybackIntent.Play,
+                    startLine: lineArg, startTarget: startTarget));
                 return true;
             }
 
@@ -1247,12 +1044,12 @@ namespace ArisStudio
                     var uri = new Uri(fullPath).AbsoluteUri;
                     lastCliScriptUri = uri;
                     lastCliScriptDisplayName = scriptName;
-                    currentScriptName = scriptName ?? string.Empty;
                     if (loadTxtInputField != null)
                     {
                         loadTxtInputField.text = scriptName;
                     }
-                    StartCoroutine(SetTextData(uri));
+                    StartCoroutine(SetTextData(uri, scriptName: scriptName, playback: ScenarioPlaybackIntent.Play,
+                        startLine: lineArg, startTarget: startTarget));
                     return true;
                 }
             }
@@ -1261,49 +1058,72 @@ namespace ArisStudio
             {
                 loadTxtInputField.text = scriptName;
             }
-            LoadTextData(scriptName);
+            LoadTextData(scriptName, ScenarioPlaybackIntent.Play, lineArg, startTarget);
             return true;
         }
 
-        private IEnumerator SetTextData(string textPath, bool saveLastScript = false, string scriptMemoryValue = null)
+        private enum ScenarioPlaybackIntent
         {
-            if (cliAutoStartCoroutine != null)
+            WhenAuto,
+            Play,
+            PrepareExport
+        }
+
+        private void ReportScenarioLoadError(string message)
+        {
+            VideoExportLoadError = message;
+            Debug.LogWarning(message);
+            debugConsole?.PrintLog($"<color=red>{message}</color>");
+        }
+
+        private void InvalidateScenarioStartup()
+        {
+            scheduleSessionVersion++;
+            scenarioLoadInProgress = false;
+            if (scenarioStartupCoroutine != null)
             {
-                StopCoroutine(cliAutoStartCoroutine);
-                cliAutoStartCoroutine = null;
+                StopCoroutine(scenarioStartupCoroutine);
+                scenarioStartupCoroutine = null;
             }
             if (hotPreviewCoroutine != null)
             {
                 StopCoroutine(hotPreviewCoroutine);
                 hotPreviewCoroutine = null;
             }
-            ClearPendingDelayedCues();
+        }
 
-            var expectedSession = ++scheduleSessionVersion;
+        private IEnumerator SetTextData(string textPath, bool saveLastScript = false, string scriptMemoryValue = null,
+            string scriptName = null, ScenarioPlaybackIntent playback = ScenarioPlaybackIntent.WhenAuto,
+            int startLine = 0, string startTarget = null, string changeSource = null)
+        {
+            ClearPendingDelayedCues();
+            CancelScenarioLine();
+            InvalidateScenarioStartup();
+            isPlaying = false;
+            scenarioLoadInProgress = true;
+            VideoExportLoadError = null;
+            var expectedSession = scheduleSessionVersion;
             var requestUri = textPath;
             if (!string.IsNullOrEmpty(requestUri) &&
                 !requestUri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                 !requestUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
                 !requestUri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(requestUri))
+                Path.IsPathRooted(requestUri))
             {
                 requestUri = new Uri(Path.GetFullPath(requestUri)).AbsoluteUri;
             }
             using (var www = UnityWebRequest.Get(requestUri))
             {
+                www.timeout = 15;
                 yield return www.SendWebRequest();
                 if (expectedSession != scheduleSessionVersion)
                 {
                     yield break;
                 }
+                scenarioLoadInProgress = false;
                 if (www.result != UnityWebRequest.Result.Success)
                 {
-                    videoExportLoadFailed = true;
-                    cliAutoStartPending = false;
-                    cliAutoEnablePending = false;
-                    cliStartLinePending = 0;
-                    cliStartTargetPending = null;
-                    debugConsole?.PrintLog($"<color=red>Load Text Data Failed: {textPath} ({www.error})</color>");
+                    ReportScenarioLoadError($"{changeSource}Load Text Data Failed: {scriptName ?? textPath} ({www.error})");
                     yield break;
                 }
 
@@ -1312,15 +1132,12 @@ namespace ArisStudio
                 textsData = processed.ExpandedLines;
                 textsLength = textsData.Length;
                 var sourceLineMap = processed.ExpandedToSourceLine ?? Array.Empty<int>();
-                var maxSrcLine = 0;
-                for (var idx = 0; idx < sourceLineMap.Length; idx++)
-                {
-                    if (sourceLineMap[idx] > maxSrcLine) maxSrcLine = sourceLineMap[idx];
-                }
-                totalSourceLines = maxSrcLine > 0 ? maxSrcLine : textsLength;
+                totalSourceLines = rawLines.Length;
                 hasReachedEndCommand = false;
-                videoExportLoadFailed = false;
+                currentScriptName = scriptName ?? string.Empty;
                 PreLoad(textsData, processed.ImplicitPreloadCommands, sourceLineMap);
+                scenarioLines = processed.ScenarioLines;
+                ScenarioScriptVersion++;
 
                 if (saveLastScript && !string.IsNullOrEmpty(scriptMemoryValue))
                 {
@@ -1340,65 +1157,43 @@ namespace ArisStudio
                     }
                 }
 
-                var pendingCliTarget = cliStartTargetPending;
-                var pendingCliLine = cliStartLinePending;
-                cliStartTargetPending = null;
-                cliStartLinePending = 0;
-                var hasCliJumpTarget = false;
-
-                if (!string.IsNullOrEmpty(pendingCliTarget))
+                if (!string.IsNullOrEmpty(startTarget))
                 {
-                    if (targetList.TryGetValue(pendingCliTarget, out var targetLineIndex))
+                    if (targetList.TryGetValue(startTarget, out var targetLineIndex))
                     {
                         runLineNumber = targetLineIndex;
-                        hasCliJumpTarget = targetLineIndex > 0;
-                        debugConsole?.PrintLog($"CLI Start Target: <color=lime>{pendingCliTarget}</color> (Line {targetLineIndex})");
+                        debugConsole?.PrintLog($"CLI Start Target: <color=lime>{startTarget}</color> (Line {targetLineIndex})");
                     }
                     else
                     {
-                        var msg = $"[ArisStudio] CLI --target '{pendingCliTarget}' not found in script.";
+                        var msg = $"[ArisStudio] CLI --target '{startTarget}' not found in script.";
                         Debug.LogWarning(msg);
                         debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
                     }
                 }
-                else if (pendingCliLine > 1 && expandedToSourceLine != null)
+                else if (startLine > 1 && expandedToSourceLine != null)
                 {
-                    var foundIndex = -1;
-                    for (var i = 0; i < expandedToSourceLine.Length; i++)
-                    {
-                        if (expandedToSourceLine[i] >= pendingCliLine)
-                        {
-                            foundIndex = i;
-                            break;
-                        }
-                    }
+                    var foundIndex = ResolveScenarioSourceLine(startLine);
 
                     if (foundIndex >= 0)
                     {
                         runLineNumber = foundIndex;
-                        hasCliJumpTarget = foundIndex > 0;
-                        debugConsole?.PrintLog($"CLI Start Line: <color=lime>L{pendingCliLine}</color> (Expanded {foundIndex})");
+                        debugConsole?.PrintLog($"CLI Start Line: <color=lime>L{startLine}</color> (Expanded {foundIndex})");
                     }
                     else
                     {
-                        var msg = $"[ArisStudio] CLI --line {pendingCliLine} exceeds script length.";
+                        var msg = $"[ArisStudio] CLI --line {startLine} exceeds script length.";
                         Debug.LogWarning(msg);
                         debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
                     }
                 }
 
-                if (cliAutoStartPending)
+                UpdateCurrentSourceLineNumber(runLineNumber, startLine);
+                if (playback == ScenarioPlaybackIntent.Play ||
+                    (playback == ScenarioPlaybackIntent.WhenAuto && isAuto))
                 {
-                    var enableAuto = cliAutoEnablePending;
-                    cliAutoStartPending = false;
-                    cliAutoEnablePending = false;
-                    UpdateCurrentSourceLineNumber(runLineNumber, pendingCliLine);
-                    cliAutoStartCoroutine = StartCoroutine(
-                        StartCliPlaybackRoutine(enableAuto, scheduleSessionVersion, runLineNumber, hasCliJumpTarget));
-                }
-                else
-                {
-                    UpdateCurrentSourceLineNumber(runLineNumber, pendingCliLine);
+                    scenarioStartupCoroutine = StartCoroutine(
+                        StartLoadedScenario(scheduleSessionVersion, runLineNumber, playback));
                 }
             }
         }
@@ -1465,16 +1260,12 @@ namespace ArisStudio
             SyncTextAreaAutoSecondsUi(autoSeconds);
             textArea?.SetTypingIntervalForExport(0.04f);
             hasReachedEndCommand = false;
-            videoExportLoadFailed = false;
-            cliAutoStartPending = false;
-            cliAutoEnablePending = false;
-            cliStartLinePending = 0;
-            cliStartTargetPending = null;
+            VideoExportLoadError = null;
 
             var fullPath = Path.GetFullPath(scriptPath);
             var uri = new Uri(fullPath).AbsoluteUri;
-            currentScriptName = Path.GetFileNameWithoutExtension(fullPath) ?? string.Empty;
-            StartCoroutine(SetTextData(uri));
+            StartCoroutine(SetTextData(uri, scriptName: Path.GetFileNameWithoutExtension(fullPath),
+                playback: ScenarioPlaybackIntent.PrepareExport));
         }
 
         public void BeginVideoExportPlayback(int startLine, bool hideUiMenu)
@@ -1487,15 +1278,7 @@ namespace ArisStudio
 
             if (startLine > 1 && expandedToSourceLine != null)
             {
-                var foundIndex = -1;
-                for (var i = 0; i < expandedToSourceLine.Length; i++)
-                {
-                    if (expandedToSourceLine[i] >= startLine)
-                    {
-                        foundIndex = i;
-                        break;
-                    }
-                }
+                var foundIndex = ResolveScenarioSourceLine(startLine);
                 if (foundIndex > 0)
                 {
                     runLineNumber = foundIndex;
@@ -1526,54 +1309,23 @@ namespace ArisStudio
             }
         }
 
-        private IEnumerator StartCliPlaybackRoutine(
-            bool enableAuto,
-            int expectedSessionVersion,
-            int expectedStartLine,
-            bool replayPreTargetState = false)
+        private IEnumerator StartLoadedScenario(int expectedSessionVersion, int startIndex, ScenarioPlaybackIntent playback)
         {
-            // Close DebugConsole and Settings panel so CLI-launched stories start directly in player view.
-            CloseTransientPanels();
-            if (enableAuto)
-            {
-                SyncAutoButtonUi(true);
-            }
-
-            // Wait until all preloaded Spr/BG/Audio/L2D assets have actually finished loading
-            // (not just a fixed short timer), preventing black-screen jumps on cold start.
             yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, 5.0f);
-            cliAutoStartCoroutine = null;
+            if (expectedSessionVersion != scheduleSessionVersion) yield break;
 
-            if (expectedSessionVersion != scheduleSessionVersion)
-            {
-                yield break;
-            }
+            scenarioStartupCoroutine = null;
+            if (playback == ScenarioPlaybackIntent.WhenAuto && !isAuto) yield break;
 
-            if (enableAuto)
-            {
-                SetAuto(true);
-                SyncAutoButtonUi(true);
-            }
-
-            if (runLineNumber == expectedStartLine &&
-                !isPlaying &&
-                !isBanner &&
-                !isSelecting &&
-                !isWaiting &&
-                !isWaitingL2dTimeline &&
-                !isTyping)
-            {
-                if (replayPreTargetState && expectedStartLine > 0)
-                {
-                    ReplayStageStateBeforeLine(expectedStartLine);
-                }
-
-                isPlaying = true;
-            }
+            CloseTransientPanels();
+            if (startIndex > 0) ReplayStageStateBeforeLine(startIndex);
+            StartScenarioPlaybackIfIdle();
         }
 
         private void Initialize()
         {
+            CancelScenarioLine();
+            scenarioLines = Array.Empty<ScenarioLineInfo>();
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;
             voiceTriggeredInCurrentBeat = false;
@@ -1617,22 +1369,9 @@ namespace ArisStudio
             isSelecting = false;
             isBanner = false;
             isBannerClosing = false;
-            isWaiting = false;
-            waitTimer = 0f;
             isWaitingL2dTimeline = false;
             isWaitingScenarioVideo = false;
-            if (cliAutoStartCoroutine != null)
-            {
-                StopCoroutine(cliAutoStartCoroutine);
-                cliAutoStartCoroutine = null;
-            }
-            if (hotPreviewCoroutine != null)
-            {
-                StopCoroutine(hotPreviewCoroutine);
-                hotPreviewCoroutine = null;
-            }
-
-            scheduleSessionVersion++;
+            InvalidateScenarioStartup();
 
             debugConsole.PrintLog("\n<color=orange>Initialize</color>");
         }
@@ -1651,7 +1390,7 @@ namespace ArisStudio
             return false;
         }
 
-        private void ParseTextIntoCommand(string text)
+        private void ParseTextIntoCommand(string text, bool fromScript = true, string delayedSourcePrefix = null)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -1664,11 +1403,7 @@ namespace ArisStudio
                 return;
             }
 
-            if (trimmed.StartsWith("=", StringComparison.Ordinal))
-            {
-                isPlaying = false;
-                return;
-            }
+            if (trimmed.StartsWith("=", StringComparison.Ordinal)) return;
 
             var l = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             if (l.Length == 0)
@@ -1688,6 +1423,8 @@ namespace ArisStudio
                     case "load":
                     case "char":
                     case "target":
+                    case "next":
+                    case "wait":
                         break;
 
                     case "bookmark":
@@ -1711,8 +1448,7 @@ namespace ArisStudio
                         if (bookmarkList.TryGetValue(bookmarkId, out var bookmarkLine) ||
                             targetList.TryGetValue(bookmarkId, out bookmarkLine))
                         {
-                            runLineNumber = bookmarkLine;
-                            UpdateCurrentSourceLineNumber(bookmarkLine, currentSourceLineNumber);
+                            TryCompleteScenarioLine(CurrentScenarioLineToken, ScenarioAdvanceCause.Jump, bookmarkLine);
                             debugConsole?.PrintLog($"Loop to Bookmark: <color=lime>{bookmarkId}</color>");
                         }
                         else
@@ -1752,6 +1488,7 @@ namespace ArisStudio
                                 l[1].Equals("continue", StringComparison.OrdinalIgnoreCase))
                             {
                                 hasReachedEndCommand = true;
+                                ScenarioEndingFrame = VideoExportController.FrameNumber;
                             }
                             else if (l[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
                             {
@@ -1765,32 +1502,14 @@ namespace ArisStudio
                     {
                         if (l.Length < 2 || string.IsNullOrWhiteSpace(l[1]))
                         {
-                            var msg = $"{FormatCurrentSourceLinePrefix()}Missing script name in ChangeTxt command: {trimmed}";
-                            Debug.LogWarning(msg);
-                            debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
+                            ReportScenarioLoadError($"{FormatCurrentSourceLinePrefix()}Missing script name in ChangeTxt command: {trimmed}");
                             break;
                         }
 
                         isPlaying = false;
                         autoAdvanceAt = null;
-                        LoadTextData(l[1]);
-                        break;
-                    }
-
-                    case "wait":
-                    {
-                        if (l.Length < 2 || !float.TryParse(l[1], NumberStyles.Float, CultureInfo.InvariantCulture, out waitSeconds))
-                        {
-                            var msg = $"{FormatCurrentSourceLinePrefix()}Malformed wait command: {trimmed}";
-                            Debug.LogWarning(msg);
-                            debugConsole?.PrintLog($"<color=yellow>{msg}</color>");
-                            break;
-                        }
-
-                        waitTimer = 0f;
-                        isWaiting = true;
-                        isPlaying = false;
-                        debugConsole.PrintLog($"Wait: <color=lime>{waitSeconds} s</color>");
+                        var playback = VideoExportController.IsActive ? ScenarioPlaybackIntent.Play : ScenarioPlaybackIntent.WhenAuto;
+                        LoadTextData(l[1], playback, changeSource: $"{FormatCurrentSourceLinePrefix()}{currentScriptName}: ");
                         break;
                     }
 
@@ -1879,8 +1598,7 @@ namespace ArisStudio
                         var targetName = l[1];
                         if (targetList.TryGetValue(targetName, out var targetLine))
                         {
-                            runLineNumber = targetLine;
-                            UpdateCurrentSourceLineNumber(targetLine, currentSourceLineNumber);
+                            TryCompleteScenarioLine(CurrentScenarioLineToken, ScenarioAdvanceCause.Jump, targetLine);
                             debugConsole.PrintLog($"Jump: <color=lime>{targetName}</color>");
                         }
                         else
@@ -2020,7 +1738,10 @@ namespace ArisStudio
                                 SetTextAreaVisibleImmediate(false);
                             }
                         }
-                        isPlaying = !isSelecting;
+                        if (isSelecting)
+                            RegisterScenarioLineCleanup(CurrentScenarioLineToken, selectButton.Initialize);
+                        else
+                            TryCompleteScenarioLine(CurrentScenarioLineToken, ScenarioAdvanceCause.SelectionUnavailable);
                         break;
                     }
                     case "buttons":
@@ -2049,7 +1770,10 @@ namespace ArisStudio
                                 SetTextAreaVisibleImmediate(false);
                             }
                         }
-                        isPlaying = !isSelecting;
+                        if (isSelecting)
+                            RegisterScenarioLineCleanup(CurrentScenarioLineToken, selectButton.Initialize);
+                        else
+                            TryCompleteScenarioLine(CurrentScenarioLineToken, ScenarioAdvanceCause.SelectionUnavailable);
                         break;
                     }
 
@@ -2095,8 +1819,9 @@ namespace ArisStudio
                                 imageFactory.TryGetBackgroundTexture(bgId, out previewTex);
                             }
 
-                            var expectedSession = scheduleSessionVersion;
-                            banner.SetNextEpisode(trimmed, previewTex, () => OnNextEpisodeCompleted(expectedSession));
+                            var token = CurrentScenarioLineToken;
+                            banner.SetNextEpisode(trimmed, previewTex,
+                                () => TryCompleteScenarioLine(token, ScenarioAdvanceCause.TitleComplete));
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
@@ -2237,7 +1962,7 @@ namespace ArisStudio
                     // Non-blocking delayed cue
                     case "at":
                     case "delay":
-                        HandleDelayedCommand(trimmed);
+                        HandleDelayedCommand(trimmed, delayedSourcePrefix);
                         break;
 
                     // Camera
@@ -2260,21 +1985,32 @@ namespace ArisStudio
                     // Transition
                     case "transition":
                     case "trans":
-                        transitionController?.TransitionCommand(trimmed);
+                        RunScenarioTransition(trimmed);
+                        break;
+
+                    // These owners are used by the upcoming dedicated scene controls.
+                    case "touch":
+                    case "question":
+                    case "timeline":
+                    case "timelinens":
+                        Debug.LogWarning($"{FormatCurrentSourceLinePrefix()}Unsupported scenario command: {l[0]}.");
+                        CompleteUnavailableScenarioOwner();
                         break;
 
                     // Video
                     case "video":
                         if (l.Length >= 2 && l[1].Equals("play", StringComparison.OrdinalIgnoreCase))
                         {
-                            soundFactory?.StopForScenarioVideo();
-                            bgSprFactory?.StopActiveTalkVoice();
+                            StopAudioForScenarioVideo();
                             isWaitingScenarioVideo = videoFactory != null && videoFactory.VideoCommand(trimmed);
                             if (isWaitingScenarioVideo) isPlaying = false;
                         }
                         else
                         {
-                            videoFactory?.VideoCommand(trimmed);
+                            videoFactory?.VideoCommand(trimmed, fromScript && l.Length >= 2 &&
+                                l[1].Equals("pause", StringComparison.OrdinalIgnoreCase)
+                                ? () => CanPauseScenarioVideo(delayedSourcePrefix ?? FormatCurrentSourceLinePrefix())
+                                : (Func<bool>)null);
                         }
                         break;
 
@@ -2287,15 +2023,6 @@ namespace ArisStudio
                         sprFactory.SprCommand($"s {trimmed}");
                         break;
             }
-        }
-
-        private void OnNextEpisodeCompleted(int expectedSession)
-        {
-            if (expectedSession != scheduleSessionVersion) return;
-            if (!isBanner) return;
-            isBannerClosing = false;
-            isBanner = false;
-            isPlaying = true;
         }
 
         private static string ExtractNextEpisodeBgId(string command)

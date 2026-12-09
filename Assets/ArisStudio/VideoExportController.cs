@@ -66,6 +66,16 @@ namespace ArisStudio
     /// </summary>
     public class VideoExportController : MonoBehaviour
     {
+        private static VideoExportController frameClock;
+        public static bool HasFrameClock => frameClock != null;
+        public static int FrameNumber => frameClock == null ? 0 : frameClock.frameCount;
+        public static double FrameTime => frameClock == null ? 0 : (double)frameClock.frameCount / frameClock.config.fps;
+        public static float ScenarioRenderDelta => frameClock == null
+            ? Time.unscaledDeltaTime
+            : frameClock.mainControl != null && (frameClock.mainControl.IsPreparingScenarioVideo || frameClock.mainControl.IsScenarioStartupPending)
+                ? 0f
+                : 1f / frameClock.config.fps;
+
         public static bool IsActive { get; private set; }
 
         private const float MinPreloadSettleSeconds = 0.2f;
@@ -99,9 +109,11 @@ namespace ArisStudio
 
         private int frameCount;
         private int choiceEncounterIndex;
+        private int rootScriptVersion;
+        private MainControl.ScenarioLineToken timedChoice;
         private readonly Dictionary<int, int> choiceBySourceLine = new Dictionary<int, int>();
-        private float choiceWaitTimer;
-        private float tailTimer;
+        private int choiceReadyFrame;
+        private int tailStartFrame;
         private float effectiveTailSeconds;
         private bool enteringTail;
         private bool finished;
@@ -196,7 +208,7 @@ namespace ArisStudio
 
             // Wait for script text load (real-time, before locking captureFramerate).
             var loadWaitStart = Time.realtimeSinceStartup;
-            while (mainControl.TextsLength <= 0 && !mainControl.VideoExportLoadFailed)
+            while (mainControl.IsScenarioStartupPending && !mainControl.VideoExportLoadFailed)
             {
                 if (Time.realtimeSinceStartup - loadWaitStart > 15f)
                 {
@@ -208,7 +220,7 @@ namespace ArisStudio
 
             if (mainControl.VideoExportLoadFailed || mainControl.TextsLength <= 0)
             {
-                FailAndQuit("加载剧本失败或剧本为空。");
+                FailAndQuit(mainControl.VideoExportLoadError ?? "加载剧本失败或剧本为空。");
                 yield break;
             }
 
@@ -298,9 +310,11 @@ namespace ArisStudio
 
             wallClock = Stopwatch.StartNew();
             frameCount = 0;
+            frameClock = this;
+            rootScriptVersion = mainControl.ScenarioScriptVersion;
             choiceEncounterIndex = 0;
-            choiceWaitTimer = 0f;
-            tailTimer = 0f;
+            timedChoice = default;
+            tailStartFrame = 0;
             effectiveTailSeconds = config.tailSeconds;
             enteringTail = false;
 
@@ -322,8 +336,14 @@ namespace ArisStudio
                     yield break;
                 }
 
-                // Asset preparation is real-time and is excluded from the exported frame count.
-                if (mainControl.IsPreparingScenarioVideo) continue;
+                if (mainControl.VideoExportLoadFailed)
+                {
+                    FailAndQuit(mainControl.VideoExportLoadError);
+                    yield break;
+                }
+
+                // Text, asset and video preparation run in real time between captured frames.
+                if (mainControl.IsScenarioStartupPending || mainControl.IsPreparingScenarioVideo) continue;
 
                 // Re-enforce clean export frame (never allow Log / DebugConsole / Menu overlay to leak in).
                 mainControl.EnsureExportCleanOverlays();
@@ -348,50 +368,30 @@ namespace ArisStudio
                     var reachedEndCmd = mainControl.HasReachedEndCommand;
                     var exhaustedLines =
                         mainControl.RunLineNumber >= mainControl.TextsLength &&
-                        mainControl.IsPlaying &&
-                        !mainControl.IsTyping &&
-                        !mainControl.IsWaiting &&
-                        !mainControl.IsSelecting &&
-                        !mainControl.IsWaitingL2dTimeline &&
-                        !mainControl.IsWaitingScenarioVideo &&
-                        !mainControl.IsBanner &&
+                        !mainControl.HasActiveScenarioLine &&
                         !OfflineAudioMixer.IsVoicePlaying;
 
                     if (reachedEndCmd || exhaustedLines)
                     {
                         enteringTail = true;
-                        tailTimer = 0f;
+                        tailStartFrame = reachedEndCmd ? mainControl.ScenarioEndingFrame : frameCount;
                         effectiveTailSeconds = config.tailSeconds;
 
-                        if (reachedEndCmd)
+                        var endingDuration = mainControl.ScenarioEndingDuration;
+                        if (reachedEndCmd && endingDuration > 0f)
                         {
-                            var endComp = mainControl != null ? mainControl.GetComponent<End>() : null;
-                            if (endComp == null)
-                            {
-                                endComp = FindObjectOfType<End>(true);
-                            }
-                            var actualEndDur = endComp != null ? endComp.LastTriggeredTotalDurationSeconds : 0f;
-                            if (actualEndDur > 0f)
-                            {
-                                var isDefaultPreset =
-                                    Mathf.Abs(config.tailSeconds - 4.3f) < 0.05f ||
-                                    Mathf.Abs(config.tailSeconds - 6.4f) < 0.05f;
-                                if (isDefaultPreset)
-                                {
-                                    effectiveTailSeconds = actualEndDur + 0.15f;
-                                }
-                                else if (config.tailSeconds > 0f && actualEndDur > 4.3f)
-                                {
-                                    effectiveTailSeconds = Mathf.Max(config.tailSeconds, actualEndDur + 0.1f);
-                                }
-                            }
+                            var isDefaultPreset = Mathf.Abs(config.tailSeconds - 4.3f) < 0.05f ||
+                                                  Mathf.Abs(config.tailSeconds - 6.4f) < 0.05f;
+                            effectiveTailSeconds = isDefaultPreset
+                                ? endingDuration + 0.15f
+                                : Mathf.Max(config.tailSeconds, endingDuration);
                         }
                     }
                 }
                 else
                 {
-                    tailTimer += Time.deltaTime;
-                    if (tailTimer >= effectiveTailSeconds)
+                    var tailSeconds = (float)((double)(frameCount - tailStartFrame) / config.fps);
+                    if (!mainControl.HasActiveScenarioLine && tailSeconds >= effectiveTailSeconds)
                     {
                         break;
                     }
@@ -399,8 +399,10 @@ namespace ArisStudio
 
                 if (frameCount >= maxFrames)
                 {
-                    Debug.LogWarning($"[VideoExportController] Reached max duration ({config.maxDurationSeconds}s), stopping capture.");
-                    break;
+                    var activeSource = mainControl.CurrentScenarioLineToken.SourceLine;
+                    var source = activeSource > 0 ? activeSource : mainControl.CurrentSourceLineNumber;
+                    FailAndQuit($"达到导出时长上限（{config.maxDurationSeconds}s），剧本尚未完成。当前源行 L{source}。");
+                    yield break;
                 }
 
                 if (wallClock.ElapsedMilliseconds - lastStatusWriteMs >= 250)
@@ -418,7 +420,7 @@ namespace ArisStudio
             }
 
             // Stop fixed timestep capture and finalize video + audio + mux.
-            Time.captureFramerate = 0;
+            StopScenarioCapture();
 
             WriteStatus("mixing_audio", 0.92, "正在完成视频流编码与离线音频写入...");
             yield return null;
@@ -454,24 +456,27 @@ namespace ArisStudio
 
         private void HandleAutomaticBranchChoice()
         {
-            if (mainControl == null || !mainControl.IsSelecting || mainControl.selectButton == null || !mainControl.selectButton.IsSelecting)
+            if (mainControl == null || !mainControl.TryGetReadyScenarioChoice(out var line) ||
+                mainControl.selectButton == null || !mainControl.selectButton.IsSelecting)
             {
-                choiceWaitTimer = 0f;
                 return;
             }
 
-            choiceWaitTimer += Time.deltaTime;
-            if (choiceWaitTimer < config.choiceDelaySeconds)
+            if (!timedChoice.Equals(line))
+            {
+                timedChoice = line;
+                choiceReadyFrame = frameCount;
+            }
+            if ((float)(frameCount - choiceReadyFrame) / config.fps < config.choiceDelaySeconds)
             {
                 return;
             }
 
             var optionCount = Math.Max(1, mainControl.selectButton.OptionCount);
             var desired = 1;
-            if (optionCount > 1)
+            if (optionCount > 1 && line.ScriptVersion == rootScriptVersion)
             {
-                var srcLine = mainControl.CurrentSourceLineNumber;
-                if (srcLine > 0 && choiceBySourceLine.TryGetValue(srcLine, out var mappedOption))
+                if (choiceBySourceLine.TryGetValue(line.SourceLine, out var mappedOption))
                 {
                     desired = mappedOption;
                 }
@@ -485,8 +490,8 @@ namespace ArisStudio
                 }
             }
             desired = Mathf.Clamp(desired, 1, optionCount);
-            choiceWaitTimer = 0f;
-            Debug.Log($"[VideoExportController] Auto-selecting option {desired}/{optionCount} at L{mainControl.CurrentSourceLineNumber}");
+            Debug.Log($"[VideoExportController] Auto-selecting option {desired}/{optionCount} at L{line.SourceLine} " +
+                      $"script={line.ScriptVersion} session={line.Session} entry={line.Sequence} frame={frameCount}");
             mainControl.selectButton.Select(desired);
         }
 
@@ -938,10 +943,17 @@ namespace ArisStudio
             }
         }
 
+        private void StopScenarioCapture()
+        {
+            if (frameClock == this) frameClock = null;
+            if (mainControl != null) mainControl.CancelVideoExportPlayback();
+            Time.captureFramerate = 0;
+        }
+
         private void FailAndQuit(string error)
         {
             Debug.LogError($"[VideoExportController] {error}");
-            Time.captureFramerate = 0;
+            StopScenarioCapture();
             OfflineAudioMixer.Abort();
             DisposeVideoEncoder();
             CleanupTempMedia();
@@ -1056,7 +1068,7 @@ namespace ArisStudio
         private void OnDestroy()
         {
             IsActive = false;
-            Time.captureFramerate = 0;
+            StopScenarioCapture();
             OfflineAudioMixer.Abort();
             DisposeVideoEncoder();
         }

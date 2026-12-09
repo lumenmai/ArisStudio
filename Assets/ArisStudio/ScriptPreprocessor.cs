@@ -7,10 +7,51 @@ using ArisStudio.Core;
 
 namespace ArisStudio
 {
+    [Flags]
+    public enum ScenarioLineMarkers
+    {
+        None = 0,
+        ExplicitInput = 1,
+        AuthorBreak = 2,
+        ContinueAfterTyping = 4
+    }
+
+    public readonly struct ScenarioLineInfo
+    {
+        public readonly int Start;
+        public readonly int End;
+        public readonly int SourceStart;
+        public readonly int SourceEnd;
+        public readonly float WaitSeconds;
+        public readonly ScenarioLineMarkers Markers;
+        internal readonly ScenarioAdvanceOwner Owner;
+        internal readonly int LastVideoRelease;
+
+        public ScenarioLineInfo(int start, int end, int sourceStart, int sourceEnd, float waitSeconds = 0f,
+            ScenarioLineMarkers markers = ScenarioLineMarkers.None)
+            : this(start, end, sourceStart, sourceEnd, waitSeconds, markers, ScenarioAdvanceOwner.Immediate, -1)
+        {
+        }
+
+        internal ScenarioLineInfo(int start, int end, int sourceStart, int sourceEnd, float waitSeconds,
+            ScenarioLineMarkers markers, ScenarioAdvanceOwner owner, int lastVideoRelease)
+        {
+            Start = start;
+            End = end;
+            SourceStart = sourceStart;
+            SourceEnd = sourceEnd;
+            WaitSeconds = waitSeconds;
+            Markers = markers;
+            Owner = waitSeconds > 0f && owner < ScenarioAdvanceOwner.Wait ? ScenarioAdvanceOwner.Wait : owner;
+            LastVideoRelease = lastVideoRelease;
+        }
+    }
+
     public sealed class PreprocessedScript
     {
         public List<string> ImplicitPreloadCommands = new List<string>();
         public string[] ExpandedLines = Array.Empty<string>();
+        public ScenarioLineInfo[] ScenarioLines = Array.Empty<ScenarioLineInfo>();
         public int[] ExpandedToSourceLine = Array.Empty<int>();
         public List<string> Diagnostics = new List<string>();
     }
@@ -19,6 +60,7 @@ namespace ArisStudio
     {
         public readonly List<string> ImplicitPreloadCommands = new List<string>();
         public readonly List<string> ExpandedLines = new List<string>();
+        public readonly List<ScenarioLineInfo> ScenarioLines = new List<ScenarioLineInfo>();
         public readonly List<int> ExpandedToSourceLine = new List<int>();
         public readonly List<string> Diagnostics = new List<string>();
     }
@@ -156,6 +198,11 @@ namespace ArisStudio
             {
                 Result.ExpandedLines.Add(line ?? string.Empty);
                 Result.ExpandedToSourceLine.Add(sourceLine);
+                var index = Result.ExpandedLines.Count - 1;
+                var seconds = TryReadWait(line, out var wait) ? wait : 0f;
+                Result.ScenarioLines.Add(new ScenarioLineInfo(index, index + 1, sourceLine, sourceLine, seconds,
+                    GetLineMarkers(line), ScenarioAdvanceRules.GetOwner(line),
+                    ScenarioAdvanceRules.ReleasesVideo(line) ? index : -1));
             }
 
             public void AddDiagnostic(int sourceLine, string severity, string message)
@@ -175,6 +222,7 @@ namespace ArisStudio
             {
                 ImplicitPreloadCommands = new List<string>(detailed.ImplicitPreloadCommands),
                 ExpandedLines = detailed.ExpandedLines.ToArray(),
+                ScenarioLines = detailed.ScenarioLines.ToArray(),
                 ExpandedToSourceLine = detailed.ExpandedToSourceLine.ToArray(),
                 Diagnostics = new List<string>(detailed.Diagnostics)
             };
@@ -211,10 +259,21 @@ namespace ArisStudio
 
         private static void ScanExplicitDeclarations(PreprocessContext ctx, string[] rawLines)
         {
-            // Pass 1: scan all explicit `load ...` commands (excluding `load end`) and explicit `target ...` labels
+            // Only standalone loads and targets can declare resources or labels.
+            var beatDepth = 0;
             for (var i = 0; i < rawLines.Length; i++)
             {
                 var line = NormalizeLine(rawLines[i]);
+                if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase))
+                {
+                    beatDepth++;
+                    continue;
+                }
+                if (beatDepth > 0)
+                {
+                    if (IsEndBeat(line)) beatDepth--;
+                    continue;
+                }
                 if (StartsWithKeyword(line, "target"))
                 {
                     var targetName = line.Length > 6 ? line.Substring(6).Trim() : string.Empty;
@@ -326,7 +385,25 @@ namespace ArisStudio
                     continue;
                 }
 
+                if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase))
+                {
+                    i = CompileBeat(ctx, entries, i);
+                    continue;
+                }
+                if (IsEndBeat(line))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "Unexpected 'end beat' without matching 'beat:'.");
+                    continue;
+                }
+
+                var start = ctx.Result.ExpandedLines.Count;
                 ExpandAndEmitLine(ctx, line, sourceLine);
+                if (StartsWithKeyword(line, "wait") && !TryReadWait(line, out _))
+                    ctx.AddDiagnostic(sourceLine, "Error", "Expected a finite, non-negative wait duration.");
+                if (StartsWithKeyword(line, "next") && !line.Equals("next", StringComparison.OrdinalIgnoreCase))
+                    ctx.AddDiagnostic(sourceLine, "Error", "'next' takes no arguments.");
+                if (ctx.Result.ExpandedLines.Count - start > 1)
+                    SetScenarioLineRange(ctx, start, sourceLine, sourceLine, 0f);
             }
 
             if (activeChoice != null)
@@ -334,6 +411,192 @@ namespace ArisStudio
                 ctx.AddDiagnostic(activeChoice.OpenSourceLine, "Error", "Unclosed 'choice' block (missing 'end choice').");
                 CompileChoiceBlock(ctx, activeChoice);
             }
+        }
+
+        private static bool IsEndBeat(string line)
+        {
+            return StartsWithKeyword(line, "end") &&
+                   line.Substring(3).Trim().Equals("beat", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryReadWait(string line, out float seconds)
+        {
+            seconds = 0f;
+            if (!StartsWithKeyword(line, "wait")) return false;
+            var value = line.Substring(4).Trim();
+            return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) &&
+                   !float.IsNaN(seconds) && !float.IsInfinity(seconds) && seconds >= 0f;
+        }
+
+        private static void SetScenarioLineRange(PreprocessContext ctx, int start, int sourceStart, int sourceEnd, float seconds)
+        {
+            var end = ctx.Result.ExpandedLines.Count;
+            var markers = ScenarioLineMarkers.None;
+            var owner = ScenarioAdvanceOwner.Immediate;
+            var lastVideoRelease = -1;
+            for (var i = start; i < end; i++)
+            {
+                var command = ctx.Result.ScenarioLines[i];
+                markers |= command.Markers;
+                if (command.Owner > owner) owner = command.Owner;
+                if (command.LastVideoRelease >= 0) lastVideoRelease = i;
+            }
+            if (sourceStart != sourceEnd) markers &= ~ScenarioLineMarkers.ContinueAfterTyping;
+            var info = new ScenarioLineInfo(start, end, sourceStart, sourceEnd, seconds, markers, owner, lastVideoRelease);
+            for (var i = start; i < end; i++) ctx.Result.ScenarioLines[i] = info;
+        }
+
+        private static ScenarioLineMarkers GetLineMarkers(string command)
+        {
+            if (command.StartsWith("=", StringComparison.Ordinal)) return ScenarioLineMarkers.AuthorBreak;
+            switch (ScenarioAdvanceRules.Keyword(command))
+            {
+                case "next": return ScenarioLineMarkers.ExplicitInput;
+                case "tc": return ScenarioLineMarkers.ContinueAfterTyping;
+                default: return ScenarioLineMarkers.None;
+            }
+        }
+
+        private static int CompileBeat(PreprocessContext ctx, List<SourceLineEntry> entries, int opener)
+        {
+            var sourceStart = entries[opener].SourceLine;
+            var start = ctx.Result.ExpandedLines.Count;
+            var hasWait = false;
+            var hasManual = false;
+            var hasText = false;
+            var hasInteraction = false;
+            var hasMedia = false;
+            var hasTransition = false;
+            var seconds = 0f;
+            var depth = 0;
+            var i = opener + 1;
+            for (; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                var line = entry.Text;
+                if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase))
+                {
+                    depth++;
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "Nested 'beat:' blocks are not supported.");
+                    continue;
+                }
+                if (IsEndBeat(line))
+                {
+                    if (depth == 0) break;
+                    depth--;
+                    continue;
+                }
+                if (depth > 0 || line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal)) continue;
+                if (StartsWithKeyword(line, "wait"))
+                {
+                    if (hasWait)
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "A beat can declare wait only once.");
+                    else if (TryReadWait(line, out var parsed))
+                        seconds = parsed;
+                    else
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "Expected a finite, non-negative wait duration.");
+                    hasWait = true;
+                    continue;
+                }
+
+                if (StartsWithKeyword(line, "next") && !line.Equals("next", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "'next' takes no arguments.");
+                    continue;
+                }
+
+                // Reject declarations before expansion, which may register characters or assets.
+                switch (ScenarioAdvanceRules.Keyword(line))
+                {
+                    case "target":
+                    case "bookmark":
+                    case "choice":
+                    case "choice:":
+                    case "jump":
+                    case "loop":
+                    case "changetxt":
+                    case "load":
+                    case "char":
+                    case "end":
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "Command is reserved for a separate scenario line.");
+                        continue;
+                }
+
+                var first = ctx.Result.ExpandedLines.Count;
+                ExpandAndEmitLine(ctx, line, entry.SourceLine);
+                var valid = true;
+                var nextManual = hasManual;
+                var nextText = hasText;
+                var nextInteraction = hasInteraction;
+                var nextMedia = hasMedia;
+                var nextTransition = hasTransition;
+                for (var j = first; j < ctx.Result.ExpandedLines.Count; j++)
+                {
+                    var command = ctx.Result.ExpandedLines[j];
+                    var role = ctx.Result.ScenarioLines[j].Owner;
+                    var keyword = ScenarioAdvanceRules.Keyword(command);
+                    switch (role)
+                    {
+                        case ScenarioAdvanceOwner.Text:
+                            valid &= !nextText;
+                            nextText = true;
+                            break;
+                        case ScenarioAdvanceOwner.Manual:
+                            valid &= !nextManual;
+                            nextManual = true;
+                            break;
+                        case ScenarioAdvanceOwner.Title:
+                        case ScenarioAdvanceOwner.Selection:
+                        case ScenarioAdvanceOwner.Touch:
+                        case ScenarioAdvanceOwner.Question:
+                            valid &= !nextInteraction;
+                            nextInteraction = true;
+                            break;
+                        case ScenarioAdvanceOwner.Transition:
+                            valid &= !nextTransition;
+                            nextTransition = true;
+                            break;
+                        case ScenarioAdvanceOwner.Video:
+                        case ScenarioAdvanceOwner.Timeline:
+                        case ScenarioAdvanceOwner.L2d:
+                            valid &= !nextMedia;
+                            nextMedia = true;
+                            break;
+                        case ScenarioAdvanceOwner.End:
+                        case ScenarioAdvanceOwner.Loop:
+                            valid = false;
+                            break;
+                    }
+                    var generatedSenseiTarget = keyword == "target" &&
+                        !StartsWithKeyword(line, "target") &&
+                        command.StartsWith("target __sensei_", StringComparison.OrdinalIgnoreCase);
+                    if ((keyword == "target" && !generatedSenseiTarget) || keyword == "bookmark" || keyword == "choice" ||
+                        keyword == "choice:" || keyword == "changetxt" || keyword == "load" ||
+                        keyword == "char" || keyword == "end")
+                        valid = false;
+                }
+                valid &= !(nextManual && nextInteraction);
+                if (!valid)
+                {
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "Command conflicts with another owner or is reserved for a separate scenario line.");
+                    var count = ctx.Result.ExpandedLines.Count - first;
+                    ctx.Result.ExpandedLines.RemoveRange(first, count);
+                    ctx.Result.ExpandedToSourceLine.RemoveRange(first, count);
+                    ctx.Result.ScenarioLines.RemoveRange(first, count);
+                    continue;
+                }
+                hasManual = nextManual;
+                hasText = nextText;
+                hasInteraction = nextInteraction;
+                hasMedia = nextMedia;
+                hasTransition = nextTransition;
+            }
+
+            if (i == entries.Count)
+                ctx.AddDiagnostic(sourceStart, "Error", "Unclosed 'beat:' block (missing 'end beat').");
+            if (ctx.Result.ExpandedLines.Count == start) ctx.EmitLine(string.Empty, sourceStart);
+            SetScenarioLineRange(ctx, start, sourceStart, entries[Math.Min(i, entries.Count - 1)].SourceLine, seconds);
+            return i;
         }
 
         private static void ExpandAndEmitLine(PreprocessContext ctx, string line, int sourceLine)
@@ -349,14 +612,14 @@ namespace ArisStudio
             }
 
             var outLines = new List<string>(4);
-            ExpandSingleLine(ctx, line, sourceLine, 0, outLines);
+            ExpandSingleLine(ctx, line, sourceLine, outLines);
             for (var i = 0; i < outLines.Count; i++)
             {
                 ctx.EmitLine(outLines[i], sourceLine);
             }
         }
 
-        private static void ExpandSingleLine(PreprocessContext ctx, string line, int sourceLine, int depth, List<string> outLines)
+        private static void ExpandSingleLine(PreprocessContext ctx, string line, int sourceLine, List<string> outLines)
         {
             if (string.IsNullOrEmpty(line))
             {
@@ -374,23 +637,33 @@ namespace ArisStudio
             }
 
             // Handle delayed cue wrapper: `at <sec> <inner>` / `delay <sec> <inner>`
-            if (depth < 4 && (StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay")))
+            if (ScenarioAdvanceRules.IsDelayed(line))
             {
-                if (TrySplitDelayedCommand(line, out var delayPrefix, out var secStr, out var inner))
+                if (!ScenarioAdvanceRules.TryGetDelayedLeaf(line, out var inner))
                 {
-                    var innerOut = new List<string>(4);
-                    ExpandSingleLine(ctx, inner, sourceLine, depth + 1, innerOut);
-                    for (var i = 0; i < innerOut.Count; i++)
-                    {
-                        if (!string.IsNullOrEmpty(innerOut[i]))
-                        {
-                            outLines.Add(delayPrefix + " " + secStr + " " + innerOut[i]);
-                        }
-                    }
+                    ctx.AddDiagnostic(sourceLine, "Error", "Expected a finite duration and a command in at/delay.");
                     return;
                 }
 
-                outLines.Add(line);
+                if (ScenarioAdvanceRules.IsForbiddenDelayedCommand(inner) ||
+                    StartsWithKeyword(inner, "say") || StartsWithKeyword(inner, "sensei") ||
+                    inner.StartsWith("\"", StringComparison.Ordinal) ||
+                    TryParseColonDialogue(inner, out _, out _))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "Delayed commands cannot hold scenario line advance.");
+                    return;
+                }
+
+                var innerOut = new List<string>(4);
+                ExpandSingleLine(ctx, inner, sourceLine, innerOut);
+                if (innerOut.Exists(ScenarioAdvanceRules.IsForbiddenDelayedCommand))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "Delayed commands cannot hold scenario line advance.");
+                    return;
+                }
+                var delayPrefix = line.Substring(0, line.Length - inner.Length);
+                foreach (var command in innerOut)
+                    if (!string.IsNullOrEmpty(command)) outLines.Add(delayPrefix + command);
                 return;
             }
 
@@ -2554,22 +2827,7 @@ namespace ArisStudio
 
         private static string UnwrapDelayedCommand(string line)
         {
-            var current = line;
-            for (var depth = 0; depth < 4; depth++)
-            {
-                if (!StartsWithKeyword(current, "at") && !StartsWithKeyword(current, "delay"))
-                {
-                    break;
-                }
-
-                if (!TrySplitDelayedCommand(current, out _, out _, out var inner))
-                {
-                    break;
-                }
-
-                current = inner;
-            }
-            return current;
+            return ScenarioAdvanceRules.TryGetDelayedLeaf(line, out var leaf) ? leaf : line;
         }
 
         private static string ResolveExistingLocalFileOrNull(string localDataRoot, string subDir, string name, string[] extensions)
@@ -2949,7 +3207,7 @@ namespace ArisStudio
             return parts;
         }
 
-        private static bool TrySplitDelayedCommand(string line, out string keyword, out string secStr, out string inner)
+        internal static bool TrySplitDelayedCommand(string line, out string keyword, out string secStr, out string inner)
         {
             keyword = string.Empty;
             secStr = string.Empty;

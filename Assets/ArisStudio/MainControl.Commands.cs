@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using ArisStudio.Core;
 using ArisStudio.Spr;
 using UnityEngine;
 
@@ -15,39 +16,23 @@ namespace ArisStudio
             public int Id;
             public string SubCommand;
             public string LinePrefix;
+            public bool ReleasesVideo;
             public Coroutine Routine;
         }
 
         private int nextDelayedCueId;
         private readonly List<PendingDelayedCue> pendingDelayedCues = new List<PendingDelayedCue>();
 
-        private void HandleDelayedCommand(string text)
+        private void HandleDelayedCommand(string text, string sourceLinePrefix)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
-
-            var trimmed = text.Trim();
-            var i = 0;
-            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
-            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
-            if (i >= trimmed.Length) return;
-
-            var secStart = i;
-            while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i])) i++;
-            var secStr = trimmed.Substring(secStart, i - secStart);
-            if (!float.TryParse(secStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var delaySeconds))
+            if (!ScenarioAdvanceRules.TryReadDelay(text, out var delaySeconds, out var subCommand))
             {
-                debugConsole?.PrintLog($"<color=yellow>Invalid delay seconds in command: {text}</color>");
+                debugConsole?.PrintLog($"<color=yellow>Invalid delay command: {text}</color>");
                 return;
             }
 
-            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
-            if (i >= trimmed.Length) return;
-
-            var subCommand = trimmed.Substring(i).Trim();
-            if (string.IsNullOrEmpty(subCommand)) return;
-
-            var linePrefix = FormatCurrentSourceLinePrefix();
-            if (IsBlockedDelayedSubCommand(subCommand))
+            var linePrefix = sourceLinePrefix ?? FormatCurrentSourceLinePrefix();
+            if (ScenarioAdvanceRules.IsForbiddenDelayedCommand(subCommand))
             {
                 var msg = $"{linePrefix}Ignored blocking/flow-control command inside at/delay: '{subCommand}'";
                 Debug.LogWarning(msg);
@@ -55,17 +40,23 @@ namespace ArisStudio
                 return;
             }
 
-            if (delaySeconds <= 0f)
+            // Consume consecutive immediate wrappers without growing the stack.
+            while (delaySeconds <= 0f)
             {
-                ExecuteDelayedSubCommand(subCommand, linePrefix);
-                return;
+                if (!ScenarioAdvanceRules.IsDelayed(subCommand))
+                {
+                    ExecuteDelayedSubCommand(subCommand, linePrefix);
+                    return;
+                }
+                if (!ScenarioAdvanceRules.TryReadDelay(subCommand, out delaySeconds, out subCommand)) return;
             }
 
             var cue = new PendingDelayedCue
             {
                 Id = ++nextDelayedCueId,
                 SubCommand = subCommand,
-                LinePrefix = linePrefix
+                LinePrefix = linePrefix,
+                ReleasesVideo = ScenarioAdvanceRules.ReleasesVideo(subCommand)
             };
             pendingDelayedCues.Add(cue);
             cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue.Id, delaySeconds, subCommand, scheduleSessionVersion, linePrefix));
@@ -104,55 +95,24 @@ namespace ArisStudio
             }
         }
 
-        private static bool IsBlockedDelayedSubCommand(string subCommand)
+        private bool CanPauseScenarioVideo(string sourceLinePrefix)
         {
-            if (string.IsNullOrWhiteSpace(subCommand)) return true;
-            var trimmed = subCommand.TrimStart();
-            if (trimmed.StartsWith("=", StringComparison.Ordinal)) return true;
+            var line = activeScenarioLine;
+            if (!isWaitingScenarioVideo || line?.Owner != ScenarioAdvanceOwner.Video ||
+                line.Info.LastVideoRelease >= line.NextCommand ||
+                pendingDelayedCues.Exists(cue => cue.ReleasesVideo))
+                return true;
 
-            var tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length == 0) return true;
-
-            var cmd = tokens[0].ToLowerInvariant();
-            switch (cmd)
-            {
-                case "wait":
-                case "jump":
-                case "loop":
-                case "bookmark":
-                case "target":
-                case "changetxt":
-                case "end":
-                case "t":
-                case "txt":
-                case "tc":
-                case "th":
-                case "st":
-                case "stm":
-                case "str":
-                case "button":
-                case "buttons":
-                case "banner":
-                case "banner2":
-                case "nextepisode":
-                case "load":
-                case "char":
-                    return true;
-
-                case "l2d":
-                case "bgs":
-                    return tokens.Length >= 2 && tokens[1].Equals("wait", StringComparison.OrdinalIgnoreCase);
-
-                default:
-                    return false;
-            }
+            var message = $"{sourceLinePrefix}Video pause skipped: no reachable video resume, stop or hide for scenario line L{line.Token.SourceLine}. A later serial command cannot run while the video is paused.";
+            Debug.LogWarning(message);
+            debugConsole?.PrintLog($"<color=yellow>{message}</color>");
+            return false;
         }
 
         private void ExecuteDelayedSubCommand(string subCommand, string sourceLinePrefix)
         {
             // Snapshot and restore main playback loop state so async delayed cues never corrupt blocking/line flow.
             var savedPlaying = isPlaying;
-            var savedWaiting = isWaiting;
             var savedWaitingL2d = isWaitingL2dTimeline;
             var savedSelecting = isSelecting;
             var savedBanner = isBanner;
@@ -161,7 +121,7 @@ namespace ArisStudio
 
             try
             {
-                ParseTextIntoCommand(subCommand);
+                ParseTextIntoCommand(subCommand, delayedSourcePrefix: sourceLinePrefix);
             }
             catch (Exception e)
             {
@@ -178,7 +138,6 @@ namespace ArisStudio
             finally
             {
                 isPlaying = savedPlaying;
-                isWaiting = savedWaiting;
                 isWaitingL2dTimeline = savedWaitingL2d;
                 isSelecting = savedSelecting;
                 isBanner = savedBanner;
@@ -193,7 +152,7 @@ namespace ArisStudio
             while (elapsed < delaySeconds)
             {
                 if (expectedSessionVersion != scheduleSessionVersion) yield break;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 yield return null;
             }
 
@@ -1238,41 +1197,15 @@ namespace ArisStudio
 
         public void SkipToScenarioEnd()
         {
+            InvalidateScenarioStartup();
             SetAuto(false);
             SyncAutoButtonUi(false);
 
-            FlushPendingDelayedCues();
+            CancelScenarioLine();
+            ClearPendingDelayedCues();
             SnapActiveStageTransitions(includeEnding: false);
 
-            isWaiting = false;
-            isWaitingScenarioVideo = false;
-            waitTimer = 0f;
-            if (isWaitingL2dTimeline)
-            {
-                bgSprFactory?.SkipActiveTimeline();
-                isWaitingL2dTimeline = false;
-            }
-
-            if (isSelecting)
-            {
-                isSelecting = false;
-                selectButton?.Initialize();
-            }
-
-            if (isBanner)
-            {
-                isBannerClosing = false;
-                isBanner = false;
-                banner?.CloseBannerImmediate();
-            }
-
             subtitleOverlay?.Clear();
-            if (isTyping)
-            {
-                textArea?.PlayAllText();
-                isTyping = false;
-            }
-
             StopPreviousBeatVoice();
             RestoreFrontUiForDialogueBeat();
 

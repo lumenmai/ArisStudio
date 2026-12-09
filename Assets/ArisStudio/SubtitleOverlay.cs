@@ -690,7 +690,7 @@ namespace ArisStudio
                     break;
                 }
 
-                timer += Time.deltaTime;
+                timer += VideoExportController.ScenarioRenderDelta;
                 var prevPos = currentPos;
                 var revealedAny = false;
                 while (currentPos < totalLength)
@@ -750,7 +750,7 @@ namespace ArisStudio
             var elapsed = 0f;
             while (elapsed < SmoothFadeDuration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 var progress = Mathf.Clamp01(elapsed / SmoothFadeDuration);
                 if (slot.CanvasGroup != null)
                 {
@@ -773,7 +773,7 @@ namespace ArisStudio
             var elapsed = 0f;
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 var progress = Mathf.Clamp01(elapsed / duration);
                 var eased = OfficialScenarioSpace.EaseOutQuad(progress);
                 if (rootCanvasGroup != null)

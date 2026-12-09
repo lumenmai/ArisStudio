@@ -35,6 +35,7 @@ namespace ArisStudio.Core
 
         public static readonly HashSet<string> BuiltInCommandKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
+            "beat", "next", "touch", "question", "timeline", "timelinens",
             "choice", "load", "bg", "bgm", "se", "voice", "amb", "ambience", "l2d", "bgs", "spr", "s",
             "st", "stm", "str", "label", "banner", "banner2", "nextepisode", "button", "buttons", "text",
             "wait", "auto", "at", "delay", "target", "jump", "bookmark", "loop", "end", "ui",
@@ -49,6 +50,7 @@ namespace ArisStudio.Core
 
         public static readonly HashSet<string> ReservedColonKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
+            "beat", "next", "touch", "question", "timeline", "timelinens",
             "choice", "load", "bg", "bgm", "se", "voice", "amb", "ambience", "l2d", "bgs", "spr", "s",
             "st", "stm", "str", "label", "banner", "banner2", "nextepisode", "button", "buttons", "text",
             "wait", "auto", "at", "delay", "target", "jump", "bookmark", "loop", "end", "ui",

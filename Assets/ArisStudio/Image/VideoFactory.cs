@@ -65,8 +65,16 @@ namespace ArisStudio.Image
 
         private void Update()
         {
-            if (videoPlayer == null || isPaused) return;
+            if (videoPlayer == null) return;
             var now = Time.realtimeSinceStartup;
+            if (waitingFirstFrame && now >= firstFrameWaitDeadline)
+            {
+                waitingFirstFrame = false;
+                if (videoOverlay != null && videoPlayer.isPlaying)
+                    videoOverlay.SetActive(true);
+            }
+
+            if (isPaused) return;
             if (!isPlayPending && videoPlayer.frame > lastFrame)
             {
                 lastFrame = videoPlayer.frame;
@@ -78,14 +86,6 @@ namespace ArisStudio.Image
                 debugConsole?.PrintLog("<color=red>Video playback timed out</color>");
                 Debug.LogWarning("Scenario video playback timed out.");
                 StopPlayback();
-            }
-            else if (waitingFirstFrame && now >= firstFrameWaitDeadline)
-            {
-                waitingFirstFrame = false;
-                if (videoOverlay != null && videoPlayer.isPlaying)
-                {
-                    videoOverlay.SetActive(true);
-                }
             }
         }
 
@@ -126,7 +126,7 @@ namespace ArisStudio.Image
             debugConsole?.PrintLog($"Load Video: <color=lime>{relPath}</color>");
         }
 
-        public bool VideoCommand(string commandText)
+        public bool VideoCommand(string commandText, Func<bool> allowPause = null)
         {
             if (string.IsNullOrEmpty(commandText)) return false;
             var tokens = commandText.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
@@ -140,7 +140,7 @@ namespace ArisStudio.Image
                     return HandlePlay(tokens);
 
                 case "pause":
-                    if (videoPlayer != null && videoPlayer.isPlaying)
+                    if (videoPlayer != null && videoPlayer.isPlaying && (allowPause == null || allowPause()))
                     {
                         isPaused = true;
                         videoPlayer.Pause();

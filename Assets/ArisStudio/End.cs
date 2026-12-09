@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -1004,7 +1004,7 @@ namespace ArisStudio
 
         private static float GetDeltaTime()
         {
-            return VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
+            return VideoExportController.ScenarioRenderDelta;
         }
 
         private Text ResolveContinueText()
