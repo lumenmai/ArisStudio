@@ -57,6 +57,7 @@ namespace ArisStudio.Spr
         private const float SlotB3X = 535f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotBackY = 185f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotBackScale = 0.8f;
+        private const float NonSpeakerBrightness = 0.41f;
 
         // SFill/Comm/Glitch 均为 ZWrite Off，统一 z=0 配合 sortingOrder 排序可彻底消除深度拦截与 Z-fighting
         private static readonly float[] Layout1X = { SlotF3X };
@@ -1152,7 +1153,7 @@ namespace ArisStudio.Spr
                 if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
                 var sprState = sprGo.GetComponent<SprState>();
                 if (sprState == null || sprState.IsComm || sprState.IsAnySilhouette) continue;
-                sprState.HighLight(0.7f);
+                sprState.HighLight(NonSpeakerBrightness);
             }
         }
 
@@ -1175,7 +1176,7 @@ namespace ArisStudio.Spr
                 }
                 else
                 {
-                    sprState.HighLight(0.7f);
+                    sprState.HighLight(NonSpeakerBrightness);
                 }
             }
         }
