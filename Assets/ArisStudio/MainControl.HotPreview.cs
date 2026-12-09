@@ -178,7 +178,8 @@ namespace ArisStudio
                 if (index < 0 || index >= limit) continue;
                 var row = GetScenarioLine(index);
                 if (!visitedRows.Add(row.Start)) continue;
-                for (var i = row.Start; i < row.End && i < limit; i++)
+                var phaseCommands = row.Transition.HasValue ? 1 : 0;
+                for (var i = row.Start + phaseCommands; i < row.End - phaseCommands && i < limit; i++)
                 {
                     var trimmed = textsData[i].Trim();
                     if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal)) continue;

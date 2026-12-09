@@ -26,6 +26,8 @@ namespace ArisStudio
         public readonly ScenarioLineMarkers Markers;
         internal readonly ScenarioAdvanceOwner Owner;
         internal readonly int LastVideoRelease;
+        // Start and End - 1 are the compiled cover and reveal instructions when set.
+        internal readonly ScenarioTransitionTiming? Transition;
 
         public ScenarioLineInfo(int start, int end, int sourceStart, int sourceEnd, float waitSeconds = 0f,
             ScenarioLineMarkers markers = ScenarioLineMarkers.None)
@@ -34,7 +36,8 @@ namespace ArisStudio
         }
 
         internal ScenarioLineInfo(int start, int end, int sourceStart, int sourceEnd, float waitSeconds,
-            ScenarioLineMarkers markers, ScenarioAdvanceOwner owner, int lastVideoRelease)
+            ScenarioLineMarkers markers, ScenarioAdvanceOwner owner, int lastVideoRelease,
+            ScenarioTransitionTiming? transition = null)
         {
             Start = start;
             End = end;
@@ -44,6 +47,21 @@ namespace ArisStudio
             Markers = markers;
             Owner = waitSeconds > 0f && owner < ScenarioAdvanceOwner.Wait ? ScenarioAdvanceOwner.Wait : owner;
             LastVideoRelease = lastVideoRelease;
+            Transition = transition;
+        }
+    }
+
+    internal readonly struct ScenarioTransitionTiming
+    {
+        internal readonly string Type;
+        internal readonly float CoverSeconds;
+        internal readonly float RevealSeconds;
+
+        internal ScenarioTransitionTiming(string type, float coverSeconds, float revealSeconds)
+        {
+            Type = type;
+            CoverSeconds = coverSeconds;
+            RevealSeconds = revealSeconds;
         }
     }
 
@@ -397,6 +415,12 @@ namespace ArisStudio
                 }
 
                 var start = ctx.Result.ExpandedLines.Count;
+                if (IsStagedTransition(line))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "A two-duration transition requires a beat block.");
+                    ctx.EmitLine(string.Empty, sourceLine);
+                    continue;
+                }
                 ExpandAndEmitLine(ctx, line, sourceLine);
                 if (StartsWithKeyword(line, "wait") && !TryReadWait(line, out _))
                     ctx.AddDiagnostic(sourceLine, "Error", "Expected a finite, non-negative wait duration.");
@@ -428,7 +452,8 @@ namespace ArisStudio
                    !float.IsNaN(seconds) && !float.IsInfinity(seconds) && seconds >= 0f;
         }
 
-        private static void SetScenarioLineRange(PreprocessContext ctx, int start, int sourceStart, int sourceEnd, float seconds)
+        private static void SetScenarioLineRange(PreprocessContext ctx, int start, int sourceStart, int sourceEnd,
+            float seconds, ScenarioTransitionTiming? transition = null)
         {
             var end = ctx.Result.ExpandedLines.Count;
             var markers = ScenarioLineMarkers.None;
@@ -442,7 +467,9 @@ namespace ArisStudio
                 if (command.LastVideoRelease >= 0) lastVideoRelease = i;
             }
             if (sourceStart != sourceEnd) markers &= ~ScenarioLineMarkers.ContinueAfterTyping;
-            var info = new ScenarioLineInfo(start, end, sourceStart, sourceEnd, seconds, markers, owner, lastVideoRelease);
+            if (transition.HasValue) owner = ScenarioAdvanceOwner.Transition;
+            var info = new ScenarioLineInfo(start, end, sourceStart, sourceEnd, seconds, markers, owner,
+                lastVideoRelease, transition);
             for (var i = start; i < end; i++) ctx.Result.ScenarioLines[i] = info;
         }
 
@@ -468,6 +495,23 @@ namespace ArisStudio
             var hasMedia = false;
             var hasTransition = false;
             var seconds = 0f;
+            var transitionIndex = FindStagedTransition(entries, opener);
+            ScenarioTransitionTiming? transition = null;
+            if (transitionIndex >= 0)
+            {
+                var entry = entries[transitionIndex];
+                var args = SplitTransition(entry.Text);
+                if (!ScreenEffect.TransitionController.SupportsStagedTransition(args[1]))
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", $"Unsupported two-duration transition: '{args[1]}'.");
+                else if (args.Length != 4 || !TryReadTransitionSeconds(args[2], out var cover) ||
+                         !TryReadTransitionSeconds(args[3], out var reveal))
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "Expected two finite, non-negative transition durations.");
+                else
+                {
+                    transition = new ScenarioTransitionTiming(args[1], cover, reveal);
+                    ctx.EmitLine("transition __cover", entry.SourceLine);
+                }
+            }
             var depth = 0;
             var i = opener + 1;
             for (; i < entries.Count; i++)
@@ -487,6 +531,16 @@ namespace ArisStudio
                     continue;
                 }
                 if (depth > 0 || line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal)) continue;
+                if (transitionIndex >= 0)
+                {
+                    if (i == transitionIndex || !transition.HasValue) continue;
+                    if (StartsWithKeyword(line, "wait") || ScenarioAdvanceRules.IsDelayed(line) ||
+                        StartsWithKeyword(line, "transition") || StartsWithKeyword(line, "trans"))
+                    {
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "A transition beat accepts one transition and immediate stage commands only.");
+                        continue;
+                    }
+                }
                 if (StartsWithKeyword(line, "wait"))
                 {
                     if (hasWait)
@@ -535,6 +589,7 @@ namespace ArisStudio
                     var command = ctx.Result.ExpandedLines[j];
                     var role = ctx.Result.ScenarioLines[j].Owner;
                     var keyword = ScenarioAdvanceRules.Keyword(command);
+                    if (transition.HasValue && role != ScenarioAdvanceOwner.Immediate) valid = false;
                     switch (role)
                     {
                         case ScenarioAdvanceOwner.Text:
@@ -594,9 +649,50 @@ namespace ArisStudio
 
             if (i == entries.Count)
                 ctx.AddDiagnostic(sourceStart, "Error", "Unclosed 'beat:' block (missing 'end beat').");
+            if (transition.HasValue) ctx.EmitLine("transition __reveal", entries[transitionIndex].SourceLine);
             if (ctx.Result.ExpandedLines.Count == start) ctx.EmitLine(string.Empty, sourceStart);
-            SetScenarioLineRange(ctx, start, sourceStart, entries[Math.Min(i, entries.Count - 1)].SourceLine, seconds);
+            SetScenarioLineRange(ctx, start, sourceStart, entries[Math.Min(i, entries.Count - 1)].SourceLine, seconds, transition);
             return i;
+        }
+
+        private static string[] SplitTransition(string line) =>
+            line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+
+        private static bool IsStagedTransition(string line)
+        {
+            var keyword = ScenarioAdvanceRules.Keyword(line);
+            if (keyword != "transition" && keyword != "trans") return false;
+            var args = SplitTransition(line);
+            if (args.Length < 2) return false;
+            if (args[1].Equals("fade", StringComparison.OrdinalIgnoreCase) ||
+                args[1].Equals("fade_white", StringComparison.OrdinalIgnoreCase)) return true;
+            return args.Length >= 4 && IsTransitionNumber(args[2]) && IsTransitionNumber(args[3]);
+        }
+
+        private static bool IsTransitionNumber(string value) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _) ||
+            value.Equals("nan", StringComparison.OrdinalIgnoreCase) ||
+            value.EndsWith("infinity", StringComparison.OrdinalIgnoreCase);
+
+        private static bool TryReadTransitionSeconds(string value, out float seconds) =>
+            float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) &&
+            !float.IsNaN(seconds) && !float.IsInfinity(seconds) && seconds >= 0f;
+
+        private static int FindStagedTransition(List<SourceLineEntry> entries, int opener)
+        {
+            var depth = 0;
+            for (var i = opener + 1; i < entries.Count; i++)
+            {
+                var line = entries[i].Text;
+                if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase)) depth++;
+                else if (IsEndBeat(line))
+                {
+                    if (depth == 0) break;
+                    depth--;
+                }
+                else if (depth == 0 && IsStagedTransition(line)) return i;
+            }
+            return -1;
         }
 
         private static void ExpandAndEmitLine(PreprocessContext ctx, string line, int sourceLine)

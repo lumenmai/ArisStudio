@@ -389,7 +389,27 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | 向上滚动 | `BG_ScrollT_0.5` | `BG_ScrollT_1.0` | `BG_ScrollT_1.5` |
 | 向下滚动 | `BG_ScrollB_0.5` | `BG_ScrollB_1.0` | `BG_ScrollB_1.5` |
 
-### 6.3 完整 22 种官方转场 (`transition`)
+### 6.3 转场 (`transition`)
+
+**随剧情行换景**。在 `beat:` / `end beat` 中写 `transition <类型> <出幕秒> <收幕秒>`。
+
+```text
+beat:
+  transition fade 0.8 0.5
+  s hideD all
+  text hide
+  bg set BG_CommitteeRoom_Night_Blur 0
+  bgm set Theme_02
+end beat
+```
+
+- 出幕结束后，遮罩保持全屏不透明。其余子指令在同一帧按书写顺序派发，包括写在 `transition` 前的指令。收幕最早从下一帧开始；收幕完成时该行自动推进，与 Auto 开关无关。
+- 两段时长均为有限的非负秒数。用 `0` 可立即完成该段；即使两段均为 `0`，仍保留一帧满遮用于换景。
+- 一个换景块只接受一条转场和即时舞台指令。背景要立即切换时使用 `bg set <id> 0`，需要立即隐藏用 `hideD`。音频的起播、淡变等仍按各自指令执行。块内不能使用等待、延迟、文字推进、交互、跳转或其它持有推进权的指令。
+- `fade` 为线性黑幕，`fade_white` 为线性白幕。也可用 `CircleTransition`、`HorSwipe_LtoR`、`HorSwipe_RtoL`、`VerSwipe_BtoT`、`VerSwipe_TtoB`、`NoiseTransition`、`TimePass` 调用成对的遮罩曲线。遮罩型名称可带 `UI_FX_` 前缀，省略 `_In` / `_Out` 后缀。
+- 快进完成当前换景；跳章或重新定位时清理在途遮罩。传入块内行号时从块头开始。
+
+**单段资源播放**。
 
 指令语法：`transition <OfficialName> [duration] [color]`（可选颜色：`black` 默认、`white`、`#RRGGBB`；亦可写作 `UI_FX_<OfficialName>`）；亦可直接用 `fx show <OfficialName>` 或 `fx show UI_FX_<OfficialName>` 按默认时长调用；清理用 `transition clear`。显式时长须为有限数值，非法时长会标记源行并继续执行。
 
@@ -521,6 +541,7 @@ end finish
 
 - 一行最多一条 `wait`。标题、单个交互控件、`next` 和作者断点 `=` 优先于正数等待。正数等待优先于文字、转场和媒体，并独立于 Auto 计时。
 - 同行的媒体、转场、文字按该顺序占用推进权。相应媒体或转场结束时继续。文字打字期间点击会补全显示，后续点击或语音结束后的 Auto 计时可推进。
+- 写有两个时长的转场块执行 [随剧情行换景](#63-转场-transition)，由收幕独占推进权。
 - 每个块最多放一条文字或屏幕文字、一条转场和一个媒体。`next`、`=`、标题与选择控件共用一个交互位置。分支块、跳转和标签声明、循环、换稿与结尾指令需独立成行。`at` 和 `delay` 可嵌套，每层依次计时。子指令限于不持有推进权的命令，包含阻塞子指令的宏整条拒绝。
 - `--line`、编辑器预览和导出从块内源行开始时，统一从该块开头执行。
 - 离线导出的选项行号指向剧情行行首。beat 含老师回复时，从 `beat:` 所在行配置回复，等块内子命令全部执行后开始计选择等待时间。

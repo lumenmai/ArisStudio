@@ -165,6 +165,10 @@ namespace ArisStudio
             internal int? PendingTarget;
             internal Action Detach;
             internal Action OnCommitted;
+            internal bool SkipTransitionAnimation;
+            internal bool TransitionUnavailable;
+            internal int CoveredFrame;
+            internal double CoveredAt;
         }
 
         private ScenarioLineInfo[] scenarioLines = Array.Empty<ScenarioLineInfo>();
@@ -187,6 +191,9 @@ namespace ArisStudio
         private static double ScenarioClock => VideoExportController.HasFrameClock
             ? VideoExportController.FrameTime
             : Time.realtimeSinceStartupAsDouble;
+        private static int ScenarioFrame => VideoExportController.HasFrameClock
+            ? VideoExportController.FrameNumber
+            : Time.frameCount;
 
         private ScenarioLineInfo GetScenarioLine(int index)
         {
@@ -216,12 +223,13 @@ namespace ArisStudio
                 Token = new ScenarioLineToken(scheduleSessionVersion, ++scenarioEntrySequence, ScenarioScriptVersion, info.SourceStart),
                 Owner = info.Owner,
                 EnteredAt = ScenarioClock,
-                EnteredFrame = VideoExportController.HasFrameClock ? VideoExportController.FrameNumber : Time.frameCount,
+                EnteredFrame = ScenarioFrame,
                 Executing = true,
                 NextCommand = info.Start,
                 StandalonePreview = standalonePreview
             };
             activeScenarioLine = line;
+            if (info.Transition.HasValue) currentSourceLineNumber = info.SourceStart;
             autoAdvanceAt = null;
             isPlaying = false;
 
@@ -230,6 +238,8 @@ namespace ArisStudio
         private int ExecuteScenarioLineCommands(int budget)
         {
             var line = activeScenarioLine;
+            if (line.Info.Transition is ScenarioTransitionTiming timing)
+                return ExecuteStagedTransition(line, timing);
             var limit = line.NextCommand + Math.Min(budget, line.Info.End - line.NextCommand);
             var executed = 0;
             while (line.NextCommand < limit && activeScenarioLine == line)
@@ -251,8 +261,7 @@ namespace ArisStudio
             runLineNumber = line.Info.End;
             currentSourceLineNumber = line.Info.SourceStart;
             line.Executing = false;
-            var frame = VideoExportController.HasFrameClock ? VideoExportController.FrameNumber : Time.frameCount;
-            line.ReadyAt = frame == line.EnteredFrame ? line.EnteredAt : ScenarioClock;
+            line.ReadyAt = ScenarioFrame == line.EnteredFrame ? line.EnteredAt : ScenarioClock;
             isPlaying = false;
 
             if (line.Owner == ScenarioAdvanceOwner.Immediate)
@@ -261,6 +270,65 @@ namespace ArisStudio
                 TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.Jump);
             return executed;
         }
+
+        private int ExecuteStagedTransition(ActiveScenarioLine line, ScenarioTransitionTiming timing)
+        {
+            var frame = ScenarioFrame;
+            var now = ScenarioClock;
+            var revealIndex = line.Info.End - 1;
+            if (line.NextCommand == line.Info.Start)
+            {
+                var progress = TransitionProgress(now - line.EnteredAt, timing.CoverSeconds, line.SkipTransitionAnimation);
+                line.TransitionUnavailable |= transitionController == null ||
+                    !transitionController.DrawStagedTransition(timing.Type, false, progress);
+                if (progress < 1f) return 0;
+
+                // Wait before dispatching any stage changes, so a skipped-to BGM that is
+                // still loading cannot split the batch across two covered frames.
+                if (soundFactory != null)
+                {
+                    for (var i = line.Info.Start + 1; i < revealIndex; i++)
+                        if (soundFactory.IsBgmCommandWaitingForLoad(textsData[i])) return 0;
+                }
+
+                line.CoveredAt = now;
+                line.CoveredFrame = frame;
+                line.NextCommand++;
+                while (line.NextCommand < revealIndex && activeScenarioLine == line)
+                {
+                    runLineNumber = line.NextCommand++;
+                    ExecuteScenarioCommand(textsData[runLineNumber].Trim());
+                }
+                if (activeScenarioLine == line)
+                {
+                    currentSourceLineNumber = line.Info.SourceStart;
+                    Debug.Log($"[ScenarioTransition] L{line.Info.SourceStart} session={line.Token.Session} " +
+                              $"entry={line.Token.Sequence} type={timing.Type} phase=Covered frame={frame} " +
+                              $"elapsed={now - line.EnteredAt:F6} commands={revealIndex - line.Info.Start - 1}");
+                }
+                return revealIndex - line.Info.Start;
+            }
+
+            // The frame that dispatches the batch always renders fully covered, even
+            // when either duration is zero or playback is fast-forwarded.
+            if (frame == line.CoveredFrame) return 0;
+            var reveal = TransitionProgress(now - line.CoveredAt, timing.RevealSeconds, line.SkipTransitionAnimation);
+            if (reveal < 1f)
+            {
+                line.TransitionUnavailable |= transitionController == null ||
+                    !transitionController.DrawStagedTransition(timing.Type, true, reveal);
+                return 0;
+            }
+
+            line.NextCommand = runLineNumber = line.Info.End;
+            line.Executing = false;
+            TryCompleteScenarioLine(line.Token, line.TransitionUnavailable
+                ? ScenarioAdvanceCause.TransitionUnavailable : ScenarioAdvanceCause.TransitionComplete);
+            return 1;
+        }
+
+        private static float TransitionProgress(double elapsed, float duration, bool skip) =>
+            skip || duration == 0f ? 1f : Mathf.Clamp01((float)elapsed / duration);
 
         internal bool RegisterScenarioLineCleanup(ScenarioLineToken token, Action detach)
         {
@@ -341,12 +409,14 @@ namespace ArisStudio
             isWaitingL2dTimeline = false;
             isWaitingScenarioVideo = false;
             line?.Detach?.Invoke();
+            if (line?.Info.Transition.HasValue == true) transitionController?.ClearStagedTransition();
             textArea?.FinishTypingIfActive();
             if (!cancelPresentation) return;
             if (hadVideo) videoFactory?.SnapActiveTransitionsToEnd();
             if (hadL2d) bgSprFactory?.SkipActiveTimeline();
             if (hadBanner) banner?.CloseBannerImmediate();
-            if (line?.Owner == ScenarioAdvanceOwner.Transition) transitionController?.Initialize();
+            if (line?.Owner == ScenarioAdvanceOwner.Transition && !line.Info.Transition.HasValue)
+                transitionController?.Initialize();
             if (line?.Owner == ScenarioAdvanceOwner.End) end?.Initialize();
         }
 
@@ -372,7 +442,7 @@ namespace ArisStudio
             runLineNumber = line.Owner == ScenarioAdvanceOwner.End ? textsLength : destination;
             isPlaying = line.Owner != ScenarioAdvanceOwner.End &&
                         !(line.StandalonePreview && line.Owner == ScenarioAdvanceOwner.Immediate && !isAuto);
-            var frame = VideoExportController.HasFrameClock ? VideoExportController.FrameNumber : Time.frameCount;
+            var frame = ScenarioFrame;
             Debug.Log($"[ScenarioAdvance] L{line.Info.SourceStart} session={line.Token.Session} entry={line.Token.Sequence} " +
                       $"cause={cause} owner={line.Owner} next={runLineNumber} " +
                       $"elapsed={ScenarioClock - line.EnteredAt:F6} frame={frame} enteredFrame={line.EnteredFrame}");

@@ -524,7 +524,13 @@ namespace ArisStudio
                 StartScenarioPlaybackIfIdle();
                 return;
             }
-            if (line.Executing || line.PendingCause.HasValue || line.EnteredFrame == Time.frameCount) return;
+            if (line.PendingCause.HasValue || line.EnteredFrame == ScenarioFrame) return;
+            if (line.Info.Transition.HasValue)
+            {
+                if (fastForward) line.SkipTransitionAnimation = true;
+                return;
+            }
+            if (line.Executing) return;
 
             switch (line.Owner)
             {
