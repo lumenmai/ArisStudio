@@ -123,11 +123,11 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 指令语法 | 时长 / 缓动 | 说明 |
 | :--- | :--- | :--- |
-| `s <id> show [slot]` | `1.0s` Linear | 淡入显示角色；可选指定官方槽位（`f1`–`f5`、`b1`–`b3`） |
+| `s <id> show [slot]` | `0.7s` 平滑插值 | 角色材质 `_Color` 从黑色过渡到当前颜色。可选槽位 `f1`–`f5`、`b1`–`b3` |
 | `s <id> showD [slot]` | `0.0s` | 瞬时显示角色 |
-| `s <id> hide` | `0.6s` Linear | 淡出隐藏角色并移出活跃舞台 |
+| `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色 |
 | `s <id> hideD` | `0.0s` | 瞬时隐藏角色 |
-| `s hide all` / `s hideD all` | `0.6s` / `0.0s` | 淡出或瞬时隐藏全部在场角色 |
+| `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色 |
 | `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、滤镜或隐藏（兼容 `#all`/`all_front`/`all_back`） |
 | `s <id> al [slot]` | `0.6s` EaseOutQuad | **Appear moving Left**：从**右侧屏外 (`+22`)** 向左滑入目标槽位 |
 | `s <id> ar [slot]` | `0.6s` EaseOutQuad | **Appear moving Right**：从**左侧屏外 (`-22`)** 向右滑入目标槽位 |
@@ -139,8 +139,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> movey <world_y> <speed>` | 按速度计算 | 沿 Y 轴平滑移动到指定局部 Y 偏移 |
 | `s <id> y <world_y>` | `0.0s` | 瞬时设置局部 Y 偏移 |
 | `s <id> z <depth>` | `0.0s` | 瞬时设置深度层级（数值越大越靠近镜头） |
-| `s <id> close [0]` / `s <id> closeD` | `0.7s` EaseOutQuad / `0.0s` | 官方特写缩放至 **`1.2x`**（围绕屏幕中心缩放，可与后排 `0.8x` 乘法叠加；传 `0` 或 `closeD` 瞬切） |
-| `s <id> back [0]` / `s <id> backD` | `0.7s` EaseOutQuad / `0.0s` | 退出特写恢复 **`1.0x`**（传 `0` 或 `backD` 瞬切） |
+| `s <id> close [0]` / `s <id> closeD` | `0.0s` | 特写瞬时放大至当前槽位倍率的 **`1.4` 倍**，同时下移 **`195 px`**（官方坐标） |
+| `s <id> back [0]` / `s <id> backD` | `0.0s` | 瞬时恢复原槽位倍率及位置 |
 
 ### 3.2 官方 10 角色动作
 

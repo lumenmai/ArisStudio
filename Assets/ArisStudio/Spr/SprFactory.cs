@@ -1329,22 +1329,6 @@ namespace ArisStudio.Spr
             }
         }
 
-        private static bool IsInstantToken(string token)
-        {
-            if (string.IsNullOrWhiteSpace(token)) return false;
-            switch (token.Trim().ToLowerInvariant())
-            {
-                case "d":
-                case "instant":
-                case "immediate":
-                case "now":
-                case "0":
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
         private static float GetSpriteLocalZ(GameObject sprGo, SprMove sprMove)
         {
             var posTransform = sprMove != null && sprMove.sprBase != null
@@ -2035,12 +2019,12 @@ namespace ArisStudio.Spr
                 }
                 case "close":
                 {
-                    sprGo.GetComponent<SprMove>().Close(l.Length >= 4 && IsInstantToken(l[3]));
+                    sprGo.GetComponent<SprMove>().Close();
                     break;
                 }
                 case "back":
                 {
-                    sprGo.GetComponent<SprMove>().Back(l.Length >= 4 && IsInstantToken(l[3]));
+                    sprGo.GetComponent<SprMove>().Back();
                     break;
                 }
                 case "shakex":
@@ -2151,10 +2135,10 @@ namespace ArisStudio.Spr
                             break;
                         }
                         case "closed":
-                            sprGo.GetComponent<SprMove>()?.Close(true);
+                            sprGo.GetComponent<SprMove>()?.Close();
                             break;
                         case "backd":
-                            sprGo.GetComponent<SprMove>()?.Back(true);
+                            sprGo.GetComponent<SprMove>()?.Back();
                             break;
                     }
                     break;

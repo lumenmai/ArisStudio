@@ -7,6 +7,42 @@ using UnityEngine;
 
 namespace ArisStudio.Spr
 {
+    internal struct PortraitFade
+    {
+        private const float Duration = 0.7f;
+        private static readonly Color DisappearColor = new Color(0.004f, 0.004f, 0.004f, 1f);
+        private Color start;
+        private float elapsed;
+
+        public bool IsActive { get; private set; }
+        public bool IsShowing { get; private set; }
+
+        public void Begin(bool show, Color current, bool visible)
+        {
+            start = show && (!visible || !IsActive) ? Color.black : current;
+            elapsed = 0f;
+            IsShowing = show;
+            IsActive = visible || show;
+        }
+
+        public bool Advance()
+        {
+            elapsed += VideoExportController.ScenarioRenderDelta;
+            return elapsed >= Duration;
+        }
+
+        public Color Evaluate(Color visibleColor)
+        {
+            if (!IsActive) return visibleColor;
+
+            var t = Mathf.Clamp01(elapsed / Duration);
+            return Color.LerpUnclamped(start, IsShowing ? visibleColor : DisappearColor, t * t * (3f - 2f * t));
+        }
+
+        public void Snap() => elapsed = Duration;
+        public void Stop() => IsActive = false;
+    }
+
     public class SprState : MonoBehaviour
     {
         private SkeletonAnimation sa;
@@ -29,7 +65,7 @@ namespace ArisStudio.Spr
         private float colorFilterAmount;
 
         public bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
-        public bool HasActiveTransition => isSpr ? (showing || hiding) : (cs != null && cs.HasActiveTransition);
+        public bool HasActiveTransition => isSpr ? portraitFade.IsActive : (cs != null && cs.HasActiveTransition);
 
         //EyeClose
         private bool isEyeClose;
@@ -43,13 +79,8 @@ namespace ArisStudio.Spr
         private const int EyeBlinkTrackIndex = 2;
 
         //Show, Hide
-        private float showTimer, hideTimer;
-        private const float ChangeShowTime = 0.35f;
-        private const float ChangeHideTime = 0.35f;
-
-        private bool showing, hiding;
-        private float currentFadeAlpha = 1f;
-        private float fadeStartAlpha = 1f;
+        private PortraitFade portraitFade;
+        private Color displayColor = Color.white;
 
         private bool isSpr;
 
@@ -243,41 +274,17 @@ namespace ArisStudio.Spr
                 }
             }
 
-            if (showing)
-            {
-                showTimer += Time.deltaTime;
-                if (showTimer >= ChangeShowTime)
-                {
-                    showTimer = 0f;
-                    showing = false;
-                    currentFadeAlpha = 1f;
-                    ApplyVisualWithAlpha(1f);
-                }
-                else
-                {
-                    var progress = Mathf.Clamp01(showTimer / ChangeShowTime);
-                    currentFadeAlpha = Mathf.Lerp(fadeStartAlpha, 1f, progress);
-                    ApplyVisualWithAlpha(currentFadeAlpha);
-                }
-            }
-            else if (hiding)
-            {
-                hideTimer += Time.deltaTime;
-                if (hideTimer >= ChangeHideTime)
-                {
-                    hideTimer = 0f;
-                    hiding = false;
-                    currentFadeAlpha = 0f;
-                    ApplyVisualWithAlpha(0f);
-                    (sa != null ? sa.gameObject : gameObject).SetActive(false);
-                }
-                else
-                {
-                    var progress = Mathf.Clamp01(hideTimer / ChangeHideTime);
-                    currentFadeAlpha = Mathf.Lerp(fadeStartAlpha, 0f, progress);
-                    ApplyVisualWithAlpha(currentFadeAlpha);
-                }
-            }
+            if (!portraitFade.IsActive) return;
+
+            var finished = portraitFade.Advance();
+            ApplyCurrentVisualState();
+            if (finished) FinishFade();
+        }
+
+        private void FinishFade()
+        {
+            portraitFade.Stop();
+            if (!portraitFade.IsShowing) (sa != null ? sa.gameObject : gameObject).SetActive(false);
         }
 
         private void ResetBlinkTimer()
@@ -314,8 +321,8 @@ namespace ArisStudio.Spr
             currentHighlight = 1f;
             colorFilterMode = 0;
             colorFilterAmount = 0f;
-            currentFadeAlpha = 1f;
-            fadeStartAlpha = 1f;
+            portraitFade.Stop();
+            displayColor = Color.white;
             initialAtlasMaterials = null;
             defaultSlotMaterials = null;
             commSlotMaterials = null;
@@ -368,8 +375,8 @@ namespace ArisStudio.Spr
             currentHighlight = 1f;
             colorFilterMode = 0;
             colorFilterAmount = 0f;
-            currentFadeAlpha = 1f;
-            fadeStartAlpha = 1f;
+            portraitFade.Stop();
+            displayColor = Color.white;
         }
 
         private void CaptureInitialSlotMaterials()
@@ -556,11 +563,9 @@ namespace ArisStudio.Spr
             }
         }
 
-        private void ApplyGlitchMaterialsVisual(float alpha)
+        private void ApplyGlitchMaterialsVisual(Color color)
         {
             if (glitchSlotMaterials == null) return;
-            var rgb = isWhiteSilhouette ? 1f : (isSilhouette ? 0f : currentHighlight);
-            var color = new Color(rgb, rgb, rgb, alpha);
             var black = isWhiteSilhouette ? Color.white : new Color(0f, 0f, 0f, 0f);
             for (var i = 0; i < glitchSlotMaterials.Length; i++)
             {
@@ -593,23 +598,18 @@ namespace ArisStudio.Spr
 
         private void ApplyCurrentVisualState()
         {
-            ApplyVisualWithAlpha(currentFadeAlpha);
-        }
-
-        private void ApplyVisualWithAlpha(float fadeAlpha)
-        {
+            var brightness = isGlitch ? (isWhiteSilhouette ? 1f : isSilhouette ? 0f : currentHighlight)
+                : IsComm && isSilhouette ? 0f : 1f;
+            displayColor = portraitFade.Evaluate(new Color(brightness, brightness, brightness, 1f));
             if (md == null) return;
-            var alpha = Mathf.Clamp01(fadeAlpha);
             if (isGlitch)
             {
-                ApplyGlitchMaterialsVisual(alpha);
+                ApplyGlitchMaterialsVisual(displayColor);
                 md.SetPropertyBlock(null);
             }
             else if (IsComm)
             {
-                var rgb = isSilhouette ? 0f : 1f;
-                // 全息 (signal/Comm) 形态免疫变暗，保持亮度与完整不透明度，仅受淡入淡出 alpha 控制
-                SetCommMaterialsColor(new Color(rgb, rgb, rgb, alpha));
+                SetCommMaterialsColor(displayColor);
                 ApplyCommShapeParamsToSlots();
                 ApplyColorFilterToMaterials(GetCommMaterials());
                 md.SetPropertyBlock(null);
@@ -618,7 +618,7 @@ namespace ArisStudio.Spr
             {
                 if (mpb == null) mpb = new MaterialPropertyBlock();
                 mpb.Clear();
-                mpb.SetColor(Color1, new Color(1f, 1f, 1f, alpha));
+                mpb.SetColor(Color1, displayColor);
                 mpb.SetFloat(ColorFilterModeId, colorFilterMode);
                 mpb.SetFloat(ColorFilterAmountId, colorFilterAmount);
                 if (isWhiteSilhouette)
@@ -783,17 +783,10 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                if (mpb == null) mpb = new MaterialPropertyBlock();
-                var targetGo = sa != null ? sa.gameObject : gameObject;
-                var startAlpha = targetGo.activeSelf && hiding ? currentFadeAlpha : 0f;
-                hiding = false;
-                hideTimer = 0f;
-                showTimer = 0f;
-                fadeStartAlpha = startAlpha;
-                currentFadeAlpha = startAlpha;
-                showing = true;
-                ApplyVisualWithAlpha(currentFadeAlpha);
-                targetGo.SetActive(true);
+                var target = sa != null ? sa.gameObject : gameObject;
+                portraitFade.Begin(true, displayColor, target.activeSelf);
+                ApplyCurrentVisualState();
+                target.SetActive(true);
             }
             else if (cs != null)
             {
@@ -805,23 +798,8 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                var targetGo = sa != null ? sa.gameObject : gameObject;
-                if (!targetGo.activeSelf)
-                {
-                    showing = false;
-                    hiding = false;
-                    currentFadeAlpha = 0f;
-                    return;
-                }
-
-                if (mpb == null) mpb = new MaterialPropertyBlock();
-                var startAlpha = showing ? currentFadeAlpha : 1f;
-                showing = false;
-                showTimer = 0f;
-                hideTimer = 0f;
-                fadeStartAlpha = startAlpha;
-                currentFadeAlpha = startAlpha;
-                hiding = true;
+                var target = sa != null ? sa.gameObject : gameObject;
+                portraitFade.Begin(false, displayColor, target.activeSelf);
             }
             else if (cs != null)
             {
@@ -833,18 +811,8 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                showing = false;
-                hiding = false;
-                showTimer = 0f;
-                hideTimer = 0f;
-                currentFadeAlpha = setVisible ? 1f : 0f;
-                fadeStartAlpha = currentFadeAlpha;
-
-                if (setVisible && md != null)
-                {
-                    ApplyCurrentVisualState();
-                }
-
+                portraitFade.Stop();
+                if (setVisible) ApplyCurrentVisualState();
                 (sa != null ? sa.gameObject : gameObject).SetActive(setVisible);
             }
             else if (cs != null)
@@ -861,23 +829,10 @@ namespace ArisStudio.Spr
         {
             if (isSpr)
             {
-                if (showing)
-                {
-                    showTimer = 0f;
-                    showing = false;
-                    currentFadeAlpha = 1f;
-                    fadeStartAlpha = 1f;
-                    ApplyVisualWithAlpha(1f);
-                }
-                else if (hiding)
-                {
-                    hideTimer = 0f;
-                    hiding = false;
-                    currentFadeAlpha = 0f;
-                    fadeStartAlpha = 0f;
-                    ApplyVisualWithAlpha(0f);
-                    (sa != null ? sa.gameObject : gameObject).SetActive(false);
-                }
+                if (!portraitFade.IsActive) return;
+                portraitFade.Snap();
+                ApplyCurrentVisualState();
+                FinishFade();
             }
             else if (cs != null)
             {

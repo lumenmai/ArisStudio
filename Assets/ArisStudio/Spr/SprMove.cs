@@ -25,13 +25,9 @@ namespace ArisStudio.Spr
         private float shakeXt, shakeYt;
         private bool xShaking, yShaking;
 
-        //CloseUp (官方 Slot/TweenController TweenScale：0.7s，1.0 -> 1.2，二次 Ease-Out，枢轴 = 槽位原点/屏幕中心)
-        public const float OfficialCloseUpScale = 1.2f;
-        public const float OfficialCloseUpDuration = 0.7f;
+        public const float OfficialCloseUpScale = 1.4f;
+        private const float OfficialCloseUpOffsetY = -195f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private bool isCloseUp;
-        private float closeScale = 1f;
-        private float closeTargetScale = 1f;
-        private Coroutine closeCoroutine;
 
         //Slot transform (前排 F1..F5: offsetY=0, scale=1; 后排 B1..B3: offsetY=+185*wuPerPx, scale=0.8)
         private float slotOffsetY;
@@ -90,7 +86,7 @@ namespace ArisStudio.Spr
         public float SlotScale => slotScale;
         public bool IsBackRow => slotScale < 0.999f || Mathf.Abs(slotOffsetY) > 1e-4f;
         public bool HasActiveTransition =>
-            xMoving || yMoving || xShaking || yShaking || slideCoroutine != null || closeCoroutine != null;
+            xMoving || yMoving || xShaking || yShaking || slideCoroutine != null;
 
         private void Awake()
         {
@@ -154,7 +150,6 @@ namespace ArisStudio.Spr
                 dirty = true;
             }
 
-            CompleteCloseUpTween();
             if (dirty)
             {
                 ApplySynthesizedTransform();
@@ -209,12 +204,6 @@ namespace ArisStudio.Spr
                 shakeTimeY = 0f;
                 yShaking = false;
                 dirty = true;
-            }
-
-            if (closeCoroutine != null || !Mathf.Approximately(closeScale, closeTargetScale))
-            {
-                CompleteCloseUpTween();
-                dirty = false; // CompleteCloseUpTween already calls ApplySynthesizedTransform when needed
             }
 
             if (dirty)
@@ -550,95 +539,28 @@ namespace ArisStudio.Spr
             ApplySynthesizedTransform();
         }
 
-        /// <summary>Closeup 特写：官方 0.7s 二次 Ease-Out，scale 1.0 -> 1.2，绕屏幕中心 (官方槽位原点) 缩放。</summary>
         public void Close()
         {
-            Close(false);
+            SetCloseUp(true);
         }
 
-        public void Close(bool immediate)
-        {
-            if (sprBase == null) return;
-            isCloseUp = true;
-            StartCloseTween(OfficialCloseUpScale, immediate);
-        }
-
-        /// <summary>退出特写：官方 0.7s 二次 Ease-Out，scale 回到 1.0 并撤销垂直锚点补偿。</summary>
         public void Back()
         {
-            Back(false);
+            SetCloseUp(false);
         }
 
-        public void Back(bool immediate)
+        private void SetCloseUp(bool active)
         {
             if (sprBase == null) return;
-            isCloseUp = false;
-            StartCloseTween(1f, immediate);
-        }
-
-        /// <summary>立即把进行中的 Close/Back 补间落到终点 (跳转回放/失活时使用)。</summary>
-        public void CompleteCloseUpTween()
-        {
-            if (closeCoroutine != null)
-            {
-                StopCoroutine(closeCoroutine);
-                closeCoroutine = null;
-            }
-
-            if (sprBase != null && !Mathf.Approximately(closeScale, closeTargetScale))
-            {
-                ApplyCloseScale(closeTargetScale);
-            }
-        }
-
-        private void StartCloseTween(float targetScale, bool immediate)
-        {
-            EnsureBaseStateInitialized();
-            if (closeCoroutine != null)
-            {
-                StopCoroutine(closeCoroutine);
-                closeCoroutine = null;
-            }
-
-            closeTargetScale = targetScale;
-
-            if (immediate || !gameObject.activeInHierarchy || Mathf.Approximately(closeScale, targetScale))
-            {
-                ApplyCloseScale(targetScale);
-                return;
-            }
-
-            closeCoroutine = StartCoroutine(CloseTweenCoroutine(closeScale, targetScale));
-        }
-
-        private IEnumerator CloseTweenCoroutine(float fromScale, float toScale)
-        {
-            var elapsed = 0f;
-            while (elapsed < OfficialCloseUpDuration)
-            {
-                yield return null;
-                elapsed += Time.deltaTime;
-                var eased = OfficialScenarioSpace.EaseOutQuad(elapsed / OfficialCloseUpDuration);
-                ApplyCloseScale(Mathf.LerpUnclamped(fromScale, toScale, eased));
-            }
-
-            ApplyCloseScale(toScale);
-            closeCoroutine = null;
-        }
-
-        private void ApplyCloseScale(float scale)
-        {
-            closeScale = scale;
+            isCloseUp = active;
             ApplySynthesizedTransform();
         }
 
         private float ComputeSlotAndCloseDeltaY()
         {
-            var compositeScale = slotScale * closeScale;
             var pivotDistanceY = logicalBaseY - OfficialScenarioSpace.SlotPivotWorldY;
-            return (Mathf.Approximately(compositeScale, 1f)
-                ? 0f
-                : (compositeScale - 1f) * pivotDistanceY) + slotOffsetY;
+            return (slotScale - 1f) * pivotDistanceY + slotOffsetY
+                + (isCloseUp ? OfficialCloseUpOffsetY : 0f);
         }
 
         private void ApplySynthesizedTransform()
@@ -647,7 +569,7 @@ namespace ArisStudio.Spr
             if (tf == null) return;
             EnsureBaseStateInitialized();
 
-            var compositeScale = slotScale * closeScale;
+            var compositeScale = slotScale * (isCloseUp ? OfficialCloseUpScale : 1f);
             var slotAndCloseDeltaY = ComputeSlotAndCloseDeltaY();
 
             tf.localPosition = new Vector3(
