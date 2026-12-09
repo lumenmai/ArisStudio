@@ -900,7 +900,8 @@ namespace ArisStudio
                 }
             }
 
-            subtitleOverlay?.ShowSubtitle(x, y, alignment, mode, fontSize, content, slotIndex, clearExisting);
+            subtitleOverlay?.ShowSubtitle(x, y, alignment, mode, fontSize, content, slotIndex, clearExisting,
+                resizeFreely: isCenteredLayout);
             dialogueLog?.AddDialogue(string.Empty, string.Empty, content);
             isPlaying = false;
         }

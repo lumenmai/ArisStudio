@@ -2012,7 +2012,14 @@ namespace ArisStudio.Image
                     if (!string.IsNullOrEmpty(entry.defaultIdleAnim) &&
                         !string.Equals(entry.entryAnim, entry.defaultIdleAnim, StringComparison.OrdinalIgnoreCase))
                     {
-                        state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                        var idleEntry = state.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
+                        if (string.Equals(entry.assetKey, "SC11000_01", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(entry.entryAnim, "Start_Idle_01", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(entry.defaultIdleAnim, "Idle_01", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // The official Timeline slots are adjacent, with no blend at the join.
+                            idleEntry.SetMixDuration(0f, 0f);
+                        }
                     }
                 }
                 else

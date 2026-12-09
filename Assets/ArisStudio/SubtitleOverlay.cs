@@ -20,6 +20,7 @@ namespace ArisStudio
         private const float HorizontalEdgeMargin = 40f;
         private const float VerticalEdgeMargin = 40f;
         private const float MinSlotWidth = 240f;
+        private const float DefaultSlotWidth = 1600f;
         private const float DefaultSlotHeight = 120f;
         private const int DefaultFontSize = 46;
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
@@ -183,7 +184,8 @@ namespace ArisStudio
             int fontSize,
             string content,
             int slotIndex = -1,
-            bool clearExisting = false)
+            bool clearExisting = false,
+            bool resizeFreely = false)
         {
             if (overlayRoot == null || overlayRect == null || rootCanvasGroup == null)
             {
@@ -221,7 +223,7 @@ namespace ArisStudio
             }
             slot.Rect.SetAsLastSibling();
 
-            ApplySlotLayout(slot, x, y, alignment);
+            ApplySlotLayout(slot, x, y, alignment, resizeFreely);
 
             slot.Text.fontSize = fontSize > 0 ? fontSize : DefaultFontSize;
             if (currentFont != null && slot.Text.font != currentFont)
@@ -461,7 +463,7 @@ namespace ArisStudio
             rt.anchorMin = new Vector2(0.5f, 0.5f);
             rt.anchorMax = new Vector2(0.5f, 0.5f);
             rt.pivot = new Vector2(0.5f, 0.5f);
-            rt.sizeDelta = new Vector2(1600f, DefaultSlotHeight);
+            rt.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight);
             rt.anchoredPosition = Vector2.zero;
             rt.localScale = Vector3.one;
 
@@ -502,8 +504,20 @@ namespace ArisStudio
             return slot;
         }
 
-        private void ApplySlotLayout(SubtitleSlot slot, float x, float y, TextAnchor alignment)
+        private void ApplySlotLayout(SubtitleSlot slot, float x, float y, TextAnchor alignment, bool resizeFreely)
         {
+            slot.Text.alignment = alignment;
+            slot.Text.horizontalOverflow = resizeFreely ? HorizontalWrapMode.Overflow : HorizontalWrapMode.Wrap;
+
+            // NGUI Automatic alignment follows the centered pivot of the official screen label.
+            if (resizeFreely && alignment == TextAnchor.MiddleCenter)
+            {
+                slot.Rect.pivot = new Vector2(0.5f, 0.5f);
+                slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight);
+                slot.Rect.anchoredPosition = new Vector2(x, y);
+                return;
+            }
+
             GetCanvasDimensions(out var canvasWidth, out var canvasHeight);
             TextArea.GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
             GetVerticalSafeAreaInsets(canvasHeight, out var safeBottomInset, out var safeTopInset);
@@ -517,8 +531,6 @@ namespace ArisStudio
             var clampedY = minY <= maxY ? Mathf.Clamp(y, minY, maxY) : y;
 
             var slotHeight = slot.Rect.sizeDelta.y > 1f ? slot.Rect.sizeDelta.y : DefaultSlotHeight;
-            slot.Text.alignment = alignment;
-
             if (IsRightAlignment(alignment))
             {
                 var minRightX = Mathf.Min(maxX, minX + MinSlotWidth);
