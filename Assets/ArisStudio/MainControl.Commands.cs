@@ -22,6 +22,7 @@ namespace ArisStudio
 
         private int nextDelayedCueId;
         private readonly List<PendingDelayedCue> pendingDelayedCues = new List<PendingDelayedCue>();
+        private bool waitForSkippedScenarioBgm;
 
         private void HandleDelayedCommand(string text, string sourceLinePrefix)
         {
@@ -1211,6 +1212,7 @@ namespace ArisStudio
 
             if (TryFindSkipTargetLine(out var skipTargetLine))
             {
+                waitForSkippedScenarioBgm = true;
                 runLineNumber = skipTargetLine;
                 UpdateCurrentSourceLineNumber(skipTargetLine, currentSourceLineNumber);
                 isPlaying = true;

@@ -234,8 +234,16 @@ namespace ArisStudio
             var executed = 0;
             while (line.NextCommand < limit && activeScenarioLine == line)
             {
+                var command = textsData[line.NextCommand].Trim();
+                if (waitForSkippedScenarioBgm && soundFactory != null &&
+                    ScenarioAdvanceRules.TryGetDelayedLeaf(command, out var leaf) &&
+                    soundFactory.IsBgmCommandWaitingForLoad(leaf))
+                {
+                    // Leave the command at the head of the line until the independent audio request finishes.
+                    break;
+                }
                 runLineNumber = line.NextCommand++;
-                ExecuteScenarioCommand(textsData[runLineNumber].Trim());
+                ExecuteScenarioCommand(command);
                 executed++;
             }
             if (activeScenarioLine != line || line.NextCommand < line.Info.End) return executed;

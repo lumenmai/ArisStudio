@@ -106,6 +106,8 @@ namespace ArisStudio.Sound
         private static Dictionary<string, OfficialBgmLoopEntry> officialBgmLoopTable;
 
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
+        private readonly Dictionary<(string Id, int ScopeVersion), int> pendingBgmLoads =
+            new Dictionary<(string Id, int ScopeVersion), int>();
         readonly Dictionary<string, AudioClip> soundEffectList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> voiceList = new Dictionary<string, AudioClip>();
         readonly Dictionary<string, AudioClip> ambienceList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
@@ -920,7 +922,31 @@ namespace ArisStudio.Sound
 
         public void LoadBgm(string nameId, string bgmName)
         {
-            StartCoroutine(LoadSound(nameId, bgmName, "Bgm"));
+            StartCoroutine(LoadBgmRoutine(nameId, bgmName));
+        }
+
+        private IEnumerator LoadBgmRoutine(string nameId, string bgmName)
+        {
+            var key = (nameId, RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeBgm));
+            pendingBgmLoads.TryGetValue(key, out var count);
+            pendingBgmLoads[key] = count + 1;
+            try
+            {
+                yield return LoadSound(nameId, bgmName, "Bgm");
+            }
+            finally
+            {
+                if (pendingBgmLoads[key] == 1) pendingBgmLoads.Remove(key);
+                else pendingBgmLoads[key]--;
+            }
+        }
+
+        internal bool IsBgmCommandWaitingForLoad(string command)
+        {
+            if (!command.StartsWith("bgm ", StringComparison.OrdinalIgnoreCase)) return false;
+            var tokens = command.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return tokens.Length >= 3 && (tokens[1] == "set" || tokens[1] == "crossfade") &&
+                   pendingBgmLoads.ContainsKey((tokens[2], RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeBgm)));
         }
 
         public void LoadSoundEffect(string nameId, string soundEffectName)

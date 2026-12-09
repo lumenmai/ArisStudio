@@ -1079,6 +1079,7 @@ namespace ArisStudio
         private void InvalidateScenarioStartup()
         {
             scheduleSessionVersion++;
+            waitForSkippedScenarioBgm = false;
             scenarioLoadInProgress = false;
             if (scenarioStartupCoroutine != null)
             {
