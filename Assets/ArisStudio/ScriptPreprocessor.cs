@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using ArisStudio.Core;
+using ArisStudio.Sound;
 using UnityEngine;
 
 namespace ArisStudio
@@ -2145,7 +2146,7 @@ namespace ArisStudio
                 case "cover":
                     return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens) : line;
                 case "bgm":
-                    return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens) : line;
+                    return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens, sourceLine) : line;
                 case "se":
                     return tokens.Length >= 2 ? ProcessSeCommand(ctx, line, tokens) : line;
                 case "voice":
@@ -2643,51 +2644,64 @@ namespace ArisStudio
             return line;
         }
 
-        private static string ProcessBgmCommand(PreprocessContext ctx, string line, string[] tokens)
+        private static string ProcessBgmCommand(PreprocessContext ctx, string line, string[] tokens, int sourceLine)
         {
             var action = UnwrapBackticks(tokens[1]);
-            if (action.Equals("stop", StringComparison.OrdinalIgnoreCase))
-            {
+            var shorthand = !KnownBgmVerbs.Contains(action);
+            var verb = shorthand ? "set" : action.ToLowerInvariant();
+            var targetIndex = shorthand ? 1 : 2;
+            var namedLoop = verb == "loop" &&
+                (tokens.Length >= 5 ||
+                 (tokens.Length == 4 && (tokens[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
+                                         tokens[3].Equals("off", StringComparison.OrdinalIgnoreCase))));
+            if (tokens.Length <= targetIndex ||
+                (verb != "set" && verb != "play" && verb != "crossfade" && !namedLoop))
                 return line;
-            }
 
-            if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
-                action.Equals("crossfade", StringComparison.OrdinalIgnoreCase))
+            var target = UnwrapBackticks(tokens[targetIndex]);
+            var official = !ctx.KnownBgmIds.ContainsKey(target) && IsNumericBgmId(target);
+            string canonicalId;
+            if (official)
             {
-                if (tokens.Length >= 3)
+                if (!int.TryParse(target, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) ||
+                    !SoundFactory.TryGetOfficialBgm(id, out var entry))
                 {
-                    var canonicalId = EnsureImplicitBgm(ctx, UnwrapBackticks(tokens[2]));
-                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
+                    ctx.AddDiagnostic(sourceLine, "Error", "Unknown official BGM ID '" + target + "'.");
+                    return string.Empty;
                 }
-                return line;
-            }
 
-            if (action.Equals("play", StringComparison.OrdinalIgnoreCase))
+                canonicalId = EnsureImplicitBgm(ctx, SoundFactory.GetOfficialBgmKey(id), Path.GetFileName(entry.Path));
+            }
+            else if (namedLoop)
             {
-                if (tokens.Length >= 3)
-                {
-                    tokens[2] = FormatPreloadPathArg(EnsureImplicitBgm(ctx, UnwrapBackticks(tokens[2])));
-                    return "bgm set " + string.Join(" ", tokens, 2, tokens.Length - 2);
-                }
-                return line;
+                ctx.KnownBgmIds.TryGetValue(target, out canonicalId);
             }
-
-            if (action.Equals("loop", StringComparison.OrdinalIgnoreCase) &&
-                ((tokens.Length == 4 && (tokens[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
-                                        tokens[3].Equals("off", StringComparison.OrdinalIgnoreCase))) ||
-                 tokens.Length >= 5) &&
-                ctx.KnownBgmIds.TryGetValue(UnwrapBackticks(tokens[2]), out var loopCanonicalId))
+            else
             {
-                return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(loopCanonicalId));
+                canonicalId = EnsureImplicitBgm(ctx, target);
             }
 
-            if (!KnownBgmVerbs.Contains(action))
+            var formattedId = FormatPreloadPathArg(canonicalId);
+            if (shorthand || verb == "play" || official)
             {
-                tokens[1] = FormatPreloadPathArg(EnsureImplicitBgm(ctx, action));
-                return "bgm set " + string.Join(" ", tokens, 1, tokens.Length - 1);
+                tokens[targetIndex] = formattedId;
+                var playbackVerb = verb == "play" ? "set" : verb;
+                return "bgm " + playbackVerb + " " + string.Join(" ", tokens, targetIndex, tokens.Length - targetIndex);
             }
 
-            return line;
+            return ReplaceTokenIfChanged(line, tokens, targetIndex, formattedId);
+        }
+
+        private static bool IsNumericBgmId(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            var firstDigit = token[0] == '+' || token[0] == '-' ? 1 : 0;
+            if (firstDigit == token.Length) return false;
+            for (var i = firstDigit; i < token.Length; i++)
+            {
+                if (token[i] < '0' || token[i] > '9') return false;
+            }
+            return true;
         }
 
         private static string ProcessAmbCommand(PreprocessContext ctx, string line, string[] tokens)
@@ -2856,7 +2870,7 @@ namespace ArisStudio
             return id;
         }
 
-        private static string EnsureImplicitBgm(PreprocessContext ctx, string id)
+        private static string EnsureImplicitBgm(PreprocessContext ctx, string id, string fileName = null)
         {
             if (string.IsNullOrEmpty(id)) return string.Empty;
             if (ctx.KnownBgmIds.TryGetValue(id, out var canonicalId))
@@ -2864,7 +2878,7 @@ namespace ArisStudio
                 return canonicalId;
             }
 
-            var resolved = ResolveLocalFile(ctx.LocalDataRoot, "Bgm", id, BgmExtensions);
+            var resolved = ResolveLocalFile(ctx.LocalDataRoot, "Bgm", fileName ?? id, BgmExtensions);
             ctx.KnownBgmIds[id] = id;
             ctx.ImplicitBgmIds.Add(id);
             ctx.Result.ImplicitPreloadCommands.Add("load bgm " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(resolved));

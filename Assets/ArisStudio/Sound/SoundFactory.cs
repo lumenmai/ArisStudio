@@ -33,6 +33,7 @@ namespace ArisStudio.Sound
         private const string ScopeVoice = "Sound.Voice";
         private const string ScopeAmb = "Sound.Amb";
         private const string ScopeFx = "Sound.Fx";
+        private const string OfficialBgmKeyPrefix = "@official-bgm:";
 
         private bool isReplayingVoiceClip;
         private AudioSource logVoiceReplaySource;
@@ -100,10 +101,30 @@ namespace ArisStudio.Sound
             public float loopTransition;
             public float loopOffset;
         }
+
+        [Serializable]
+        private sealed class OfficialBgmTableData
+        {
+            public OfficialBgmEntry[] entries;
+        }
+
+        [Serializable]
+        internal sealed class OfficialBgmEntry
+        {
+            public int Id;
+            public string Path;
+            public float Volume;
+            public float LoopStartTime;
+            public float LoopEndTime;
+            public float LoopTranstionTime;
+            public float LoopOffsetTime;
+        }
 #pragma warning restore 0649
 
         private static bool officialBgmLoopTableLoaded;
         private static Dictionary<string, OfficialBgmLoopEntry> officialBgmLoopTable;
+        private static readonly Lazy<Dictionary<int, OfficialBgmEntry>> OfficialBgmById =
+            new Lazy<Dictionary<int, OfficialBgmEntry>>(LoadOfficialBgmTable);
 
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
         private readonly Dictionary<(string Id, int ScopeVersion), int> pendingBgmLoads =
@@ -118,9 +139,7 @@ namespace ArisStudio.Sound
         private AudioClip savedL2dBgmClip;
         private bool savedL2dBgmWasPlaying;
         private float savedL2dBgmVolume = 1f;
-        private bool savedL2dBgmHasLoop;
-        private float savedL2dBgmLoopStart;
-        private float savedL2dBgmLoopEnd;
+        private BgmLoopRange? savedL2dBgmLoop;
 
         // Optional BGM voice auto-ducking (default off to match official snapshots)
         private const float BgmDuckAttackSeconds = 0.20f;
@@ -983,6 +1002,69 @@ namespace ArisStudio.Sound
             return AudioType.UNKNOWN;
         }
 
+        private static Dictionary<int, OfficialBgmEntry> LoadOfficialBgmTable()
+        {
+            const string resource = "bgm_official_table";
+            try
+            {
+                var asset = Resources.Load<TextAsset>(resource);
+                if (asset == null) throw new InvalidDataException("Resource missing.");
+                var table = JsonUtility.FromJson<OfficialBgmTableData>(asset.text);
+                if (table?.entries == null || table.entries.Length == 0)
+                    throw new InvalidDataException("No BGM rows.");
+
+                var rows = new Dictionary<int, OfficialBgmEntry>(table.entries.Length);
+                foreach (var row in table.entries)
+                {
+                    if (row == null || row.Id <= 0 || string.IsNullOrEmpty(System.IO.Path.GetFileName(row.Path)))
+                        throw new InvalidDataException($"Invalid BGM row (ID {row?.Id}).");
+                    rows.Add(row.Id, row);
+                }
+                return rows;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[SoundFactory] Could not load {resource}.json: {ex.Message}");
+                return new Dictionary<int, OfficialBgmEntry>();
+            }
+        }
+
+        internal static bool TryGetOfficialBgm(int id, out OfficialBgmEntry entry)
+        {
+            return OfficialBgmById.Value.TryGetValue(id, out entry);
+        }
+
+        internal static string GetOfficialBgmKey(int id)
+        {
+            return OfficialBgmKeyPrefix + id.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static bool TryGetOfficialBgmForKey(string key, out OfficialBgmEntry entry)
+        {
+            entry = null;
+            return key.StartsWith(OfficialBgmKeyPrefix, StringComparison.Ordinal) &&
+                   int.TryParse(key.Substring(OfficialBgmKeyPrefix.Length), NumberStyles.None,
+                       CultureInfo.InvariantCulture, out var id) &&
+                   TryGetOfficialBgm(id, out entry);
+        }
+
+        private static bool TryResolveBgmLoopById(OfficialBgmEntry entry, AudioClip clip, out BgmLoopRange range)
+        {
+            range = default;
+            if (clip == null || entry.LoopEndTime <= entry.LoopStartTime) return false;
+
+            var endSec = Mathf.Min(entry.LoopEndTime, clip.length);
+            if (entry.LoopEndTime > clip.length + 0.5f)
+            {
+                Debug.LogWarning(FormattableString.Invariant(
+                    $"[BGM] Official ID {entry.Id} loop end {entry.LoopEndTime:0.###}s exceeds the clip length {clip.length:0.###}s."));
+            }
+            if (entry.LoopStartTime < 0f || endSec - entry.LoopStartTime < 0.1f) return false;
+
+            range = new BgmLoopRange(entry.LoopStartTime, endSec, entry.LoopTranstionTime, entry.LoopOffsetTime);
+            return true;
+        }
+
         private static void EnsureOfficialBgmLoopTableLoaded()
         {
             if (officialBgmLoopTableLoaded) return;
@@ -1097,9 +1179,13 @@ namespace ArisStudio.Sound
             if (string.IsNullOrEmpty(nameId) || clip == null) return;
             if (bgmManualLoopOverrides.Contains(nameId)) return;
 
-            if (TryResolveOfficialBgmLoopRange(fileName, clip, out var range) ||
-                (!string.Equals(nameId, fileName, StringComparison.OrdinalIgnoreCase) &&
-                 TryResolveOfficialBgmLoopRange(nameId, clip, out range)))
+            // Official IDs use only their own row, including rows that specify a full-track loop.
+            var hasLoop = TryGetOfficialBgmForKey(nameId, out var entry)
+                ? TryResolveBgmLoopById(entry, clip, out var range)
+                : TryResolveOfficialBgmLoopRange(fileName, clip, out range) ||
+                  (!string.Equals(nameId, fileName, StringComparison.OrdinalIgnoreCase) &&
+                   TryResolveOfficialBgmLoopRange(nameId, clip, out range));
+            if (hasLoop)
             {
                 bgmLoopPoints[nameId] = range;
             }
@@ -1455,6 +1541,14 @@ namespace ArisStudio.Sound
             if (hasLoop) bgm.SetLoopInterval(loop.startSec, loop.endSec, loop.transitionSec, loop.offsetSec);
             if (duration > 0f) bgm.StartFadeIn(duration);
             debugConsole?.PrintLog($"Set Bgm: <color=lime>{id}</color>");
+            var track = TryGetOfficialBgmForKey(id, out var entry)
+                ? $"official ID {entry.Id} ({entry.Path})"
+                : $"file/alias {id}";
+            var interval = bgm.HasLoopInterval
+                ? FormattableString.Invariant(
+                    $"{bgm.LoopStartSec:0.###} -> {bgm.LoopEndSec:0.###}s, transition={bgm.LoopTransitionSec:0.###}s, offset={bgm.LoopOffsetSec:0.###}s")
+                : "full track";
+            Debug.Log($"[BGM] Playing {track}, loop={interval}");
         }
 
         public void ReplayScenarioBgm(string id)
@@ -1601,6 +1695,24 @@ namespace ArisStudio.Sound
                 if (l[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
                     l[3].Equals("off", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (l[3].Equals("reset", StringComparison.OrdinalIgnoreCase) &&
+                        TryGetOfficialBgmForKey(l[2], out _))
+                    {
+                        bgmManualLoopOverrides.Remove(l[2]);
+                        if (bgmList.TryGetValue(l[2], out var clip))
+                        {
+                            ApplyOfficialBgmLoopIfApplicable(l[2], null, clip);
+                            if (bgm.CurrentClip == clip)
+                            {
+                                if (bgmLoopPoints.TryGetValue(l[2], out var range))
+                                    bgm.SetLoopInterval(range.startSec, range.endSec, range.transitionSec, range.offsetSec);
+                                else
+                                    bgm.ClearLoopInterval();
+                            }
+                        }
+                        return;
+                    }
+
                     bgmManualLoopOverrides.Add(l[2]);
                     bgmLoopPoints.Remove(l[2]);
                     if (bgm.CurrentClip != null && bgmList.TryGetValue(l[2], out var curClip) && bgm.CurrentClip == curClip)
@@ -1916,9 +2028,12 @@ namespace ArisStudio.Sound
                 savedL2dBgmClip = isAudiblyPlaying ? bgm.CurrentClip : null;
                 savedL2dBgmWasPlaying = isAudiblyPlaying;
                 savedL2dBgmVolume = Mathf.Clamp01(baselineVol);
-                savedL2dBgmHasLoop = isAudiblyPlaying && bgm.HasLoopInterval;
-                savedL2dBgmLoopStart = savedL2dBgmHasLoop ? bgm.LoopStartSec : 0f;
-                savedL2dBgmLoopEnd = savedL2dBgmHasLoop ? bgm.LoopEndSec : 0f;
+                if (isAudiblyPlaying && bgm.HasLoopInterval)
+                {
+                    savedL2dBgmLoop = IsOfficialBgmClip(savedL2dBgmClip)
+                        ? new BgmLoopRange(bgm.LoopStartSec, bgm.LoopEndSec, bgm.LoopTransitionSec, bgm.LoopOffsetSec)
+                        : new BgmLoopRange(bgm.LoopStartSec, bgm.LoopEndSec);
+                }
                 hasSavedL2dBgm = true;
             }
 
@@ -1941,9 +2056,7 @@ namespace ArisStudio.Sound
             hasSavedL2dBgm = false;
             savedL2dBgmClip = null;
             savedL2dBgmWasPlaying = false;
-            savedL2dBgmHasLoop = false;
-            savedL2dBgmLoopStart = 0f;
-            savedL2dBgmLoopEnd = 0f;
+            savedL2dBgmLoop = null;
         }
 
         public void ExitL2dBgm(bool restorePrevious = false, float fadeDuration = 0.6f)
@@ -1974,7 +2087,7 @@ namespace ArisStudio.Sound
                     l2dBgmBaselineVolume = fallbackBaseline;
                     hasL2dBgmBaselineVolume = true;
                     l2dBgmCoroutine = StartCoroutine(ExitL2dBgmCoroutine(
-                        null, false, fallbackBaseline, false, fadeDuration, l2dBgmRequestVersion, false, 0f, 0f));
+                        null, false, fallbackBaseline, false, fadeDuration, l2dBgmRequestVersion, null));
                     return;
                 }
 
@@ -1985,9 +2098,7 @@ namespace ArisStudio.Sound
             var savedClip = savedL2dBgmClip;
             var savedWasPlaying = savedL2dBgmWasPlaying;
             var savedVolume = savedL2dBgmVolume;
-            var savedHasLoop = savedL2dBgmHasLoop;
-            var savedLoopStart = savedL2dBgmLoopStart;
-            var savedLoopEnd = savedL2dBgmLoopEnd;
+            var savedLoop = savedL2dBgmLoop;
 
             var baselineVolume = savedVolume;
             if (!wasTransitioning && bgm.vSlider != null)
@@ -2004,16 +2115,14 @@ namespace ArisStudio.Sound
             savedL2dBgmClip = null;
             savedL2dBgmWasPlaying = false;
             savedL2dBgmVolume = 1f;
-            savedL2dBgmHasLoop = false;
-            savedL2dBgmLoopStart = 0f;
-            savedL2dBgmLoopEnd = 0f;
+            savedL2dBgmLoop = null;
 
             l2dBgmBaselineVolume = baselineVolume;
             hasL2dBgmBaselineVolume = true;
 
             l2dBgmCoroutine = StartCoroutine(ExitL2dBgmCoroutine(
                 savedClip, savedWasPlaying, baselineVolume, restorePrevious, fadeDuration, l2dBgmRequestVersion,
-                savedHasLoop, savedLoopStart, savedLoopEnd));
+                savedLoop));
         }
 
         public void RestorePreL2dBgm(float fadeDuration = 0.6f)
@@ -2041,9 +2150,7 @@ namespace ArisStudio.Sound
             savedL2dBgmClip = null;
             savedL2dBgmWasPlaying = false;
             savedL2dBgmVolume = 1f;
-            savedL2dBgmHasLoop = false;
-            savedL2dBgmLoopStart = 0f;
-            savedL2dBgmLoopEnd = 0f;
+            savedL2dBgmLoop = null;
             hasL2dBgmBaselineVolume = false;
         }
 
@@ -2153,9 +2260,7 @@ namespace ArisStudio.Sound
             bool restorePrevious,
             float fadeDuration,
             int version,
-            bool savedHasLoop,
-            float savedLoopStart,
-            float savedLoopEnd)
+            BgmLoopRange? savedLoop)
         {
             var shouldRestore = restorePrevious && savedWasPlaying && savedClip != null;
             var fadeOutDuration = shouldRestore ? fadeDuration * 0.5f : fadeDuration;
@@ -2169,9 +2274,9 @@ namespace ArisStudio.Sound
             if (shouldRestore)
             {
                 bgm.PlayClipAtTime(savedClip, 0f, 0f);
-                if (savedHasLoop && savedLoopEnd > savedLoopStart)
+                if (savedLoop is BgmLoopRange range)
                 {
-                    bgm.SetLoopInterval(savedLoopStart, savedLoopEnd);
+                    bgm.SetLoopInterval(range.startSec, range.endSec, range.transitionSec, range.offsetSec);
                 }
                 else if (TryFindLoopRangeForClip(savedClip, out var presetLoop))
                 {
@@ -2208,6 +2313,15 @@ namespace ArisStudio.Sound
             }
 
             range = default;
+            return false;
+        }
+
+        private bool IsOfficialBgmClip(AudioClip clip)
+        {
+            foreach (var pair in bgmList)
+            {
+                if (pair.Value == clip && TryGetOfficialBgmForKey(pair.Key, out _)) return true;
+            }
             return false;
         }
 

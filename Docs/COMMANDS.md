@@ -569,6 +569,7 @@ end finish
 
 | 通道 | 指令语法 | 说明 |
 | :--- | :--- | :--- |
+| BGM | `bgm <官方数字ID> [fade [sec=0.8]]` | 按官方 BGM 表的 ID 隐式预加载并播放。如 `bgm 10034`，等效于 `bgm set 10034` |
 | BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM。默认换曲先用 **`0.5s`** 淡出并停止旧曲，再起播新曲。没有手动循环区间的新曲默认用 **`0.5s`** 起播淡入。重复设置正在播放或等待起播的同一首曲目时保持进度。`fade` 为淡出和淡入各指定 `sec` |
 | BGM | `bgm crossfade <id> [sec=1.0]` | 按 `sec` 淡出旧曲，停止后按 `sec` 淡入新曲 |
 | BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
@@ -582,6 +583,10 @@ end finish
 | SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
 | Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 在当前语音源停止后才计时，循环语音会持续占用语音源。已播语音可在对话记录中重播 |
 | Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
+
+**官方 BGM ID**。数字 ID 从随包官方表按行取值，同一文件可有多个 ID 和不同的循环区间。例如 `bgm 34` 全曲循环，`bgm 10034` 播放同一个 `Theme_34` 文件并在 `44.35s` 至 `107.5s` 之间循环。文件名及 `load bgm` 声明的别名沿用按文件名的循环表。若脚本已声明同名数字别名，优先解析该别名。纯数字的自定义文件名也可带扩展名使用。
+
+`bgm set`、`bgm play <id>`、`bgm crossfade` 和带目标的 `bgm loop` 均可使用官方 ID。`bgm loop 10034 reset` 恢复该 ID 的官方区间，`bgm stop fade 1` 将当前 BGM 淡出并停止。未知官方 ID 会报告对应的剧本源行并跳过该条指令。
 
 **语音路径规则**：语音文件按角色存放于 `Data/Voice/<folder>/`（例如 `Data/Voice/JP_Aris/Aris_MemorialLobby_1.ogg`）。在 `load voice` 或 `voice=` 修饰符中填写相对 `Data/Voice/` 的路径（如 `JP_Aris/Aris_MemorialLobby_1.ogg`）。
 

@@ -326,7 +326,7 @@ namespace ArisStudio.Sound
             loopTailPlayedSamples = 0;
 
             var roomFrames = clip.Frames - startFrame;
-            var transitionFrames = (long)Math.Round(Mathf.Clamp(bgmLoopTransitionSec, 0f, 3f) * clip.Frequency);
+            var transitionFrames = (long)Math.Round(bgmLoopTransitionSec * clip.Frequency);
             var wantsExplicitFade = bgmLoopTransitionSec > 0.25f || roomFrames <= 0.3 * clip.Frequency;
             loopTailFadeTotalSamples = wantsExplicitFade
                 ? Math.Min(Math.Max(1L, transitionFrames), (long)roomFrames)
@@ -367,7 +367,7 @@ namespace ArisStudio.Sound
             bgmLoop = true;
             bgmLoopStartFrame = startSec * bgmClip.Frequency;
             bgmLoopEndFrame = Math.Min(endSec * bgmClip.Frequency, bgmClip.Frames);
-            bgmLoopTransitionSec = Mathf.Clamp(transitionSec, 0f, 3f);
+            bgmLoopTransitionSec = Mathf.Max(0f, transitionSec);
             bgmLoopOffsetSec = Mathf.Clamp(offsetSec, -2f, 2f);
             ResetLoopTail();
             if (bgmFramePos >= bgmLoopEndFrame)

@@ -127,6 +127,8 @@ namespace ArisStudio.Sound
         public bool HasLoopInterval => hasLoopInterval;
         public float LoopStartSec => loopStartSec;
         public float LoopEndSec => loopEndSec;
+        internal float LoopTransitionSec => loopTransitionSec;
+        internal float LoopOffsetSec => loopOffsetSec;
 
         private void Awake()
         {
@@ -674,7 +676,7 @@ namespace ArisStudio.Sound
             hasLoopInterval = true;
             loopStartSec = startSec;
             loopEndSec = Mathf.Min(endSec, clip.length);
-            loopTransitionSec = Mathf.Clamp(transitionSec, 0f, 3f);
+            loopTransitionSec = Mathf.Max(0f, transitionSec);
             loopOffsetSec = Mathf.Clamp(offsetSec, -2f, 2f);
             loopEnabled = true;
 
