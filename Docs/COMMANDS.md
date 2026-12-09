@@ -508,8 +508,8 @@ wait 1.0
 
 | 通道 | 指令语法 | 说明 |
 | :--- | :--- | :--- |
-| BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM（内置 `419` 首 `Data/Bgm` 全量循环区间与官方增益表，无需手写 `bgm loop`）；不加 `fade` 时旧 BGM 自动在 **`0.5s`** 内淡出、新曲立即起播；加 `fade` 则按 `sec` 淡出后淡入 |
-| BGM | `bgm crossfade <id> [sec=1.0]` | 双通道平滑交叉淡入淡出切换至新 BGM |
+| BGM | `bgm set <id> [fade [sec=0.8]]` | 循环播放 BGM。默认换曲先用 **`0.5s`** 淡出并停止旧曲，再起播新曲。没有手动循环区间的新曲默认用 **`0.5s`** 起播淡入。重复设置正在播放或等待起播的同一首曲目时保持进度。`fade` 为淡出和淡入各指定 `sec` |
+| BGM | `bgm crossfade <id> [sec=1.0]` | 按 `sec` 淡出旧曲，停止后按 `sec` 淡入新曲 |
 | BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | 设定逻辑音量（默认 `0.3`）、线性渐变、或 `1.0s` 淡至静音 |
@@ -608,7 +608,7 @@ l2d hide aris_home restorebgm
 | `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s` 进场 + `0.500s` 淡出 | Official 60fps | 阻塞（Auto 自动推进） |
 | `nextepisode`（`UIAni_Scenario_NextEpisode`） | `3.350s` | Official 60fps | 自动推进（可点击跳过） |
 | `stm smooth` / `st fadeout` | `2.000s` / `2.000s` | EaseOutQuad | `stm` 阻塞 |
-| `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 非阻塞 |
+| `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 旧曲停止后起播新曲，剧情可继续执行 |
 | `l2d talk` 结束回 `Idle_01` | `0.800s` | Spine Mix | 非阻塞 |
 | `auto`（`long` / `default` / `short` / `veryshort`） | `3.0s` / `1.5s` / `0.75s` / `0.375s` | Timer | 自动推进 |
 | `end continue` / `end finish` | `3.000s` / 默认 `4.167s`（主体 `3.667s`；`extended` `6.300s`，主体 `5.800s`） | Official Sequence | 结束播放 |

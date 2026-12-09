@@ -93,6 +93,7 @@ namespace ArisStudio
             bgFxFactory?.Initialize();
             transitionController?.Initialize();
             videoFactory?.VideoCommand("video stop");
+            soundFactory?.ResetBgmForReplay();
             soundFactory?.StopVoice();
             soundFactory?.SoundCommand("se stop");
 
@@ -765,8 +766,7 @@ namespace ArisStudio
                 case "crossfade":
                     if (tokens.Length >= 3)
                     {
-                        soundFactory.SoundCommand($"bgm set {tokens[2]}");
-                        soundFactory.SoundCommand("bgm play");
+                        soundFactory.ReplayScenarioBgm(tokens[2]);
                     }
                     break;
 
