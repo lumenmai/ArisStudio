@@ -4,6 +4,82 @@ using UnityEngine.UI;
 
 namespace ArisStudio
 {
+    [DisallowMultipleComponent]
+    public sealed class TextTrackingEffect : BaseMeshEffect, ILayoutElement
+    {
+        private float spacing;
+        private Text Text => (Text)graphic;
+
+        public static void Apply(Text text, float spacing)
+        {
+            var effect = text.GetComponent<TextTrackingEffect>() ?? text.gameObject.AddComponent<TextTrackingEffect>();
+            effect.spacing = spacing;
+            text.SetAllDirty();
+        }
+
+        public override void ModifyMesh(VertexHelper mesh)
+        {
+            if (!IsActive() || mesh.currentVertCount == 0) return;
+
+            var lines = Text.cachedTextGenerator.lines;
+            var glyphCount = mesh.currentVertCount / 4;
+            var alignment = ((int)Text.alignment % 3) * 0.5f;
+            var vertex = default(UIVertex);
+            for (var line = 0; line < lines.Count; line++)
+            {
+                var start = lines[line].startCharIdx;
+                var end = line + 1 < lines.Count ? Mathf.Min(glyphCount, lines[line + 1].startCharIdx) : glyphCount;
+                var anchor = alignment * Mathf.Max(0, end - start - 1);
+                for (var glyph = start; glyph < end; glyph++)
+                {
+                    var offset = (glyph - start - anchor) * spacing;
+                    for (var i = glyph * 4; i < glyph * 4 + 4; i++)
+                    {
+                        mesh.PopulateUIVertex(ref vertex, i);
+                        vertex.position.x += offset;
+                        mesh.SetUIVertex(vertex, i);
+                    }
+                }
+            }
+        }
+
+        public float preferredWidth { get; private set; } = -1f;
+        public float minWidth => -1f;
+        public float flexibleWidth => -1f;
+        public float minHeight => -1f;
+        public float preferredHeight => -1f;
+        public float flexibleHeight => -1f;
+        public int layoutPriority => 1;
+        public void CalculateLayoutInputVertical() { }
+
+        public void CalculateLayoutInputHorizontal()
+        {
+            var text = Text;
+            var generator = text.cachedTextGeneratorForLayout;
+            var settings = text.GetGenerationSettings(Vector2.zero);
+            var width = generator.GetPreferredWidth(text.text, settings) / text.pixelsPerUnit;
+            if (generator.lineCount <= 1)
+            {
+                preferredWidth = Mathf.Max(0f, width + Mathf.Max(0, generator.characterCountVisible - 1) * spacing);
+                return;
+            }
+
+            preferredWidth = 0f;
+            var chars = generator.characters;
+            for (var line = 0; line < generator.lineCount; line++)
+            {
+                var start = generator.lines[line].startCharIdx;
+                var end = line + 1 < generator.lineCount ? generator.lines[line + 1].startCharIdx : generator.characterCountVisible;
+                end = Mathf.Min(end, chars.Count);
+                if (end <= start) continue;
+
+                var last = chars[end - 1];
+                var lineWidth = (last.cursorPos.x + last.charWidth - chars[start].cursorPos.x) / text.pixelsPerUnit;
+                preferredWidth = Mathf.Max(preferredWidth, lineWidth + Mathf.Max(0, end - start - 1) * spacing);
+            }
+        }
+    }
+
     /// <summary>
     /// Applies a horizontal parallelogram shear around the Graphic's RectTransform center.
     /// Default 10 degrees matches official Blue Archive slanted UI elements.
