@@ -21,7 +21,8 @@ namespace ArisStudio.Sound
 
         private string bgmDataPath, soundEffectDataPath, voiceDataPath, ambienceDataPath;
         public string VoiceDataPath => voiceDataPath;
-        public bool IsVoiceBusy => l2dVoiceCoroutine != null || (voice != null && voice.IsPlaying && !voice.IsLooping);
+        public bool IsScenarioVoicePlaying => voice != null && voice.IsPlaying;
+        public bool IsVoiceBusy => l2dVoiceCoroutine != null || (IsScenarioVoicePlaying && !voice.IsLooping);
         public AudioClip LastPlayedVoiceClip { get; private set; }
         public string LastPlayedVoiceId { get; private set; }
         public int LastPlayedVoiceBeatToken { get; private set; }

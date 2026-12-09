@@ -56,7 +56,6 @@ load end
 
 // 2) 节拍设置与正文演出
 auto default
-auto waitvoice on
 bg set bg_club 0.5
 bgm set bgm_daily
 ```
@@ -484,7 +483,7 @@ wait 1.0
 | `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令 |
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
-| `auto waitvoice on\|off` | Auto 模式下是否等待当前语音 / L2D 对话语音播完后再计时（默认 `on`） |
+| `auto waitvoice on\|off` | 旧指令，无效果。Auto 等待当前剧情语音源停止播放后用实时计时。L2D 待播队列不参与等待，离线导出使用逐帧时钟 |
 | `auto select on\|off` | Auto 模式下遇到分支选项时是否自动选择首项（默认 `off`） |
 | `user name "<名称>"` / `user callname "<称呼>"` | 设定玩家名称与称呼（持久化保存，替换 `[USERNAME]` / `[CALLNAME]` 占位符） |
 | `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
@@ -519,7 +518,7 @@ wait 1.0
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
 | SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
 | SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
-| Voice | `voice play <id> [once\|loop]` | 播放角色语音（`auto waitvoice on` 时阻塞 Auto 推进；已播语音可在对话记录中点击重播） |
+| Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 在当前语音源停止后才计时，循环语音会持续占用语音源。已播语音可在对话记录中重播 |
 | Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
 
 **语音路径规则**：语音文件按角色存放于 `Data/Voice/<folder>/`（例如 `Data/Voice/JP_Aris/Aris_MemorialLobby_1.ogg`）。在 `load voice` 或 `voice=` 修饰符中填写相对 `Data/Voice/` 的路径（如 `JP_Aris/Aris_MemorialLobby_1.ogg`）。
@@ -564,7 +563,6 @@ char aris "爱丽丝" "游戏开发部" spr=aris_spr
 load end
 
 auto default
-auto waitvoice on
 text mode box
 
 // 1) 触发官方多轨 Timeline 入场过场并等待其结束

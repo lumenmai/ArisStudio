@@ -43,8 +43,7 @@ namespace ArisStudio
             isSelecting = false;
             isBanner = false;
             isBannerClosing = false;
-            autoTimer = 0f;
-            autoWaitVoice = true;
+            autoAdvanceAt = null;
             autoSelectEnabled = false;
             optionShowScriptOnSelection = false;
             dialogueDisplayMode = DialogueDisplayMode.Auto;

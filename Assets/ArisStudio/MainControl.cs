@@ -73,9 +73,8 @@ namespace ArisStudio
         private Coroutine menuFadeCoroutine;
 
         private bool isAuto;
-        private float autoTimer;
+        private double? autoAdvanceAt;
         private float autoSeconds = 1.5f;
-        private bool autoWaitVoice = true;
         private bool autoSelectEnabled;
         private bool optionShowScriptOnSelection;
 
@@ -441,13 +440,14 @@ namespace ArisStudio
         {
             if (IsPendingStartupReplay)
             {
-                autoTimer = 0f;
+                autoAdvanceAt = null;
                 isPlaying = false;
                 return;
             }
 
             if (isWaitingScenarioVideo)
             {
+                autoAdvanceAt = null;
                 if (videoFactory != null && videoFactory.HasActiveTransition) return;
                 isWaitingScenarioVideo = false;
                 isPlaying = true;
@@ -455,7 +455,7 @@ namespace ArisStudio
 
             if (isWaiting)
             {
-                autoTimer = 0;
+                autoAdvanceAt = null;
                 isPlaying = false;
 
                 waitTimer += Time.deltaTime;
@@ -469,7 +469,7 @@ namespace ArisStudio
 
             if (isWaitingL2dTimeline)
             {
-                autoTimer = 0;
+                autoAdvanceAt = null;
                 isPlaying = false;
 
                 if (bgSprFactory == null || !bgSprFactory.IsAnyTimelinePlaying())
@@ -482,20 +482,20 @@ namespace ArisStudio
 
             if (isTyping || (subtitleOverlay != null && subtitleOverlay.IsTyping))
             {
-                autoTimer = 0;
+                autoAdvanceAt = null;
                 return;
             }
 
             if (isSelecting)
             {
-                autoTimer = 0;
+                autoAdvanceAt = null;
                 isPlaying = false;
                 return;
             }
 
             if (isBanner)
             {
-                autoTimer = 0f;
+                autoAdvanceAt = null;
                 if (isBannerClosing)
                 {
                     if (banner == null || !banner.HasActiveTransition)
@@ -552,24 +552,22 @@ namespace ArisStudio
                 }
             }
 
-            if (isAuto)
+            if (isPlaying)
             {
-                var voiceBlocking = autoWaitVoice &&
-                    ((soundFactory != null && soundFactory.IsVoiceBusy) ||
-                     (bgSprFactory != null && bgSprFactory.IsAnyTalkVoicePending()));
-                if (voiceBlocking)
+                autoAdvanceAt = null;
+            }
+            else if (isAuto)
+            {
+                var now = VideoExportController.IsActive ? Time.timeAsDouble : Time.realtimeSinceStartupAsDouble;
+                if (!autoAdvanceAt.HasValue && (soundFactory == null || !soundFactory.IsScenarioVoicePlaying))
                 {
-                    autoTimer = 0f;
+                    autoAdvanceAt = now + autoSeconds;
                 }
-                else
+                if (autoAdvanceAt.HasValue && now >= autoAdvanceAt.Value)
                 {
-                    autoTimer += Time.deltaTime;
-                    if (autoTimer > autoSeconds)
-                    {
-                        autoTimer = 0;
-                        StopPreviousBeatVoice();
-                        isPlaying = true;
-                    }
+                    autoAdvanceAt = null;
+                    StopPreviousBeatVoice();
+                    isPlaying = true;
                 }
             }
 
@@ -642,6 +640,7 @@ namespace ArisStudio
 
         public void SetAuto(bool b)
         {
+            if (isAuto != b) autoAdvanceAt = null;
             isAuto = b;
             selectButton?.NotifyAutoStateChanged(isAuto, autoSelectEnabled && !VideoExportController.IsActive);
             debugConsole.PrintLog($"Auto {(isAuto ? "On" : "Off")}");
@@ -1454,7 +1453,7 @@ namespace ArisStudio
             }
         }
 
-        public void BeginVideoExportLoad(string scriptPath, float targetAutoSeconds, bool waitVoice, bool hideUiMenu)
+        public void BeginVideoExportLoad(string scriptPath, float targetAutoSeconds, bool hideUiMenu)
         {
             CloseTransientPanels();
             if (hideUiMenu)
@@ -1465,7 +1464,6 @@ namespace ArisStudio
             autoSeconds = Mathf.Clamp(targetAutoSeconds, 0.2f, 15f);
             SyncTextAreaAutoSecondsUi(autoSeconds);
             textArea?.SetTypingIntervalForExport(0.04f);
-            autoWaitVoice = waitVoice;
             hasReachedEndCommand = false;
             videoExportLoadFailed = false;
             cliAutoStartPending = false;
@@ -1610,8 +1608,7 @@ namespace ArisStudio
             ResetUiVisibility();
             ClearPendingDelayedCues();
 
-            autoTimer = 0;
-            autoWaitVoice = true;
+            autoAdvanceAt = null;
             autoSelectEnabled = false;
             optionShowScriptOnSelection = false;
             runLineNumber = 0;
@@ -1775,7 +1772,7 @@ namespace ArisStudio
                         }
 
                         isPlaying = false;
-                        autoTimer = 0;
+                        autoAdvanceAt = null;
                         LoadTextData(l[1]);
                         break;
                     }
@@ -1802,17 +1799,7 @@ namespace ArisStudio
                         var autoTokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                         if (autoTokens.Length >= 3 && autoTokens[1].Equals("waitvoice", StringComparison.OrdinalIgnoreCase))
                         {
-                            var flag = autoTokens[2].ToLowerInvariant();
-                            if (flag == "on" || flag == "true")
-                            {
-                                autoWaitVoice = true;
-                                debugConsole?.PrintLog("Auto WaitVoice: <color=lime>ON</color>");
-                            }
-                            else if (flag == "off" || flag == "false")
-                            {
-                                autoWaitVoice = false;
-                                debugConsole?.PrintLog("Auto WaitVoice: <color=lime>OFF</color>");
-                            }
+                            // Old scripts can contain this directive. Scenario voice always gates Auto.
                         }
                         else if (autoTokens.Length >= 3 && autoTokens[1].Equals("select", StringComparison.OrdinalIgnoreCase))
                         {
@@ -2080,7 +2067,7 @@ namespace ArisStudio
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
-                            autoTimer = 0f;
+                            autoAdvanceAt = null;
                         }
                         break;
                     case "banner2":
@@ -2092,7 +2079,7 @@ namespace ArisStudio
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
-                            autoTimer = 0f;
+                            autoAdvanceAt = null;
                         }
                         break;
                     case "nextepisode":
@@ -2113,7 +2100,7 @@ namespace ArisStudio
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
-                            autoTimer = 0f;
+                            autoAdvanceAt = null;
                         }
                         break;
                     }

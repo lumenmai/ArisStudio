@@ -33,7 +33,6 @@ namespace ArisStudio
         public string videoCodec = "h264";
         public int audioBitrateKbps = 192;
         public float autoSeconds = 1.5f;
-        public bool waitVoice = true;
         public float choiceDelaySeconds = 2.0f;
         public int[] choices;
         public int[] choiceLines;
@@ -193,7 +192,7 @@ namespace ArisStudio
                 yield break;
             }
 
-            mainControl.BeginVideoExportLoad(config.scriptPath, config.autoSeconds, config.waitVoice, config.hideUiMenu);
+            mainControl.BeginVideoExportLoad(config.scriptPath, config.autoSeconds, config.hideUiMenu);
 
             // Wait for script text load (real-time, before locking captureFramerate).
             var loadWaitStart = Time.realtimeSinceStartup;
