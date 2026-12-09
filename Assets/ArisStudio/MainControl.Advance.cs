@@ -280,7 +280,7 @@ namespace ArisStudio
             {
                 var progress = TransitionProgress(now - line.EnteredAt, timing.CoverSeconds, line.SkipTransitionAnimation);
                 line.TransitionUnavailable |= transitionController == null ||
-                    !transitionController.DrawStagedTransition(timing.Type, false, progress);
+                    !transitionController.DrawStagedTransition(timing.CoverType, false, progress);
                 if (progress < 1f) return 0;
 
                 // Wait before dispatching any stage changes, so a skipped-to BGM that is
@@ -303,7 +303,7 @@ namespace ArisStudio
                 {
                     currentSourceLineNumber = line.Info.SourceStart;
                     Debug.Log($"[ScenarioTransition] L{line.Info.SourceStart} session={line.Token.Session} " +
-                              $"entry={line.Token.Sequence} type={timing.Type} phase=Covered frame={frame} " +
+                              $"entry={line.Token.Sequence} out={timing.CoverType} in={timing.RevealType} phase=Covered frame={frame} " +
                               $"elapsed={now - line.EnteredAt:F6} commands={revealIndex - line.Info.Start - 1}");
                 }
                 return revealIndex - line.Info.Start;
@@ -316,7 +316,7 @@ namespace ArisStudio
             if (reveal < 1f)
             {
                 line.TransitionUnavailable |= transitionController == null ||
-                    !transitionController.DrawStagedTransition(timing.Type, true, reveal);
+                    !transitionController.DrawStagedTransition(timing.RevealType, true, reveal);
                 return 0;
             }
 

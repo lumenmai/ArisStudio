@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using ArisStudio.Core;
+using UnityEngine;
 
 namespace ArisStudio
 {
@@ -53,13 +54,15 @@ namespace ArisStudio
 
     internal readonly struct ScenarioTransitionTiming
     {
-        internal readonly string Type;
+        internal readonly string CoverType;
+        internal readonly string RevealType;
         internal readonly float CoverSeconds;
         internal readonly float RevealSeconds;
 
-        internal ScenarioTransitionTiming(string type, float coverSeconds, float revealSeconds)
+        internal ScenarioTransitionTiming(string coverType, string revealType, float coverSeconds, float revealSeconds)
         {
-            Type = type;
+            CoverType = coverType;
+            RevealType = revealType;
             CoverSeconds = coverSeconds;
             RevealSeconds = revealSeconds;
         }
@@ -417,7 +420,8 @@ namespace ArisStudio
                 var start = ctx.Result.ExpandedLines.Count;
                 if (IsStagedTransition(line))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "A two-duration transition requires a beat block.");
+                    ReadStagedTransition(line, out var error);
+                    ctx.AddDiagnostic(sourceLine, "Error", error ?? "A two-duration transition requires a beat block.");
                     ctx.EmitLine(string.Empty, sourceLine);
                     continue;
                 }
@@ -500,17 +504,11 @@ namespace ArisStudio
             if (transitionIndex >= 0)
             {
                 var entry = entries[transitionIndex];
-                var args = SplitTransition(entry.Text);
-                if (!ScreenEffect.TransitionController.SupportsStagedTransition(args[1]))
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", $"Unsupported two-duration transition: '{args[1]}'.");
-                else if (args.Length != 4 || !TryReadTransitionSeconds(args[2], out var cover) ||
-                         !TryReadTransitionSeconds(args[3], out var reveal))
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", "Expected two finite, non-negative transition durations.");
+                transition = ReadStagedTransition(entry.Text, out var error);
+                if (error != null)
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", error);
                 else
-                {
-                    transition = new ScenarioTransitionTiming(args[1], cover, reveal);
                     ctx.EmitLine("transition __cover", entry.SourceLine);
-                }
             }
             var depth = 0;
             var i = opener + 1;
@@ -664,9 +662,98 @@ namespace ArisStudio
             if (keyword != "transition" && keyword != "trans") return false;
             var args = SplitTransition(line);
             if (args.Length < 2) return false;
+            if (IsOfficialTransitionId(args[1])) return true;
             if (args[1].Equals("fade", StringComparison.OrdinalIgnoreCase) ||
                 args[1].Equals("fade_white", StringComparison.OrdinalIgnoreCase)) return true;
             return args.Length >= 4 && IsTransitionNumber(args[2]) && IsTransitionNumber(args[3]);
+        }
+
+        private static bool IsOfficialTransitionId(string value)
+        {
+            foreach (var digit in value)
+                if (digit < '0' || digit > '9') return false;
+            return value.Length != 0;
+        }
+
+        private static ScenarioTransitionTiming? ReadStagedTransition(string line, out string error)
+        {
+            var args = SplitTransition(line);
+            var typeOrId = args[1];
+            error = null;
+            if (IsOfficialTransitionId(typeOrId))
+            {
+                if (args.Length != 2)
+                    error = "An official transition ID takes no additional arguments.";
+                else if (OfficialTransitions.Value == null)
+                    error = $"Official transition table unavailable (ID {typeOrId}).";
+                else if (!OfficialTransitions.Value.TryGetValue(typeOrId, out var row))
+                    error = $"Unknown official transition ID '{typeOrId}'.";
+                else if (IsOfficialTransitionId(row.TransitionOut) || IsOfficialTransitionId(row.TransitionIn))
+                    error = $"The transition type for official ID '{typeOrId}' is unverified and not yet supported.";
+                else if (!ScreenEffect.TransitionController.SupportsStagedTransition(row.TransitionOut) ||
+                         !ScreenEffect.TransitionController.SupportsStagedTransition(row.TransitionIn))
+                    error = $"Unsupported official transition '{typeOrId}': {row.TransitionOut} / {row.TransitionIn}.";
+                else
+                    return new ScenarioTransitionTiming(row.TransitionOut, row.TransitionIn,
+                        row.TransitionOutDuration / 1000f, row.TransitionInDuration / 1000f);
+            }
+            else if (!ScreenEffect.TransitionController.SupportsStagedTransition(typeOrId))
+                error = $"Unsupported two-duration transition: '{typeOrId}'.";
+            else if (args.Length != 4 || !TryReadTransitionSeconds(args[2], out var cover) ||
+                     !TryReadTransitionSeconds(args[3], out var reveal))
+                error = "Expected two finite, non-negative transition durations.";
+            else
+                return new ScenarioTransitionTiming(typeOrId, typeOrId, cover, reveal);
+
+            return null;
+        }
+
+        [Serializable]
+        private sealed class OfficialTransitionRow
+        {
+            public long Name;
+            public string TransitionOut;
+            public string TransitionIn;
+            public int TransitionOutDuration;
+            public int TransitionInDuration;
+        }
+
+        [Serializable]
+        private sealed class OfficialTransitionTable
+        {
+            public OfficialTransitionRow[] Entries;
+        }
+
+        private static readonly Lazy<Dictionary<string, OfficialTransitionRow>> OfficialTransitions =
+            new Lazy<Dictionary<string, OfficialTransitionRow>>(LoadOfficialTransitionTable);
+
+        private static Dictionary<string, OfficialTransitionRow> LoadOfficialTransitionTable()
+        {
+            const string resource = "scenario_transition_table";
+            try
+            {
+                var asset = Resources.Load<TextAsset>(resource);
+                if (asset == null)
+                    throw new InvalidDataException("Resource missing.");
+                var table = JsonUtility.FromJson<OfficialTransitionTable>(asset.text);
+                if (table?.Entries == null || table.Entries.Length == 0)
+                    throw new InvalidDataException("No transition rows.");
+                var rows = new Dictionary<string, OfficialTransitionRow>(table.Entries.Length, StringComparer.Ordinal);
+                foreach (var row in table.Entries)
+                {
+                    if (row == null || row.Name <= 0 || string.IsNullOrWhiteSpace(row.TransitionOut) ||
+                        string.IsNullOrWhiteSpace(row.TransitionIn) ||
+                        row.TransitionOutDuration <= 0 || row.TransitionInDuration <= 0)
+                        throw new InvalidDataException($"Invalid transition row (ID {row?.Name}).");
+                    rows.Add(row.Name.ToString(CultureInfo.InvariantCulture), row);
+                }
+                return rows;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ScriptPreprocessor] Could not load {resource}.json: {ex.Message}");
+                return null;
+            }
         }
 
         private static bool IsTransitionNumber(string value) =>
