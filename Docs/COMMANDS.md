@@ -437,7 +437,7 @@ wait 1.0
 - **对话框样式与富文本**：
   - `text mode auto|box|frameless`：`auto` 在进入 L2D 时自动切换为无框风格（无框模式下仅在存在说话人姓名时加 `— ` 前缀，纯旁白不加横杠）；**Blue Archive 官方记忆大厅（MemorialLobby）剧情推荐显式使用 `text mode box`** 以保持原版暗色渐变底部对话框质感
   - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，亦支持直接传入任意正整数字号；`text font <FontName>` 可切换动态系统字体
-  - `text interval <sec>`：逐字打字间隔（默认 `0.04s`，换行停顿 `0.2s`）
+  - `text interval <sec>`：逐字打字间隔，默认 `0.04s`。显式换行到下一字额外加 `0.20s`，默认合计 `0.24s`。普通标点使用基础间隔，`[wa:毫秒]` 指定的停顿另计。
   - `text hide`：结束当前打字并隐藏底部对话框
   - 富文本与内联标记：
     - Unity 富文本：`\n`、`#n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
