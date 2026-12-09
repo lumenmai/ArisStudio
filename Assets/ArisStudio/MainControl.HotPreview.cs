@@ -39,6 +39,7 @@ namespace ArisStudio
             waitTimer = 0f;
             waitSeconds = 0f;
             isWaitingL2dTimeline = false;
+            isWaitingScenarioVideo = false;
             isSelecting = false;
             isBanner = false;
             isBannerClosing = false;
@@ -195,6 +196,7 @@ namespace ArisStudio
                        isPlaying &&
                        !isWaiting &&
                        !isWaitingL2dTimeline &&
+                       !isWaitingScenarioVideo &&
                        !isTyping &&
                        (subtitleOverlay == null || !subtitleOverlay.IsTyping) &&
                        !isSelecting &&
@@ -422,8 +424,15 @@ namespace ArisStudio
                 case "camera":
                 case "transition":
                 case "trans":
-                case "video":
                 case "ui":
+                    break;
+
+                case "video":
+                    if (tokens.Length >= 2 && tokens[1].Equals("play", StringComparison.OrdinalIgnoreCase))
+                    {
+                        soundFactory?.StopForScenarioVideo();
+                        bgSprFactory?.StopActiveTalkVoice();
+                    }
                     break;
 
                 case "at":

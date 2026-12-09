@@ -1447,6 +1447,18 @@ namespace ArisStudio.Sound
             bgm?.ReleaseClips();
         }
 
+        public void StopForScenarioVideo()
+        {
+            CancelBgmCommandFade(restoreFadeScale: false);
+            CancelEndingBgmFade();
+            CancelL2dBgmState();
+            bgm?.Stop();
+            se?.Stop();
+            StopVoice();
+            l2dSfxSessionVersion++;
+            StopAllFxAudio();
+        }
+
         private void HandleBgmDuckCommand(string[] l)
         {
             if (l.Length < 3) return;

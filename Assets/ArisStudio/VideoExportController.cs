@@ -323,6 +323,9 @@ namespace ArisStudio
                     yield break;
                 }
 
+                // Asset preparation is real-time and is excluded from the exported frame count.
+                if (mainControl.IsPreparingScenarioVideo) continue;
+
                 // Re-enforce clean export frame (never allow Log / DebugConsole / Menu overlay to leak in).
                 mainControl.EnsureExportCleanOverlays();
                 if (config.hideUiMenu)
@@ -351,6 +354,7 @@ namespace ArisStudio
                         !mainControl.IsWaiting &&
                         !mainControl.IsSelecting &&
                         !mainControl.IsWaitingL2dTimeline &&
+                        !mainControl.IsWaitingScenarioVideo &&
                         !mainControl.IsBanner &&
                         !OfflineAudioMixer.IsVoicePlaying;
 

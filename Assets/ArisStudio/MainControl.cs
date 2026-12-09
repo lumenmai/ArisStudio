@@ -140,6 +140,7 @@ namespace ArisStudio
         private float waitTimer;
         private float waitSeconds;
         private bool isWaitingL2dTimeline;
+        private bool isWaitingScenarioVideo;
         private const string LastScriptPrefKey = "ArisStudio.LastScript";
 
         private int scheduleSessionVersion;
@@ -175,6 +176,8 @@ namespace ArisStudio
         public bool IsSelecting => isSelecting;
         public bool IsBanner => isBanner;
         public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
+        public bool IsWaitingScenarioVideo => isWaitingScenarioVideo;
+        public bool IsPreparingScenarioVideo => isWaitingScenarioVideo && videoFactory != null && videoFactory.IsPreparing;
         public bool HasReachedEndCommand => hasReachedEndCommand;
         public bool VideoExportLoadFailed => videoExportLoadFailed;
         public bool IsShowScriptOnSelection => optionShowScriptOnSelection;
@@ -443,6 +446,13 @@ namespace ArisStudio
                 return;
             }
 
+            if (isWaitingScenarioVideo)
+            {
+                if (videoFactory != null && videoFactory.HasActiveTransition) return;
+                isWaitingScenarioVideo = false;
+                isPlaying = true;
+            }
+
             if (isWaiting)
             {
                 autoTimer = 0;
@@ -569,6 +579,7 @@ namespace ArisStudio
             while (isPlaying &&
                    !isWaiting &&
                    !isWaitingL2dTimeline &&
+                   !isWaitingScenarioVideo &&
                    !isTyping &&
                    (subtitleOverlay == null || !subtitleOverlay.IsTyping) &&
                    !isSelecting &&
@@ -646,6 +657,12 @@ namespace ArisStudio
             if (end != null && end.IsPlayingSequence)
             {
                 // Official End sequence locks normal click advance; Ctrl FastForwardStep can still snap it.
+                return;
+            }
+
+            if (isWaitingScenarioVideo)
+            {
+                videoFactory?.SnapActiveTransitionsToEnd();
                 return;
             }
 
@@ -1606,6 +1623,7 @@ namespace ArisStudio
             isWaiting = false;
             waitTimer = 0f;
             isWaitingL2dTimeline = false;
+            isWaitingScenarioVideo = false;
             if (cliAutoStartCoroutine != null)
             {
                 StopCoroutine(cliAutoStartCoroutine);
@@ -2260,7 +2278,17 @@ namespace ArisStudio
 
                     // Video
                     case "video":
-                        videoFactory.VideoCommand(trimmed);
+                        if (l.Length >= 2 && l[1].Equals("play", StringComparison.OrdinalIgnoreCase))
+                        {
+                            soundFactory?.StopForScenarioVideo();
+                            bgSprFactory?.StopActiveTalkVoice();
+                            isWaitingScenarioVideo = videoFactory != null && videoFactory.VideoCommand(trimmed);
+                            if (isWaitingScenarioVideo) isPlaying = false;
+                        }
+                        else
+                        {
+                            videoFactory?.VideoCommand(trimmed);
+                        }
                         break;
 
                     // UI Visibility

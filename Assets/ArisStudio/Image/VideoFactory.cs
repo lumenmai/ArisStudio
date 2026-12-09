@@ -12,6 +12,7 @@ namespace ArisStudio.Image
     public class VideoFactory : MonoBehaviour, ISnappableStageModule
     {
         private const float FirstFrameRevealTimeoutSeconds = 0.5f;
+        private const float PlaybackTimeoutSeconds = 15f;
 
         public DebugConsole debugConsole;
 
@@ -31,26 +32,15 @@ namespace ArisStudio.Image
         private Transform textAreaTransform;
         private Transform menuTransform;
 
-        private int sessionVersion;
-        private int pendingPlaySessionVersion;
-        private string pendingVideoId;
-        private string pendingVideoUrl;
         private bool isPlayPending;
         private bool waitingFirstFrame;
+        private bool isPaused;
         private float firstFrameWaitDeadline;
+        private float playbackDeadline;
+        private long lastFrame;
 
-        public bool HasActiveTransition
-        {
-            get
-            {
-                if (videoPlayer == null || videoPlayer.isLooping)
-                {
-                    return false;
-                }
-
-                return isPlayPending || waitingFirstFrame || videoPlayer.isPlaying;
-            }
-        }
+        public bool HasActiveTransition => videoPlayer != null;
+        public bool IsPreparing => isPlayPending || waitingFirstFrame;
 
         public void SnapActiveTransitionsToEnd()
         {
@@ -75,18 +65,21 @@ namespace ArisStudio.Image
 
         private void Update()
         {
-            if (!waitingFirstFrame)
+            if (videoPlayer == null || isPaused) return;
+            var now = Time.realtimeSinceStartup;
+            if (!isPlayPending && videoPlayer.frame > lastFrame)
             {
-                return;
+                lastFrame = videoPlayer.frame;
+                playbackDeadline = now + PlaybackTimeoutSeconds;
             }
 
-            if (pendingPlaySessionVersion != sessionVersion || videoPlayer == null)
+            if (now >= playbackDeadline)
             {
-                waitingFirstFrame = false;
-                return;
+                debugConsole?.PrintLog("<color=red>Video playback timed out</color>");
+                Debug.LogWarning("Scenario video playback timed out.");
+                StopPlayback();
             }
-
-            if (Time.realtimeSinceStartup >= firstFrameWaitDeadline)
+            else if (waitingFirstFrame && now >= firstFrameWaitDeadline)
             {
                 waitingFirstFrame = false;
                 if (videoOverlay != null && videoPlayer.isPlaying)
@@ -98,20 +91,7 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
-            BumpSessionVersion();
-            isPlayPending = false;
-            waitingFirstFrame = false;
-            pendingVideoId = null;
-            pendingVideoUrl = null;
-
-            if (videoPlayer != null)
-            {
-                videoPlayer.prepareCompleted -= OnVideoPrepared;
-                videoPlayer.loopPointReached -= OnVideoLoopPointReached;
-                videoPlayer.errorReceived -= OnVideoError;
-                videoPlayer.frameReady -= OnVideoFrameReady;
-            }
-
+            StopPlayback();
             ReleaseRenderTexture();
         }
 
@@ -122,28 +102,7 @@ namespace ArisStudio.Image
 
         public void Initialize()
         {
-            BumpSessionVersion();
-            isPlayPending = false;
-            waitingFirstFrame = false;
-            pendingVideoId = null;
-            pendingVideoUrl = null;
-
-            if (videoPlayer != null)
-            {
-                videoPlayer.Stop();
-                videoPlayer.targetTexture = null;
-            }
-
-            if (videoRawImage != null)
-            {
-                videoRawImage.texture = null;
-            }
-
-            if (videoOverlay != null)
-            {
-                videoOverlay.SetActive(false);
-            }
-
+            StopPlayback();
             ReleaseRenderTexture();
             videoList.Clear();
         }
@@ -167,23 +126,23 @@ namespace ArisStudio.Image
             debugConsole?.PrintLog($"Load Video: <color=lime>{relPath}</color>");
         }
 
-        public void VideoCommand(string commandText)
+        public bool VideoCommand(string commandText)
         {
-            if (string.IsNullOrEmpty(commandText)) return;
-            var tokens = commandText.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length < 2) return;
+            if (string.IsNullOrEmpty(commandText)) return false;
+            var tokens = commandText.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2) return false;
 
             EnsurePlayerAndOverlay();
 
-            switch (tokens[1])
+            switch (tokens[1].ToLowerInvariant())
             {
                 case "play":
-                    HandlePlay(tokens);
-                    break;
+                    return HandlePlay(tokens);
 
                 case "pause":
                     if (videoPlayer != null && videoPlayer.isPlaying)
                     {
+                        isPaused = true;
                         videoPlayer.Pause();
                     }
                     break;
@@ -191,6 +150,8 @@ namespace ArisStudio.Image
                 case "resume":
                     if (videoPlayer != null && videoPlayer.isPrepared)
                     {
+                        isPaused = false;
+                        playbackDeadline = Time.realtimeSinceStartup + PlaybackTimeoutSeconds;
                         if (!waitingFirstFrame && videoOverlay != null) videoOverlay.SetActive(true);
                         videoPlayer.Play();
                     }
@@ -212,60 +173,77 @@ namespace ArisStudio.Image
                     }
                     break;
             }
+            return false;
         }
 
-        private void HandlePlay(string[] tokens)
+        private bool HandlePlay(string[] tokens)
         {
-            if (tokens.Length < 3) return;
+            StopPlayback();
+            if (tokens.Length < 3) return false;
             var id = tokens[2];
             if (!videoList.TryGetValue(id, out var url) || string.IsNullOrEmpty(url))
             {
                 debugConsole?.PrintLog($"<color=red>Video not loaded: {id}</color>");
-                return;
+                return false;
             }
 
-            var loop = false;
             var full = false;
             for (var i = 3; i < tokens.Length; i++)
             {
-                if (tokens[i].Equals("loop", StringComparison.OrdinalIgnoreCase)) loop = true;
-                else if (tokens[i].Equals("full", StringComparison.OrdinalIgnoreCase)) full = true;
+                if (tokens[i].Equals("full", StringComparison.OrdinalIgnoreCase)) full = true;
             }
 
             SetOverlayLayer(full);
 
-            if (videoPlayer == null) return;
-
-            var playSession = BumpSessionVersion();
-            pendingPlaySessionVersion = playSession;
-            pendingVideoId = id;
-            pendingVideoUrl = url;
-            isPlayPending = true;
-            waitingFirstFrame = false;
-
-            if (videoOverlay != null)
+            // Give each request its own callback source, including consecutive plays of the same URL.
+            var sessionHost = new GameObject("ScenarioVideoPlayer");
+            sessionHost.transform.SetParent(playerHost.transform, false);
+            videoPlayer = sessionHost.AddComponent<VideoPlayer>();
+            videoPlayer.playOnAwake = false;
+            videoPlayer.source = VideoSource.Url;
+            videoPlayer.renderMode = VideoRenderMode.RenderTexture;
+            if (VideoExportController.IsActive)
             {
-                videoOverlay.SetActive(false);
+                // GameTime is driven by captureFramerate during export. No live DSP clock is used.
+                videoPlayer.timeUpdateMode = VideoTimeUpdateMode.GameTime;
+                videoPlayer.audioOutputMode = VideoAudioOutputMode.None;
             }
-
-            videoPlayer.Stop();
-            videoPlayer.isLooping = loop;
-            videoPlayer.sendFrameReadyEvents = true;
+            else
+            {
+                videoPlayer.audioOutputMode = VideoAudioOutputMode.AudioSource;
+                videoPlayer.controlledAudioTrackCount = 1;
+                videoPlayer.EnableAudioTrack(0, true);
+                videoPlayer.SetTargetAudioSource(0, videoAudioSource);
+            }
+            videoPlayer.prepareCompleted += OnVideoPrepared;
+            videoPlayer.loopPointReached += OnVideoLoopPointReached;
+            videoPlayer.errorReceived += OnVideoError;
+            videoPlayer.frameReady += OnVideoFrameReady;
+            isPlayPending = true;
+            lastFrame = -1;
+            playbackDeadline = Time.realtimeSinceStartup + PlaybackTimeoutSeconds;
             videoPlayer.url = url;
             videoPlayer.Prepare();
+            return videoPlayer != null;
         }
 
         private void StopPlayback()
         {
-            BumpSessionVersion();
+            var player = videoPlayer;
+            videoPlayer = null;
             isPlayPending = false;
             waitingFirstFrame = false;
-            pendingVideoId = null;
-            pendingVideoUrl = null;
+            isPaused = false;
 
-            if (videoPlayer != null)
+            if (player != null)
             {
-                videoPlayer.Stop();
+                player.prepareCompleted -= OnVideoPrepared;
+                player.loopPointReached -= OnVideoLoopPointReached;
+                player.errorReceived -= OnVideoError;
+                player.frameReady -= OnVideoFrameReady;
+                player.Stop();
+                player.targetTexture = null;
+                Destroy(player.gameObject);
             }
             if (videoOverlay != null)
             {
@@ -275,15 +253,7 @@ namespace ArisStudio.Image
 
         private void OnVideoPrepared(VideoPlayer source)
         {
-            if (source == null || !isPlayPending) return;
-            if (pendingPlaySessionVersion != sessionVersion) return;
-            if (string.IsNullOrEmpty(pendingVideoId) ||
-                !videoList.TryGetValue(pendingVideoId, out var registeredUrl) ||
-                !string.Equals(registeredUrl, pendingVideoUrl, StringComparison.Ordinal) ||
-                !string.Equals(source.url, pendingVideoUrl, StringComparison.Ordinal))
-            {
-                return;
-            }
+            if (source == null || source != videoPlayer || !isPlayPending) return;
 
             isPlayPending = false;
 
@@ -312,6 +282,7 @@ namespace ArisStudio.Image
             source.sendFrameReadyEvents = true;
             waitingFirstFrame = true;
             firstFrameWaitDeadline = Time.realtimeSinceStartup + FirstFrameRevealTimeoutSeconds;
+            playbackDeadline = Time.realtimeSinceStartup + PlaybackTimeoutSeconds;
             if (videoOverlay != null)
             {
                 videoOverlay.SetActive(false);
@@ -322,15 +293,10 @@ namespace ArisStudio.Image
 
         private void OnVideoFrameReady(VideoPlayer source, long frameIdx)
         {
-            if (!waitingFirstFrame || source == null) return;
-            if (pendingPlaySessionVersion != sessionVersion) return;
-            if (!string.IsNullOrEmpty(pendingVideoUrl) &&
-                !string.Equals(source.url, pendingVideoUrl, StringComparison.Ordinal))
-            {
-                return;
-            }
+            if (!waitingFirstFrame || source == null || source != videoPlayer) return;
 
             waitingFirstFrame = false;
+            source.sendFrameReadyEvents = false;
             if (videoOverlay != null)
             {
                 videoOverlay.SetActive(true);
@@ -339,31 +305,15 @@ namespace ArisStudio.Image
 
         private void OnVideoLoopPointReached(VideoPlayer source)
         {
-            if (source == null || source.isLooping)
-            {
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(pendingVideoUrl) &&
-                !string.Equals(source.url, pendingVideoUrl, StringComparison.Ordinal))
-            {
-                return;
-            }
-
+            if (source == null || source != videoPlayer) return;
             StopPlayback();
         }
 
         private void OnVideoError(VideoPlayer source, string message)
         {
+            if (source == null || source != videoPlayer) return;
             debugConsole?.PrintLog($"<color=red>Video error: {message}</color>");
-            if (source != null &&
-                !string.IsNullOrEmpty(pendingVideoUrl) &&
-                !string.IsNullOrEmpty(source.url) &&
-                !string.Equals(source.url, pendingVideoUrl, StringComparison.Ordinal))
-            {
-                return;
-            }
-
+            Debug.LogWarning($"Scenario video failed: {message}");
             StopPlayback();
         }
 
@@ -378,24 +328,6 @@ namespace ArisStudio.Image
                 videoAudioSource = playerHost.GetComponent<AudioSource>() ?? playerHost.AddComponent<AudioSource>();
                 videoAudioSource.playOnAwake = false;
 
-                videoPlayer = playerHost.GetComponent<VideoPlayer>() ?? playerHost.AddComponent<VideoPlayer>();
-                videoPlayer.playOnAwake = false;
-                videoPlayer.renderMode = VideoRenderMode.RenderTexture;
-                videoPlayer.audioOutputMode = VideoAudioOutputMode.AudioSource;
-                videoPlayer.controlledAudioTrackCount = 1;
-                videoPlayer.EnableAudioTrack(0, true);
-                videoPlayer.SetTargetAudioSource(0, videoAudioSource);
-                videoPlayer.sendFrameReadyEvents = true;
-
-                videoPlayer.prepareCompleted -= OnVideoPrepared;
-                videoPlayer.loopPointReached -= OnVideoLoopPointReached;
-                videoPlayer.errorReceived -= OnVideoError;
-                videoPlayer.frameReady -= OnVideoFrameReady;
-
-                videoPlayer.prepareCompleted += OnVideoPrepared;
-                videoPlayer.loopPointReached += OnVideoLoopPointReached;
-                videoPlayer.errorReceived += OnVideoError;
-                videoPlayer.frameReady += OnVideoFrameReady;
             }
 
             if (videoOverlay == null)
@@ -470,19 +402,6 @@ namespace ArisStudio.Image
             var targetIdx = videoOverlay.transform.GetSiblingIndex();
             var anchorIdx = anchor.GetSiblingIndex();
             videoOverlay.transform.SetSiblingIndex(targetIdx < anchorIdx ? anchorIdx - 1 : anchorIdx);
-        }
-
-        private int BumpSessionVersion()
-        {
-            unchecked
-            {
-                sessionVersion++;
-                if (sessionVersion <= 0)
-                {
-                    sessionVersion = 1;
-                }
-            }
-            return sessionVersion;
         }
 
         private static void ClearRenderTexture(RenderTexture rt)

@@ -1245,6 +1245,7 @@ namespace ArisStudio
             SnapActiveStageTransitions(includeEnding: false);
 
             isWaiting = false;
+            isWaitingScenarioVideo = false;
             waitTimer = 0f;
             if (isWaitingL2dTimeline)
             {

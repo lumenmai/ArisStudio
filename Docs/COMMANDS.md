@@ -489,7 +489,7 @@ wait 1.0
 | `user name "<名称>"` / `user callname "<称呼>"` | 设定玩家名称与称呼（持久化保存，替换 `[USERNAME]` / `[CALLNAME]` 占位符） |
 | `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
 | `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |
-| `video play <id> [loop] [full]` / `video stop` | 播放或停止预加载视频（`full` 覆盖在对话框上方） |
+| `video play <id> [full]` / `video stop` | 播放预加载剧情视频前停止 BGM、剧情音效和语音。视频结束、跳过或失败后继续执行。`full` 覆盖对话框。离线导出会录入视频画面，视频内嵌音轨只在实时播放中输出 |
 | `ChangeTxt <script_name>` | 跳转加载 `0Txt/` 下的另一份剧本 |
 
 ### 7.5 官方结局 (`end`)
