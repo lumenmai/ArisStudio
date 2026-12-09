@@ -291,6 +291,15 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 - `fx audio on|off`：全局开启或静音官方 BGFX 自动伴随音轨（默认 `on`）。
 - `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。
 
+`bgfx show Shader_<预设>` 给当前与后续加载的静态背景、Spine 背景和剧情立绘应用材质滤镜。名称末尾加 `_bg` 时只作用于背景，并恢复立绘原有的着色。每次只启用一个 `Shader_` 预设。`bgfx hide Shader_<预设>` 清除当前同名、同作用域的预设，`bgfx clear`、`bgfx reset` 或无参 `bgfx hide` 清除全部 BGFX 与 `Shader_`。
+
+| 预设 | 强度 |
+| :--- | ---: |
+| `Shader_gray` | `0.85` |
+| `Shader_sepia` | `1.00` |
+| `Shader_sepia_brown` | `0.80` |
+| `Shader_night_vision` | `0.70` |
+
 **关键运行规则**：
 1. 标记为 **One-Shot** 的特效播完后会**定格在最后一帧**，必须显式调用 `fx hide <BG_Name>` 或 `fx clear` 清理。
 2. 32 个官方 BGFX 伴随音轨已自动联动（遵循 SE 音量与静音设置并同步离线导出），支持 `fx audio on|off` 控制。

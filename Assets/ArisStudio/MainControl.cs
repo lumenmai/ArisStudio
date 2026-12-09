@@ -228,6 +228,7 @@ namespace ArisStudio
 
             bgFxFactory = GetComponent<BgFxFactory>() ?? gameObject.AddComponent<BgFxFactory>();
             bgFxFactory.Configure(debugConsole, screenFilterEffect, soundFactory);
+            bgFxFactory.BindScenarioFilterTargets(imageFactory, bgSprFactory, sprFactory);
 
             transitionController = GetComponent<TransitionController>() ?? gameObject.AddComponent<TransitionController>();
             transitionController.Configure(debugConsole);

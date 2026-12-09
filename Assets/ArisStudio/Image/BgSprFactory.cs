@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using ArisStudio.Core;
+using ArisStudio.ScreenEffect;
 using Spine;
 using Spine.Unity;
 using UnityEngine;
@@ -880,6 +881,29 @@ namespace ArisStudio.Image
             {
                 Destroy(l2dBackdropMaterial);
                 l2dBackdropMaterial = null;
+            }
+        }
+
+        private ScenarioColorFilter? scenarioColorFilter;
+
+        internal void SetScenarioColorFilter(ScenarioColorFilter? filter)
+        {
+            scenarioColorFilter = filter;
+            foreach (var entry in bgSprList.Values)
+            {
+                if (entry.isSpineBg) ApplyScenarioColorFilter(entry.assetHandle);
+            }
+        }
+
+        private void ApplyScenarioColorFilter(CompositeBgSprHandle handle)
+        {
+            if (handle == null) return;
+            foreach (var skeletonHandle in handle.SkeletonHandles)
+            {
+                foreach (var material in skeletonHandle.Materials)
+                {
+                    ScenarioColorFilter.Apply(material, scenarioColorFilter);
+                }
             }
         }
 
@@ -1780,6 +1804,7 @@ namespace ArisStudio.Image
             }
 
             RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(BgSprAssetScope, id, compositeHandle);
+            ApplyScenarioColorFilter(compositeHandle);
             bgSprList[id] = entry;
             go.SetActive(false);
 

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using ArisStudio.ScreenEffect;
 using Spine;
 using Spine.Unity;
 using UnityEngine;
@@ -80,6 +81,7 @@ namespace ArisStudio.Spr
 
         //Show, Hide
         private PortraitFade portraitFade;
+        private ScenarioColorFilter? scenarioColorFilter;
         private Color displayColor = Color.white;
 
         private bool isSpr;
@@ -439,6 +441,7 @@ namespace ArisStudio.Spr
                 {
                     ConfigureStraightAlphaMode(mat, ResolveSourceStraightAlpha(source[i]));
                 }
+                if (scenarioColorFilter.HasValue) ScenarioColorFilter.Apply(mat, scenarioColorFilter);
                 built[i] = mat;
                 TrackOwnedMaterial(mat);
             }
@@ -478,6 +481,7 @@ namespace ArisStudio.Spr
                 mat.SetFloat(GlitchIntensityId, 1.0f);
                 mat.SetColor(Color1, Color.white);
                 mat.SetColor(BlackPointId, new Color(0f, 0f, 0f, 0f));
+                if (scenarioColorFilter.HasValue) ScenarioColorFilter.Apply(mat, scenarioColorFilter);
                 built[i] = mat;
                 TrackOwnedMaterial(mat);
             }
@@ -532,6 +536,7 @@ namespace ArisStudio.Spr
             {
                 for (var i = 0; i < cloned.Length; i++)
                 {
+                    if (scenarioColorFilter.HasValue) ScenarioColorFilter.Apply(cloned[i], scenarioColorFilter);
                     TrackOwnedMaterial(cloned[i]);
                 }
                 commSlotMaterials = cloned;
@@ -576,6 +581,35 @@ namespace ArisStudio.Spr
                 mat.SetFloat(GlitchIntensityId, 1.0f);
             }
             ApplyColorFilterToMaterials(glitchSlotMaterials);
+        }
+
+        internal void SetScenarioColorFilter(ScenarioColorFilter? filter)
+        {
+            scenarioColorFilter = filter;
+            if (!isSpr)
+            {
+                cs?.SetScenarioColorFilter(filter);
+                return;
+            }
+
+            // Runtime atlas materials are created per portrait. Include pages outside the current pose.
+            var atlases = sa != null ? sa.skeletonDataAsset?.atlasAssets : null;
+            if (atlases != null)
+            {
+                foreach (var atlas in atlases)
+                {
+                    if (atlas != null) ApplyScenarioColorFilter(atlas.Materials);
+                }
+            }
+            ApplyScenarioColorFilter(defaultSlotMaterials);
+            ApplyScenarioColorFilter(commSlotMaterials);
+            ApplyScenarioColorFilter(glitchSlotMaterials);
+        }
+
+        private void ApplyScenarioColorFilter(IEnumerable<Material> materials)
+        {
+            if (materials == null) return;
+            foreach (var material in materials) ScenarioColorFilter.Apply(material, scenarioColorFilter);
         }
 
         private void ApplyColorFilterToMaterials(Material[] mats)

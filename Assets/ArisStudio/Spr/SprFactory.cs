@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using ArisStudio.Core;
+using ArisStudio.ScreenEffect;
 using Spine;
 using Spine.Unity;
 using UnityEngine;
@@ -308,6 +309,17 @@ namespace ArisStudio.Spr
             return !string.IsNullOrEmpty(id) && ssList.TryGetValue(id, out var go) && go != null;
         }
 
+        private ScenarioColorFilter? scenarioColorFilter;
+
+        internal void SetScenarioColorFilter(ScenarioColorFilter? filter)
+        {
+            scenarioColorFilter = filter;
+            foreach (var sprite in ssList.Values)
+            {
+                if (sprite != null) sprite.GetComponent<SprState>()?.SetScenarioColorFilter(filter);
+            }
+        }
+
         private void RegisterLoadedSpr(string nameId, GameObject sprGo, IDisposable assetHandle)
         {
             if (ssList.TryGetValue(nameId, out var existingGo) && existingGo != null && existingGo != sprGo)
@@ -328,6 +340,10 @@ namespace ArisStudio.Spr
             }
 
             ssList[nameId] = sprGo;
+            if (scenarioColorFilter.HasValue)
+            {
+                sprGo.GetComponent<SprState>()?.SetScenarioColorFilter(scenarioColorFilter);
+            }
             EnsureCharacterSortingOrderMatchesRow(nameId, sprGo);
         }
 

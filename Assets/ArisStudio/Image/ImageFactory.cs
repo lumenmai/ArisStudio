@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using ArisStudio.Core;
+using ArisStudio.ScreenEffect;
 using ArisStudio.Spr;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -367,6 +368,19 @@ namespace ArisStudio.Image
             bgFilterMaterial.SetFloat(BgBlurProp, Mathf.Max(0f, blur));
             bgFilterMaterial.SetColor(BgTintColorProp, tintColor);
 
+            BindBgFilterMaterial();
+        }
+
+        internal void SetScenarioColorFilter(ScenarioColorFilter? filter)
+        {
+            if (filter.HasValue) EnsureBgFilterMaterial();
+            if (bgFilterMaterial == null) return;
+            ScenarioColorFilter.Apply(bgFilterMaterial, filter);
+            BindBgFilterMaterial();
+        }
+
+        private void BindBgFilterMaterial()
+        {
             if (backgroundImage != null && backgroundImage.material != bgFilterMaterial)
             {
                 backgroundImage.material = bgFilterMaterial;

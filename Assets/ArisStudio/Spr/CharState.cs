@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using ArisStudio.ScreenEffect;
 using UnityEngine;
 
 namespace ArisStudio.Spr
@@ -11,6 +12,7 @@ namespace ArisStudio.Spr
         private Dictionary<string, Sprite> charState;
 
         private PortraitFade portraitFade;
+        private ScenarioColorFilter? scenarioColorFilter;
         private Color displayColor = Color.white;
         private bool isComm;
         private bool isSilhouette;
@@ -200,6 +202,7 @@ namespace ArisStudio.Spr
             if (target != null)
             {
                 sd.sharedMaterial = target;
+                if (scenarioColorFilter.HasValue) ScenarioColorFilter.Apply(target, scenarioColorFilter);
             }
         }
 
@@ -255,6 +258,14 @@ namespace ArisStudio.Spr
                     ApplyColorFilterToMaterial(mat);
                 }
             }
+        }
+
+        internal void SetScenarioColorFilter(ScenarioColorFilter? filter)
+        {
+            scenarioColorFilter = filter;
+            ScenarioColorFilter.Apply(defaultMaterialInstance, filter);
+            ScenarioColorFilter.Apply(commMaterialInstance, filter);
+            ScenarioColorFilter.Apply(glitchMaterialInstance, filter);
         }
 
         private void ApplyColorFilterToMaterial(Material mat)
