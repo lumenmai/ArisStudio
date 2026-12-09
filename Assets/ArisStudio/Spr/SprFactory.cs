@@ -56,6 +56,7 @@ namespace ArisStudio.Spr
         private const float SlotB2X = 0f;
         private const float SlotB3X = 535f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotBackY = 185f * OfficialScenarioSpace.WorldUnitsPerPixel;
+        private const float SlotFrontScale = 1.0008f;
         private const float SlotBackScale = 0.8f;
         private const float NonSpeakerBrightness = 0.41f;
 
@@ -1204,22 +1205,27 @@ namespace ArisStudio.Spr
             {
                 case "f1":
                     x = SlotF1X;
+                    slotScale = SlotFrontScale;
                     defaultZ = 0f;
                     return true;
                 case "f2":
                     x = SlotF2X;
+                    slotScale = SlotFrontScale;
                     defaultZ = 0f;
                     return true;
                 case "f3":
                     x = SlotF3X;
+                    slotScale = SlotFrontScale;
                     defaultZ = 0f;
                     return true;
                 case "f4":
                     x = SlotF4X;
+                    slotScale = SlotFrontScale;
                     defaultZ = 0f;
                     return true;
                 case "f5":
                     x = SlotF5X;
+                    slotScale = SlotFrontScale;
                     defaultZ = 0f;
                     return true;
                 case "b1":

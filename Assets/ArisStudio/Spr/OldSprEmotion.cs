@@ -10,7 +10,7 @@ namespace ArisStudio.Spr
         private const float OfficialEmoticonLocalZ = -1f;
 
         // Relative to SprBase origin (0, 0, 0), where screen center is at local Y = SlotPivotWorldY (10.8):
-        // Front row (SlotScale=1, CloseUp=1): world = (slotX - 3.087087, 15.460661, z - 1).
+        // Unscaled anchor at (slotX - 3.087087, 15.460661, z - 1).
         // Back row (SlotScale=0.8), CloseUp (1.2x), and SprAnimation scale/rotate around SlotPivotWorldY automatically.
         private static readonly Vector3 OfficialEmoticonLocalPos = new Vector3(
             OfficialEmoticonOffsetPxX * OfficialScenarioSpace.WorldUnitsPerPixel,
