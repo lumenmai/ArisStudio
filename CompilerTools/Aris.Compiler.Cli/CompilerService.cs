@@ -1,0 +1,131 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+namespace Aris.Compiler.Cli;
+
+internal sealed class CompilerService(Generation generation)
+{
+    internal static readonly UTF8Encoding Utf8 = new(false, true);
+    internal const long MaxSafeInteger = 9007199254740991;
+    internal static string[] Split(string text, string mode) => mode switch
+    {
+        "normal" => text.Split('\n'),
+        "hotPreview" => text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'),
+        _ => throw RpcFault.Invalid("entryMode must be normal or hotPreview.")
+    };
+
+    // Some legacy warnings are emitted as formatted strings only. Preserve their position
+    // relative to the structured diagnostics, just as the player's Process entry point does.
+    internal static Diagnostic ParseDiagnostic(string formatted)
+    {
+        int prefixEnd = formatted.IndexOf("] ", StringComparison.Ordinal);
+        int separator = formatted.IndexOf(": ", prefixEnd + 2, StringComparison.Ordinal);
+        int? line = formatted.StartsWith("[Script L", StringComparison.Ordinal)
+            ? int.Parse(formatted.AsSpan(9, prefixEnd - 9), CultureInfo.InvariantCulture) : null;
+        return new(formatted[(prefixEnd + 2)..separator].ToLowerInvariant(), line, formatted[(separator + 2)..]);
+    }
+
+    internal DiagnosticsResult Diagnostics(DiagnosticParams p)
+    {
+        var text = p.Document?.Text ?? p.Text ?? throw RpcFault.Invalid("Missing text.");
+        var version = p.Document?.Revision ?? p.DocVersion ?? p.Revision ?? throw RpcFault.Invalid("Missing docVersion.");
+        if (version is < 0 or > MaxSafeInteger) throw RpcFault.Invalid("Invalid document version.");
+        var g = generation;
+        var sourceHash = Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(text)));
+        var result = ScriptPreprocessorCore.ProcessDetailed(Split(text, p.EntryMode), g.Capabilities, g.Catalog, g.Resolver);
+        return new(p.Document?.DocId ?? p.DocId, version, version, sourceHash, g.Ids.ProfileId, g.Ids.SnapshotId,
+            result.Diagnostics.Select(ParseDiagnostic).ToArray(), result.ImplicitPreloadCommands, result.ExpandedLines.Count,
+            result.ScenarioLines.Where((line, pc) => line.Start == pc).Count());
+    }
+
+    private static T Read<T>(JsonElement value, JsonTypeInfo<T> type) =>
+        value.Deserialize(type) ?? throw RpcFault.Invalid("Expected a parameter object.");
+
+    internal bool Stopped { get; private set; }
+    internal GenerationIds? Changed { get; private set; }
+
+    public JsonElement? Call(string method, JsonElement p)
+    {
+        var g = generation;
+        var ids = g.Ids;
+        var wire = WireJson.Default;
+        switch (method)
+        {
+            case "initialize":
+                return JsonSerializer.SerializeToElement(new InitializeResult(1, "1.0.0", "P2",
+                    ["diagnostics", "lookupOfficialTransition", "lookupOfficialBgm", "lookupTransition", "lookupBgm", "listTables", "reload"],
+                    ids.ProfileId, ids.SnapshotId, g.Capabilities.Rows.Count, g.Catalog.Rows.Count), wire.InitializeResult);
+            case "diagnostics":
+                return JsonSerializer.SerializeToElement(Diagnostics(Read(p, wire.DiagnosticParams)), wire.DiagnosticsResult);
+            case "lookupOfficialTransition":
+            case "lookupTransition":
+                var transition = Read(p, wire.TransitionParams);
+                if (method == "lookupTransition" && transition.IdToken is null && transition.Type is {} type && type.Length > 0)
+                    return JsonSerializer.SerializeToElement(new TypeSupport(ids.ProfileId, ids.SnapshotId, type,
+                        g.Capabilities.SupportsStagedTransition(type)), wire.TypeSupport);
+                if (transition.Type != null || string.IsNullOrEmpty(transition.IdToken) || !transition.IdToken.All(char.IsAsciiDigit))
+                    throw RpcFault.Invalid("Expected a nonempty ASCII decimal idToken.");
+                var t = g.Capabilities.LookupOfficialTransition(transition.IdToken);
+                return JsonSerializer.SerializeToElement(new TransitionResult(ids.ProfileId, ids.SnapshotId, transition.IdToken,
+                    t.Status.ToString(), t.FailedPhase.ToString(), t.FailedType, t.CoverType, t.RevealType,
+                    t.CoverSeconds, t.RevealSeconds), wire.TransitionResult);
+            case "lookupOfficialBgm":
+            case "lookupBgm":
+                var row = g.Catalog.Find(Read(p, wire.BgmParams).Id);
+                return JsonSerializer.SerializeToElement(new BgmResult(ids.ProfileId, ids.SnapshotId, row != null,
+                    row == null ? null : JsonSerializer.SerializeToElement(row, HostJson.Default.BgmRow)), wire.BgmResult);
+            case "listTables":
+                return JsonSerializer.SerializeToElement(new TablesResult(ids.ProfileId, ids.SnapshotId,
+                    JsonSerializer.SerializeToElement(g.Capabilities.Rows.ToArray(), HostJson.Default.TransitionRowArray),
+                    JsonSerializer.SerializeToElement(g.Catalog.Rows.ToArray(), HostJson.Default.BgmRowArray)), wire.TablesResult);
+            case "reload":
+                return JsonSerializer.SerializeToElement(Reload(p), wire.ReloadResult);
+            case "shutdown":
+                Stopped = true;
+                return null;
+            default:
+                throw new RpcFault(-32601, $"Unknown method '{method}'.");
+        }
+    }
+
+    private ReloadResult Reload(JsonElement p)
+    {
+        var old = generation.Ids;
+        if (p.TryGetProperty("expected", out var expected))
+        {
+            var ids = Read(expected, WireJson.Default.GenerationIds);
+            if (old != ids) throw new RpcFault(-32001, "Expected generation is stale.", old);
+        }
+        string? PathOption(string name, string? fallback, bool optional = false)
+        {
+            if (!p.TryGetProperty(name, out var value)) return fallback;
+            if (optional && value.ValueKind == JsonValueKind.Null) return null;
+            if (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
+                throw RpcFault.Invalid($"Invalid {name}.");
+            return value.GetString();
+        }
+        var c = generation.Configuration;
+        var config = new Configuration(PathOption("dataRoot", c.DataRoot, true), PathOption("assetIndexDir", c.AssetIndexDir, true),
+            PathOption("transitionTablePath", c.TransitionTablePath)!, PathOption("bgmTablePath", c.BgmTablePath)!);
+        Generation candidate;
+        try { candidate = Generation.Load(config); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+        {
+            throw new RpcFault(-32003, ex.Message, old);
+        }
+        generation = candidate;
+        var next = candidate.Ids;
+        if (old != next) Changed = next;
+        return new(old, next, old.ProfileId, next.ProfileId, old.SnapshotId, next.SnapshotId, old != next, []);
+    }
+
+    public GenerationIds? TakeChange()
+    {
+        var ids = Changed;
+        Changed = null;
+        return ids;
+    }
+}
