@@ -28,13 +28,26 @@ internal sealed class CompilerService(Generation generation)
         return new(formatted[(prefixEnd + 2)..separator].ToLowerInvariant(), line, formatted[(separator + 2)..]);
     }
 
-    internal DiagnosticsResult Diagnostics(DiagnosticParams p)
+    private static void ValidateVersion(long version)
+    {
+        if (version is < 0 or > MaxSafeInteger) throw RpcFault.Invalid("Invalid document version.");
+    }
+
+    private static string SourceHash(string text) => Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(text)));
+
+    private static (string Text, long Version) ReadDocument(DiagnosticParams p)
     {
         var text = p.Document?.Text ?? p.Text ?? throw RpcFault.Invalid("Missing text.");
         var version = p.Document?.Revision ?? p.DocVersion ?? p.Revision ?? throw RpcFault.Invalid("Missing docVersion.");
-        if (version is < 0 or > MaxSafeInteger) throw RpcFault.Invalid("Invalid document version.");
+        ValidateVersion(version);
+        return (text, version);
+    }
+
+    internal DiagnosticsResult Diagnostics(DiagnosticParams p)
+    {
+        var (text, version) = ReadDocument(p);
         var g = generation;
-        var sourceHash = Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(text)));
+        var sourceHash = SourceHash(text);
         var result = ScriptPreprocessorCore.ProcessDetailed(Split(text, p.EntryMode), g.Capabilities, g.Catalog, g.Resolver);
         return new(p.Document?.DocId ?? p.DocId, version, version, sourceHash, g.Ids.ProfileId, g.Ids.SnapshotId,
             result.Diagnostics.Select(ParseDiagnostic).ToArray(), result.ImplicitPreloadCommands, result.ExpandedLines.Count,
@@ -55,11 +68,46 @@ internal sealed class CompilerService(Generation generation)
         switch (method)
         {
             case "initialize":
-                return JsonSerializer.SerializeToElement(new InitializeResult(1, "1.0.0", "P2",
-                    ["diagnostics", "lookupOfficialTransition", "lookupOfficialBgm", "lookupTransition", "lookupBgm", "listTables", "reload"],
+                return JsonSerializer.SerializeToElement(new InitializeResult(1, "1.0.0", "P3",
+                    ["diagnostics", "lookupOfficialTransition", "lookupOfficialBgm", "lookupTransition", "lookupBgm", "listTables", "reload",
+                     "parse", "format", "applyNodeEdit"],
                     ids.ProfileId, ids.SnapshotId, g.Capabilities.Rows.Count, g.Catalog.Rows.Count), wire.InitializeResult);
             case "diagnostics":
                 return JsonSerializer.SerializeToElement(Diagnostics(Read(p, wire.DiagnosticParams)), wire.DiagnosticsResult);
+            case "parse":
+            {
+                var (text, version) = ReadDocument(Read(p, wire.DiagnosticParams));
+                var tree = ScriptCstDocument.Parse(text);
+                return JsonSerializer.SerializeToElement(new ParseResult(version, SourceHash(text), ids.ProfileId,
+                    ids.SnapshotId, tree.HasBom, tree.LineEnding, tree.Nodes.Select(n => NodeDto.From(n)).ToArray()), wire.ParseResult);
+            }
+            case "format":
+            {
+                var (text, version) = ReadDocument(Read(p, wire.DiagnosticParams));
+                string formatted = ScriptFormatter.Format(text);
+                bool changed = formatted != text;
+                return JsonSerializer.SerializeToElement(new FormatResult(version, SourceHash(text), ids.ProfileId,
+                    ids.SnapshotId, formatted, changed, changed ? [new TextEdit(new TextSpan(0, text.Length), formatted)] : []),
+                    wire.FormatResult);
+            }
+            case "applyNodeEdit":
+            {
+                var edit = Read(p, wire.EditParams);
+                ValidateVersion(edit.DocVersion);
+                var hash = SourceHash(edit.Text);
+                if (edit.BaseHash != null && edit.BaseHash != hash)
+                    throw new RpcFault(-32001, "Base source hash is stale.", ids);
+                if (!Enum.TryParse<CstNodeKind>(edit.ExpectedKind, out var kind) || !Enum.IsDefined(kind) ||
+                    kind.ToString() != edit.ExpectedKind)
+                    throw RpcFault.Invalid("Unknown expectedKind.");
+                var span = edit.Span;
+                if (span.Start < 0 || span.Length < 0 || span.Length > int.MaxValue - span.Start)
+                    throw RpcFault.Invalid("Invalid UTF-16 span.");
+                var result = ScriptNodeEditor.ComputeNodeEdit(edit.Text, new TextSpan(span.Start, span.Length), kind, edit.NewContent);
+                return JsonSerializer.SerializeToElement(new EditResult(edit.DocVersion, hash, ids.ProfileId, ids.SnapshotId,
+                    result.Status.ToString(), result.Edit, result.UpdatedText,
+                    result.UpdatedText == null ? null : SourceHash(result.UpdatedText)), wire.EditResult);
+            }
             case "lookupOfficialTransition":
             case "lookupTransition":
                 var transition = Read(p, wire.TransitionParams);

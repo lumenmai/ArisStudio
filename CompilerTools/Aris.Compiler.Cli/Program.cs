@@ -5,12 +5,29 @@ namespace Aris.Compiler.Cli;
 internal static class Program
 {
     private const string Usage = "aris-compiler (--server | diagnostics <script.txt> [--entry-mode normal|hotPreview]) " +
-        "[--data-root <Data>] [--asset-index <AssetIndex>] [--transition-table <json>] [--bgm-table <json>]";
+        "[--data-root <Data>] [--asset-index <AssetIndex>] [--transition-table <json>] [--bgm-table <json>]\n" +
+        "aris-compiler format <script.txt> [--check] [--stdout]";
+
+    private static int Format(string[] args)
+    {
+        if (args.Length < 2 || args[1].StartsWith("--", StringComparison.Ordinal) ||
+            args.Skip(2).Any(arg => arg is not ("--check" or "--stdout"))) throw new ArgumentException(Usage);
+        string text = CompilerService.Utf8.GetString(File.ReadAllBytes(args[1]));
+        string formatted = ScriptFormatter.Format(text);
+        bool check = args.Contains("--check");
+        if (!check || args.Contains("--stdout"))
+        {
+            using var output = Console.OpenStandardOutput();
+            output.Write(CompilerService.Utf8.GetBytes(formatted));
+        }
+        return check && text != formatted ? 1 : 0;
+    }
 
     public static int Main(string[] args)
     {
         try
         {
+            if (args.Length > 0 && args[0] is "format" or "--format") return Format(args);
             if (args.Length == 0 || args[0] is not ("--server" or "diagnostics")) throw new ArgumentException(Usage);
             var server = args[0] == "--server";
             var config = Configuration.Default;

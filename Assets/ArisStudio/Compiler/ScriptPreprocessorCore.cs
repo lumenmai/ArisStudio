@@ -360,7 +360,7 @@ namespace Aris.Compiler
             }
         }
 
-        private static bool IsEndBeat(string line)
+        internal static bool IsEndBeat(string line)
         {
             return StartsWithKeyword(line, "end") &&
                    line.Substring(3).Trim().Equals("beat", StringComparison.OrdinalIgnoreCase);
@@ -1617,7 +1617,7 @@ namespace Aris.Compiler
             return slot;
         }
 
-        private static bool TryParseChoiceOpener(string line, out bool hasHighlight, out int highlightIndex)
+        internal static bool TryParseChoiceOpener(string line, out bool hasHighlight, out int highlightIndex)
         {
             hasHighlight = false;
             highlightIndex = 0;
@@ -1667,7 +1667,7 @@ namespace Aris.Compiler
             return false;
         }
 
-        private static bool IsEndChoiceLine(string line)
+        internal static bool IsEndChoiceLine(string line)
         {
             if (string.IsNullOrEmpty(line)) return false;
             if (line.Equals("endchoice", StringComparison.OrdinalIgnoreCase)) return true;
@@ -1677,7 +1677,7 @@ namespace Aris.Compiler
             return rest.Equals("choice", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsChoiceOptionHeader(string line)
+        internal static bool IsChoiceOptionHeader(string line)
         {
             if (string.IsNullOrEmpty(line) || line.Length < 2) return false;
             return line[0] == '-' && char.IsWhiteSpace(line[1]);
@@ -1836,7 +1836,7 @@ namespace Aris.Compiler
             return string.Empty;
         }
 
-        private static bool TryParseColonDialogue(string line, out string speakerSpec, out string rest)
+        internal static bool TryParseColonDialogue(string line, out string speakerSpec, out string rest)
         {
             speakerSpec = string.Empty;
             rest = string.Empty;
@@ -3080,6 +3080,12 @@ namespace Aris.Compiler
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out _);
             return tokens;
+        }
+
+        internal static bool HasUnclosedQuote(string line)
+        {
+            TryTokenizeRespectingQuotes(line, out _, out var unclosed);
+            return unclosed;
         }
 
         private static bool TryTokenizeRespectingQuotes(string line, out List<Token> tokens, out bool hasUnclosedQuote)

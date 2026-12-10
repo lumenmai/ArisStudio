@@ -30,9 +30,37 @@ internal sealed record DiagnosticParams(string? Text = null, long? DocVersion = 
     Document? Document = null, string? DocId = null, long? Revision = null);
 internal sealed record TransitionParams(string? IdToken = null, string? Type = null);
 internal sealed record BgmParams(int Id);
+internal sealed record SpanDto(int Start, int Length)
+{
+    internal static SpanDto From(TextSpan span) => new(span.Start, span.Length);
+}
+internal sealed record NodeDto(string Kind, SpanDto FullSpan, SpanDto ContentSpan, int StartLine,
+    int EndLine, int StartColumn, int EndColumn, string RawText, NodeDto[] Children)
+{
+    internal static NodeDto From(ScriptCstNode node, int depth = 0)
+    {
+        // Each tree level adds an object and a children array to the wire envelope.
+        if (depth > 240) throw RpcFault.Invalid("CST exceeds the JSON response nesting limit.");
+        return new(node.Kind.ToString(), SpanDto.From(node.FullSpan), SpanDto.From(node.ContentSpan),
+            node.StartLine, node.EndLine, node.StartColumn, node.EndColumn, node.RawText,
+            node.Children.Select(child => From(child, depth + 1)).ToArray());
+    }
+}
+internal sealed record ParseResult(long DocVersion, string SourceSha256, string ProfileId, string SnapshotId,
+    bool HasBom, string LineEnding, NodeDto[] Nodes);
+internal sealed record FormatResult(long DocVersion, string SourceSha256, string ProfileId, string SnapshotId,
+    string FormattedText, bool Changed, TextEdit[] Edits);
+internal sealed record EditParams(string Text, long DocVersion, SpanDto Span, string ExpectedKind, string NewContent,
+    string? BaseHash = null);
+internal sealed record EditResult(long DocVersion, string SourceSha256, string ProfileId, string SnapshotId,
+    string Status, TextEdit? Edit, string? UpdatedText, string? UpdatedSourceSha256);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, RespectNullableAnnotations = true,
-    RespectRequiredConstructorParameters = true, AllowDuplicateProperties = false)]
+    RespectRequiredConstructorParameters = true, AllowDuplicateProperties = false, MaxDepth = 512)]
+[JsonSerializable(typeof(ParseResult))]
+[JsonSerializable(typeof(FormatResult))]
+[JsonSerializable(typeof(EditParams))]
+[JsonSerializable(typeof(EditResult))]
 [JsonSerializable(typeof(Request))]
 [JsonSerializable(typeof(DiagnosticParams))]
 [JsonSerializable(typeof(TransitionParams))]

@@ -13,9 +13,7 @@ internal static class CatalogTests
         Test.Equal("4677c4a461df8c1b1037d0b1948030f3ea329f4ced001afc1d3a69e79188995e", disk.Catalog.TableDigest, "BGM digest");
         Test.Equal(Profile, disk.Ids.ProfileId, "profile vector");
         var config = disk.Configuration;
-        var uri = new Uri(config.DataRoot!).AbsoluteUri;
-        Test.Equal(disk.Ids, Generation.Load(config with { DataRoot = uri }).Ids, "file URI");
-        Test.Equal(Empty, Generation.Load(config with { DataRoot = "https://media.invalid/Data" }).Ids.SnapshotId, "empty media vector");
+        Test.Equal(Empty, Generation.Load(config with { DataRoot = "https://media.invalid/Data", AssetIndexDir = null }).Ids.SnapshotId, "empty media vector");
 
         var index = config with { DataRoot = null, AssetIndexDir = Path.Combine(root, "runtime/ArisStudio/AssetIndex") };
         var indexed = Generation.Load(index);
@@ -26,6 +24,9 @@ internal static class CatalogTests
             string sprites = Directory.CreateDirectory(Path.Combine(temp.FullName, "Spr")).FullName;
             File.WriteAllBytes(Path.Combine(sprites, "custom_spr.atlas"), []);
             var overlay = Generation.Load(index with { DataRoot = temp.FullName });
+            var uri = new Uri(config.DataRoot ?? temp.FullName).AbsoluteUri;
+            Test.Equal(config.DataRoot == null ? overlay.Ids : disk.Ids,
+                Generation.Load(config with { DataRoot = uri }).Ids, "file URI");
             Test.Require(overlay.Catalog.GetRelativeFiles(AssetFolder.Spr).Contains("custom_spr.atlas"), "custom overlay");
             Test.Require(!overlay.Catalog.GetRelativeFiles(AssetFolder.Spr).Contains("custom_spr.skel"), "invented skeleton");
             Test.Require(overlay.Ids.SnapshotId != indexed.Ids.SnapshotId, "overlay snapshot ID");
@@ -43,6 +44,6 @@ internal static class CatalogTests
         foreach (var invalid in new[] { "UI_FX_fade", "fade_white_in", "timepass_in_out", "unknown", "bgoverlap" })
             Test.Require(!disk.Capabilities.SupportsStagedTransition(invalid), invalid);
         Test.Require(disk.Capabilities.SupportsStagedTransition("FADE") && disk.Capabilities.SupportsStagedTransition("Fade_White"), "fades");
-        Console.WriteLine($"Catalog vectors, aliases, file URI, HTTP, index and custom overlay passed. Disk snapshot {disk.Ids.SnapshotId}");
+        Console.WriteLine($"Catalog vectors, aliases, file URI, HTTP, index and custom overlay passed. Snapshot {disk.Ids.SnapshotId}");
     }
 }

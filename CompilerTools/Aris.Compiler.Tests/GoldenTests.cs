@@ -51,6 +51,7 @@ internal static class GoldenTests
                 var source = File.ReadAllBytes(Path.Combine(workspace, path));
                 Test.Equal(inputs[path], Convert.ToHexStringLower(SHA256.HashData(source)), path);
                 var text = CompilerService.Utf8.GetString(source);
+                if (!missing) CstTests.Corpus(text, path, generation);
                 captures.Add(new
                 {
                     Path = path,
@@ -65,6 +66,7 @@ internal static class GoldenTests
                 Resources = new { OfficialBgmTable = !missing, OfficialTransitionTable = !missing }, Inputs = captures
             });
             Compare(expected.RootElement, actual, filename);
+            if (!missing) Console.WriteLine($"{captures.Count} Phase 0 inputs: lossless CST, formatter idempotence and equivalent commands passed.");
             Console.WriteLine($"{filename}: {captures.Count} inputs x 4 = {captures.Count * 4} snapshots; 0 differences.");
         }
     }

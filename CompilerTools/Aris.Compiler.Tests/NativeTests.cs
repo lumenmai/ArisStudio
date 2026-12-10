@@ -22,7 +22,8 @@ internal static class NativeTests
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             UseShellExecute = false, CreateNoWindow = true
         };
-        foreach (var arg in new[] { "--server", "--data-root", config.DataRoot!, "--transition-table",
+        foreach (var arg in new[] { "--server", config.DataRoot == null ? "--asset-index" : "--data-root",
+                     config.DataRoot ?? config.AssetIndexDir!, "--transition-table",
                      config.TransitionTablePath, "--bgm-table", config.BgmTablePath }) info.ArgumentList.Add(arg);
         var temp = Directory.CreateTempSubdirectory("aris-rpc-");
         try
@@ -49,9 +50,36 @@ internal static class NativeTests
             using var hello = JsonDocument.Parse(frame[(frame.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..]);
             Test.Equal(9, hello.RootElement.GetProperty("id").GetInt32(), "integer ID");
             Test.Equal(CatalogTests.Profile, hello.RootElement.GetProperty("result").GetProperty("profileId").GetString(), "restart generation");
+            CheckFormatCommand(exe, temp.FullName);
         }
         finally { temp.Delete(true); }
-        Console.WriteLine("Native RPC passed: split UTF-8 and merged frames, diagnostics, table lookups, reload, rollback, notifications and shutdown.");
+        Console.WriteLine("Native RPC passed: initialize, diagnostics, table lookups, parse, format, verified/rejected edits, reload, rollback, shutdown. Native format CLI passed.");
+    }
+
+    private static void CheckFormatCommand(string exe, string dir)
+    {
+        const string raw = "\uFEFFbeat:\r\n wait 1 \nend beat";
+        const string formatted = "\uFEFFbeat:\r\n  wait 1\nend beat";
+        var path = Path.Combine(dir, "story 物語.txt");
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes(raw));
+        Run(0, formatted, "format", path);
+        Run(1, "", "format", path, "--check");
+        Run(1, formatted, "--format", path, "--check", "--stdout");
+        Test.Equal(raw, Encoding.UTF8.GetString(File.ReadAllBytes(path)), "format preserved input");
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes(formatted));
+        Run(0, "", "format", path, "--check");
+
+        void Run(int expectedCode, string expectedText, params string[] args)
+        {
+            var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            foreach (var arg in args) info.ArgumentList.Add(arg);
+            using var proc = Process.Start(info)!;
+            using var bytes = new MemoryStream();
+            proc.StandardOutput.BaseStream.CopyTo(bytes);
+            Test.Require(proc.WaitForExit(10000), "format timed out");
+            Test.Equal(expectedCode, proc.ExitCode, "format status");
+            Test.Equal(expectedText, Encoding.UTF8.GetString(bytes.ToArray()), "byte-exact format stdout");
+        }
     }
 
     private static byte[] Frame(string json)
@@ -109,11 +137,64 @@ internal static class NativeTests
         }
 
         var init = Call("init", "initialize", new {});
-        Test.Equal("P2", Str(init, "phase"), "sidecar phase");
+        Test.Equal("P3", Str(init, "phase"), "sidecar phase");
         Test.Equal(76, Int(init, "transitionCount"), "transition count");
         Test.Equal(427, Int(init, "bgmCount"), "BGM count");
         var profile = Str(init, "profileId");
         var snapshot = Str(init, "snapshotId");
+        var capabilities = init.GetProperty("capabilities").EnumerateArray().Select(x => x.GetString()).ToArray();
+        foreach (string method in new[] { "parse", "format", "applyNodeEdit" })
+            Test.Require(capabilities.Contains(method), "missing capability " + method);
+        const string story = "\uFEFF//😀\r\nbeat:\n\tbgm 00021 \r\nend beat";
+        const string formattedStory = "\uFEFF//😀\r\nbeat:\n  bgm 00021\r\nend beat";
+        var request = new { text = story, docVersion = 12 };
+        var tree = Call("p", "parse", request);
+        Test.Equal(12, Int(tree, "docVersion"), "CST version");
+        Test.Equal(profile, Str(tree, "profileId"), "CST profile");
+        Test.Equal(snapshot, Str(tree, "snapshotId"), "CST snapshot");
+        string Hash(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
+        Test.Equal(Hash(story), Str(tree, "sourceSha256"), "CST hash");
+        Test.Require(tree.GetProperty("hasBom").GetBoolean(), "CST BOM");
+        Test.Equal("Mixed", Str(tree, "lineEnding"), "CST endings");
+        var block = tree.GetProperty("nodes")[1];
+        Test.Equal("BeatBlock", Str(block, "kind"), "block kind");
+        var audio = block.GetProperty("children")[0];
+        var span = audio.GetProperty("contentSpan");
+        Test.Equal(story.IndexOf("bgm", StringComparison.Ordinal), Int(span, "start"), "CST UTF-16 offset");
+        Test.Equal(9, Int(span, "length"), "CST content length");
+        Test.Equal(3, Int(audio, "startLine"), "CST line");
+        Test.Equal(2, Int(audio, "startColumn"), "CST column");
+        Test.Equal(11, Int(audio, "endColumn"), "CST exclusive column");
+        Test.Equal("\tbgm 00021 \r\n", Str(audio, "rawText"), "CST raw");
+        var formatted = Call("f", "format", request);
+        Test.Require(formatted.GetProperty("changed").GetBoolean(), "format changed");
+        Test.Equal(formattedStory, Str(formatted, "formattedText"), "format output");
+        var whole = formatted.GetProperty("edits")[0];
+        Test.Equal(0, Int(whole, "start"), "format edit start");
+        Test.Equal(story.Length, Int(whole, "length"), "format edit length");
+        Test.Equal(formattedStory, Str(whole, "newText"), "format edit text");
+        var unchanged = Call("f", "format", new { text = formattedStory, docVersion = 13 });
+        Test.Require(!unchanged.GetProperty("changed").GetBoolean() && unchanged.GetProperty("edits").GetArrayLength() == 0,
+            "idempotent RPC format");
+        JsonElement Edit(object location, string kind, string value) => Call("e", "applyNodeEdit",
+            new { text = story, docVersion = 12, span = location, expectedKind = kind, newContent = value });
+        var success = Edit(span, "Audio", "bgm 00022");
+        Test.Equal("Ok", Str(success, "status"), "edit success");
+        var updated = story.Replace("00021", "00022", StringComparison.Ordinal);
+        Test.Equal(updated, Str(success, "updatedText"), "verified preview");
+        Test.Equal(Hash(updated), Str(success, "updatedSourceSha256"), "verified hash");
+        Test.Equal(Int(span, "start"), Int(success.GetProperty("edit"), "start"), "local edit");
+        foreach (var (conflict, status) in new[] {
+            (Edit(new { start = Int(span, "start") + 1, length = 9 }, "Audio", "bgm 2"), "SpanMismatch"),
+            (Edit(span, "Comment", "// x"), "KindMismatch"), (Edit(span, "Audio", "bgm 2\nnext"), "InvalidReplacement"),
+            (Edit(span, "Audio", "// x"), "InvalidReplacement") })
+        {
+            Test.Equal(status, Str(conflict, "status"), "conflict reason");
+            foreach (var field in new[] { "edit", "updatedText", "updatedSourceSha256" })
+                Test.Equal(JsonValueKind.Null, conflict.GetProperty(field).ValueKind, "no partial result");
+        }
+        Test.Equal(-32001, Int(Call("e", "applyNodeEdit", new { request.text, request.docVersion, span,
+            expectedKind = "Audio", newContent = "bgm 2", baseHash = Hash(updated) }, "error"), "code"), "stale hash");
         Test.Equal(CatalogTests.Profile, profile, "initial profile");
         const string source = "\uFEFF// 中文・日本語\r\nbgm 999999\r\n";
         var d = Request("診断", "diagnostics", new { docVersion = 4, text = source, entryMode = "hotPreview" });
@@ -155,7 +236,7 @@ internal static class NativeTests
             Test.Equal("Audio/BGM/Theme_21", Str(row, "Path"), "shared BGM path");
             Test.Require(row.TryGetProperty("LoopTranstionTime", out _), "official spelling");
         }
-        Test.Equal(-32601, Int(Call("x", "parse", new {}, "error"), "code"), "future method");
+        Test.Equal(-32601, Int(Call("x", "unknown", new {}, "error"), "code"), "unknown method");
         Test.Equal(-32602, Int(Call("x", "lookupTransition", new { idToken = "３" }, "error"), "code"), "invalid token");
         input.Write([.. Frame("{"), .. Frame("""{"jsonrpc":"2.0","method":"initialize"}"""),
             .. Request("doc", "diagnostics", new { document = new { docId = "scene", revision = 8, text = source } })]);

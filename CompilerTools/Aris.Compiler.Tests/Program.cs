@@ -17,14 +17,18 @@ internal static class Test
                 workspace = workspace.Parent;
             if (workspace == null) throw new DirectoryNotFoundException("Workspace golden fixtures not found.");
             var assets = Path.Combine(workspace.FullName, "repos/ArisStudio/Assets/ArisStudio");
-            var config = new Configuration(Path.Combine(workspace.FullName, "runtime/ArisStudio/Data"), null,
+            bool indexOnly = args.Contains("--asset-index");
+            args = args.Where(a => a != "--asset-index").ToArray();
+            var config = new Configuration(indexOnly ? null : Path.Combine(workspace.FullName, "runtime/ArisStudio/Data"),
+                indexOnly ? Path.Combine(workspace.FullName, "runtime/ArisStudio/AssetIndex") : null,
                 Path.Combine(assets, "ScreenEffect/Resources/scenario_transition_table.json"),
                 Path.Combine(assets, "Sound/Resources/bgm_official_table.json"));
             var g = Generation.Load(config);
             GoldenTests.Run(workspace.FullName, g);
+            CstTests.Edges();
             CatalogTests.Run(workspace.FullName, g);
             if (args is ["--native", var exe]) NativeTests.Run(exe, config);
-            else if (args.Length != 0) throw new ArgumentException("Usage: Aris.Compiler.Tests [--native <aris-compiler.exe>]");
+            else if (args.Length != 0) throw new ArgumentException("Usage: Aris.Compiler.Tests [--asset-index] [--native <aris-compiler.exe>]");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
