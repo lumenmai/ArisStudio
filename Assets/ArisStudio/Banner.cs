@@ -239,14 +239,16 @@ namespace ArisStudio
             }
         }
 
-        public void SetBanner1Text(string text)
+        public void SetBanner1Text(string text) => SetBanner1Text(text, null);
+
+        internal void SetBanner1Text(string text, string[] fields)
         {
             PrepareForNewBanner(isNextEpisode: false, onCompleted: null);
 
             if (t1 != null)
             {
                 var tt = string.IsNullOrEmpty(text) ? null : text.Split('`');
-                var raw = tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
+                var raw = fields != null && fields.Length > 0 ? fields[0] : tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
                 t1.text = PreprocessBannerText(raw, out t1RubySpans);
             }
 
@@ -260,13 +262,15 @@ namespace ArisStudio
             }
         }
 
-        public void SetBanner2Text(string text)
+        public void SetBanner2Text(string text) => SetBanner2Text(text, null);
+
+        internal void SetBanner2Text(string text, string[] fields)
         {
             PrepareForNewBanner(isNextEpisode: false, onCompleted: null);
 
             var tt = string.IsNullOrEmpty(text) ? null : text.Split('`');
-            var rawSub = tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
-            var rawTitle = tt != null && tt.Length >= 4 ? tt[3] : string.Empty;
+            var rawSub = fields != null && fields.Length > 0 ? fields[0] : tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
+            var rawTitle = fields != null && fields.Length > 1 ? fields[1] : tt != null && tt.Length >= 4 ? tt[3] : string.Empty;
             if (t21 != null) t21.text = PreprocessBannerText(rawSub, out t21RubySpans);
             if (t22 != null) t22.text = PreprocessBannerText(rawTitle, out t22RubySpans);
 
@@ -280,11 +284,16 @@ namespace ArisStudio
             }
         }
 
-        public void SetNextEpisode(string command, Texture2D previewBg, Action onCompleted)
+        public void SetNextEpisode(string command, Texture2D previewBg, Action onCompleted) =>
+            SetNextEpisode(command, previewBg, onCompleted, null);
+
+        internal void SetNextEpisode(string command, Texture2D previewBg, Action onCompleted, string[] fields)
         {
             PrepareForNewBanner(isNextEpisode: true, onCompleted: onCompleted);
 
             ParseNextEpisodeTexts(command, out var useBanner2, out var arg1, out var arg2);
+            if (fields != null && fields.Length > 0) arg1 = fields[0];
+            if (fields != null && fields.Length > 1) arg2 = fields[1];
             if (useBanner2)
             {
                 if (t21 != null) t21.text = PreprocessBannerText(arg1, out t21RubySpans);

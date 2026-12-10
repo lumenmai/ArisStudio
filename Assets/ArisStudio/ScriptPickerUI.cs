@@ -1074,7 +1074,9 @@ namespace ArisStudio
             string[] files;
             try
             {
-                files = Directory.GetFiles(rootFull, "*.txt", SearchOption.AllDirectories);
+                var scripts = new List<string>(Directory.GetFiles(rootFull, "*.txt", SearchOption.AllDirectories));
+                scripts.AddRange(Directory.GetFiles(rootFull, "*.asb", SearchOption.AllDirectories));
+                files = scripts.ToArray();
             }
             catch (Exception e)
             {
@@ -1114,7 +1116,8 @@ namespace ArisStudio
                 return false;
             }
 
-            if (!selectedFilePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+            if (!selectedFilePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) &&
+                !selectedFilePath.EndsWith(".asb", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -1210,7 +1213,7 @@ namespace ArisStudio
         {
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             const int maxFileChars = 4096;
-            const string filterString = "ArisStudio Script (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0";
+            const string filterString = "ArisStudio Script (*.txt, *.asb)\0*.txt;*.asb\0All Files (*.*)\0*.*\0\0";
 
             var fileBuffer = IntPtr.Zero;
             var filterBuffer = IntPtr.Zero;

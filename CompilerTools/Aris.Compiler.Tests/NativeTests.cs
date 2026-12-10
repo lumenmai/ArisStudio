@@ -53,7 +53,7 @@ internal static class NativeTests
             CheckFormatCommand(exe, temp.FullName);
         }
         finally { temp.Delete(true); }
-        Console.WriteLine("Native RPC passed: initialize, diagnostics, table lookups, parse, format, verified/rejected edits, reload, rollback, shutdown. Native format CLI passed.");
+        Console.WriteLine("Native RPC passed: initialize, diagnostics, table lookups, parse, format, verified/rejected edits, compile, i18nDiff, reload, rollback, shutdown. Native format CLI passed.");
     }
 
     private static void CheckFormatCommand(string exe, string dir)
@@ -137,17 +137,26 @@ internal static class NativeTests
         }
 
         var init = Call("init", "initialize", new {});
-        Test.Equal("P3", Str(init, "phase"), "sidecar phase");
+        Test.Equal("P4", Str(init, "phase"), "sidecar phase");
         Test.Equal(76, Int(init, "transitionCount"), "transition count");
         Test.Equal(427, Int(init, "bgmCount"), "BGM count");
         var profile = Str(init, "profileId");
         var snapshot = Str(init, "snapshotId");
         var capabilities = init.GetProperty("capabilities").EnumerateArray().Select(x => x.GetString()).ToArray();
-        foreach (string method in new[] { "parse", "format", "applyNodeEdit" })
+        foreach (string method in new[] { "parse", "format", "applyNodeEdit", "compile", "i18nDiff" })
             Test.Require(capabilities.Contains(method), "missing capability " + method);
         const string story = "\uFEFF//😀\r\nbeat:\n\tbgm 00021 \r\nend beat";
         const string formattedStory = "\uFEFF//😀\r\nbeat:\n  bgm 00021\r\nend beat";
         var request = new { text = story, docVersion = 12 };
+        var artifact = Call("c", "compile", new { document = new { docId = "doc", revision = 9, text = "stm \"你好\"" } });
+        var data = Str(artifact, "artifactBase64");
+        Test.Equal(1, Int(artifact, "stringCount"), "compile STRT");
+        Test.Equal("doc", Str(artifact, "docId"), "compile document");
+        var failed = Call("bad-compile", "compile", new { text = "stm \"[wa:-1]\"", docVersion = 0 });
+        Test.Require(!failed.TryGetProperty("artifactBase64", out _) && !failed.TryGetProperty("artifactSha256", out _)
+            && failed.GetProperty("diagnostics")[0].GetProperty("severity").GetString() == "error", "failed compile excludes artifact");
+        var delta = Call("diff", "i18nDiff", new { oldBase64 = data, newBase64 = data });
+        Test.Equal(1, Int(delta, "unchangedCount"), "native diff");
         var tree = Call("p", "parse", request);
         Test.Equal(12, Int(tree, "docVersion"), "CST version");
         Test.Equal(profile, Str(tree, "profileId"), "CST profile");

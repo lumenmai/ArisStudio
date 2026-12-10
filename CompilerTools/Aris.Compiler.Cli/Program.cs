@@ -6,7 +6,10 @@ internal static class Program
 {
     private const string Usage = "aris-compiler (--server | diagnostics <script.txt> [--entry-mode normal|hotPreview]) " +
         "[--data-root <Data>] [--asset-index <AssetIndex>] [--transition-table <json>] [--bgm-table <json>]\n" +
-        "aris-compiler format <script.txt> [--check] [--stdout]";
+        "aris-compiler format <script.txt> [--check] [--stdout]\n" +
+        "aris-compiler compile <script.txt> -o <script.asb> [--emit-str-map <map.json>] [catalog options]\n" +
+        "aris-compiler --i18n-diff <old.asb> <new.asb> [--json] [--lang <pack.str>]\n" +
+        "aris-compiler export-str <script.asb> -o <pack.str> [--lang <locale>]";
 
     private static int Format(string[] args)
     {
@@ -27,6 +30,7 @@ internal static class Program
     {
         try
         {
+            if (args.Length > 0 && args[0] is "compile" or "--i18n-diff" or "export-str") return Artifacts.Run(args);
             if (args.Length > 0 && args[0] is "format" or "--format") return Format(args);
             if (args.Length == 0 || args[0] is not ("--server" or "diagnostics")) throw new ArgumentException(Usage);
             var server = args[0] == "--server";
@@ -70,7 +74,7 @@ internal static class Program
             Console.Error.WriteLine(ex.Message);
             return ex switch
             {
-                InvalidDataException or System.Text.DecoderFallbackException => 1,
+                InvalidDataException or EndOfStreamException or System.Text.DecoderFallbackException => 1,
                 ArgumentException => 2,
                 _ => 3
             };

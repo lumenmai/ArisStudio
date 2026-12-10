@@ -1,0 +1,140 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Aris.Compiler.Cli;
+
+internal sealed record StringItem(string Id, string Text, int[] SourceLines)
+{
+    internal static StringItem From(AsbString e) => new(e.Id.ToString("X16"), e.Text, e.SourceLines.ToArray());
+}
+internal sealed record DiffParams(string? OldPath = null, string? NewPath = null, byte[]? OldBase64 = null,
+    byte[]? NewBase64 = null, string? Lang = null);
+internal sealed record DiffReport(StringItem[] Added, StringItem[] Removed, StringItem[] Unchanged,
+    StringItem[] Missing, string[] Stale)
+{
+    public int AddedCount => Added.Length;
+    public int RemovedCount => Removed.Length;
+    public int UnchangedCount => Unchanged.Length;
+}
+internal sealed record CompileReport(string? DocId, long Revision, long DocVersion, string SourceSha256,
+    string ProfileId, string SnapshotId, Diagnostic[] Diagnostics,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ArtifactSha256,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ArtifactBase64,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputPath,
+    int StringCount, int InstructionCount, int BeatCount, int PreloadCount);
+
+internal static class Artifacts
+{
+    internal static void AtomicWrite(string path, byte[] bytes)
+    {
+        string full = Path.GetFullPath(path);
+        string temp = Path.Combine(Path.GetDirectoryName(full)!, "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, full, true);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    internal static CompileReport Compile(Generation g, string text, string? docId, long version,
+        string? output, string? map = null)
+    {
+        byte[] source = CompilerService.Utf8.GetBytes(text);
+        string body = text.StartsWith('\uFEFF') ? text[1..] : text;
+        var script = ScriptPreprocessorCore.ProcessDetailed(CompilerService.Split(body, "normal"),
+            g.Capabilities, g.Catalog, g.Resolver);
+        var diagnostics = script.Diagnostics.Select(CompilerService.ParseDiagnostic).ToList();
+        byte[]? artifact = null;
+        string? hash = null;
+        int strings = 0;
+        if (!diagnostics.Any(d => d.Severity == "error"))
+        {
+            try
+            {
+                artifact = AsbBinaryCodec.Write(source, g.Ids.ProfileId, g.Ids.SnapshotId, script);
+                var doc = AsbBinaryCodec.Read(artifact);
+                strings = doc.Strings.Count;
+                hash = Convert.ToHexStringLower(SHA256.HashData(artifact));
+                if (map != null)
+                    AtomicWrite(map, JsonSerializer.SerializeToUtf8Bytes(doc.Strings.Select(StringItem.From).ToArray(),
+                        WireJson.Default.StringItemArray));
+                if (output != null) AtomicWrite(output, artifact);
+            }
+            catch (InvalidDataException ex)
+            {
+                diagnostics.Add(new Diagnostic("error", null, ex.Message));
+                artifact = null; hash = null;
+            }
+        }
+        return new(docId, version, version, Convert.ToHexStringLower(SHA256.HashData(source)),
+            g.Ids.ProfileId, g.Ids.SnapshotId, diagnostics.ToArray(), hash, output == null && artifact != null ? Convert.ToBase64String(artifact) : null,
+            hash != null ? output : null, strings, script.ExpandedLines.Count,
+            script.ScenarioLines.Where((row, pc) => row.Start == pc).Count(), script.ImplicitPreloadCommands.Count);
+    }
+
+    internal static DiffReport Diff(DiffParams p)
+    {
+        static AsbDocument Load(string? path, byte[]? bytes)
+        {
+            if ((path == null) == (bytes == null)) throw RpcFault.Invalid("Supply exactly one path or base64 per artifact.");
+            return AsbBinaryCodec.Read(bytes ?? File.ReadAllBytes(path!));
+        }
+        var a = Load(p.OldPath, p.OldBase64);
+        var b = Load(p.NewPath, p.NewBase64);
+        var diff = AsbI18nDiff.Compare(a, b);
+        var overlay = p.Lang == null ? null : AsstStringTableCodec.Apply(b,
+            AsstStringTableCodec.Read(File.ReadAllBytes(p.Lang)));
+        return new(diff.Added.Select(StringItem.From).ToArray(), diff.Removed.Select(StringItem.From).ToArray(),
+            diff.Unchanged.Select(StringItem.From).ToArray(), overlay?.MissingIds.Select(StringItem.From).ToArray() ?? [],
+            overlay?.StaleIds.Select(id => id.ToString("X16")).ToArray() ?? []);
+    }
+
+    internal static int Run(string[] args)
+    {
+        var config = Configuration.Default;
+        bool diff = args[0] == "--i18n-diff", export = args[0] == "export-str";
+        int firstOption = diff ? 3 : 2;
+        if (args.Length < firstOption) throw new ArgumentException("Missing artifact command input.");
+        string? output = null, map = null, lang = null;
+        for (int i = firstOption; i < args.Length; i++)
+        {
+            string key = args[i];
+            if (key == "--json" && diff) continue;
+            if (++i >= args.Length) throw new ArgumentException("Missing value for " + key);
+            string value = args[i];
+            switch (key)
+            {
+                case "-o" or "--out" when !diff: output = value; break;
+                case "--lang" when diff || export: lang = value; break;
+                case "--emit-str-map" when !diff && !export: map = value; break;
+                case "--data-root" when !diff && !export: config = config with { DataRoot = value }; break;
+                case "--asset-index" when !diff && !export: config = config with { AssetIndexDir = value }; break;
+                case "--transition-table" when !diff && !export: config = config with { TransitionTablePath = value }; break;
+                case "--bgm-table" when !diff && !export: config = config with { BgmTablePath = value }; break;
+                default: throw new ArgumentException("Unknown option " + key);
+            }
+        }
+        if (diff)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(Diff(new(args[1], args[2], Lang: lang)), WireJson.Default.DiffReport));
+            return 0;
+        }
+        if (output == null) throw new ArgumentException("Missing -o output path.");
+        var paths = new[] { args[1], output, map }.Where(s => s != null).Select(s => Path.GetFullPath(s!)).ToArray();
+        if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
+            throw new ArgumentException("Source, artifact and map paths must be distinct.");
+        var bytes = File.ReadAllBytes(args[1]);
+        if (export)
+        {
+            var table = AsstStringTableCodec.Export(AsbBinaryCodec.Read(bytes), lang ?? "und");
+            AtomicWrite(output, AsstStringTableCodec.Write(table));
+            return 0;
+        }
+        var report = Compile(Generation.Load(config), CompilerService.Utf8.GetString(bytes), null, 0, output, map);
+        foreach (var d in report.Diagnostics) Console.Error.WriteLine(d);
+        Console.WriteLine(JsonSerializer.Serialize(report, WireJson.Default.CompileReport));
+        return report.ArtifactSha256 == null ? 1 : 0;
+    }
+}

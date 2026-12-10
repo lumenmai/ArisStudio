@@ -14,6 +14,7 @@ namespace ArisStudio
         private sealed class PendingDelayedCue
         {
             public string SubCommand;
+            public string[] Fields;
             public string LinePrefix;
             public SprFactory.PortraitEntry Portrait;
             public bool ReleasesVideo;
@@ -23,7 +24,7 @@ namespace ArisStudio
         private readonly List<PendingDelayedCue> pendingDelayedCues = new List<PendingDelayedCue>();
         private bool waitForSkippedScenarioBgm;
 
-        private void HandleDelayedCommand(string text, string sourceLinePrefix, SprFactory.PortraitEntry portrait)
+        private void HandleDelayedCommand(string text, string sourceLinePrefix, SprFactory.PortraitEntry portrait, string[] fields)
         {
             if (!ScenarioAdvanceRules.TryReadDelay(text, out var delaySeconds, out var subCommand))
             {
@@ -45,7 +46,7 @@ namespace ArisStudio
             {
                 if (!ScenarioAdvanceRules.IsDelayed(subCommand))
                 {
-                    ExecuteDelayedSubCommand(subCommand, linePrefix, portrait);
+                    ExecuteDelayedSubCommand(subCommand, linePrefix, portrait, fields);
                     return;
                 }
                 if (!ScenarioAdvanceRules.TryReadDelay(subCommand, out delaySeconds, out subCommand)) return;
@@ -54,6 +55,7 @@ namespace ArisStudio
             var cue = new PendingDelayedCue
             {
                 SubCommand = subCommand,
+                Fields = fields,
                 LinePrefix = linePrefix,
                 Portrait = portrait,
                 ReleasesVideo = ScenarioAdvanceRules.ReleasesVideo(subCommand)
@@ -91,7 +93,7 @@ namespace ArisStudio
                 {
                     StopCoroutine(cue.Routine);
                 }
-                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait);
+                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
             }
         }
 
@@ -109,7 +111,7 @@ namespace ArisStudio
             return false;
         }
 
-        private void ExecuteDelayedSubCommand(string subCommand, string sourceLinePrefix, SprFactory.PortraitEntry portrait)
+        private void ExecuteDelayedSubCommand(string subCommand, string sourceLinePrefix, SprFactory.PortraitEntry portrait, string[] fields)
         {
             // Snapshot and restore main playback loop state so async delayed cues never corrupt blocking/line flow.
             var savedPlaying = isPlaying;
@@ -121,7 +123,7 @@ namespace ArisStudio
 
             try
             {
-                ParseTextIntoCommand(subCommand, delayedSourcePrefix: sourceLinePrefix, portrait: portrait);
+                ParseTextIntoCommand(subCommand, delayedSourcePrefix: sourceLinePrefix, portrait: portrait, fields: fields);
             }
             catch (Exception e)
             {
@@ -167,7 +169,7 @@ namespace ArisStudio
                 }
             }
 
-            ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait);
+            ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
         }
 
         #region UI Visibility
@@ -616,7 +618,7 @@ namespace ArisStudio
             public bool AppearedAfterMode;
         }
 
-        private void HandleSubtitleCommand(string text, TextAnchor defaultAlignment)
+        private void HandleSubtitleCommand(string text, TextAnchor defaultAlignment, string localized = null)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
 
@@ -698,6 +700,7 @@ namespace ArisStudio
                 content = sb.ToString();
             }
 
+            content = localized ?? content;
             var headerPart = text.Substring(i, openIdx - i).Trim();
             var trailerPart = closeIdx >= 0 && closeIdx + 1 < text.Length ? text.Substring(closeIdx + 1).Trim() : string.Empty;
             var combinedMeta = string.IsNullOrEmpty(trailerPart)

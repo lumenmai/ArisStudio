@@ -26,6 +26,7 @@ internal static class Test
             var g = Generation.Load(config);
             GoldenTests.Run(workspace.FullName, g);
             CstTests.Edges();
+            AsbTests.Edges(g);
             CatalogTests.Run(workspace.FullName, g);
             if (args is ["--native", var exe]) NativeTests.Run(exe, config);
             else if (args.Length != 0) throw new ArgumentException("Usage: Aris.Compiler.Tests [--asset-index] [--native <aris-compiler.exe>]");

@@ -68,12 +68,27 @@ internal sealed class CompilerService(Generation generation)
         switch (method)
         {
             case "initialize":
-                return JsonSerializer.SerializeToElement(new InitializeResult(1, "1.0.0", "P3",
+                return JsonSerializer.SerializeToElement(new InitializeResult(1, AsbBinaryCodec.CompilerVersion, "P4",
                     ["diagnostics", "lookupOfficialTransition", "lookupOfficialBgm", "lookupTransition", "lookupBgm", "listTables", "reload",
-                     "parse", "format", "applyNodeEdit"],
+                     "parse", "format", "applyNodeEdit", "compile", "i18nDiff"],
                     ids.ProfileId, ids.SnapshotId, g.Capabilities.Rows.Count, g.Catalog.Rows.Count), wire.InitializeResult);
             case "diagnostics":
                 return JsonSerializer.SerializeToElement(Diagnostics(Read(p, wire.DiagnosticParams)), wire.DiagnosticsResult);
+            case "compile":
+            {
+                var request = Read(p, wire.DiagnosticParams);
+                var (text, version) = ReadDocument(request);
+                string? output = null;
+                if (p.TryGetProperty("outputPath", out var path))
+                    output = path.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(path.GetString())
+                        ? path.GetString() : throw RpcFault.Invalid("Invalid outputPath.");
+                return JsonSerializer.SerializeToElement(Artifacts.Compile(g, text, request.Document?.DocId ?? request.DocId,
+                    version, output), wire.CompileReport);
+            }
+            case "i18nDiff":
+                try { return JsonSerializer.SerializeToElement(Artifacts.Diff(Read(p, wire.DiffParams)), wire.DiffReport); }
+                catch (Exception ex) when (ex is InvalidDataException or IOException)
+                { throw RpcFault.Invalid(ex.Message); }
             case "parse":
             {
                 var (text, version) = ReadDocument(Read(p, wire.DiagnosticParams));

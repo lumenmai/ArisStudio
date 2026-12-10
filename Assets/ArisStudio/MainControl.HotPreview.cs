@@ -79,6 +79,7 @@ namespace ArisStudio
             var normalizedContent = (rawContent ?? string.Empty).Replace("\r\n", "\n").Replace("\r", "\n");
             var rawLines = normalizedContent.Split('\n');
             var processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
+            localizedScriptFields = null;
             textsData = processed.ExpandedLines ?? Array.Empty<string>();
             textsLength = textsData.Length;
             scenarioLines = processed.ScenarioLines;

@@ -57,6 +57,10 @@ internal sealed record EditResult(long DocVersion, string SourceSha256, string P
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, RespectNullableAnnotations = true,
     RespectRequiredConstructorParameters = true, AllowDuplicateProperties = false, MaxDepth = 512)]
+[JsonSerializable(typeof(CompileReport))]
+[JsonSerializable(typeof(DiffReport))]
+[JsonSerializable(typeof(DiffParams))]
+[JsonSerializable(typeof(StringItem[]))]
 [JsonSerializable(typeof(ParseResult))]
 [JsonSerializable(typeof(FormatResult))]
 [JsonSerializable(typeof(EditParams))]

@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Aris.Compiler;
+using System.Linq;
+using System.Security.Cryptography;
 using ArisStudio.Core;
 using ArisStudio.Image;
 using ArisStudio.ScreenEffect;
@@ -728,7 +731,9 @@ namespace ArisStudio
             UpdateCurrentSourceLineNumber(runLineNumber, currentSourceLineNumber);
             try
             {
-                ParseTextIntoCommand(text, fromScript, portrait: portrait);
+                var fields = fromScript && localizedScriptFields != null && runLineNumber >= 0 && runLineNumber < localizedScriptFields.Length
+                    ? localizedScriptFields[runLineNumber] : null;
+                ParseTextIntoCommand(text, fromScript, portrait: portrait, fields: fields);
             }
             catch (Exception e)
             {
@@ -793,8 +798,8 @@ namespace ArisStudio
             var relativeName = NormalizeRelativeScriptName(trimmed);
             var relativeFsPath = relativeName.Replace('/', Path.DirectorySeparatorChar);
             var txtRootCandidate = !string.IsNullOrEmpty(textDataPath)
-                ? Path.Combine(textDataPath, $"{relativeFsPath}.txt")
-                : $"{relativeFsPath}.txt";
+                ? Path.Combine(textDataPath, ScriptFilename(relativeFsPath))
+                : ScriptFilename(relativeFsPath);
 
             if (!File.Exists(txtRootCandidate) && File.Exists(trimmed))
             {
@@ -821,7 +826,7 @@ namespace ArisStudio
             var relativeName = NormalizeRelativeScriptName(txtName);
             if (string.IsNullOrEmpty(relativeName) ||
                 string.IsNullOrEmpty(textDataPath) ||
-                !SafePathResolver.TryResolveUnderRoot(textDataPath, $"{relativeName}.txt", out var resolvedScriptPath))
+                !SafePathResolver.TryResolveUnderRoot(textDataPath, ScriptFilename(relativeName), out var resolvedScriptPath))
             {
                 ReportScenarioLoadError($"{changeSource}Rejected unsafe or invalid script path: '{txtName}'");
                 return;
@@ -864,12 +869,15 @@ namespace ArisStudio
                 return;
             }
 
-            var candidate = Path.Combine(textDataPath, $"{relativeName.Replace('/', Path.DirectorySeparatorChar)}.txt");
+            var candidate = Path.Combine(textDataPath, ScriptFilename(relativeName.Replace('/', Path.DirectorySeparatorChar)));
             if (File.Exists(candidate))
             {
                 loadTxtInputField.text = relativeName;
             }
         }
+
+        private static string ScriptFilename(string name) =>
+            name.EndsWith(".asb", StringComparison.OrdinalIgnoreCase) ? name : name + ".txt";
 
         private static string NormalizeRelativeScriptName(string rawName)
         {
@@ -1104,6 +1112,58 @@ namespace ArisStudio
             }
         }
 
+        private string[][] localizedScriptFields;
+
+        private PreprocessedScript LoadAsb(byte[] bytes, string path, out string[][] fields)
+        {
+            var doc = AsbBinaryCodec.Read(bytes);
+            AsbLocalization localization = null;
+            if (path != null)
+            {
+                var source = Path.ChangeExtension(path, ".txt");
+                if (File.Exists(source))
+                {
+                    using var stream = File.OpenRead(source);
+                    using var sha = SHA256.Create();
+                    if (!sha.ComputeHash(stream).SequenceEqual(doc.SourceSha256))
+                        Debug.LogWarning($"ASB source is stale: {source} differs from the compiled SHA-256.");
+                }
+                string language = Environment.GetEnvironmentVariable("ARISSTUDIO_LOCALE");
+                var culture = CultureInfo.CurrentUICulture;
+                if (!string.IsNullOrWhiteSpace(language))
+                {
+                    try { culture = CultureInfo.GetCultureInfo(language); }
+                    catch (CultureNotFoundException) { Debug.LogWarning($"Unknown ASST locale '{language}', using {culture.Name}."); }
+                }
+                for (; culture.Name.Length > 0; culture = culture.Parent)
+                {
+                    var pack = Path.ChangeExtension(path, culture.Name + ".str");
+                    if (!File.Exists(pack)) continue;
+                    try
+                    {
+                        var table = AsstStringTableCodec.Read(File.ReadAllBytes(pack));
+                        localization = AsstStringTableCodec.Apply(doc, table);
+                        Debug.Log($"ASST {pack} locale={table.Locale} missing={localization.MissingIds.Count} stale={localization.StaleIds.Count}");
+                        foreach (var entry in localization.MissingIds)
+                            Debug.Log($"ASST missing {table.Locale} {entry.Id:X16} lines={string.Join(",", entry.SourceLines)} {entry.Text}");
+                        foreach (var id in localization.StaleIds) Debug.Log($"ASST stale {table.Locale} {id:X16}");
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is ArgumentException ||
+                        ex is UnauthorizedAccessException)
+                    { Debug.LogWarning($"ASST rejected {pack}: {ex.Message}"); }
+                    break;
+                }
+            }
+            fields = (localization ?? AsstStringTableCodec.Apply(doc)).Fields;
+            var script = doc.Script;
+            Debug.Log($"Loaded ASB {path} commands={script.ExpandedLines.Count} strings={doc.Strings.Count}");
+            return new PreprocessedScript
+            {
+                ExpandedLines = script.ExpandedLines.ToArray(), ExpandedToSourceLine = script.ExpandedToSourceLine.ToArray(),
+                ScenarioLines = script.ScenarioLines.ToArray(), ImplicitPreloadCommands = script.ImplicitPreloadCommands
+            };
+        }
+
         private IEnumerator SetTextData(string textPath, bool saveLastScript = false, string scriptMemoryValue = null,
             string scriptName = null, ScenarioPlaybackIntent playback = ScenarioPlaybackIntent.WhenAuto,
             int startLine = 0, string startTarget = null, string changeSource = null)
@@ -1139,12 +1199,34 @@ namespace ArisStudio
                     yield break;
                 }
 
-                var rawLines = (www.downloadHandler.text ?? string.Empty).Split('\n');
-                var processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
+                PreprocessedScript processed;
+                string[][] fields = null;
+                int sourceLineCount;
+                if (Uri.TryCreate(www.url, UriKind.Absolute, out var uri) && uri.AbsolutePath.EndsWith(".asb", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        processed = LoadAsb(www.downloadHandler.data, uri.IsFile ? uri.LocalPath : null, out fields);
+                        sourceLineCount = processed.ScenarioLines.Select(row => row.SourceEnd).DefaultIfEmpty(0).Max();
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is InvalidDataException ||
+                        ex is ArgumentException || ex is UnauthorizedAccessException)
+                    {
+                        ReportScenarioLoadError($"ASB load failed for {textPath}: {ex.Message}");
+                        yield break;
+                    }
+                }
+                else
+                {
+                    var rawLines = (www.downloadHandler.text ?? string.Empty).Split('\n');
+                    processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
+                    sourceLineCount = rawLines.Length;
+                }
+                localizedScriptFields = fields;
                 textsData = processed.ExpandedLines;
                 textsLength = textsData.Length;
                 var sourceLineMap = processed.ExpandedToSourceLine ?? Array.Empty<int>();
-                totalSourceLines = rawLines.Length;
+                totalSourceLines = sourceLineCount;
                 hasReachedEndCommand = false;
                 currentScriptName = scriptName ?? string.Empty;
                 PreLoad(textsData, processed.ImplicitPreloadCommands, sourceLineMap);
@@ -1389,9 +1471,11 @@ namespace ArisStudio
             debugConsole.PrintLog("\n<color=orange>Initialize</color>");
         }
 
-        private bool TrySplitDialogueTokens(string text, out string[] tokens)
+        private bool TrySplitDialogueTokens(string text, string[] fields, out string[] tokens)
         {
             tokens = (text ?? string.Empty).Split('`');
+            if (fields != null)
+                for (int i = 0; i < fields.Length; i++) tokens[2*i+1] = fields[i];
             if (tokens.Length >= 6)
             {
                 return true;
@@ -1403,7 +1487,7 @@ namespace ArisStudio
             return false;
         }
 
-        private void ParseTextIntoCommand(string text, bool fromScript = true, string delayedSourcePrefix = null, SprFactory.PortraitEntry portrait = null)
+        private void ParseTextIntoCommand(string text, bool fromScript = true, string delayedSourcePrefix = null, SprFactory.PortraitEntry portrait = null, string[] fields = null)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -1628,7 +1712,7 @@ namespace ArisStudio
                     case "txt":
                         ClearSubtitleIfNotFadingOut();
                         pendingSpeakerId = string.Empty;
-                        if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
                         sprFactory?.DimAllActiveCharacters();
                         isPlaying = false;
@@ -1640,7 +1724,7 @@ namespace ArisStudio
                     case "t":
                         ClearSubtitleIfNotFadingOut();
                         pendingSpeakerId = string.Empty;
-                        if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
                         sprFactory?.DimAllActiveCharacters();
                         isPlaying = false;
@@ -1652,7 +1736,7 @@ namespace ArisStudio
                     case "tc":
                         ClearSubtitleIfNotFadingOut();
                         pendingSpeakerId = string.Empty;
-                        if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
                         sprFactory?.DimAllActiveCharacters();
                         RestoreTextAreaCanvasGroupForDialogue();
@@ -1662,7 +1746,7 @@ namespace ArisStudio
 
                     case "th":
                         ClearSubtitleIfNotFadingOut();
-                        if (!TrySplitDialogueTokens(trimmed, out tt)) break;
+                        if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
                         pendingSpeakerId = l.Length > 1 ? l[1] : string.Empty;
                         if (l.Length > 1)
@@ -1683,15 +1767,15 @@ namespace ArisStudio
                         break;
 
                     case "st":
-                        HandleSubtitleCommand(trimmed, TextAnchor.MiddleLeft);
+                        HandleSubtitleCommand(trimmed, TextAnchor.MiddleLeft, fields?.FirstOrDefault());
                         break;
 
                     case "stm":
-                        HandleSubtitleCommand(trimmed, TextAnchor.MiddleCenter);
+                        HandleSubtitleCommand(trimmed, TextAnchor.MiddleCenter, fields?.FirstOrDefault());
                         break;
 
                     case "str":
-                        HandleSubtitleCommand(trimmed, TextAnchor.MiddleRight);
+                        HandleSubtitleCommand(trimmed, TextAnchor.MiddleRight, fields?.FirstOrDefault());
                         break;
 
                     case "text":
@@ -1734,8 +1818,8 @@ namespace ArisStudio
                         ClearSubtitleIfNotFadingOut();
                         var useAutoSelect = autoSelectEnabled && isAuto && !VideoExportController.IsActive;
                         isSelecting = selectButton != null && (useAutoSelect
-                            ? selectButton.SelectCommandWithSelect(1, trimmed)
-                            : selectButton.SelectCommand(trimmed));
+                            ? selectButton.SelectCommandWithSelect(1, trimmed, fields)
+                            : selectButton.SelectCommand(trimmed, fields));
                         if (isSelecting)
                         {
                             selectButton?.NotifyAutoStateChanged(isAuto, autoSelectEnabled && !VideoExportController.IsActive);
@@ -1763,7 +1847,7 @@ namespace ArisStudio
                         ClearSubtitleIfNotFadingOut();
                         if (l.Length >= 2 && int.TryParse(l[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var autoSelectIdx))
                         {
-                            isSelecting = selectButton != null && selectButton.SelectCommandWithSelect(autoSelectIdx, trimmed);
+                            isSelecting = selectButton != null && selectButton.SelectCommandWithSelect(autoSelectIdx, trimmed, fields);
                         }
                         else
                         {
@@ -1792,7 +1876,7 @@ namespace ArisStudio
 
                     // Label
                     case "label":
-                        label.SetLabelText(trimmed);
+                        label.SetLabelText(trimmed, fields?.FirstOrDefault());
                         break;
                     // Banner
                     case "banner":
@@ -1800,7 +1884,7 @@ namespace ArisStudio
                         subtitleOverlay?.Clear();
                         if (banner != null)
                         {
-                            banner.SetBanner1Text(trimmed);
+                            banner.SetBanner1Text(trimmed, fields);
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
@@ -1812,7 +1896,7 @@ namespace ArisStudio
                         subtitleOverlay?.Clear();
                         if (banner != null)
                         {
-                            banner.SetBanner2Text(trimmed);
+                            banner.SetBanner2Text(trimmed, fields);
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
@@ -1834,7 +1918,7 @@ namespace ArisStudio
 
                             var token = CurrentScenarioLineToken;
                             banner.SetNextEpisode(trimmed, previewTex,
-                                () => TryCompleteScenarioLine(token, ScenarioAdvanceCause.TitleComplete));
+                                () => TryCompleteScenarioLine(token, ScenarioAdvanceCause.TitleComplete), fields);
                             isPlaying = false;
                             isBanner = true;
                             isBannerClosing = false;
@@ -1975,7 +2059,7 @@ namespace ArisStudio
                     // Non-blocking delayed cue
                     case "at":
                     case "delay":
-                        HandleDelayedCommand(trimmed, delayedSourcePrefix, portrait);
+                        HandleDelayedCommand(trimmed, delayedSourcePrefix, portrait, fields);
                         break;
 
                     // Camera

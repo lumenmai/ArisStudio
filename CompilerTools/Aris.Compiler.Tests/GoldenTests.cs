@@ -42,6 +42,7 @@ internal static class GoldenTests
             IEngineCapabilities caps = missing ? new MissingTransitions(generation.Capabilities) : generation.Capabilities;
             IAssetCatalog catalog = missing ? new MissingMusic(generation.Catalog) : generation.Catalog;
             var resolver = new AssetResolver(catalog);
+            using var corpusHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var seen = new HashSet<string>();
             var captures = new List<object>();
             foreach (var input in expected.RootElement.GetProperty("Inputs").EnumerateArray())
@@ -51,7 +52,11 @@ internal static class GoldenTests
                 var source = File.ReadAllBytes(Path.Combine(workspace, path));
                 Test.Equal(inputs[path], Convert.ToHexStringLower(SHA256.HashData(source)), path);
                 var text = CompilerService.Utf8.GetString(source);
-                if (!missing) CstTests.Corpus(text, path, generation);
+                if (!missing)
+                {
+                    CstTests.Corpus(text, path, generation);
+                    corpusHash.AppendData(AsbTests.Corpus(source, text, path, generation));
+                }
                 captures.Add(new
                 {
                     Path = path,
@@ -66,7 +71,7 @@ internal static class GoldenTests
                 Resources = new { OfficialBgmTable = !missing, OfficialTransitionTable = !missing }, Inputs = captures
             });
             Compare(expected.RootElement, actual, filename);
-            if (!missing) Console.WriteLine($"{captures.Count} Phase 0 inputs: lossless CST, formatter idempotence and equivalent commands passed.");
+            if (!missing) Console.WriteLine($"{captures.Count} Phase 0 inputs: lossless CST, formatter idempotence, deterministic ASB bytes and all playback fields passed. ASB corpus SHA-256 {Convert.ToHexStringLower(corpusHash.GetHashAndReset())}");
             Console.WriteLine($"{filename}: {captures.Count} inputs x 4 = {captures.Count * 4} snapshots; 0 differences.");
         }
     }
