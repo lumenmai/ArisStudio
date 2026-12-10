@@ -73,6 +73,7 @@ namespace ArisStudio.Image
         private bool autoVoiceEnabled = true;
         private int lastViewportWidth;
         private int lastViewportHeight;
+        private Rect lastViewportSafeArea;
         private float lastCamAspect;
         private float lastCamOrthoSize;
         private Vector2 bgTransformOffset = Vector2.zero;
@@ -165,6 +166,7 @@ namespace ArisStudio.Image
             public Vector3 moveTargetLocalPos;
             public Vector3 scaleTargetLocalScale = Vector3.one;
             public bool autoFrame;
+            public Transform sc11000AspectRoot;
             public Vector2 boundsSize;
             public Vector3 localCenterOffset;
             public Vector2 userOffset;
@@ -402,11 +404,68 @@ namespace ArisStudio.Image
             viewH = CamViewHeight;
         }
 
+        private static GameObject CreateSc11000Renderer(Transform stageRoot, out Transform aspectRoot)
+        {
+            // AS commands operate in world units. Convert once outside the prefab hierarchy.
+            stageRoot.localScale = Vector3.one * Spr.OfficialScenarioSpace.WorldUnitsPerPixel;
+            var instance = new GameObject("SpineBG_SC11000_01").transform;
+            instance.SetParent(stageRoot, false);
+            // MIRROR_GAP_BC.md:50-55, ScenarioBGName 3608265408: table X/Y = 0/0, scale = 1.
+            instance.localPosition = Vector3.zero;
+            instance.localScale = Vector3.one;
+
+            aspectRoot = new GameObject("SC11000_01LobbySpine").transform;
+            aspectRoot.SetParent(instance, false);
+            var renderer = new GameObject("SC11000_01");
+            renderer.transform.SetParent(aspectRoot, false);
+            // MIRROR_GAP_BC.md:55: render node (0,-962,0), scale (100,100,100);
+            // SkeletonBinary reads this asset at AutoFrameRefScale (0.01).
+            renderer.transform.localPosition = new Vector3(0f, -962f, 0f);
+            renderer.transform.localScale = Vector3.one * 100f;
+            return renderer;
+        }
+
+        private static void RefreshSc11000Aspect(Transform aspectRoot)
+        {
+            var width = Mathf.Max(1, Screen.width);
+            var height = Mathf.Max(1, Screen.height);
+            var aspect = (float)width / height;
+            var safe = Screen.safeArea;
+            // ScreenService.txt:631-800,1509-1512. AS exposes Screen.safeArea and renders
+            // the full viewport. Use the larger side inset twice, plus half the lost height.
+            var safeFactor = 1f;
+            if (safe.width > 0f && safe.height > 0f)
+            {
+                var sideInset = Mathf.Max(safe.xMin, width - safe.xMax);
+                var insetFactor = 1f - 2f * sideInset / width + 0.5f * (1f - safe.height / height);
+                safeFactor = Mathf.Min(insetFactor, Mathf.Min(1f, (19.5f / 9f) / aspect));
+            }
+
+            // MIRROR_GAP_BC.md:57-59: scale 1.15 at 4:3, 1 at 2960:1440 and wider.
+            const float standard = Spr.OfficialScenarioSpace.ReferenceDesignWidth / Spr.OfficialScenarioSpace.ReferenceDesignHeight;
+            var effectiveAspect = aspect / (safeFactor > 0f ? safeFactor : 1f);
+            var narrowAmount = Mathf.InverseLerp(standard, 4f / 3f, effectiveAspect);
+            aspectRoot.localScale = Vector3.one * Mathf.Lerp(1f, 1.15f, narrowAmount);
+
+            // Check the written transform against the reference equation independently.
+            var expected = 1f + 0.15f * Mathf.Clamp01((standard - effectiveAspect) / (standard - 4f / 3f));
+            var actual = aspectRoot.localScale;
+            if (Mathf.Abs(actual.x - expected) > 1e-3f || Mathf.Abs(actual.y - expected) > 1e-3f ||
+                Mathf.Abs(actual.z - expected) > 1e-3f)
+            {
+                Debug.LogError($"[SpineBG] SC11000_01 at {width}x{height}, safe factor {safeFactor}: expected {expected}, got {actual}");
+            }
+        }
+
         private static void ApplyAutoFrameLayout(BgSprEntry entry, float viewW, float viewH)
         {
             if (entry == null) return;
 
-            if (entry.autoFrame && entry.boundsSize.x > 0.001f && entry.boundsSize.y > 0.001f)
+            if (entry.sc11000AspectRoot != null)
+            {
+                RefreshSc11000Aspect(entry.sc11000AspectRoot);
+            }
+            else if (entry.autoFrame && entry.boundsSize.x > 0.001f && entry.boundsSize.y > 0.001f)
             {
                 var fitScale = Mathf.Clamp(
                     Mathf.Max(viewW / entry.boundsSize.x, viewH / entry.boundsSize.y) * AutoFrameOverscan,
@@ -732,11 +791,13 @@ namespace ArisStudio.Image
             var w = Screen.width;
             var h = Screen.height;
 
-            if (w != lastViewportWidth ||
+            var safeArea = Screen.safeArea;
+            if (safeArea != lastViewportSafeArea || w != lastViewportWidth ||
                 h != lastViewportHeight ||
                 Mathf.Abs(camAspect - lastCamAspect) > 0.0001f ||
                 Mathf.Abs(fitOrtho - lastCamOrthoSize) > 0.0001f)
             {
+                lastViewportSafeArea = safeArea;
                 lastViewportWidth = w;
                 lastViewportHeight = h;
                 lastCamAspect = camAspect;
@@ -1620,9 +1681,11 @@ namespace ArisStudio.Image
                 var fallbackRel = NormalizeRelativeAssetNoExt(name);
                 if (!string.IsNullOrEmpty(fallbackRel) && !string.IsNullOrEmpty(l2dDataPath))
                 {
+                    resolvedBaseDir = l2dDataPath;
+                    resolvedRelNoExt = fallbackRel;
                     yield return LoadManagedSkeletonAssetCoroutine(
-                        l2dDataPath,
-                        fallbackRel,
+                        resolvedBaseDir,
+                        resolvedRelNoExt,
                         skeletonName,
                         bgMaterial,
                         loadScale,
@@ -1645,9 +1708,11 @@ namespace ArisStudio.Image
                 if (skeletonDataAsset == null && SafePathResolver.IsHttpRoot(l2dDataPath) &&
                     !string.IsNullOrEmpty(fallbackRel) && !string.IsNullOrEmpty(sprDataPath))
                 {
+                    resolvedBaseDir = sprDataPath;
+                    resolvedRelNoExt = fallbackRel;
                     yield return LoadManagedSkeletonAssetCoroutine(
-                        sprDataPath,
-                        fallbackRel,
+                        resolvedBaseDir,
+                        resolvedRelNoExt,
                         skeletonName,
                         bgMaterial,
                         loadScale,
@@ -1671,6 +1736,11 @@ namespace ArisStudio.Image
             var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
             var assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem;
 
+            // Resolve the actual file so an L2D-relative alias of SpineBG/SC11000_01
+            // gets the same framing, while other directories can contain unrelated namesakes.
+            var useSc11000Framing = autoFrame && string.Equals(BuildPath(resolvedBaseDir, resolvedRelNoExt),
+                BuildPath(spineBgDataPath, "SC11000_01"), StringComparison.OrdinalIgnoreCase);
+
             EnsureBgSprBase();
 
             if (bgSprList.TryGetValue(id, out var existing) && existing != null)
@@ -1693,7 +1763,9 @@ namespace ArisStudio.Image
             go.transform.localPosition = Vector3.zero;
             go.transform.localScale = Vector3.one;
 
-            var skeletonAnimation = SkeletonAnimation.AddToGameObject(go, skeletonDataAsset);
+            Transform aspectRoot = null;
+            var renderNode = useSc11000Framing ? CreateSc11000Renderer(go.transform, out aspectRoot) : go;
+            var skeletonAnimation = SkeletonAnimation.AddToGameObject(renderNode, skeletonDataAsset);
             skeletonAnimation.Initialize(false);
             if (skeletonAnimation.AnimationState?.Data != null)
             {
@@ -1714,56 +1786,32 @@ namespace ArisStudio.Image
             skeletonAnimation.Update(0f);
             skeletonAnimation.LateUpdate();
 
-            var meshRenderer = go.GetComponent<MeshRenderer>();
+            var meshRenderer = renderNode.GetComponent<MeshRenderer>();
             if (meshRenderer != null)
             {
                 meshRenderer.sortingOrder = 0;
             }
 
-            Vector2 boundsSize;
-            Vector3 boundsCenterWorld;
-
-            if (meshRenderer != null && meshRenderer.bounds.size.x > 0.001f && meshRenderer.bounds.size.y > 0.001f)
+            var boundsSize = Vector2.zero;
+            var localCenterOffset = Vector3.zero;
+            if (!useSc11000Framing)
             {
-                boundsSize = new Vector2(meshRenderer.bounds.size.x, meshRenderer.bounds.size.y);
-                boundsCenterWorld = meshRenderer.bounds.center;
-            }
-            else
-            {
-                boundsSize = new Vector2(
-                    Mathf.Abs(skeletonData.Width) * loadScale,
-                    Mathf.Abs(skeletonData.Height) * loadScale);
-                if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
+                // Unknown prefab framing: retain AS's legacy bounds-based default for other
+                // assets, and the existing centered placement for an explicit load scale.
+                if (meshRenderer != null && meshRenderer.bounds.size.x > 0.001f && meshRenderer.bounds.size.y > 0.001f)
                 {
-                    boundsCenterWorld = bgSprBase.transform.position + new Vector3(
-                        (skeletonData.X + skeletonData.Width * 0.5f) * loadScale,
-                        (skeletonData.Y + skeletonData.Height * 0.5f) * loadScale,
-                        0f);
+                    boundsSize = meshRenderer.bounds.size;
+                    localCenterOffset = meshRenderer.bounds.center - bgSprBase.transform.position;
                 }
                 else
                 {
-                    boundsCenterWorld = bgSprBase.transform.position;
+                    boundsSize = new Vector2(Mathf.Abs(skeletonData.Width), Mathf.Abs(skeletonData.Height)) * loadScale;
+                    if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
+                    {
+                        localCenterOffset = new Vector3(skeletonData.X + skeletonData.Width * 0.5f,
+                            skeletonData.Y + skeletonData.Height * 0.5f, 0f) * loadScale;
+                    }
                 }
-            }
-
-            var localCenterOffset = boundsCenterWorld - bgSprBase.transform.position;
-
-            GetLiveCameraViewSize(out var viewW, out var viewH);
-
-            if (autoFrame)
-            {
-                var fitScale = 1f;
-                if (boundsSize.x > 0.001f && boundsSize.y > 0.001f)
-                {
-                    fitScale = Mathf.Clamp(Mathf.Max(viewW / boundsSize.x, viewH / boundsSize.y) * AutoFrameOverscan, 0.05f, 10f);
-                }
-
-                go.transform.localScale = new Vector3(fitScale, fitScale, 1f);
-                go.transform.localPosition = new Vector3(-localCenterOffset.x * fitScale, -localCenterOffset.y * fitScale, 0f);
-            }
-            else
-            {
-                go.transform.localScale = Vector3.one;
                 go.transform.localPosition = new Vector3(-localCenterOffset.x, -localCenterOffset.y, 0f);
             }
 
@@ -1782,6 +1830,7 @@ namespace ArisStudio.Image
                 moveTargetLocalPos = go.transform.localPosition,
                 scaleTargetLocalScale = go.transform.localScale,
                 autoFrame = autoFrame,
+                sc11000AspectRoot = aspectRoot,
                 boundsSize = boundsSize,
                 localCenterOffset = localCenterOffset,
                 userOffset = Vector2.zero,
@@ -1795,6 +1844,13 @@ namespace ArisStudio.Image
                 timelineData = null,
                 allowSpineVoiceEvents = false
             };
+
+            GetLiveCameraViewSize(out var viewW, out var viewH);
+            ApplyAutoFrameLayout(entry, viewW, viewH);
+            if (aspectRoot != null)
+            {
+                Debug.Log($"[SpineBG] {assetKey} at {Screen.width}x{Screen.height}: {aspectRoot.name} scale {aspectRoot.localScale.x:F6}");
+            }
 
             entry.spineEventHandler = (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
             compositeHandle.BeforeDispose = () => UnbindEntrySpineEvents(entry);
