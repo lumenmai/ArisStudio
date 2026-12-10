@@ -33,7 +33,7 @@ namespace ArisStudio.Sound
         private const string ScopeVoice = "Sound.Voice";
         private const string ScopeAmb = "Sound.Amb";
         private const string ScopeFx = "Sound.Fx";
-        private const string OfficialBgmKeyPrefix = "@official-bgm:";
+        private const string OfficialBgmKeyPrefix = Aris.Compiler.OfficialBgmKey.Prefix;
 
         private bool isReplayingVoiceClip;
         private AudioSource logVoiceReplaySource;
@@ -1034,10 +1034,7 @@ namespace ArisStudio.Sound
             return OfficialBgmById.Value.TryGetValue(id, out entry);
         }
 
-        internal static string GetOfficialBgmKey(int id)
-        {
-            return OfficialBgmKeyPrefix + id.ToString(CultureInfo.InvariantCulture);
-        }
+        internal static IEnumerable<OfficialBgmEntry> OfficialBgmRows => OfficialBgmById.Value.Values;
 
         private static bool TryGetOfficialBgmForKey(string key, out OfficialBgmEntry entry)
         {

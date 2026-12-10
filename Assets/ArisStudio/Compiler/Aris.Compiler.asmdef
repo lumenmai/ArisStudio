@@ -1,0 +1,9 @@
+{
+    "name": "Aris.Compiler",
+    "rootNamespace": "Aris.Compiler",
+    "references": [],
+    "overrideReferences": true,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "noEngineReferences": true
+}
