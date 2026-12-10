@@ -719,12 +719,12 @@ namespace ArisStudio
             if (!ScenarioAdvanceRules.IsForbiddenDelayedCommand(text.Trim())) ExecuteScenarioCommand(text, fromScript: false);
         }
 
-        private void ExecuteScenarioCommand(string text, bool fromScript = true)
+        private void ExecuteScenarioCommand(string text, bool fromScript = true, SprFactory.PortraitEntry portrait = null)
         {
             UpdateCurrentSourceLineNumber(runLineNumber, currentSourceLineNumber);
             try
             {
-                ParseTextIntoCommand(text, fromScript);
+                ParseTextIntoCommand(text, fromScript, portrait: portrait);
             }
             catch (Exception e)
             {
@@ -1398,7 +1398,7 @@ namespace ArisStudio
             return false;
         }
 
-        private void ParseTextIntoCommand(string text, bool fromScript = true, string delayedSourcePrefix = null)
+        private void ParseTextIntoCommand(string text, bool fromScript = true, string delayedSourcePrefix = null, SprFactory.PortraitEntry portrait = null)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -1863,10 +1863,10 @@ namespace ArisStudio
 
                     // Spr
                     case "spr":
-                        sprFactory.SprCommand(trimmed);
+                        sprFactory.SprCommand(trimmed, portrait);
                         break;
                     case "s":
-                        sprFactory.SprCommand(trimmed);
+                        sprFactory.SprCommand(trimmed, portrait);
                         break;
 
                     // Image
@@ -1970,7 +1970,7 @@ namespace ArisStudio
                     // Non-blocking delayed cue
                     case "at":
                     case "delay":
-                        HandleDelayedCommand(trimmed, delayedSourcePrefix);
+                        HandleDelayedCommand(trimmed, delayedSourcePrefix, portrait);
                         break;
 
                     // Camera
@@ -2028,7 +2028,7 @@ namespace ArisStudio
                         break;
 
                     default:
-                        sprFactory.SprCommand($"s {trimmed}");
+                        sprFactory.SprCommand($"s {trimmed}", portrait);
                         break;
             }
         }

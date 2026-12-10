@@ -307,15 +307,15 @@ namespace ArisStudio.Spr
             ownedRuntimeMaterials.Clear();
         }
 
-        public void SprInit(Material defMat = null, Material commMat = null)
+        public void SprInit(Material defMat, Material commMat, Material[] instanceAtlasPages)
         {
             sa = GetComponent<SkeletonAnimation>();
             md = GetComponent<MeshRenderer>();
             defaultTemplateMaterial = defMat;
             commTemplateMaterial = commMat;
-            IsComm = md != null && md.sharedMaterial != null &&
-                     (md.sharedMaterial.name.StartsWith("Comm", StringComparison.OrdinalIgnoreCase) ||
-                      (md.sharedMaterial.shader != null && md.sharedMaterial.shader.name == "Comm"));
+            var firstPage = instanceAtlasPages.Length > 0 ? instanceAtlasPages[0] : null;
+            IsComm = firstPage != null && (firstPage.name.StartsWith("Comm", StringComparison.OrdinalIgnoreCase) ||
+                     (firstPage.shader != null && firstPage.shader.name == "Comm"));
             isSpr = true;
             isSilhouette = false;
             isWhiteSilhouette = false;
@@ -337,7 +337,11 @@ namespace ArisStudio.Spr
                     if (atlasAsset != null) BindCommNoiseTexture(atlasAsset.Materials);
                 }
             }
-            CaptureInitialSlotMaterials();
+            // SprFactory creates fresh atlas page materials per loaded instance; store every
+            // page, including pages that do not contribute a submesh in the initial pose.
+            initialAtlasMaterials = instanceAtlasPages;
+            if (IsComm) commSlotMaterials = instanceAtlasPages;
+            else defaultSlotMaterials = instanceAtlasPages;
             InitializeDefaultBlink();
         }
 
@@ -381,30 +385,12 @@ namespace ArisStudio.Spr
             displayColor = Color.white;
         }
 
-        private void CaptureInitialSlotMaterials()
-        {
-            if (md == null) return;
-            var shared = md.sharedMaterials;
-            if (shared == null || shared.Length == 0) return;
-
-            var copy = new Material[shared.Length];
-            Array.Copy(shared, copy, shared.Length);
-            initialAtlasMaterials = copy;
-            if (IsComm)
-            {
-                commSlotMaterials = copy;
-            }
-            else
-            {
-                defaultSlotMaterials = copy;
-            }
-        }
-
         private void TrackOwnedMaterial(Material mat)
         {
             if (mat != null && !ownedRuntimeMaterials.Contains(mat))
             {
                 ownedRuntimeMaterials.Add(mat);
+                if (portraitQueue.HasValue) mat.renderQueue = portraitQueue.Value;
             }
         }
 
@@ -698,20 +684,24 @@ namespace ArisStudio.Spr
             }
         }
 
-        public void SetSortingOrder(int order)
+        private int? portraitQueue;
+
+        internal void SetPortraitQueue(int queue)
         {
-            if (isSpr)
+            portraitQueue = queue;
+            if (!isSpr)
             {
-                if (md == null) md = GetComponent<MeshRenderer>();
-                if (md != null)
-                {
-                    md.sortingOrder = order;
-                }
+                cs.SetPortraitQueue(queue);
+                return;
             }
-            else if (cs != null)
-            {
-                cs.SetSortingOrder(order);
-            }
+
+            // A common sortingOrder keeps all portraits above AS background FX (0) and
+            // below front FX (1050). Between portraits Unity compares the material queues.
+            md.sortingOrder = 1;
+            foreach (var page in initialAtlasMaterials)
+                if (page != null) page.renderQueue = queue;
+            foreach (var material in ownedRuntimeMaterials)
+                if (material != null) material.renderQueue = queue;
         }
 
         public int GetSortingOrder()

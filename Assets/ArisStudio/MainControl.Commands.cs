@@ -13,18 +13,17 @@ namespace ArisStudio
     {
         private sealed class PendingDelayedCue
         {
-            public int Id;
             public string SubCommand;
             public string LinePrefix;
+            public SprFactory.PortraitEntry Portrait;
             public bool ReleasesVideo;
             public Coroutine Routine;
         }
 
-        private int nextDelayedCueId;
         private readonly List<PendingDelayedCue> pendingDelayedCues = new List<PendingDelayedCue>();
         private bool waitForSkippedScenarioBgm;
 
-        private void HandleDelayedCommand(string text, string sourceLinePrefix)
+        private void HandleDelayedCommand(string text, string sourceLinePrefix, SprFactory.PortraitEntry portrait)
         {
             if (!ScenarioAdvanceRules.TryReadDelay(text, out var delaySeconds, out var subCommand))
             {
@@ -46,7 +45,7 @@ namespace ArisStudio
             {
                 if (!ScenarioAdvanceRules.IsDelayed(subCommand))
                 {
-                    ExecuteDelayedSubCommand(subCommand, linePrefix);
+                    ExecuteDelayedSubCommand(subCommand, linePrefix, portrait);
                     return;
                 }
                 if (!ScenarioAdvanceRules.TryReadDelay(subCommand, out delaySeconds, out subCommand)) return;
@@ -54,13 +53,13 @@ namespace ArisStudio
 
             var cue = new PendingDelayedCue
             {
-                Id = ++nextDelayedCueId,
                 SubCommand = subCommand,
                 LinePrefix = linePrefix,
+                Portrait = portrait,
                 ReleasesVideo = ScenarioAdvanceRules.ReleasesVideo(subCommand)
             };
             pendingDelayedCues.Add(cue);
-            cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue.Id, delaySeconds, subCommand, scheduleSessionVersion, linePrefix));
+            cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue, delaySeconds, scheduleSessionVersion));
         }
 
         private void ClearPendingDelayedCues()
@@ -92,7 +91,7 @@ namespace ArisStudio
                 {
                     StopCoroutine(cue.Routine);
                 }
-                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix);
+                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait);
             }
         }
 
@@ -110,7 +109,7 @@ namespace ArisStudio
             return false;
         }
 
-        private void ExecuteDelayedSubCommand(string subCommand, string sourceLinePrefix)
+        private void ExecuteDelayedSubCommand(string subCommand, string sourceLinePrefix, SprFactory.PortraitEntry portrait)
         {
             // Snapshot and restore main playback loop state so async delayed cues never corrupt blocking/line flow.
             var savedPlaying = isPlaying;
@@ -122,7 +121,7 @@ namespace ArisStudio
 
             try
             {
-                ParseTextIntoCommand(subCommand, delayedSourcePrefix: sourceLinePrefix);
+                ParseTextIntoCommand(subCommand, delayedSourcePrefix: sourceLinePrefix, portrait: portrait);
             }
             catch (Exception e)
             {
@@ -147,7 +146,7 @@ namespace ArisStudio
             }
         }
 
-        private IEnumerator RunDelayedCommandCoroutine(int cueId, float delaySeconds, string subCommand, int expectedSessionVersion, string sourceLinePrefix)
+        private IEnumerator RunDelayedCommandCoroutine(PendingDelayedCue cue, float delaySeconds, int expectedSessionVersion)
         {
             var elapsed = 0f;
             while (elapsed < delaySeconds)
@@ -161,14 +160,14 @@ namespace ArisStudio
 
             for (var i = 0; i < pendingDelayedCues.Count; i++)
             {
-                if (pendingDelayedCues[i].Id == cueId)
+                if (pendingDelayedCues[i] == cue)
                 {
                     pendingDelayedCues.RemoveAt(i);
                     break;
                 }
             }
 
-            ExecuteDelayedSubCommand(subCommand, sourceLinePrefix);
+            ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait);
         }
 
         #region UI Visibility

@@ -71,6 +71,7 @@ namespace ArisStudio.Spr
             if (mat != null && !ownedRuntimeMaterials.Contains(mat))
             {
                 ownedRuntimeMaterials.Add(mat);
+                if (portraitQueue.HasValue) mat.renderQueue = portraitQueue.Value;
             }
         }
 
@@ -300,12 +301,17 @@ namespace ArisStudio.Spr
             ApplyCurrentVisualState();
         }
 
-        public void SetSortingOrder(int order)
+        private int? portraitQueue;
+
+        internal void SetPortraitQueue(int queue)
         {
             if (sd == null) sd = GetComponent<SpriteRenderer>();
             if (sd != null)
             {
-                sd.sortingOrder = order;
+                sd.sortingOrder = 1;
+                portraitQueue = queue;
+                foreach (var material in ownedRuntimeMaterials)
+                    if (material != null) material.renderQueue = queue;
             }
         }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using ArisStudio.Spr;
 using UnityEngine;
 
 namespace ArisStudio
@@ -153,6 +154,8 @@ namespace ArisStudio
         private sealed class ActiveScenarioLine
         {
             internal ScenarioLineInfo Info;
+            internal SprFactory.PortraitEntry[] PortraitEntries;
+            internal SprFactory.PortraitEntry PortraitAt(int index) => PortraitEntries?[index - Info.Start];
             internal ScenarioLineToken Token;
             internal ScenarioAdvanceOwner Owner;
             internal double EnteredAt;
@@ -220,6 +223,7 @@ namespace ArisStudio
             var line = new ActiveScenarioLine
             {
                 Info = info,
+                PortraitEntries = sprFactory?.PlanPortraitEntries(textsData, info),
                 Token = new ScenarioLineToken(scheduleSessionVersion, ++scenarioEntrySequence, ScenarioScriptVersion, info.SourceStart),
                 Owner = info.Owner,
                 EnteredAt = ScenarioClock,
@@ -253,10 +257,11 @@ namespace ArisStudio
                     break;
                 }
                 runLineNumber = line.NextCommand++;
-                ExecuteScenarioCommand(command);
+                ExecuteScenarioCommand(command, portrait: line.PortraitAt(runLineNumber));
                 executed++;
             }
             if (activeScenarioLine != line || line.NextCommand < line.Info.End) return executed;
+            if (line.StandalonePreview) sprFactory?.TracePreviewQueues(line.Info.SourceStart);
 
             runLineNumber = line.Info.End;
             currentSourceLineNumber = line.Info.SourceStart;
@@ -297,11 +302,12 @@ namespace ArisStudio
                 while (line.NextCommand < revealIndex && activeScenarioLine == line)
                 {
                     runLineNumber = line.NextCommand++;
-                    ExecuteScenarioCommand(textsData[runLineNumber].Trim());
+                    ExecuteScenarioCommand(textsData[runLineNumber].Trim(), portrait: line.PortraitAt(runLineNumber));
                 }
                 if (activeScenarioLine == line)
                 {
                     currentSourceLineNumber = line.Info.SourceStart;
+                    if (line.StandalonePreview) sprFactory?.TracePreviewQueues(line.Info.SourceStart);
                     Debug.Log($"[ScenarioTransition] L{line.Info.SourceStart} session={line.Token.Session} " +
                               $"entry={line.Token.Sequence} out={timing.CoverType} in={timing.RevealType} phase=Covered frame={frame} " +
                               $"elapsed={now - line.EnteredAt:F6} commands={revealIndex - line.Info.Start - 1}");

@@ -58,6 +58,7 @@ namespace ArisStudio
             ResetUiVisibility();
 
             sprFactory?.SprCommand("s hideD all");
+            sprFactory?.ResetPreviewBindings();
             sprFactory?.SprCommand("spr autolayout off");
             imageFactory?.ImageCommand("bg hideD");
             imageFactory?.ImageCommand("cover clear");
@@ -178,6 +179,7 @@ namespace ArisStudio
                 if (index < 0 || index >= limit) continue;
                 var row = GetScenarioLine(index);
                 if (!visitedRows.Add(row.Start)) continue;
+                var portraits = sprFactory?.PlanPortraitEntries(textsData, row);
                 var phaseCommands = row.Transition.HasValue ? 1 : 0;
                 for (var i = row.Start + phaseCommands; i < row.End - phaseCommands && i < limit; i++)
                 {
@@ -192,7 +194,7 @@ namespace ArisStudio
                     if (tokens.Length == 0) continue;
                     try
                     {
-                        ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk);
+                        ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
                     }
                     catch (Exception e)
                     {
@@ -217,7 +219,8 @@ namespace ArisStudio
             string trimmed,
             string[] tokens,
             List<string> fxReplayCommands,
-            ref string pendingL2dTalk)
+            ref string pendingL2dTalk,
+            SprFactory.PortraitEntry portrait)
         {
             if (TryExtractZmcAnchor(tokens[0], out _))
             {
@@ -282,11 +285,11 @@ namespace ArisStudio
                     break;
 
                 case "spr":
-                    ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: true, isImplicitSCommand: false);
+                    ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: true, isImplicitSCommand: false, portrait);
                     break;
 
                 case "s":
-                    ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: false);
+                    ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: false, portrait);
                     break;
 
                 case "text":
@@ -367,7 +370,7 @@ namespace ArisStudio
                     {
                         var subTokens = CommandTokenizer.SplitValues(subCommand);
                         if (subTokens.Length > 0)
-                            ReplayStageStateLine(subCommand, subTokens, fxReplayCommands, ref pendingL2dTalk);
+                            ReplayStageStateLine(subCommand, subTokens, fxReplayCommands, ref pendingL2dTalk, portrait);
                     }
                     break;
 
@@ -382,7 +385,7 @@ namespace ArisStudio
                 default:
                     if (tokens.Length >= 2)
                     {
-                        ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: true);
+                        ReplaySpriteCommand(trimmed, tokens, isOldSprSyntax: false, isImplicitSCommand: true, portrait);
                     }
                     break;
             }
@@ -696,66 +699,29 @@ namespace ArisStudio
             }
         }
 
-        private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand)
+        private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand, SprFactory.PortraitEntry portrait)
         {
             if (sprFactory == null) return;
-
-            if (isOldSprSyntax)
-            {
-                if (tokens.Length < 2) return;
-                var v = tokens[1].ToLowerInvariant();
-                if (v == "layout")
-                {
-                    sprFactory.SprCommand("spr layout 0");
-                    return;
-                }
-                if (v == "autolayout")
-                {
-                    if (tokens.Length >= 3)
-                    {
-                        sprFactory.SprCommand(trimmed);
-                    }
-                    return;
-                }
-                if (tokens.Length < 3) return;
-                ReplayNormalizedSpriteAction(tokens[2], v, tokens, 3);
-                return;
-            }
 
             if (!isImplicitSCommand)
             {
                 if (tokens.Length < 2) return;
-                var t1 = tokens[1].ToLowerInvariant();
-                if (t1 == "layout")
+                if (sprFactory.IsLayoutCommand(tokens, isOldSprSyntax))
                 {
-                    sprFactory.SprCommand("spr layout 0");
-                    return;
-                }
-                if (t1 == "autolayout")
-                {
-                    if (tokens.Length >= 3)
-                    {
-                        sprFactory.SprCommand(trimmed);
-                    }
-                    return;
-                }
-                if ((t1 == "hide" || t1 == "hided") &&
-                    tokens.Length >= 3 &&
-                    tokens[2].Equals("all", StringComparison.OrdinalIgnoreCase))
-                {
-                    sprFactory.SprCommand("s hideD all");
+                    sprFactory.SprCommand(tokens[1] == "layout" ? "spr layout 0" : trimmed);
                     return;
                 }
                 if (tokens.Length < 3) return;
-                ReplayNormalizedSpriteAction(tokens[1], tokens[2].ToLowerInvariant(), tokens, 3);
+                sprFactory.ReadSpriteOperands(tokens, isOldSprSyntax, out var id, out var verb);
+                ReplayNormalizedSpriteAction(id, verb.ToLowerInvariant(), tokens, 3, portrait);
                 return;
             }
 
             if (tokens.Length < 2) return;
-            ReplayNormalizedSpriteAction(tokens[0], tokens[1].ToLowerInvariant(), tokens, 2);
+            ReplayNormalizedSpriteAction(tokens[0], tokens[1].ToLowerInvariant(), tokens, 2, portrait);
         }
 
-        private void ReplayNormalizedSpriteAction(string id, string verb, string[] tokens, int argStart)
+        private void ReplayNormalizedSpriteAction(string id, string verb, string[] tokens, int argStart, SprFactory.PortraitEntry portrait)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(verb)) return;
 
@@ -778,7 +744,7 @@ namespace ArisStudio
                 case "al":
                     sprFactory.SprCommand(tokens.Length > argStart
                         ? $"spr showD {id} {tokens[argStart]}"
-                        : $"spr showD {id}");
+                        : $"spr showD {id}", portrait);
                     break;
 
                 case "hide":
