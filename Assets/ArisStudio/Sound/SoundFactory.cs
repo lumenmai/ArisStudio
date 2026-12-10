@@ -708,7 +708,7 @@ namespace ArisStudio.Sound
             textRt.offsetMax = Vector2.zero;
 
             var label = textGo.GetComponent<Text>();
-            if (font != null) label.font = font;
+            if (font != null) TextArea.ApplyFont(label, font);
             label.fontSize = 26;
             label.alignment = TextAnchor.MiddleCenter;
             label.raycastTarget = false;
@@ -767,7 +767,7 @@ namespace ArisStudio.Sound
             textRt.offsetMax = Vector2.zero;
 
             var label = textGo.GetComponent<Text>();
-            if (font != null) label.font = font;
+            if (font != null) TextArea.ApplyFont(label, font);
             label.text = "Reset Sound Defaults";
             label.fontSize = 28;
             label.alignment = TextAnchor.MiddleCenter;

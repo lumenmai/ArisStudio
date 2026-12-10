@@ -165,7 +165,7 @@ namespace ArisStudio
                 : FindObjectOfType<TextArea>(true);
             if (subscribedTextArea != null)
             {
-                subscribedTextArea.OnFontChanged += ApplyFontToControls;
+                subscribedTextArea.OnUiFontChanged += ApplyFontToControls;
             }
 
             var watcher = settingRunTransform.GetComponent<SettingRunActivationWatcher>() ??
@@ -218,7 +218,7 @@ namespace ArisStudio
 
             if (subscribedTextArea != null)
             {
-                subscribedTextArea.OnFontChanged -= ApplyFontToControls;
+                subscribedTextArea.OnUiFontChanged -= ApplyFontToControls;
                 subscribedTextArea = null;
             }
         }
@@ -298,7 +298,7 @@ namespace ArisStudio
 
             if (uiFont != null)
             {
-                textElement.font = uiFont;
+                TextArea.ApplyFont(textElement, uiFont);
             }
 
             textElement.resizeTextForBestFit = false;
@@ -404,7 +404,7 @@ namespace ArisStudio
             dropdownToggleArrowText = arrowGo.GetComponent<Text>();
             if (uiFont != null)
             {
-                dropdownToggleArrowText.font = uiFont;
+                TextArea.ApplyFont(dropdownToggleArrowText, uiFont);
             }
             dropdownToggleArrowText.text = ArrowDownGlyph;
             dropdownToggleArrowText.fontSize = 24;
@@ -771,7 +771,7 @@ namespace ArisStudio
             var label = labelGo.GetComponent<Text>();
             if (uiFont != null)
             {
-                label.font = uiFont;
+                TextArea.ApplyFont(label, uiFont);
             }
             label.text = entry;
             label.fontSize = 26;
@@ -817,7 +817,7 @@ namespace ArisStudio
             var label = labelGo.GetComponent<Text>();
             if (uiFont != null)
             {
-                label.font = uiFont;
+                TextArea.ApplyFont(label, uiFont);
             }
             label.text = EmptyMatchText;
             label.fontSize = 24;
@@ -846,6 +846,7 @@ namespace ArisStudio
         private void UpdatePopupRowHighlights(string inputValue)
         {
             var normalizedInput = Normalize0TxtMatchName(inputValue);
+            var font = ResolveUiFont();
 
             for (var i = 0; i < popupRowBindings.Count; i++)
             {
@@ -870,7 +871,7 @@ namespace ArisStudio
                 };
 
                 binding.Label.color = isSelected ? RowSelectedTextColor : DarkSlateTextColor;
-                binding.Label.fontStyle = isSelected ? FontStyle.Bold : FontStyle.Normal;
+                TextArea.ApplyFont(binding.Label, font, isSelected ? FontStyle.Bold : FontStyle.Normal);
             }
         }
 
@@ -972,20 +973,20 @@ namespace ArisStudio
 
         private Font ResolveUiFont()
         {
-            if (mainControl != null && mainControl.textArea != null && mainControl.textArea.ActiveFont != null)
+            if (mainControl != null && mainControl.textArea != null && mainControl.textArea.UiFont != null)
             {
-                return mainControl.textArea.ActiveFont;
+                return mainControl.textArea.UiFont;
             }
 
-            if (subscribedTextArea != null && subscribedTextArea.ActiveFont != null)
+            if (subscribedTextArea != null && subscribedTextArea.UiFont != null)
             {
-                return subscribedTextArea.ActiveFont;
+                return subscribedTextArea.UiFont;
             }
 
             var textArea = FindObjectOfType<TextArea>(true);
-            if (textArea != null && textArea.ActiveFont != null)
+            if (textArea != null && textArea.UiFont != null)
             {
-                return textArea.ActiveFont;
+                return textArea.UiFont;
             }
 
             if (loadTxtInputField != null && loadTxtInputField.textComponent != null)
@@ -1008,18 +1009,18 @@ namespace ArisStudio
             {
                 if (loadTxtInputField.textComponent != null)
                 {
-                    loadTxtInputField.textComponent.font = targetFont;
+                    TextArea.ApplyFont(loadTxtInputField.textComponent, targetFont);
                 }
 
                 if (loadTxtInputField.placeholder is Text placeholderText)
                 {
-                    placeholderText.font = targetFont;
+                    TextArea.ApplyFont(placeholderText, targetFont);
                 }
             }
 
             if (dropdownToggleArrowText != null)
             {
-                dropdownToggleArrowText.font = targetFont;
+                TextArea.ApplyFont(dropdownToggleArrowText, targetFont);
             }
 
             for (var i = 0; i < popupRowBindings.Count; i++)
@@ -1027,7 +1028,7 @@ namespace ArisStudio
                 var binding = popupRowBindings[i];
                 if (binding != null && binding.Label != null)
                 {
-                    binding.Label.font = targetFont;
+                    TextArea.ApplyFont(binding.Label, targetFont);
                 }
             }
         }

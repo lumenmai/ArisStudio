@@ -188,8 +188,8 @@ namespace ArisStudio
             if (currentFont == null)
             {
                 var textArea = mainControl != null ? mainControl.textArea : FindObjectOfType<TextArea>(true);
-                currentFont = textArea != null && textArea.ActiveFont != null
-                    ? textArea.ActiveFont
+                currentFont = textArea != null && textArea.UiFont != null
+                    ? textArea.UiFont
                     : ResolveFallbackFont();
             }
 
@@ -311,7 +311,7 @@ namespace ArisStudio
             {
                 if (managedTexts[i] != null)
                 {
-                    managedTexts[i].font = font;
+                    TextArea.ApplyFont(managedTexts[i], font);
                 }
             }
         }
@@ -1488,9 +1488,8 @@ namespace ArisStudio
 
             skipPopupTitleText = titleGo.GetComponent<Text>();
             skipPopupTitleText.text = "跳过剧情";
-            skipPopupTitleText.font = currentFont != null ? currentFont : ResolveFallbackFont();
+            TextArea.ApplyFont(skipPopupTitleText, currentFont != null ? currentFont : ResolveFallbackFont(), FontStyle.Bold);
             skipPopupTitleText.fontSize = 40;
-            skipPopupTitleText.fontStyle = FontStyle.Bold;
             skipPopupTitleText.alignment = TextAnchor.MiddleCenter;
             skipPopupTitleText.color = ModalTitleColor;
             skipPopupTitleText.resizeTextForBestFit = true;
@@ -1640,7 +1639,7 @@ namespace ArisStudio
 
             skipPopupSummaryText = summaryGo.GetComponent<Text>();
             skipPopupSummaryText.text = string.Empty;
-            skipPopupSummaryText.font = currentFont != null ? currentFont : ResolveFallbackFont();
+            TextArea.ApplyFont(skipPopupSummaryText, currentFont != null ? currentFont : ResolveFallbackFont());
             skipPopupSummaryText.fontSize = 30;
             skipPopupSummaryText.lineSpacing = 1.38f;
             skipPopupSummaryText.alignment = TextAnchor.UpperLeft;
@@ -1756,9 +1755,8 @@ namespace ArisStudio
 
             var txt = txtGo.GetComponent<Text>();
             txt.text = label;
-            txt.font = currentFont != null ? currentFont : ResolveFallbackFont();
+            TextArea.ApplyFont(txt, currentFont != null ? currentFont : ResolveFallbackFont(), FontStyle.Bold);
             txt.fontSize = 30;
-            txt.fontStyle = FontStyle.Bold;
             txt.alignment = TextAnchor.MiddleCenter;
             txt.color = textColor;
             txt.raycastTarget = false;

@@ -23,6 +23,17 @@ namespace ArisStudio
         private const float DefaultSlotWidth = 1600f;
         private const float DefaultSlotHeight = 120f;
         private const int DefaultFontSize = 46;
+        private const float OfficialViewportWidth = 2960f;
+        private const float OfficialViewportHeight = 1440f;
+        // 11010/563: a size-64 screen label advances 88 NGUI units between its two lines.
+        private const float StmLineStepOffset = 88f - 64f;
+        // The 11010/567 letter comparison places NGUI's body ink 20 units above UGUI's
+        // middle anchor and its ruby 26 units below UGUI's line-top placement after aligning the body.
+        private const float StmBodyRaisePerEm = 20f / 64f;
+        private const float StmRubyLowerPerEm = 26f / 64f;
+        // The local reference face has different UGUI line-top metrics than the rounded Chinese face.
+        private const float JapaneseStmBodyRaisePerEm = 14f / 64f;
+        private const float JapaneseStmRubyLowerPerEm = 1f / 64f;
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
         private const string RubyContainerObjectName = "RubyOverlayContainer";
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
@@ -44,6 +55,11 @@ namespace ArisStudio
             public bool IsTyping;
             public bool IsFadingIn;
             public long ActivationOrder;
+            public bool IsStm;
+            public bool UsesJapaneseReferenceFont;
+            public Vector2 StmPosition;
+            public float StmScale;
+            public int RevealedVisibleCount;
         }
 
         private GameObject overlayRoot;
@@ -52,8 +68,10 @@ namespace ArisStudio
         private RectTransform cachedParentCanvasRect;
         private bool parentCanvasRectSearched;
         private readonly SubtitleSlot[] slots = new SubtitleSlot[MaxSlots];
+        private readonly TextGenerator stmLineStepGenerator = new TextGenerator();
 
         private Font currentFont;
+        private bool currentFontIsJapaneseReference;
         private Func<float> getTypingInterval;
         private Coroutine fadeOutCoroutine;
 
@@ -87,6 +105,25 @@ namespace ArisStudio
         {
             StopAllSlotCoroutines();
             StopFadeOutCoroutine();
+        }
+
+        private void OnDestroy()
+        {
+            ((IDisposable)stmLineStepGenerator).Dispose();
+        }
+
+        private void LateUpdate()
+        {
+            if (!IsVisible) return;
+
+            var fit = GetStmFit();
+            foreach (var slot in slots)
+            {
+                if (slot == null || !slot.InUse || !slot.IsStm || Mathf.Approximately(slot.StmScale, fit)) continue;
+
+                ApplyStmLayout(slot, fit);
+                UpdateSlotRubyOverlays(slot, slot.RevealedVisibleCount);
+            }
         }
 
         public void SnapActiveTransitionsToEnd()
@@ -185,7 +222,7 @@ namespace ArisStudio
             string content,
             int slotIndex = -1,
             bool clearExisting = false,
-            bool resizeFreely = false)
+            bool isStm = false)
         {
             if (overlayRoot == null || overlayRect == null || rootCanvasGroup == null)
             {
@@ -215,6 +252,10 @@ namespace ArisStudio
             slot.IsFadingIn = false;
             slot.InUse = true;
             slot.ActivationOrder = ++activationCounter;
+            slot.IsStm = isStm;
+            slot.UsesJapaneseReferenceFont = currentFontIsJapaneseReference;
+            slot.StmPosition = new Vector2(x, y);
+            slot.RevealedVisibleCount = 0;
             HideSlotRubyOverlays(slot);
 
             if (!slot.Root.activeSelf)
@@ -223,12 +264,19 @@ namespace ArisStudio
             }
             slot.Rect.SetAsLastSibling();
 
-            ApplySlotLayout(slot, x, y, alignment, resizeFreely);
-
+            slot.Text.alignment = alignment;
             slot.Text.fontSize = fontSize > 0 ? fontSize : DefaultFontSize;
             if (currentFont != null && slot.Text.font != currentFont)
             {
-                slot.Text.font = currentFont;
+                TextArea.ApplyFont(slot.Text, currentFont, FontStyle.Normal);
+            }
+            if (isStm)
+            {
+                ApplyStmLayout(slot, GetStmFit());
+            }
+            else
+            {
+                ApplySlotLayout(slot, x, y, alignment);
             }
 
             var targetFont = slot.Text.font != null ? slot.Text.font : currentFont;
@@ -385,7 +433,7 @@ namespace ArisStudio
             }
         }
 
-        public void SetFont(Font font)
+        public void SetFont(Font font, bool isJapaneseReference = false, bool updateActiveSlots = true)
         {
             if (font == null)
             {
@@ -393,22 +441,32 @@ namespace ArisStudio
             }
 
             currentFont = font;
+            currentFontIsJapaneseReference = isJapaneseReference;
+            if (!updateActiveSlots) return;
+
             for (var i = 0; i < MaxSlots; i++)
             {
                 var slot = slots[i];
                 if (slot == null) continue;
+                slot.UsesJapaneseReferenceFont = isJapaneseReference;
 
                 if (slot.Text != null)
                 {
-                    slot.Text.font = font;
+                    TextArea.ApplyFont(slot.Text, font, FontStyle.Normal);
                 }
 
                 for (var r = 0; r < slot.RubyPool.Count; r++)
                 {
                     if (slot.RubyPool[r] != null)
                     {
-                        slot.RubyPool[r].font = font;
+                        TextArea.ApplyFont(slot.RubyPool[r], font, FontStyle.Normal);
                     }
+                }
+
+                if (slot.InUse && slot.IsStm)
+                {
+                    ApplyStmLayout(slot, GetStmFit());
+                    UpdateSlotRubyOverlays(slot, slot.RevealedVisibleCount);
                 }
             }
         }
@@ -474,7 +532,7 @@ namespace ArisStudio
 
             var txt = textGo.AddComponent<Text>();
             txt.text = string.Empty;
-            txt.font = currentFont;
+            TextArea.ApplyFont(txt, currentFont, FontStyle.Normal);
             txt.fontSize = DefaultFontSize;
             txt.lineSpacing = 1.3f;
             txt.color = Color.white;
@@ -504,19 +562,37 @@ namespace ArisStudio
             return slot;
         }
 
-        private void ApplySlotLayout(SubtitleSlot slot, float x, float y, TextAnchor alignment, bool resizeFreely)
+        private float GetStmFit()
         {
-            slot.Text.alignment = alignment;
-            slot.Text.horizontalOverflow = resizeFreely ? HorizontalWrapMode.Overflow : HorizontalWrapMode.Wrap;
+            GetCanvasDimensions(out var width, out var height);
+            return Mathf.Min(width / OfficialViewportWidth, height / OfficialViewportHeight);
+        }
 
-            // NGUI Automatic alignment follows the centered pivot of the official screen label.
-            if (resizeFreely && alignment == TextAnchor.MiddleCenter)
-            {
-                slot.Rect.pivot = new Vector2(0.5f, 0.5f);
-                slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight);
-                slot.Rect.anchoredPosition = new Vector2(x, y);
-                return;
-            }
+        private void ApplyStmLayout(SubtitleSlot slot, float fit)
+        {
+            slot.StmScale = fit;
+            slot.Text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            // Fit the native NGUI coordinates as a group so body text, ruby and outlines share the same scale.
+            var alignment = slot.Text.alignment;
+            slot.Rect.pivot = new Vector2(IsCenterAlignment(alignment) ? 0.5f : IsRightAlignment(alignment) ? 1f : 0f, 0.5f);
+            var bodyRaisePerEm = slot.UsesJapaneseReferenceFont ? JapaneseStmBodyRaisePerEm : StmBodyRaisePerEm;
+            var bodyRaise = new Vector2(0f, slot.Text.fontSize * bodyRaisePerEm);
+            slot.Rect.anchoredPosition = (slot.StmPosition + bodyRaise) * fit;
+            slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight);
+            var lineScale = slot.Text.font != null
+                ? TextArea.CalibrateLineStep(slot.Text, stmLineStepGenerator, slot.Text.fontSize + StmLineStepOffset, out _)
+                : 1f;
+            slot.Rect.localScale = new Vector3(fit, fit * lineScale, 1f);
+            slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight / lineScale);
+        }
+
+        private void ApplySlotLayout(SubtitleSlot slot, float x, float y, TextAnchor alignment)
+        {
+            // A pooled slot can be reused by st/str after a fitted stm label.
+            slot.Text.horizontalOverflow = HorizontalWrapMode.Wrap;
+            slot.Text.lineSpacing = 1.3f;
+            slot.Rect.localScale = Vector3.one;
+            slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight);
 
             GetCanvasDimensions(out var canvasWidth, out var canvasHeight);
             TextArea.GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
@@ -837,8 +913,7 @@ namespace ArisStudio
                 rt.localScale = Vector3.one;
 
                 var txt = go.GetComponent<Text>();
-                txt.font = currentFont != null ? currentFont : slot.Text.font;
-                txt.fontStyle = FontStyle.Normal;
+                TextArea.ApplyFont(txt, slot.Text.font, FontStyle.Normal);
                 txt.alignment = TextAnchor.LowerCenter;
                 txt.horizontalOverflow = HorizontalWrapMode.Overflow;
                 txt.verticalOverflow = VerticalWrapMode.Overflow;
@@ -878,6 +953,7 @@ namespace ArisStudio
                 HideSlotRubyOverlays(slot);
                 return;
             }
+            slot.RevealedVisibleCount = revealedVisibleCount;
 
             var currentText = slot.Text.text;
             if (string.IsNullOrEmpty(currentText))
@@ -917,7 +993,11 @@ namespace ArisStudio
 
             var ppu = slot.Text.pixelsPerUnit > 0f ? slot.Text.pixelsPerUnit : 1f;
             var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : slot.Text.fontSize;
-            var rubyFontSize = Mathf.Max(15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
+            var rubyFontSize = slot.IsStm
+                ? Mathf.Max(1, effectiveBodySize / 2)
+                : Mathf.Max(15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
+            var rubyLowerPerEm = slot.UsesJapaneseReferenceFont ? JapaneseStmRubyLowerPerEm : StmRubyLowerPerEm;
+            var rubyOffsetY = slot.IsStm ? 1f - effectiveBodySize * rubyLowerPerEm : 1f;
             var lines = gen.lines;
             var lineCount = gen.lineCount;
 
@@ -960,10 +1040,11 @@ namespace ArisStudio
 
                 var rubyText = GetOrCreateSlotRubyText(slot, activeIdx++);
                 rubyText.text = span.RubyText;
-                rubyText.font = currentFont != null ? currentFont : slot.Text.font;
+                TextArea.ApplyFont(rubyText, slot.Text.font, FontStyle.Normal);
                 rubyText.fontSize = rubyFontSize;
                 rubyText.color = slot.Text.color;
-                rubyText.rectTransform.localPosition = new Vector3(centerX, topY + 1f, 0f);
+                var rubyY = TextArea.ResolveRubyY(rubyText, slot.Text, gen, startInfo, endInfo, effectiveBodySize, topY + rubyOffsetY);
+                rubyText.rectTransform.localPosition = new Vector3(centerX, rubyY, 0f);
                 if (!rubyText.gameObject.activeSelf)
                 {
                     rubyText.gameObject.SetActive(true);

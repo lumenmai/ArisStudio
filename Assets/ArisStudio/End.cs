@@ -1018,6 +1018,12 @@ namespace ArisStudio
             return endFinish != null ? endFinish.GetComponentInChildren<Text>(true) : null;
         }
 
+        internal void SetScenarioFont(Font font)
+        {
+            TextArea.ApplyFont(ResolveContinueText(), font, FontStyle.Bold);
+            TextArea.ApplyFont(ResolveFinishText(), font, FontStyle.Bold);
+        }
+
         private void ApplyOfficialEndTextStyles()
         {
             ApplyOfficialEndTextStyle(ResolveContinueText());
@@ -1044,7 +1050,7 @@ namespace ArisStudio
             if (txt == null) return;
 
             txt.fontSize = OfficialEndTextFontSize;
-            txt.fontStyle = FontStyle.Bold;
+            TextArea.ApplyFont(txt, txt.font, FontStyle.Bold);
             txt.supportRichText = true;
             txt.verticalOverflow = VerticalWrapMode.Overflow;
 

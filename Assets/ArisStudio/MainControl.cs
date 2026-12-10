@@ -184,9 +184,9 @@ namespace ArisStudio
         public void RegisterTopBarPopup(OfficialTopBarPopup popup)
         {
             topBarPopup = popup;
-            if (topBarPopup != null && textArea != null && textArea.ActiveFont != null)
+            if (topBarPopup != null && textArea != null && textArea.UiFont != null)
             {
-                topBarPopup.SetFont(textArea.ActiveFont);
+                topBarPopup.SetFont(textArea.UiFont);
             }
         }
 
@@ -308,7 +308,11 @@ namespace ArisStudio
                 textArea.OnFontChanged += f =>
                 {
                     dialogueLog?.SetFont(f);
-                    subtitleOverlay?.SetFont(f);
+                    subtitleOverlay?.SetFont(f, textArea.IsJapaneseReferenceFontActive, updateActiveSlots: !textArea.IsSettingScriptLanguage);
+                };
+                textArea.OnUiFontChanged += f =>
+                {
+                    dialogueLog?.SetUiFont(f);
                     topBarPopup?.SetFont(f);
                     settingAreaSkin?.SetFont(f);
                 };
@@ -356,7 +360,7 @@ namespace ArisStudio
                                   ?? settingAreaGo.AddComponent<OfficialSettingAreaSkin>();
             }
 
-            settingAreaSkin.Initialize(this, settingMenu, textArea != null ? textArea.ActiveFont : null);
+            settingAreaSkin.Initialize(this, settingMenu, textArea != null ? textArea.UiFont : null);
         }
 
         private void SetupLogSidebarButton(GameObject settingArea)
@@ -1340,6 +1344,7 @@ namespace ArisStudio
             SetTextAreaVisibleImmediate(false);
             dialogueLog?.Clear();
             subtitleOverlay?.Clear();
+            textArea?.ResetScriptLanguage();
             sprFactory.Initialize();
             imageFactory.Initialize();
             soundFactory.Initialize();

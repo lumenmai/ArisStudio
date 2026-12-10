@@ -370,9 +370,8 @@ namespace ArisStudio
 
             titleText = titleGo.AddComponent<Text>();
             titleText.text = "设置";
-            titleText.font = ResolveFont();
+            TextArea.ApplyFont(titleText, ResolveFont(), FontStyle.Bold);
             titleText.fontSize = 52;
-            titleText.fontStyle = FontStyle.Bold;
             titleText.color = HeaderTitleColor;
             titleText.alignment = TextAnchor.MiddleCenter;
             titleText.horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -609,7 +608,7 @@ namespace ArisStudio
                 labelRect.offsetMax = new Vector2(-16f, 0f);
                 labelRect.localScale = Vector3.one;
                 label.alignment = TextAnchor.MiddleLeft;
-                label.fontStyle = FontStyle.Bold;
+                TextArea.ApplyFont(label, label.font, FontStyle.Bold);
                 label.fontSize = 34;
                 label.color = HeaderTitleColor;
                 label.horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -751,12 +750,12 @@ namespace ArisStudio
                 StyleFieldBackground(dropdown.GetComponent<UiImage>());
                 if (dropdown.captionText != null)
                 {
-                    dropdown.captionText.font = ResolveFont();
+                    TextArea.ApplyFont(dropdown.captionText, ResolveFont());
                     dropdown.captionText.color = BodyTextColor;
                 }
                 if (dropdown.itemText != null)
                 {
-                    dropdown.itemText.font = ResolveFont();
+                    TextArea.ApplyFont(dropdown.itemText, ResolveFont());
                     dropdown.itemText.color = BodyTextColor;
                 }
             }
@@ -773,7 +772,7 @@ namespace ArisStudio
                 StyleFieldBackground(field.GetComponent<UiImage>());
                 if (field.textComponent != null)
                 {
-                    field.textComponent.font = ResolveFont();
+                    TextArea.ApplyFont(field.textComponent, ResolveFont());
                     field.textComponent.color = BodyTextColor;
                 }
             }
@@ -933,9 +932,9 @@ namespace ArisStudio
             var label = button.GetComponentInChildren<Text>(true);
             if (label != null)
             {
-                label.font = ResolveFont();
+                TextArea.ApplyFont(label, ResolveFont());
                 label.color = isPrimary ? DeepNavyColor : HeaderTitleColor;
-                label.fontStyle = FontStyle.Bold;
+                TextArea.ApplyFont(label, label.font, FontStyle.Bold);
             }
         }
 
@@ -1053,7 +1052,7 @@ namespace ArisStudio
 
             if (titleText != null)
             {
-                titleText.font = font;
+                TextArea.ApplyFont(titleText, font, FontStyle.Bold);
             }
 
             var texts = GetComponentsInChildren<Text>(true);
@@ -1065,7 +1064,7 @@ namespace ArisStudio
                     continue;
                 }
 
-                text.font = font;
+                TextArea.ApplyFont(text, font);
 
                 if (text.gameObject.name == "Placeholder")
                 {
@@ -1078,7 +1077,7 @@ namespace ArisStudio
         {
             if (currentFont == null && mainControl != null && mainControl.textArea != null)
             {
-                currentFont = mainControl.textArea.ActiveFont;
+                currentFont = mainControl.textArea.UiFont;
             }
 
             if (currentFont != null)

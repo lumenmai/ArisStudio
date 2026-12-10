@@ -30,6 +30,7 @@ namespace ArisStudio
             public string SpeakerGroup;
             public string Content;
             public AudioClip VoiceClip;
+            public Font Font;
         }
 
         private sealed class AvatarAssetHandle : IDisposable
@@ -155,8 +156,6 @@ namespace ArisStudio
             { EntryType.Choice, new Stack<LogCardView>() },
             { EntryType.Narrator, new Stack<LogCardView>() }
         };
-        private readonly List<Text> managedCardTexts = new List<Text>();
-
         private readonly Dictionary<string, string> avatarRelativePathIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Sprite> avatarSpriteCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> avatarFailedUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -175,6 +174,7 @@ namespace ArisStudio
         private Text emptyHintText;
 
         private Font currentFont;
+        private Font uiFont;
         private Action onOpened;
         private Func<string> localDataPathProvider;
         private Func<string, string> characterAssetResolver;
@@ -284,6 +284,7 @@ namespace ArisStudio
             {
                 currentFont = ResolveFallbackFont();
             }
+            if (uiFont == null) uiFont = currentFont;
 
             if (initialized && overlayRoot != null)
             {
@@ -423,17 +424,14 @@ namespace ArisStudio
             }
 
             currentFont = font;
+        }
 
-            if (headerTitleText != null) headerTitleText.font = font;
-            if (emptyHintText != null) emptyHintText.font = font;
-
-            for (var i = 0; i < managedCardTexts.Count; i++)
-            {
-                if (managedCardTexts[i] != null)
-                {
-                    managedCardTexts[i].font = font;
-                }
-            }
+        internal void SetUiFont(Font font)
+        {
+            if (font == null) return;
+            uiFont = font;
+            TextArea.ApplyFont(headerTitleText, font, FontStyle.Bold);
+            TextArea.ApplyFont(emptyHintText, font);
         }
 
         private SoundFactory ResolveSoundFactory()
@@ -530,6 +528,7 @@ namespace ArisStudio
 
         private void AppendEntry(LogEntry entry)
         {
+            entry.Font = currentFont;
             if (entries.Count > 0 && AreEntriesEqual(entries[entries.Count - 1], entry))
             {
                 return;
@@ -738,8 +737,16 @@ namespace ArisStudio
 
             unchecked { card.BindVersion++; }
 
-            var targetFont = currentFont != null ? currentFont : ResolveFallbackFont();
+            var targetFont = entry.Font != null ? entry.Font : ResolveFallbackFont();
+            TextArea.ApplyFont(card.SpeakerNameText, targetFont, FontStyle.Bold);
+            TextArea.ApplyFont(card.MonogramText, targetFont, FontStyle.Bold);
             var normalizedBody = TextArea.NormalizeConnectedDashes(entry.Content, targetFont);
+            if (card.BodyText != null)
+            {
+                var bodyStyle = card.CardType == EntryType.Character ? FontStyle.Bold
+                    : card.CardType == EntryType.Narrator ? FontStyle.Italic : FontStyle.Normal;
+                card.BodyText.text = TextArea.ApplyFontForContent(card.BodyText, targetFont, normalizedBody, bodyStyle);
+            }
 
             switch (card.CardType)
             {
@@ -747,10 +754,6 @@ namespace ArisStudio
                     if (card.SpeakerNameText != null)
                     {
                         card.SpeakerNameText.text = TextArea.NormalizeConnectedDashes(entry.SpeakerName, targetFont);
-                    }
-                    if (card.BodyText != null)
-                    {
-                        card.BodyText.text = normalizedBody;
                     }
                     BindStudentPortraitAsync(card, entry.SpeakerId, entry.SpeakerName);
                     break;
@@ -764,17 +767,6 @@ namespace ArisStudio
                                 ? MainControl.PlayerCallName
                                 : MainControl.DefaultPlayerCallName);
                         card.SpeakerNameText.text = TextArea.NormalizeConnectedDashes(titleName, targetFont);
-                    }
-                    if (card.BodyText != null)
-                    {
-                        card.BodyText.text = normalizedBody;
-                    }
-                    break;
-
-                default:
-                    if (card.BodyText != null)
-                    {
-                        card.BodyText.text = normalizedBody;
                     }
                     break;
             }
@@ -873,9 +865,8 @@ namespace ArisStudio
 
             headerTitleText = titleGo.AddComponent<Text>();
             headerTitleText.text = "对话记录";
-            headerTitleText.font = currentFont;
+            TextArea.ApplyFont(headerTitleText, uiFont, FontStyle.Bold);
             headerTitleText.fontSize = 52;
-            headerTitleText.fontStyle = FontStyle.Bold;
             headerTitleText.color = HeaderTitleColor;
             headerTitleText.alignment = TextAnchor.MiddleCenter;
             headerTitleText.raycastTarget = false;
@@ -1043,7 +1034,7 @@ namespace ArisStudio
             StretchWithPadding(emptyRt, 40f, 40f, 40f, 40f);
             emptyHintText = emptyGo.AddComponent<Text>();
             emptyHintText.text = "暂无对话记录";
-            emptyHintText.font = currentFont;
+            TextArea.ApplyFont(emptyHintText, uiFont);
             emptyHintText.fontSize = 30;
             emptyHintText.color = EmptyHintColor;
             emptyHintText.alignment = TextAnchor.MiddleCenter;
@@ -1155,7 +1146,6 @@ namespace ArisStudio
                 1.0f);
             monogramText.horizontalOverflow = HorizontalWrapMode.Overflow;
             monogramText.verticalOverflow = VerticalWrapMode.Overflow;
-            managedCardTexts.Add(monogramText);
 
             // Right: Official dual-layer 10 deg skewed speech bubble (#F1F1F1 under + #FFFFFF top + rotated Common_Line_Dot arrow).
             var bubbleGo = CreateUiObject("SpeechBubble", rowRt, uiLayer, out var bubbleRt);
@@ -1240,7 +1230,6 @@ namespace ArisStudio
                 StudentTextColor,
                 TextAnchor.MiddleLeft,
                 1.05f);
-            managedCardTexts.Add(nameText);
 
             // Dialogue body (31px Bold #37393C).
             var bodyGo = CreateUiObject("DialogueBody", textColRt, uiLayer, out _);
@@ -1252,7 +1241,6 @@ namespace ArisStudio
                 StudentTextColor,
                 TextAnchor.UpperLeft,
                 1.32f);
-            managedCardTexts.Add(bodyText);
 
             var card = new LogCardView
             {
@@ -1346,7 +1334,6 @@ namespace ArisStudio
                 Color.white,
                 TextAnchor.MiddleLeft,
                 1.0f);
-            managedCardTexts.Add(nameText);
 
             var bodyRowGo = CreateUiObject("SenseiBodyRow", bubbleRt, uiLayer, out var bodyRowRt);
             var bodyRowLayout = bodyRowGo.AddComponent<HorizontalLayoutGroup>();
@@ -1370,7 +1357,6 @@ namespace ArisStudio
                 SenseiBodyTextColor,
                 TextAnchor.UpperLeft,
                 1.32f);
-            managedCardTexts.Add(bodyText);
 
             var card = new LogCardView
             {
@@ -1424,7 +1410,6 @@ namespace ArisStudio
                 Color.white,
                 TextAnchor.MiddleLeft,
                 1.32f);
-            managedCardTexts.Add(bodyText);
 
             var card = new LogCardView
             {
@@ -1588,10 +1573,9 @@ namespace ArisStudio
             float lineSpacing)
         {
             var uiText = go.AddComponent<Text>();
-            uiText.font = currentFont != null ? currentFont : ResolveFallbackFont();
+            TextArea.ApplyFont(uiText, currentFont != null ? currentFont : ResolveFallbackFont(), fontStyle);
             uiText.text = TextArea.NormalizeConnectedDashes(text, uiText.font);
             uiText.fontSize = fontSize;
-            uiText.fontStyle = fontStyle;
             uiText.color = color;
             uiText.alignment = alignment;
             uiText.lineSpacing = lineSpacing;
@@ -2243,6 +2227,7 @@ namespace ArisStudio
         private static bool AreEntriesEqual(LogEntry a, LogEntry b)
         {
             return a.Type == b.Type &&
+                   a.Font == b.Font &&
                    string.Equals(a.SpeakerId, b.SpeakerId, StringComparison.OrdinalIgnoreCase) &&
                    string.Equals(a.SpeakerName, b.SpeakerName, StringComparison.Ordinal) &&
                    string.Equals(a.SpeakerGroup, b.SpeakerGroup, StringComparison.Ordinal) &&

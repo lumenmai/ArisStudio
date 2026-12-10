@@ -466,12 +466,17 @@ wait 1.0
   - `` t `<名称>` `<社团>` `<正文>` ``：阻塞对话（旁白或无立绘角色发言），自动将当前在场角色压暗为 `0.5`（空社团写作 `` `` ``，如 `` t `？？？` `` `台词` ``）
   - `` tc `<名称>` `<社团>` `<正文>` ``：非阻塞更新对话框文本并压暗在场角色
 - **对话框样式与富文本**：
-  - `text mode auto|box|frameless`：`auto` 在进入 L2D 时自动切换为无框风格（无框模式下仅在存在说话人姓名时加 `— ` 前缀，纯旁白不加横杠）；**Blue Archive 官方记忆大厅（MemorialLobby）剧情推荐显式使用 `text mode box`** 以保持原版暗色渐变底部对话框质感
-  - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，亦支持直接传入任意正整数字号；`text font <FontName>` 可切换动态系统字体
+  - `text mode auto|box|frameless`：默认 `auto` 在普通背景、Spine 背景及记忆大厅中均使用底部渐变对话框。`box` 显式选择该样式；`frameless` 显式选择无框对白，有说话人时在正文前加 `— `。
+  - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，也支持正整数字号。普通对白在 1920×1080、默认字号下的基线步长约为 59.7 px。
+  - `text font <FontName>`：切换剧本字体。中文默认使用本机国服字体包中的 MainFont 和 MainFont_Bold，若未安装完整字体包，则使用随包的 ResourceHanRoundedCN-Medium。设置中选定的字体、`Data/Font/` 中的自定义字体以及剧本显式字体仍可覆盖默认值。
+  - `text lang zh|ja`：在 `load end` 后指定后续文本语言。每个剧本从 `zh` 开始；写 `text lang ja` 后，纯汉字台词也按日文显示。写 `text lang zh` 会恢复切换日文字体前的字体，包括用户设置的字体或剧本指定的字体。日文字体包缺失时保留当前字体。语言由作者指定，台词内容不触发切换。
+  - 国服字面从本机字体目录 `%LOCALAPPDATA%/ArisStudio/Fonts/` 加载，播放器使用 `cn-scenario-fonts.bundle`，其中同时包含 `MainFont.otf` 和 `MainFont_Bold.otf`。普通正文、选项、信件、字幕和注音使用常规字面，姓名、所属、地点、章节与结束标题等使用粗体字面。
+  - 日服字面从本机字体目录 `%LOCALAPPDATA%/ArisStudio/Fonts/` 加载。播放器使用校对包 `arisstudio-jp-reference-fonts`，内含 `assets/shinmgoupr-medium.otf` 和 `assets/shinmgoupr-debold.otf`；编辑器使用同目录内的 `ShinMGoUpr-Medium.otf` 和 `ShinMGoUpr-DeBold.otf`。播放器也可用环境变量 `ARISSTUDIO_JP_REFERENCE_FONTS` 指定校对包目录。`text font jp-reference` 可用于显式选择本机日服校对字体。
   - `text interval <sec>`：逐字打字间隔，默认 `0.04s`。显式换行到下一字额外加 `0.20s`，默认合计 `0.24s`。普通标点使用基础间隔，`[wa:毫秒]` 指定的停顿另计。
   - `text hide`：结束当前打字并隐藏底部对话框
   - 富文本与内联标记：
     - Unity 富文本：`\n`、`#n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
+    - 使用国服字面时，整段对白或日志正文由单一 `<b>...</b>` 包裹会使用真实粗体字面。段内局部加粗仍使用 Unity 富文本样式。
     - 官方 NGUI / BBCode：`[RRGGBB]...[-]` 十六进制染色、`[b]...[/b]` 加粗、`[i]...[/i]` 斜体、`[size=N]...[/size]` 字号；自动识别并静默剥离 `[c]`/`[/c]`、`[u]`/`[/u]`、`[s]`/`[/s]`、`[sub]`/`[/sub]`、`[sup]`/`[/sup]`、`[url]`/`[/url]`、`[SUF=...]`
     - 玩家称呼占位符：`[USERNAME]`（默认 `Sensei`）、`[CALLNAME]`（默认 `老师`），配合 `user name` / `user callname` 动态替换
     - 注音与停顿：`[ruby=注音]本体[/ruby]`（支持对话框、10 槽无框字幕、分支选项与章节卡行内注音）、`[wa:ms]`（逐字打字中途停顿指定毫秒，如 `[wa:300]`）
@@ -499,7 +504,7 @@ wait 1.0
 | `banner2 "<章节>" "<副标题>"` | `3.00s` 进场 + 阻塞 | 官方 `UIAni_Scenario_Title` 双行章节与副标题卡（带章节号与黄色短横线，点击或 Auto 结束后 `0.50s` 淡出防穿透） |
 | `nextepisode "<幕号>" "<标题>" [bg=<bg_id>]` | `3.35s` 自动推进 | 官方 `UIAni_Scenario_NextEpisode` 下一幕过场卡（上下黑幕 `0.567s` 拉开 + 可选预览图 `1.8x→1.0x` 冲击缩放入场 + 白横幅展开 + ~2s 停留 + `2.90..3.35s` 平滑收黑自动衔接下一幕，支持点击跳过；亦支持单标题 `nextepisode "<标题>"`） |
 | `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发左对齐无框屏幕大字（自动分配空闲槽位叠加显示，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；支持 `x=` `y=` `size=` `mode=` `slot=0..9` `align=left\|center\|right` `solo` 及 `[ruby=...]` 注音，自适应 21:9/4:3 SafeArea） |
-| `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发水平居中无框屏幕大字 |
+| `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽居中字幕。坐标和字号使用 2960×1440 参考画布的单位，随画幅等比适配。Y 向上为正，`#n` 显式换行。1920×1080 下，字号 64 对应约 41.5 px，该字号的行间基线步长约 57 px。 |
 | `str [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发右对齐无框屏幕大字 |
 | `st fadeout [2.0]` | `2.0s` 淡出，等待输入或 Auto 推进 | 以 EaseOutQuad 平滑淡出全部活跃无框字幕。可在同一 `beat:` 内与正数等待合用，由等待时长决定下一行何时开始 |
 | `st clear` | `0.0s` | 立即清除全部 10 槽无框字幕 |
@@ -594,7 +599,7 @@ end finish
 
 进入 L2D 时的引擎自动行为：
 1. `l2d show` 自动瞬时隐藏全部在场立绘（等效 `s hideD all`）。
-2. 当 `text mode` 为 `auto` 时，自动切换为无框字幕风格（纯旁白无横杠前缀）；若需还原官方记忆大厅剧情的暗色渐变底部对话框，请在 `l2d show` 前显式声明 `text mode box`。
+2. 记忆大厅沿用当前对白模式，默认显示底部渐变对话框。需要沿用旧版记忆大厅的无框对白时，在 `l2d show` 前声明 `text mode frameless`，在该段结束后用 `text mode auto` 恢复默认样式。
 3. 若 `Data/L2D/` 下存在同名 `*_timeline.json`（且未传 `nointro` 或 `bg`），自动执行官方多轨入场时间轴（Scene 切入 -> Home 主体 -> 定时 SFX -> Spine Event 对口型语音 -> UI 显隐）；**紧接写 `l2d wait`** 即可等待过场播完（支持点击/空格跳过）。
 
 | 指令语法 | 说明 |

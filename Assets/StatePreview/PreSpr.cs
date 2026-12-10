@@ -29,6 +29,7 @@ namespace StatePreview
 
         private void Start()
         {
+            ArisStudio.TextArea.ApplyChineseReferenceToScene();
             var rootPath = Directory.GetParent(Application.dataPath).ToString();
             var localDataPath = Path.Combine(rootPath, "Data");
             sprDataPath = Path.Combine(localDataPath, "Spr");

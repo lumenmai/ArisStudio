@@ -49,6 +49,7 @@ namespace ArisStudio
             }
             end?.Clear();
             subtitleOverlay?.Clear();
+            textArea?.ResetScriptLanguage();
             dialogueLog?.Clear();
             if (IsDialogueLogOpen)
             {
@@ -293,7 +294,7 @@ namespace ArisStudio
                     break;
 
                 case "text":
-                    ReplayTextCommand(tokens);
+                    ReplayTextCommand(trimmed, tokens);
                     break;
 
                 case "txt":
@@ -812,7 +813,7 @@ namespace ArisStudio
             }
         }
 
-        private void ReplayTextCommand(string[] tokens)
+        private void ReplayTextCommand(string command, string[] tokens)
         {
             if (tokens.Length < 3) return;
             if (tokens[1].Equals("mode", StringComparison.OrdinalIgnoreCase))
@@ -834,15 +835,19 @@ namespace ArisStudio
             {
                 textArea?.TextCommand($"text size {tokens[2]}");
             }
+            else if (tokens[1].Equals("lang", StringComparison.OrdinalIgnoreCase))
+            {
+                textArea?.TextCommand($"text lang {tokens[2]}");
+            }
+            else if (tokens[1].Equals("font", StringComparison.OrdinalIgnoreCase))
+            {
+                textArea?.TextCommand(command);
+            }
         }
 
         private void ApplyDialogueDisplayMode()
         {
-            var frameless = dialogueDisplayMode == DialogueDisplayMode.Frameless ||
-                            (dialogueDisplayMode == DialogueDisplayMode.Auto &&
-                             bgSprFactory != null &&
-                             bgSprFactory.HasActiveL2d());
-            textArea?.SetFramelessMode(frameless);
+            textArea?.SetFramelessMode(dialogueDisplayMode == DialogueDisplayMode.Frameless);
         }
     }
 }

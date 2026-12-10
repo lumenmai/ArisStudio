@@ -129,7 +129,7 @@ namespace ArisStudio
             if (t21 != null)
             {
                 t21.fontSize = OfficialSubtitleFontSize;
-                t21.fontStyle = FontStyle.Bold;
+                TextArea.ApplyFont(t21, t21.font, FontStyle.Bold);
                 t21.color = OfficialSubtitleColor;
                 t21.supportRichText = true;
                 t21.verticalOverflow = VerticalWrapMode.Overflow;
@@ -182,7 +182,7 @@ namespace ArisStudio
         {
             if (txt == null) return;
             txt.fontSize = OfficialMainTitleFontSize;
-            txt.fontStyle = FontStyle.Bold;
+            TextArea.ApplyFont(txt, txt.font, FontStyle.Bold);
             txt.color = OfficialMainTitleColor;
             txt.supportRichText = true;
             txt.verticalOverflow = VerticalWrapMode.Overflow;
@@ -1516,12 +1516,10 @@ namespace ArisStudio
                 itemRt.pivot = new Vector2(0.5f, 0f);
                 itemRt.sizeDelta = new Vector2(280f, rubyFontSize + 12f);
                 itemRt.localScale = Vector3.one;
-                itemRt.localPosition = new Vector3(centerX, topY + 2f, 0f);
 
                 var rubyText = itemGo.GetComponent<Text>();
                 rubyText.text = span.RubyText;
-                rubyText.font = targetText.font;
-                rubyText.fontStyle = targetText.fontStyle;
+                TextArea.ApplyFont(rubyText, targetText.font, TextArea.GetSemanticFontStyle(targetText));
                 rubyText.fontSize = rubyFontSize;
                 rubyText.alignment = TextAnchor.LowerCenter;
                 rubyText.horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -1529,6 +1527,9 @@ namespace ArisStudio
                 rubyText.color = targetText.color;
                 rubyText.supportRichText = false;
                 rubyText.raycastTarget = false;
+
+                var rubyY = TextArea.ResolveRubyY(rubyText, targetText, gen, startInfo, endInfo, effectiveBodySize, topY + 2f);
+                itemRt.localPosition = new Vector3(centerX, rubyY, 0f);
 
                 createdItems.Add(rubyText);
             }
