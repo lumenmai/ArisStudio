@@ -689,13 +689,11 @@ namespace ArisStudio
                     error = $"Official transition table unavailable (ID {typeOrId}).";
                 else if (!OfficialTransitions.Value.TryGetValue(typeOrId, out var row))
                     error = $"Unknown official transition ID '{typeOrId}'.";
-                else if (IsOfficialTransitionId(row.TransitionOut) || IsOfficialTransitionId(row.TransitionIn))
-                    error = $"The transition type for official ID '{typeOrId}' is unverified and not yet supported.";
-                else if (!ScreenEffect.TransitionController.SupportsStagedTransition(row.TransitionOut) ||
-                         !ScreenEffect.TransitionController.SupportsStagedTransition(row.TransitionIn))
-                    error = $"Unsupported official transition '{typeOrId}': {row.TransitionOut} / {row.TransitionIn}.";
-                else
-                    return new ScenarioTransitionTiming(row.TransitionOut, row.TransitionIn,
+                else if (TryResolveOfficialTransitionPhase(typeOrId, "Out", row.TransitionOut,
+                             row.TransitionOutResource, out var coverType, out error) &&
+                         TryResolveOfficialTransitionPhase(typeOrId, "In", row.TransitionIn,
+                             row.TransitionInResource, out var revealType, out error))
+                    return new ScenarioTransitionTiming(coverType, revealType,
                         row.TransitionOutDuration / 1000f, row.TransitionInDuration / 1000f);
             }
             else if (!ScreenEffect.TransitionController.SupportsStagedTransition(typeOrId))
@@ -709,6 +707,36 @@ namespace ArisStudio
             return null;
         }
 
+        private static bool TryResolveOfficialTransitionPhase(string id, string phase, string type,
+            string resource, out string effect, out string error)
+        {
+            effect = type;
+            error = null;
+            if (IsOfficialTransitionId(type))
+            {
+                if (string.IsNullOrWhiteSpace(resource))
+                {
+                    error = $"Official transition ID '{id}' has numeric {phase} type '{type}' but is missing table field Transition{phase}Resource.";
+                    return false;
+                }
+
+                effect = Path.GetFileName(resource);
+                if (effect.StartsWith("UI_FX_", StringComparison.OrdinalIgnoreCase))
+                    effect = effect.Substring("UI_FX_".Length);
+                if (effect.EndsWith("_In", StringComparison.OrdinalIgnoreCase))
+                    effect = effect.Substring(0, effect.Length - "_In".Length);
+                else if (effect.EndsWith("_Out", StringComparison.OrdinalIgnoreCase))
+                    effect = effect.Substring(0, effect.Length - "_Out".Length);
+            }
+
+            if (effect.StartsWith("bgoverlap", StringComparison.OrdinalIgnoreCase))
+                error = $"Official transition ID '{id}' {phase} phase '{effect}' requires background overlap rendering, which is unsupported in staged transitions.";
+            else if (!ScreenEffect.TransitionController.SupportsStagedTransition(effect))
+                error = $"Official transition ID '{id}' {phase} phase '{effect}' does not support two-stage transitions yet.";
+
+            return error == null;
+        }
+
         [Serializable]
         private sealed class OfficialTransitionRow
         {
@@ -717,6 +745,8 @@ namespace ArisStudio
             public string TransitionIn;
             public int TransitionOutDuration;
             public int TransitionInDuration;
+            public string TransitionOutResource;
+            public string TransitionInResource;
         }
 
         [Serializable]
