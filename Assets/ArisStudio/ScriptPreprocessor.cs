@@ -723,10 +723,6 @@ namespace ArisStudio
                 effect = Path.GetFileName(resource);
                 if (effect.StartsWith("UI_FX_", StringComparison.OrdinalIgnoreCase))
                     effect = effect.Substring("UI_FX_".Length);
-                if (effect.EndsWith("_In", StringComparison.OrdinalIgnoreCase))
-                    effect = effect.Substring(0, effect.Length - "_In".Length);
-                else if (effect.EndsWith("_Out", StringComparison.OrdinalIgnoreCase))
-                    effect = effect.Substring(0, effect.Length - "_Out".Length);
             }
 
             if (effect.StartsWith("bgoverlap", StringComparison.OrdinalIgnoreCase))
