@@ -68,6 +68,7 @@ namespace ArisStudio
     {
         private static VideoExportController frameClock;
         public static bool HasFrameClock => frameClock != null;
+        public static int ExportFrameRate => frameClock == null ? 0 : frameClock.config.fps;
         public static int FrameNumber => frameClock == null ? 0 : frameClock.frameCount;
         public static double FrameTime => frameClock == null ? 0 : (double)frameClock.frameCount / frameClock.config.fps;
         public static float ScenarioRenderDelta => frameClock == null
@@ -143,7 +144,7 @@ namespace ArisStudio
 
                 config.width = Mathf.Clamp(config.width > 0 ? config.width : 1920, 640, 3840) & ~1;
                 config.height = Mathf.Clamp(config.height > 0 ? config.height : 1080, 360, 2160) & ~1;
-                config.fps = Mathf.Clamp(config.fps > 0 ? config.fps : 60, 15, 60);
+                config.fps = Mathf.Clamp(config.fps > 0 ? config.fps : 60, 15, 240);
                 config.crf = Mathf.Clamp(config.crf > 0 ? config.crf : 18, 10, 35);
                 config.preset = SafePathResolver.NormalizeFfmpegPreset(config.preset, "medium");
                 var normalizedCodec = (config.videoCodec ?? string.Empty).Trim().ToLowerInvariant();
