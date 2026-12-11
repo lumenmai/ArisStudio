@@ -83,6 +83,7 @@ namespace ArisStudio
             textsData = processed.ExpandedLines ?? Array.Empty<string>();
             textsLength = textsData.Length;
             scenarioLines = processed.ScenarioLines;
+            disabledSelections.Clear();
             ScenarioScriptVersion++;
             totalSourceLines = rawLines.Length;
             expandedToSourceLine = processed.ExpandedToSourceLine ?? Array.Empty<int>();

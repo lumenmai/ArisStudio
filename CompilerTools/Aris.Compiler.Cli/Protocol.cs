@@ -35,7 +35,8 @@ internal sealed record SpanDto(int Start, int Length)
     internal static SpanDto From(TextSpan span) => new(span.Start, span.Length);
 }
 internal sealed record NodeDto(string Kind, SpanDto FullSpan, SpanDto ContentSpan, int StartLine,
-    int EndLine, int StartColumn, int EndColumn, string RawText, NodeDto[] Children)
+    int EndLine, int StartColumn, int EndColumn, string RawText, NodeDto[] Children,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GroupId)
 {
     internal static NodeDto From(ScriptCstNode node, int depth = 0)
     {
@@ -43,7 +44,8 @@ internal sealed record NodeDto(string Kind, SpanDto FullSpan, SpanDto ContentSpa
         if (depth > 240) throw RpcFault.Invalid("CST exceeds the JSON response nesting limit.");
         return new(node.Kind.ToString(), SpanDto.From(node.FullSpan), SpanDto.From(node.ContentSpan),
             node.StartLine, node.EndLine, node.StartColumn, node.EndColumn, node.RawText,
-            node.Children.Select(child => From(child, depth + 1)).ToArray());
+            node.Children.Select(child => From(child, depth + 1)).ToArray(),
+            node.GroupId?.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }
 internal sealed record ParseResult(long DocVersion, string SourceSha256, string ProfileId, string SnapshotId,

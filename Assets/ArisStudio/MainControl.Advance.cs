@@ -13,8 +13,8 @@ namespace ArisStudio
         {
             Immediate, Wait, Input, Auto, ExportInput, FastForward,
             TransitionComplete, TransitionUnavailable, TransitionCancelled, TitleComplete,
-            Selection, SelectionUnavailable, TouchHit, ExportTouch, TouchUnavailable,
-            QuestionSelected, QuestionUnavailable, VideoComplete,
+            Selection, SelectionUnavailable, TouchHit, ExportTouch,
+            QuestionSelected, QuestionExhausted, VideoComplete,
             TimelineStopped, TimelineSkip, TimelineUnavailable, L2dComplete, EndingComplete, Jump
         }
 
@@ -52,6 +52,7 @@ namespace ArisStudio
             internal ScenarioAdvanceCause? PendingCause;
             internal int? PendingTarget;
             internal Action Detach;
+            internal Action TickInteraction;
             internal Action OnCommitted;
             internal bool SkipTransitionAnimation;
             internal bool TransitionUnavailable;
@@ -366,10 +367,9 @@ namespace ArisStudio
                 case ScenarioAdvanceOwner.Selection:
                     return cause == ScenarioAdvanceCause.Selection || cause == ScenarioAdvanceCause.SelectionUnavailable;
                 case ScenarioAdvanceOwner.Touch:
-                    return cause == ScenarioAdvanceCause.TouchHit || cause == ScenarioAdvanceCause.ExportTouch ||
-                           cause == ScenarioAdvanceCause.TouchUnavailable;
+                    return cause == ScenarioAdvanceCause.TouchHit || cause == ScenarioAdvanceCause.ExportTouch;
                 case ScenarioAdvanceOwner.Question:
-                    return cause == ScenarioAdvanceCause.QuestionSelected || cause == ScenarioAdvanceCause.QuestionUnavailable;
+                    return cause == ScenarioAdvanceCause.QuestionSelected || cause == ScenarioAdvanceCause.QuestionExhausted;
                 case ScenarioAdvanceOwner.Video: return cause == ScenarioAdvanceCause.VideoComplete;
                 case ScenarioAdvanceOwner.Timeline:
                     return cause == ScenarioAdvanceCause.TimelineStopped || cause == ScenarioAdvanceCause.TimelineSkip ||
@@ -441,6 +441,10 @@ namespace ArisStudio
             if (line == null || line.Executing || line.PendingCause.HasValue) return;
             switch (line.Owner)
             {
+                case ScenarioAdvanceOwner.Question:
+                case ScenarioAdvanceOwner.Touch:
+                    line.TickInteraction?.Invoke();
+                    break;
                 case ScenarioAdvanceOwner.Wait:
                     // Compare in the script duration's precision. For example, 24 frames
                     // at 30 fps must satisfy a wait parsed as the float 0.8.
@@ -543,18 +547,6 @@ namespace ArisStudio
                 }
             }, sourceLinePrefix);
             RegisterScenarioLineCleanup(token, transitionController.DetachCompletion);
-        }
-
-        private void CompleteUnavailableScenarioOwner()
-        {
-            var line = activeScenarioLine;
-            if (line == null) return;
-            switch (line.Owner)
-            {
-                case ScenarioAdvanceOwner.Touch: TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.TouchUnavailable); break;
-                case ScenarioAdvanceOwner.Question: TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.QuestionUnavailable); break;
-                case ScenarioAdvanceOwner.Timeline: TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.TimelineUnavailable); break;
-            }
         }
 
         internal void CancelVideoExportPlayback()

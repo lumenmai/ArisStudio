@@ -115,6 +115,20 @@ namespace Aris.Compiler
             var parts = new List<AsbPart>();
             string verb = ScenarioAdvanceRules.TryGetDelayedLeaf(line, out var leaf)
                 ? ScenarioAdvanceRules.Keyword(leaf) : string.Empty;
+            if (verb == "question" && CompiledQuestion.TryRead(line, out var question))
+            {
+                int offset = 0;
+                void Visible(TextSpan span)
+                {
+                    parts.Add(new AsbPart(line.Substring(offset, span.Start - offset), false));
+                    parts.Add(new AsbPart(line.Substring(span.Start, span.Length), true));
+                    offset = span.End;
+                }
+                Visible(question.Title);
+                foreach (var answer in question.Answers) Visible(answer.Text);
+                parts.Add(new AsbPart(line.Substring(offset), false));
+                return parts;
+            }
             int limit;
             switch (verb)
             {

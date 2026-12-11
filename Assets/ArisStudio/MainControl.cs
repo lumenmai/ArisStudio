@@ -1231,6 +1231,7 @@ namespace ArisStudio
                 currentScriptName = scriptName ?? string.Empty;
                 PreLoad(textsData, processed.ImplicitPreloadCommands, sourceLineMap);
                 scenarioLines = processed.ScenarioLines;
+                disabledSelections.Clear();
                 ScenarioScriptVersion++;
 
                 if (saveLastScript && !string.IsNullOrEmpty(scriptMemoryValue))
@@ -1441,6 +1442,7 @@ namespace ArisStudio
             end.Clear();
             selectButton.Initialize();
 
+            disabledSelections.Clear();
             targetList.Clear();
             bookmarkList.Clear();
             skipPopupTitle = string.Empty;
@@ -2085,13 +2087,16 @@ namespace ArisStudio
                         RunScenarioTransition(trimmed);
                         break;
 
-                    // These owners are used by the upcoming dedicated scene controls.
                     case "touch":
+                        ShowTouchZone(trimmed);
+                        break;
                     case "question":
+                        ShowQuestion(trimmed, fields);
+                        break;
                     case "timeline":
                     case "timelinens":
                         Debug.LogWarning($"{FormatCurrentSourceLinePrefix()}Unsupported scenario command: {l[0]}.");
-                        CompleteUnavailableScenarioOwner();
+                        TryCompleteScenarioLine(CurrentScenarioLineToken, ScenarioAdvanceCause.TimelineUnavailable);
                         break;
 
                     // Video

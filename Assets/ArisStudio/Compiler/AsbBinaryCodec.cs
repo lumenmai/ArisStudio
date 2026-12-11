@@ -237,6 +237,12 @@ namespace Aris.Compiler
                 for (int pc = 0; pc < pcs.Count; pc++)
                 {
                     int line = doc.Script.ExpandedToSourceLine[pc];
+                    // Older compilers emitted unchecked touch commands. Reject them before a player
+                    // enters a row whose hotspot can never be registered.
+                    var command = doc.Script.ExpandedLines[pc];
+                    if (ScenarioAdvanceRules.Keyword(command) == "touch")
+                        AsbWire.Check(ScriptPreprocessorCore.TryReadTouch(command, out _, out _, out _, out _),
+                            "Source line " + line + ": touch requires four finite numbers.");
                     foreach (var p in doc.Instructions[pc])
                     {
                         if (!p.Visible) continue;

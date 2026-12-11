@@ -157,6 +157,10 @@ internal static class NativeTests
             && failed.GetProperty("diagnostics")[0].GetProperty("severity").GetString() == "error", "failed compile excludes artifact");
         var delta = Call("diff", "i18nDiff", new { oldBase64 = data, newBase64 = data });
         Test.Equal(1, Int(delta, "unchangedCount"), "native diff");
+        var questionTree = Call("q", "parse", new { text = "question \"Q\":\n[9223372036854775807] \"A\" -> back\nend question", docVersion = 1 });
+        var answer = questionTree.GetProperty("nodes")[0].GetProperty("children")[0];
+        Test.Equal("QuestionOption", Str(answer, "kind"), "question CST");
+        Test.Equal("9223372036854775807", Str(answer, "groupId"), "lossless JS group ID");
         var tree = Call("p", "parse", request);
         Test.Equal(12, Int(tree, "docVersion"), "CST version");
         Test.Equal(profile, Str(tree, "profileId"), "CST profile");

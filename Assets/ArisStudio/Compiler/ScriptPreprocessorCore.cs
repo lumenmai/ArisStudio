@@ -7,7 +7,7 @@ using ArisStudio.Core;
 
 namespace Aris.Compiler
 {
-    public static class ScriptPreprocessorCore
+    public static partial class ScriptPreprocessorCore
     {
         private static readonly char[] PathSeparators = { '/', '\\' };
         private static readonly char[] WhitespaceSeparators = { ' ', '\t' };
@@ -247,11 +247,11 @@ namespace Aris.Compiler
                 {
                     if (activeChoice.NestedDepth > 0)
                     {
-                        if (TryParseChoiceOpener(line, out _, out _))
+                        if (IsSelectionBlockOpener(line))
                         {
                             activeChoice.NestedDepth++;
                         }
-                        else if (IsEndChoiceLine(line))
+                        else if (IsEndChoiceLine(line) || IsEndQuestion(line))
                         {
                             activeChoice.NestedDepth--;
                         }
@@ -272,7 +272,7 @@ namespace Aris.Compiler
                         continue;
                     }
 
-                    if (TryParseChoiceOpener(line, out _, out _))
+                    if (IsSelectionBlockOpener(line))
                     {
                         if (activeChoice.Options.Count > 0)
                         {
@@ -305,6 +305,18 @@ namespace Aris.Compiler
                     {
                         ctx.AddDiagnostic(sourceLine, "Warning", "Unexpected content inside 'choice' block before first option.");
                     }
+                    continue;
+                }
+
+                if (IsQuestionOpener(line))
+                {
+                    var branches = CompileQuestion(ctx, entries, ref i);
+                    branches?.Invoke();
+                    continue;
+                }
+                if (IsEndQuestion(line))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "Unexpected 'end question'.");
                     continue;
                 }
 
@@ -418,6 +430,7 @@ namespace Aris.Compiler
             var hasMedia = false;
             var hasTransition = false;
             var seconds = 0f;
+            Action questionBranches = null;
             var transitionIndex = FindStagedTransition(entries, opener);
             ScenarioTransitionTiming? transition = null;
             if (transitionIndex >= 0)
@@ -494,7 +507,11 @@ namespace Aris.Compiler
                 }
 
                 var first = ctx.Result.ExpandedLines.Count;
-                ExpandAndEmitLine(ctx, line, entry.SourceLine);
+                Action branches = null;
+                if (IsQuestionOpener(line))
+                    branches = CompileQuestion(ctx, entries, ref i);
+                else
+                    ExpandAndEmitLine(ctx, line, entry.SourceLine);
                 var valid = true;
                 var nextManual = hasManual;
                 var nextText = hasText;
@@ -557,6 +574,7 @@ namespace Aris.Compiler
                     ctx.Result.ScenarioLines.RemoveRange(first, count);
                     continue;
                 }
+                if (branches != null) questionBranches = branches;
                 hasManual = nextManual;
                 hasText = nextText;
                 hasInteraction = nextInteraction;
@@ -569,6 +587,7 @@ namespace Aris.Compiler
             if (transition.HasValue) ctx.EmitLine("transition __reveal", entries[transitionIndex].SourceLine);
             if (ctx.Result.ExpandedLines.Count == start) ctx.EmitLine(string.Empty, sourceStart);
             SetScenarioLineRange(ctx, start, sourceStart, entries[Math.Min(i, entries.Count - 1)].SourceLine, seconds, transition);
+            questionBranches?.Invoke();
             return i;
         }
 
@@ -666,6 +685,16 @@ namespace Aris.Compiler
                     if (depth == 0) break;
                     depth--;
                 }
+                else if (IsQuestionOpener(line))
+                {
+                    int nested = 1;
+                    while (i + 1 < entries.Count && nested > 0)
+                    {
+                        var inner = entries[++i].Text;
+                        if (IsQuestionOpener(inner)) nested++;
+                        else if (IsEndQuestion(inner)) nested--;
+                    }
+                }
                 else if (depth == 0 && IsStagedTransition(line)) return i;
             }
             return -1;
@@ -683,6 +712,17 @@ namespace Aris.Compiler
                 return;
             }
 
+            if (StartsWithKeyword(line, "touch"))
+            {
+                if (TryReadTouch(line, out _, out _, out _, out _)) ctx.EmitLine(line, sourceLine);
+                else ctx.AddDiagnostic(sourceLine, "Error", "Expected touch <x> <y> <w> <h> with four finite numbers.");
+                return;
+            }
+            if (StartsWithKeyword(line, "question"))
+            {
+                ctx.AddDiagnostic(sourceLine, "Error", "Expected a quoted question title and a trailing colon.");
+                return;
+            }
             var outLines = new List<string>(4);
             ExpandSingleLine(ctx, line, sourceLine, outLines);
             for (var i = 0; i < outLines.Count; i++)

@@ -26,7 +26,7 @@ namespace Aris.Compiler
     public enum CstNodeKind
     {
         Blank, Comment, Load, CharDecl, Dialogue, Narrator, Subtitle, Audio, Transition,
-        TextSetting, Flow, BeatBlock, ChoiceBlock, ChoiceOption, EndMarker, Command
+        TextSetting, Flow, BeatBlock, ChoiceBlock, ChoiceOption, EndMarker, Command, Touch, QuestionBlock, QuestionOption
     }
 
     public sealed class ScriptCstNode
@@ -34,6 +34,8 @@ namespace Aris.Compiler
         private readonly string source;
         private List<ScriptCstNode> children;
         public CstNodeKind Kind { get; }
+        public long? GroupId { get; internal set; }
+        internal int OptionCount { get; set; }
         public TextSpan FullSpan { get; private set; }
         public TextSpan ContentSpan { get; private set; }
         public int StartLine { get; }
@@ -126,18 +128,25 @@ namespace Aris.Compiler
                 bool endChoice = ScriptPreprocessorCore.IsEndChoiceLine(body);
                 if ((option || endChoice) && parents.Count > 0 && parents.Peek().Kind == CstNodeKind.ChoiceOption)
                     parents.Pop().Finish();
+                bool questionOption = ScriptPreprocessorCore.IsQuestionOptionHeader(body);
+                bool endQuestion = ScriptPreprocessorCore.IsEndQuestion(body);
+                if ((questionOption || endQuestion) && parents.Count > 0 && parents.Peek().Kind == CstNodeKind.QuestionOption)
+                    parents.Pop().Finish();
                 var parent = parents.Count == 0 ? null : parents.Peek();
                 if (option && parent?.Kind == CstNodeKind.ChoiceBlock) kind = CstNodeKind.ChoiceOption;
-                bool close = (endChoice && parent?.Kind == CstNodeKind.ChoiceBlock) ||
+                if (questionOption && parent?.Kind == CstNodeKind.QuestionBlock) kind = CstNodeKind.QuestionOption;
+                bool close = (endQuestion && parent?.Kind == CstNodeKind.QuestionBlock) || (endChoice && parent?.Kind == CstNodeKind.ChoiceBlock) ||
                     (ScriptPreprocessorCore.IsEndBeat(body) && parent?.Kind == CstNodeKind.BeatBlock);
 
                 var node = new ScriptCstNode(kind, source, lines.Count + 1, parents.Count - (close ? 1 : 0),
                     TextSpan.Between(start, end), TextSpan.Between(left, right), TextSpan.Between(eol, end), unclosed);
+                if (kind == CstNodeKind.QuestionOption)
+                    node.GroupId = ScriptPreprocessorCore.QuestionGroup(body, ++parent.OptionCount);
                 if (parent == null) roots.Add(node);
                 else parent.Add(node);
                 lines.Add(node);
                 if (close) parents.Pop().Finish();
-                else if (kind == CstNodeKind.BeatBlock || kind == CstNodeKind.ChoiceBlock || kind == CstNodeKind.ChoiceOption)
+                else if (kind == CstNodeKind.QuestionBlock || kind == CstNodeKind.QuestionOption || kind == CstNodeKind.BeatBlock || kind == CstNodeKind.ChoiceBlock || kind == CstNodeKind.ChoiceOption)
                     parents.Push(node);
                 start = end;
             }
@@ -162,6 +171,8 @@ namespace Aris.Compiler
             if (body.Length == 0) return CstNodeKind.Blank;
             if (body.StartsWith("//", StringComparison.Ordinal)) return CstNodeKind.Comment;
             if (body.Equals("beat:", StringComparison.OrdinalIgnoreCase)) return CstNodeKind.BeatBlock;
+            if (ScriptPreprocessorCore.IsQuestionOpener(body)) return CstNodeKind.QuestionBlock;
+            if (ScriptPreprocessorCore.IsEndQuestion(body)) return CstNodeKind.EndMarker;
             if (ScriptPreprocessorCore.TryParseChoiceOpener(body, out _, out _)) return CstNodeKind.ChoiceBlock;
             if (ScriptPreprocessorCore.IsEndBeat(body) || ScriptPreprocessorCore.IsEndChoiceLine(body))
                 return CstNodeKind.EndMarker;
@@ -171,6 +182,7 @@ namespace Aris.Compiler
                     ? CstNodeKind.Narrator : CstNodeKind.Dialogue;
             switch (ScenarioAdvanceRules.Keyword(body))
             {
+                case "touch": return CstNodeKind.Touch;
                 case "load": return CstNodeKind.Load;
                 case "char": return CstNodeKind.CharDecl;
                 case "say": case "sensei": case "t": case "txt": case "tc": case "th": return CstNodeKind.Dialogue;
