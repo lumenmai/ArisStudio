@@ -35,7 +35,7 @@ namespace ArisStudio
             return CompilerFingerprint.Hex(CompilerFingerprint.Hash(writer =>
             {
                 // Bump the capability version when the staged-transition alias or direction rules change.
-                CompilerFingerprint.WriteString(writer, "aris.staged-transitions/v1");
+                CompilerFingerprint.WriteString(writer, CompilerFingerprint.StagedTransitionVersion);
                 writer.Write(tableDigest.Length);
                 writer.Write(tableDigest);
             }));

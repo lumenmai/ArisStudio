@@ -4,7 +4,7 @@ namespace Aris.Compiler.Tests;
 
 internal static class CatalogTests
 {
-    internal const string Profile = "69b54b61c55857c873d0ed209d998685bd4e966b77cf92524239aeab71d35258";
+    internal const string Profile = "cb543ff9a26b6e79d71dacf18a7abd2258fb5470912509365d61492a553759db";
     internal const string Empty = "d8e0b4fb6f2cce8af597f26cbbcd496aec0d1dddb0ebaa9b0037dc0e3db73fc7";
 
     public static void Run(string root, Generation disk)
@@ -41,9 +41,24 @@ internal static class CatalogTests
             foreach (var prefix in new[] { "", "UI_FX_" })
                 foreach (var suffix in new[] { "", "_iN", "_oUt" })
                     Test.Require(disk.Capabilities.SupportsStagedTransition(prefix + family + suffix), prefix + family + suffix);
-        foreach (var invalid in new[] { "UI_FX_fade", "fade_white_in", "timepass_in_out", "unknown", "bgoverlap" })
+        foreach (var invalid in new[] { "UI_FX_fade", "fade_white_in", "timepass_in_out", "unknown", "bgoverlap_out", "UI_FX_bgoverlap" })
             Test.Require(!disk.Capabilities.SupportsStagedTransition(invalid), invalid);
         Test.Require(disk.Capabilities.SupportsStagedTransition("FADE") && disk.Capabilities.SupportsStagedTransition("Fade_White"), "fades");
+        Test.Require(disk.Capabilities.SupportsStagedTransition("BgOverlap"), "bare bgoverlap");
+        var overlaps = disk.Capabilities.Rows.Where(row => row.TransitionOut == "bgoverlap").ToArray();
+        Test.Equal(15, overlaps.Length, "official overlap rows");
+        foreach (var row in overlaps)
+        {
+            var id = row.Name.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var match = disk.Capabilities.LookupOfficialTransition(id);
+            Test.Equal(TransitionStatus.Found, match.Status, id);
+            Test.Equal(TransitionPhase.None, match.FailedPhase, id);
+            Test.Equal("bgoverlap", match.CoverType, id);
+            Test.Equal("bgoverlap", match.RevealType, id);
+            Test.Equal(row.TransitionOutDuration / 1000f, match.CoverSeconds, id);
+            Test.Equal(0.001f, match.RevealSeconds, id);
+        }
+        Console.WriteLine("All 15 official background overlaps passed.");
         Console.WriteLine($"Catalog vectors, aliases, file URI, HTTP, index and custom overlay passed. Snapshot {disk.Ids.SnapshotId}");
     }
 }

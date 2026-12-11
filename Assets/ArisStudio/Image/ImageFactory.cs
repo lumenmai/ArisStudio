@@ -31,6 +31,9 @@ namespace ArisStudio.Image
         private bool bgShowing, bgHiding;
 
         private RawImage bgOverlayImage;
+        private RawImage stagedOverlap;
+        private Material stagedOverlapMaterial;
+        private readonly Dictionary<string, object> backgroundLoads = new Dictionary<string, object>();
         private Texture2D bgCrossfadeTargetTexture;
         private Coroutine bgCrossfadeCoroutine;
         private Coroutine bgScaleCoroutine;
@@ -224,6 +227,9 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
+            ClearStagedOverlap();
+            if (stagedOverlap != null) Destroy(stagedOverlap.gameObject);
+            if (stagedOverlapMaterial != null) Destroy(stagedOverlapMaterial);
             StopAllCoroutines();
             bgCrossfadeCoroutine = null;
             bgScaleCoroutine = null;
@@ -309,6 +315,8 @@ namespace ArisStudio.Image
 
         public void Initialize()
         {
+            backgroundLoads.Clear();
+            ClearStagedOverlap();
             StopAllCoroutines();
             bgCrossfadeCoroutine = null;
             bgScaleCoroutine = null;
@@ -389,6 +397,7 @@ namespace ArisStudio.Image
             {
                 bgOverlayImage.material = bgFilterMaterial;
             }
+            SyncStagedOverlapMaterial();
         }
 
         public void ResetBgFilterState()
@@ -398,6 +407,7 @@ namespace ArisStudio.Image
             bgFilterMaterial.SetFloat(BgSepiaProp, 0f);
             bgFilterMaterial.SetFloat(BgBlurProp, 0f);
             bgFilterMaterial.SetColor(BgTintColorProp, new Color(1f, 0f, 0f, 0f));
+            SyncStagedOverlapMaterial();
         }
 
         private void EnsureBgFilterMaterial()
@@ -452,7 +462,25 @@ namespace ArisStudio.Image
 
         public void LoadBackground(string nameId, string bgName)
         {
-            StartCoroutine(LoadImage(nameId, bgName, "Background"));
+            if (string.IsNullOrEmpty(nameId)) return;
+            var request = new object();
+            backgroundLoads[nameId] = request;
+            StartCoroutine(LoadBackgroundRequest(nameId, bgName, request));
+        }
+
+        internal bool IsBackgroundLoading(string id) => id != null && backgroundLoads.ContainsKey(id);
+
+        private IEnumerator LoadBackgroundRequest(string id, string name, object request)
+        {
+            try
+            {
+                yield return LoadImage(id, name, "Background", request);
+            }
+            finally
+            {
+                if (backgroundLoads.TryGetValue(id, out var current) && current == request)
+                    backgroundLoads.Remove(id);
+            }
         }
 
         public void LoadCover(string nameId, string coverName)
@@ -461,7 +489,7 @@ namespace ArisStudio.Image
         }
 
 
-        private IEnumerator LoadImage(string nameId, string imageName, string imageType)
+        private IEnumerator LoadImage(string nameId, string imageName, string imageType, object request = null)
         {
             if (string.IsNullOrWhiteSpace(nameId) || string.IsNullOrWhiteSpace(imageName))
             {
@@ -489,7 +517,10 @@ namespace ArisStudio.Image
             byte[] imageData;
             using (var www = UnityWebRequest.Get(resolvedUri))
             {
+                if (isBackground) www.timeout = 30;
                 yield return www.SendWebRequest();
+                if (isBackground && (!backgroundLoads.TryGetValue(nameId, out var current) || current != request))
+                    yield break;
 
                 if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion))
                 {
@@ -587,7 +618,7 @@ namespace ArisStudio.Image
 
         public void ImageCommand(string imageCommand)
         {
-            var l = imageCommand.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var l = CommandTokenizer.SplitValues(imageCommand);
             if (l.Length < 2) return;
 
             switch (l[0])
@@ -782,6 +813,56 @@ namespace ArisStudio.Image
             }
         }
 
+        internal void DrawStagedOverlap(Texture2D target, float alpha)
+        {
+            if (target == null || backgroundImage == null)
+            {
+                ClearStagedOverlap();
+                return;
+            }
+            if (stagedOverlap == null)
+            {
+                var go = new GameObject("BG_ImageOverlap", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+                go.layer = backgroundImage.gameObject.layer;
+                go.transform.SetParent(backgroundImage.rectTransform, false);
+                stagedOverlap = go.GetComponent<RawImage>();
+                stagedOverlap.raycastTarget = false;
+                var rect = stagedOverlap.rectTransform;
+                rect.anchorMin = rect.anchorMax = rect.pivot = backgroundImage.rectTransform.pivot;
+                rect.anchoredPosition = Vector2.zero;
+            }
+            if (stagedOverlap.texture != target)
+            {
+                stagedOverlap.texture = target;
+                stagedOverlap.rectTransform.sizeDelta = ComputeBgAspectFillSize(target.width, target.height);
+                stagedOverlap.uvRect = backgroundImage.uvRect;
+                SyncStagedOverlapMaterial();
+            }
+            stagedOverlap.color = new Color(1f, 1f, 1f, alpha);
+            stagedOverlap.gameObject.SetActive(true);
+        }
+
+        // Draw above a live Spine background (transparent queue), below the portrait slots.
+        private void SyncStagedOverlapMaterial()
+        {
+            if (stagedOverlap == null || stagedOverlap.texture == null) return;
+            var source = backgroundImage.material;
+            if (stagedOverlapMaterial == null)
+                stagedOverlapMaterial = new Material(source) { hideFlags = HideFlags.HideAndDontSave };
+            if (stagedOverlapMaterial.shader != source.shader) stagedOverlapMaterial.shader = source.shader;
+            stagedOverlapMaterial.CopyPropertiesFromMaterial(source);
+            stagedOverlapMaterial.renderQueue = 3080;
+            stagedOverlap.material = stagedOverlapMaterial;
+        }
+
+        internal void ClearStagedOverlap()
+        {
+            if (stagedOverlap == null || !stagedOverlap.gameObject.activeSelf) return;
+            stagedOverlap.color = Color.clear;
+            stagedOverlap.texture = null;
+            stagedOverlap.gameObject.SetActive(false);
+        }
+
         private void EnsureBgOverlay()
         {
             if (bgOverlayImage != null || backgroundImage == null) return;
@@ -935,6 +1016,8 @@ namespace ArisStudio.Image
             {
                 backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(backgroundImage.texture.width, backgroundImage.texture.height);
             }
+            if (stagedOverlap != null && stagedOverlap.texture != null)
+                stagedOverlap.rectTransform.sizeDelta = ComputeBgAspectFillSize(stagedOverlap.texture.width, stagedOverlap.texture.height);
             if (bgOverlayImage != null && bgOverlayImage.gameObject.activeSelf && bgOverlayImage.texture != null)
             {
                 bgOverlayImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgOverlayImage.texture.width, bgOverlayImage.texture.height);

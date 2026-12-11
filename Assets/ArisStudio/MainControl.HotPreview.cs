@@ -446,7 +446,7 @@ namespace ArisStudio
                 if (tokens.Length >= 3)
                 {
                     bgSprFactory?.HideActiveAllL2d();
-                    imageFactory?.ImageCommand($"bg change {tokens[2]}");
+                    imageFactory?.ImageCommand($"bg change `{tokens[2]}`");
                     imageFactory?.ImageCommand("bg showD");
                 }
             }

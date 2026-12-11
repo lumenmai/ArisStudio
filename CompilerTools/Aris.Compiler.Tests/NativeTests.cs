@@ -228,10 +228,13 @@ internal static class NativeTests
         Test.Equal("HorSwipe_M_In", Str(t, "revealType"), "reveal");
         Test.Equal(1f, t.GetProperty("coverSeconds").GetSingle(), "cover timing");
         Test.Equal(1f, t.GetProperty("revealSeconds").GetSingle(), "reveal timing");
-        var fail = Call("t", "lookupOfficialTransition", new { idToken = "375948222" });
-        Test.Equal("BackgroundOverlap", Str(fail, "status"), "transition failure");
-        Test.Equal("Out", Str(fail, "failedPhase"), "first failed phase");
-        Test.Equal("bgoverlap", Str(fail, "failedType"), "failed type");
+        var overlap = Call("t", "lookupOfficialTransition", new { idToken = "375948222" });
+        Test.Equal("Found", Str(overlap, "status"), "overlap lookup");
+        Test.Equal("None", Str(overlap, "failedPhase"), "overlap phase");
+        Test.Equal("bgoverlap", Str(overlap, "coverType"), "overlap cover");
+        Test.Equal("bgoverlap", Str(overlap, "revealType"), "overlap reveal");
+        Test.Equal(.2f, overlap.GetProperty("coverSeconds").GetSingle(), "overlap cover seconds");
+        Test.Equal(.001f, overlap.GetProperty("revealSeconds").GetSingle(), "overlap reveal seconds");
         Test.Equal("UnknownId", Str(Call("t", "lookupTransition", new { idToken = "0350225828" }), "status"), "leading zero");
         Test.Require(Call("t", "lookupTransition", new { type = "UI_FX_swipem_out" }).GetProperty("supported").GetBoolean(), "alias");
         foreach (var id in new[] { 21, 10001, 999999 })

@@ -55,7 +55,7 @@ internal sealed class CliEngineCapabilities : IEngineCapabilities
         TableDigest = Hex(digest);
         ProfileId = Hex(Hash(writer =>
         {
-            WriteString(writer, "aris.staged-transitions/v1");
+            WriteString(writer, StagedTransitionVersion);
             writer.Write(digest.Length);
             writer.Write(digest);
         }));
@@ -69,7 +69,8 @@ internal sealed class CliEngineCapabilities : IEngineCapabilities
 
     public bool SupportsStagedTransition(string type)
     {
-        if (string.Equals(type, "fade", StringComparison.OrdinalIgnoreCase) ||
+        if (string.Equals(type, "bgoverlap", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(type, "fade", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(type, "fade_white", StringComparison.OrdinalIgnoreCase)) return true;
         if (string.IsNullOrEmpty(type)) return false;
         var key = type.ToLowerInvariant();

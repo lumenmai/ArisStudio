@@ -1,4 +1,7 @@
 using System;
+using System.Globalization;
+using ArisStudio.Core;
+using ArisStudio.ScreenEffect;
 using ArisStudio.Spr;
 using UnityEngine;
 
@@ -54,6 +57,11 @@ namespace ArisStudio
             internal bool TransitionUnavailable;
             internal int CoveredFrame;
             internal double CoveredAt;
+            internal string OverlapId;
+            internal Texture2D OverlapTexture;
+            internal bool PreparingOverlap;
+            internal int OverlapStaticCommand = -1;
+            internal double CoverStartedAt;
         }
 
         private ScenarioLineInfo[] scenarioLines = Array.Empty<ScenarioLineInfo>();
@@ -114,6 +122,13 @@ namespace ArisStudio
                 NextCommand = info.Start,
                 StandalonePreview = standalonePreview
             };
+            line.CoverStartedAt = line.EnteredAt;
+            if (info.Transition is ScenarioTransitionTiming phases &&
+                (TransitionController.IsBackgroundOverlap(phases.CoverType) || TransitionController.IsBackgroundOverlap(phases.RevealType)))
+            {
+                FindOverlapTarget(line);
+                line.PreparingOverlap = true;
+            }
             activeScenarioLine = line;
             if (info.Transition.HasValue) currentSourceLineNumber = info.SourceStart;
             autoAdvanceAt = null;
@@ -158,6 +173,62 @@ namespace ArisStudio
             return executed;
         }
 
+        // An official record carries one BGName. Multiple replacements or an author's
+        // independent fade have no single target. Execute them in source order at handover.
+        private void FindOverlapTarget(ActiveScenarioLine line)
+        {
+            for (var i = line.Info.Start + 1; i < line.Info.End - 1; i++)
+            {
+                var t = CommandTokenizer.SplitValues(textsData[i]);
+                if (t.Length < 2) continue;
+                string target;
+                var isStatic = false;
+                var spine = t[0] == "spinebg" ? 1 : t[0] == "bg" && t[1] == "spine" ? 2 : -1;
+                if (spine >= 0)
+                {
+                    if (t.Length <= spine || t[spine] == "anims" || t[spine] == "anim") continue;
+                    var id = t[spine] == "show" ? spine + 1 : spine;
+                    target = t[spine] != "hide" && t.Length > id ? t[id] : null;
+                }
+                else if (t[0] == "bg")
+                {
+                    switch (t[1])
+                    {
+                        case "set":
+                        case "change":
+                            isStatic = t.Length == 3 || (t.Length == 4 &&
+                                float.TryParse(t[3], NumberStyles.Float,
+                                    CultureInfo.InvariantCulture, out var seconds) && seconds == 0f);
+                            target = isStatic ? t[2] : null;
+                            break;
+                        case "crossfade": case "fade": case "show": case "hide": case "showD": case "hideD":
+                            target = null;
+                            break;
+                        default: continue;
+                    }
+                }
+                else if ((t[0] == "l2d" || t[0] == "bgs") && (t[1] == "show" || t[1] == "hide" || t[1] == "start"))
+                    target = null;
+                else continue;
+
+                if (target == null || line.OverlapId != null)
+                {
+                    line.OverlapId = null;
+                    line.OverlapStaticCommand = -1;
+                    return;
+                }
+                line.OverlapId = target;
+                if (isStatic) line.OverlapStaticCommand = i;
+            }
+        }
+
+        private void SuppressOverlapDialogue()
+        {
+            SetTextAreaVisibleImmediate(false);
+            subtitleOverlay?.Clear();
+            selectButton?.Initialize();
+        }
+
         private int ExecuteStagedTransition(ActiveScenarioLine line, ScenarioTransitionTiming timing)
         {
             var frame = ScenarioFrame;
@@ -165,10 +236,18 @@ namespace ArisStudio
             var revealIndex = line.Info.End - 1;
             if (line.NextCommand == line.Info.Start)
             {
-                var progress = TransitionProgress(now - line.EnteredAt, timing.CoverSeconds, line.SkipTransitionAnimation);
+                if (line.PreparingOverlap)
+                {
+                    if (imageFactory != null && imageFactory.IsBackgroundLoading(line.OverlapId)) return 0;
+                    imageFactory?.TryGetBackgroundTexture(line.OverlapId, out line.OverlapTexture);
+                    line.CoverStartedAt = now;
+                    line.PreparingOverlap = false;
+                    if (TransitionController.IsBackgroundOverlap(timing.CoverType)) SuppressOverlapDialogue();
+                }
+                var progress = TransitionProgress(now - line.CoverStartedAt, timing.CoverSeconds, line.SkipTransitionAnimation);
                 line.TransitionUnavailable |= transitionController == null ||
-                    !transitionController.DrawStagedTransition(timing.CoverType, false, progress);
-                if (progress < 1f) return 0;
+                    !transitionController.DrawStagedTransition(timing.CoverType, false, Mathf.Clamp01(progress), line.OverlapTexture);
+                if (!PhaseFinished(progress, timing.CoverType, timing.CoverSeconds, line.SkipTransitionAnimation)) return 0;
 
                 // Wait before dispatching any stage changes, so a skipped-to BGM that is
                 // still loading cannot split the batch across two covered frames.
@@ -184,10 +263,22 @@ namespace ArisStudio
                 while (line.NextCommand < revealIndex && activeScenarioLine == line)
                 {
                     runLineNumber = line.NextCommand++;
-                    ExecuteScenarioCommand(textsData[runLineNumber].Trim(), portrait: line.PortraitAt(runLineNumber));
+                    var command = runLineNumber == line.OverlapStaticCommand
+                        ? $"bg set `{line.OverlapId}` 0" : textsData[runLineNumber].Trim();
+                    ExecuteScenarioCommand(command, portrait: line.PortraitAt(runLineNumber));
                 }
                 if (activeScenarioLine == line)
                 {
+                    if (TransitionController.IsBackgroundOverlap(timing.CoverType) &&
+                        TransitionController.IsBackgroundOverlap(timing.RevealType))
+                        imageFactory?.ClearStagedOverlap();
+                    if (TransitionController.IsBackgroundOverlap(timing.RevealType))
+                    {
+                        SuppressOverlapDialogue();
+                        imageFactory?.TryGetBackgroundTexture(line.OverlapId, out line.OverlapTexture);
+                        line.TransitionUnavailable |= transitionController == null ||
+                            !transitionController.DrawStagedTransition(timing.RevealType, true, 0f, line.OverlapTexture);
+                    }
                     currentSourceLineNumber = line.Info.SourceStart;
                     if (line.StandalonePreview) sprFactory?.TracePreviewQueues(line.Info.SourceStart);
                     Debug.Log($"[ScenarioTransition] L{line.Info.SourceStart} session={line.Token.Session} " +
@@ -200,14 +291,17 @@ namespace ArisStudio
             // The frame that dispatches the batch always renders fully covered, even
             // when either duration is zero or playback is fast-forwarded.
             if (frame == line.CoveredFrame) return 0;
+            if (TransitionController.IsBackgroundOverlap(timing.CoverType) && !TransitionController.IsBackgroundOverlap(timing.RevealType))
+                imageFactory?.ClearStagedOverlap();
             var reveal = TransitionProgress(now - line.CoveredAt, timing.RevealSeconds, line.SkipTransitionAnimation);
-            if (reveal < 1f)
+            if (!PhaseFinished(reveal, timing.RevealType, timing.RevealSeconds, line.SkipTransitionAnimation))
             {
                 line.TransitionUnavailable |= transitionController == null ||
-                    !transitionController.DrawStagedTransition(timing.RevealType, true, reveal);
+                    !transitionController.DrawStagedTransition(timing.RevealType, true, Mathf.Clamp01(reveal), line.OverlapTexture);
                 return 0;
             }
 
+            transitionController?.ClearStagedTransition();
             line.NextCommand = runLineNumber = line.Info.End;
             line.Executing = false;
             TryCompleteScenarioLine(line.Token, line.TransitionUnavailable
@@ -216,7 +310,11 @@ namespace ArisStudio
         }
 
         private static float TransitionProgress(double elapsed, float duration, bool skip) =>
-            skip || duration == 0f ? 1f : Mathf.Clamp01((float)elapsed / duration);
+            skip || duration == 0f ? 1f : (float)elapsed / duration;
+
+        // NGUI Once samples the endpoint at factor == 1 and completes on the next update.
+        private static bool PhaseFinished(float factor, string type, float duration, bool skip) =>
+            skip || duration == 0f || (TransitionController.IsBackgroundOverlap(type) ? factor > 1f : factor >= 1f);
 
         internal bool RegisterScenarioLineCleanup(ScenarioLineToken token, Action detach)
         {

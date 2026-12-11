@@ -582,7 +582,8 @@ namespace Aris.Compiler
             var args = SplitTransition(line);
             if (args.Length < 2) return false;
             if (IsOfficialTransitionId(args[1])) return true;
-            if (args[1].Equals("fade", StringComparison.OrdinalIgnoreCase) ||
+            if (args[1].Equals("bgoverlap", StringComparison.OrdinalIgnoreCase) ||
+                args[1].Equals("fade", StringComparison.OrdinalIgnoreCase) ||
                 args[1].Equals("fade_white", StringComparison.OrdinalIgnoreCase)) return true;
             return args.Length >= 4 && IsTransitionNumber(args[2]) && IsTransitionNumber(args[3]);
         }

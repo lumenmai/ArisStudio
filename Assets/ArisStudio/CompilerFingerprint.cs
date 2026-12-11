@@ -8,6 +8,8 @@ namespace ArisStudio
     // BinaryWriter encodes integers and binary32 in little-endian order.
     internal static class CompilerFingerprint
     {
+        internal const string StagedTransitionVersion = "aris.staged-transitions/v2";
+
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         internal static void WriteString(BinaryWriter writer, string value)

@@ -45,11 +45,10 @@ namespace Aris.Compiler
                 if (effect.StartsWith("UI_FX_", StringComparison.OrdinalIgnoreCase))
                     effect = effect.Substring("UI_FX_".Length);
             }
-            if (effect.StartsWith("bgoverlap", StringComparison.OrdinalIgnoreCase))
-                return Failure(TransitionStatus.BackgroundOverlap, phase, effect);
-            if (!capabilities.SupportsStagedTransition(effect))
-                return Failure(TransitionStatus.UnsupportedType, phase, effect);
-            return null;
+            if (capabilities.SupportsStagedTransition(effect)) return null;
+            var status = effect.StartsWith("bgoverlap", StringComparison.OrdinalIgnoreCase)
+                ? TransitionStatus.BackgroundOverlap : TransitionStatus.UnsupportedType;
+            return Failure(status, phase, effect);
         }
     }
 }

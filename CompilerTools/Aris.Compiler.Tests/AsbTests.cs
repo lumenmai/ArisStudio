@@ -54,6 +54,13 @@ internal static class AsbTests
 
         byte[] Emit(string text) => AsbBinaryCodec.Write(Encoding.UTF8.GetBytes(text), g.Ids.ProfileId,
             g.Ids.SnapshotId, ScriptPreprocessorCore.ProcessDetailed(text.Split('\n'), g.Capabilities, g.Catalog, g.Resolver));
+        foreach (var transition in new[] { "375948222", "bgoverlap 0.2 0.001" })
+        {
+            var beat = AsbBinaryCodec.Read(Emit($"beat:\ntransition {transition}\nbg set B 0\nend beat")).Script;
+            Test.Require(beat.ExpandedLines.Take(3).SequenceEqual(new[] { "transition __cover", "bg set B 0", "transition __reveal" })
+                && beat.ScenarioLines[0].Transition is { CoverType: "bgoverlap", RevealType: "bgoverlap",
+                    CoverSeconds: .2f, RevealSeconds: .001f }, "overlap ASB " + transition);
+        }
         var bytes = Emit("text lang zh\nstm 100 smooth 64 \"你[wa:300]好\"\nstm 120 instant 46 \"你[wa:700]好\"\nbanner \"A#tr:a\"\nbutton \"走\" \"target_1\"");
         var doc = AsbBinaryCodec.Read(bytes);
         Test.Equal(3, doc.Strings.Count, "only visible operands enter STRT");
