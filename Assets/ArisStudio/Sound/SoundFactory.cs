@@ -1048,9 +1048,12 @@ namespace ArisStudio.Sound
         private static bool TryResolveBgmLoopById(OfficialBgmEntry entry, AudioClip clip, out BgmLoopRange range)
         {
             range = default;
-            if (clip == null || entry.LoopEndTime <= entry.LoopStartTime) return false;
+            if (clip == null) return false;
 
             var endSec = Mathf.Min(entry.LoopEndTime, clip.length);
+            if (entry.LoopStartTime > 0f && entry.LoopEndTime <= 0f &&
+                clip.length - entry.LoopStartTime >= 1f)
+                endSec = clip.length;
             if (entry.LoopEndTime > clip.length + 0.5f)
             {
                 Debug.LogWarning(FormattableString.Invariant(
