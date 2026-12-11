@@ -207,6 +207,9 @@ namespace ArisStudio
 
         private void Start()
         {
+#if UNITY_STANDALONE_WIN
+            gameObject.AddComponent<OfficialCursorController>();
+#endif
             sprFactory = GetComponent<SprFactory>();
             imageFactory = GetComponent<ImageFactory>();
             soundFactory = GetComponent<SoundFactory>();
