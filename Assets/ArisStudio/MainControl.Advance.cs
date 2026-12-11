@@ -235,6 +235,10 @@ namespace ArisStudio
             var frame = ScenarioFrame;
             var now = ScenarioClock;
             var revealIndex = line.Info.End - 1;
+            // The table supplies distinct Out/In prefab names for HorSwipe_M. An authored
+            // two-duration beat repeats one type and stretches its animation to those durations.
+            float? ParticleAge(double elapsed) =>
+                string.Equals(timing.CoverType, timing.RevealType, StringComparison.OrdinalIgnoreCase) ? (float?)null : (float)elapsed;
             if (line.NextCommand == line.Info.Start)
             {
                 if (line.PreparingOverlap)
@@ -245,9 +249,10 @@ namespace ArisStudio
                     line.PreparingOverlap = false;
                     if (TransitionController.IsBackgroundOverlap(timing.CoverType)) SuppressOverlapDialogue();
                 }
-                var progress = TransitionProgress(now - line.CoverStartedAt, timing.CoverSeconds, line.SkipTransitionAnimation);
+                var elapsed = now - line.CoverStartedAt;
+                var progress = TransitionProgress(elapsed, timing.CoverSeconds, line.SkipTransitionAnimation);
                 line.TransitionUnavailable |= transitionController == null ||
-                    !transitionController.DrawStagedTransition(timing.CoverType, false, Mathf.Clamp01(progress), line.OverlapTexture);
+                    !transitionController.DrawStagedTransition(timing.CoverType, false, Mathf.Clamp01(progress), ParticleAge(elapsed), line.OverlapTexture);
                 if (!PhaseFinished(progress, timing.CoverType, timing.CoverSeconds, line.SkipTransitionAnimation)) return 0;
 
                 // Wait before dispatching any stage changes, so a skipped-to BGM that is
@@ -278,7 +283,7 @@ namespace ArisStudio
                         SuppressOverlapDialogue();
                         imageFactory?.TryGetBackgroundTexture(line.OverlapId, out line.OverlapTexture);
                         line.TransitionUnavailable |= transitionController == null ||
-                            !transitionController.DrawStagedTransition(timing.RevealType, true, 0f, line.OverlapTexture);
+                            !transitionController.DrawStagedTransition(timing.RevealType, true, 0f, 0f, line.OverlapTexture);
                     }
                     currentSourceLineNumber = line.Info.SourceStart;
                     if (line.StandalonePreview) sprFactory?.TracePreviewQueues(line.Info.SourceStart);
@@ -294,11 +299,12 @@ namespace ArisStudio
             if (frame == line.CoveredFrame) return 0;
             if (TransitionController.IsBackgroundOverlap(timing.CoverType) && !TransitionController.IsBackgroundOverlap(timing.RevealType))
                 imageFactory?.ClearStagedOverlap();
-            var reveal = TransitionProgress(now - line.CoveredAt, timing.RevealSeconds, line.SkipTransitionAnimation);
+            var revealElapsed = now - line.CoveredAt;
+            var reveal = TransitionProgress(revealElapsed, timing.RevealSeconds, line.SkipTransitionAnimation);
             if (!PhaseFinished(reveal, timing.RevealType, timing.RevealSeconds, line.SkipTransitionAnimation))
             {
                 line.TransitionUnavailable |= transitionController == null ||
-                    !transitionController.DrawStagedTransition(timing.RevealType, true, Mathf.Clamp01(reveal), line.OverlapTexture);
+                    !transitionController.DrawStagedTransition(timing.RevealType, true, Mathf.Clamp01(reveal), ParticleAge(revealElapsed), line.OverlapTexture);
                 return 0;
             }
 
