@@ -614,7 +614,6 @@ namespace ArisStudio
             public float FloatVal;
             public int IntVal;
             public bool IsInt;
-            public bool HasSignOrDecimal;
             public bool AppearedAfterMode;
         }
 
@@ -743,7 +742,8 @@ namespace ArisStudio
                         hasExplicitY = true;
                         continue;
                     }
-                    if (key == "size" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedSize) && parsedSize > 0)
+                    if (key == "size" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedSize) &&
+                        (isCenteredLayout || parsedSize > 0))
                     {
                         fontSize = parsedSize;
                         hasExplicitSize = true;
@@ -809,13 +809,11 @@ namespace ArisStudio
                 if (float.TryParse(rawTok, NumberStyles.Float, CultureInfo.InvariantCulture, out var floatVal))
                 {
                     var isInt = int.TryParse(rawTok, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal);
-                    var hasSignOrDecimal = rawTok[0] == '+' || rawTok[0] == '-' || rawTok.IndexOf('.') >= 0;
                     numericTokens.Add(new SubtitleNumericToken
                     {
                         FloatVal = floatVal,
                         IntVal = intVal,
                         IsInt = isInt,
-                        HasSignOrDecimal = hasSignOrDecimal,
                         AppearedAfterMode = sawMode
                     });
                 }
@@ -851,21 +849,12 @@ namespace ArisStudio
                     {
                         y = numericTokens[0].FloatVal;
                         var sizeTok = numericTokens[1];
-                        var candidateSize = sizeTok.IsInt ? sizeTok.IntVal : Mathf.RoundToInt(sizeTok.FloatVal);
-                        if (candidateSize > 0)
-                        {
-                            fontSize = candidateSize;
-                        }
+                        fontSize = sizeTok.IsInt ? sizeTok.IntVal : Mathf.RoundToInt(sizeTok.FloatVal);
                     }
                     else if (numericTokens.Count == 1)
                     {
                         var tok = numericTokens[0];
-                        var isSizeToken = tok.AppearedAfterMode &&
-                                          !tok.HasSignOrDecimal &&
-                                          tok.IsInt &&
-                                          tok.IntVal >= 12 &&
-                                          tok.IntVal <= 120;
-                        if (isSizeToken)
+                        if (tok.AppearedAfterMode && tok.IsInt)
                         {
                             fontSize = tok.IntVal;
                         }
@@ -882,11 +871,7 @@ namespace ArisStudio
                 else if (!hasExplicitSize && numericTokens.Count >= 1)
                 {
                     var sizeTok = numericTokens[0];
-                    var candidateSize = sizeTok.IsInt ? sizeTok.IntVal : Mathf.RoundToInt(sizeTok.FloatVal);
-                    if (candidateSize > 0)
-                    {
-                        fontSize = candidateSize;
-                    }
+                    fontSize = sizeTok.IsInt ? sizeTok.IntVal : Mathf.RoundToInt(sizeTok.FloatVal);
                 }
             }
 

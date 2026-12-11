@@ -25,8 +25,6 @@ namespace ArisStudio
         private const int DefaultFontSize = 46;
         private const float OfficialViewportWidth = 2960f;
         private const float OfficialViewportHeight = 1440f;
-        // 11010/563: a size-64 screen label advances 88 NGUI units between its two lines.
-        private const float StmLineStepOffset = 88f - 64f;
         // The 11010/567 letter comparison places NGUI's body ink 20 units above UGUI's
         // middle anchor and its ruby 26 units below UGUI's line-top placement after aligning the body.
         private const float StmBodyRaisePerEm = 20f / 64f;
@@ -234,6 +232,12 @@ namespace ArisStudio
                 Clear();
             }
 
+            if (isStm && fontSize <= 0)
+            {
+                Debug.LogWarning($"[Subtitle] Skipping stm with nonpositive size {fontSize}.");
+                return;
+            }
+
             if (!overlayRoot.activeSelf)
             {
                 overlayRoot.SetActive(true);
@@ -265,7 +269,7 @@ namespace ArisStudio
             slot.Rect.SetAsLastSibling();
 
             slot.Text.alignment = alignment;
-            slot.Text.fontSize = fontSize > 0 ? fontSize : DefaultFontSize;
+            slot.Text.fontSize = isStm ? Mathf.Min(fontSize, 256) : (fontSize > 0 ? fontSize : DefaultFontSize);
             if (currentFont != null && slot.Text.font != currentFont)
             {
                 TextArea.ApplyFont(slot.Text, currentFont, FontStyle.Normal);
@@ -562,6 +566,13 @@ namespace ArisStudio
             return slot;
         }
 
+        // JP NGUI applies its language scale before printed-size ceil and ResizeFreely even rounding.
+        private static int StmLineStep(int size)
+        {
+            var height = Mathf.Max(2, Mathf.CeilToInt((size + 28) * 0.95f));
+            return height + (height & 1);
+        }
+
         private float GetStmFit()
         {
             GetCanvasDimensions(out var width, out var height);
@@ -580,7 +591,7 @@ namespace ArisStudio
             slot.Rect.anchoredPosition = (slot.StmPosition + bodyRaise) * fit;
             slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight);
             var lineScale = slot.Text.font != null
-                ? TextArea.CalibrateLineStep(slot.Text, stmLineStepGenerator, slot.Text.fontSize + StmLineStepOffset, out _)
+                ? TextArea.CalibrateLineStep(slot.Text, stmLineStepGenerator, StmLineStep(slot.Text.fontSize), out _)
                 : 1f;
             slot.Rect.localScale = new Vector3(fit, fit * lineScale, 1f);
             slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth, DefaultSlotHeight / lineScale);
