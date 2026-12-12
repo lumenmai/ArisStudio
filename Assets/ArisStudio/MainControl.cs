@@ -194,6 +194,14 @@ namespace ArisStudio
         }
 
         private string localDataRootPath;
+        internal string EffectDataRoot => localDataRootPath;
+
+        private void SetEffectDataRoot(string root)
+        {
+            localDataRootPath = root;
+            if (transitionController != null) transitionController.SetDataPath(root);
+            if (topBarPopup != null) topBarPopup.SetDataPath(root);
+        }
         private string textDataPath;
         private string[] textsData;
         private int[] expandedToSourceLine = Array.Empty<int>();
@@ -238,6 +246,7 @@ namespace ArisStudio
 
             transitionController = GetComponent<TransitionController>() ?? gameObject.AddComponent<TransitionController>();
             transitionController.Configure(debugConsole);
+            transitionController.SetDataPath(EffectDataRoot);
 
             end = GetComponent<End>();
             end?.Configure(soundFactory);
@@ -474,7 +483,7 @@ namespace ArisStudio
              var rootPath = Directory.GetParent(Application.dataPath).ToString();
 #endif
             var localDataPath = Path.Combine(rootPath, "Data");
-            localDataRootPath = localDataPath;
+            SetEffectDataRoot(localDataPath);
             sprFactory.SetSprDataPath(localDataPath);
             imageFactory.SetImageDataPath(localDataPath);
             soundFactory.SetSoundDataPath(localDataPath);
@@ -489,7 +498,7 @@ namespace ArisStudio
         public void SetWebPath()
         {
             var url = setWebPathInputField.text;
-            localDataRootPath = url;
+            SetEffectDataRoot(url);
             sprFactory.SetSprDataPath(url);
             imageFactory.SetImageDataPath(url);
             soundFactory.SetSoundDataPath(url);
@@ -497,7 +506,7 @@ namespace ArisStudio
             videoFactory?.SetVideoDataPath(url);
             bgFxFactory?.SetDataPath(url);
 
-            debugConsole.PrintLog($"Set Web Path: <color=lime>{url}</color>");
+            debugConsole.PrintLog("Set Web Path");
         }
 
         #endregion
