@@ -699,6 +699,18 @@ namespace ArisStudio.Sound
             return bestIndex;
         }
 
+        internal static void SetFxVolume(string fxKey, float volume)
+        {
+            if (!isRecording) return;
+            var id = "fx:" + fxKey;
+            foreach (var voice in SeVoices)
+            {
+                if (!voice.IsFx || !string.Equals(voice.Id, id, StringComparison.OrdinalIgnoreCase)) continue;
+                voice.ChannelVolume = volume;
+                voice.LastGain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * volume);
+            }
+        }
+
         public static void StopFxAudio(string fxKey)
         {
             if (!isRecording || string.IsNullOrEmpty(fxKey)) return;

@@ -423,6 +423,8 @@ namespace ArisStudio
             if (!IsScenarioLineDestination(destination)) return false;
             var cause = line.PendingCause.Value;
             CancelScenarioLine(false);
+            if (cause == ScenarioAdvanceCause.VideoComplete)
+                screenEffectFactory?.ResumeVisibleWeather();
             line.OnCommitted?.Invoke();
             var continueAfterTyping = cause == ScenarioAdvanceCause.Auto &&
                 (line.Info.Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0;

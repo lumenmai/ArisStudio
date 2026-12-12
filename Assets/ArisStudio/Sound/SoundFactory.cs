@@ -182,6 +182,8 @@ namespace ArisStudio.Sound
         {
             public AudioSource source;
             public float channelVolume = 1f;
+            public bool coveredByWeather;
+            public float MixVolume => coveredByWeather ? 0f : channelVolume;
         }
         private readonly Dictionary<string, FxAudioChannel> fxAudioChannels =
             new Dictionary<string, FxAudioChannel>(StringComparer.OrdinalIgnoreCase);
@@ -189,6 +191,9 @@ namespace ArisStudio.Sound
             new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> activeFxRequestVersions =
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        internal const string WeatherKeyPrefix = "legacy-weather:";
+        private readonly Dictionary<string, List<Action<AudioClip>>> pendingFxLoads =
+            new Dictionary<string, List<Action<AudioClip>>>(StringComparer.Ordinal);
         private int fxAudioSessionVersion;
         private int fxAudioRequestCounter;
         private bool seVolumeHookBound;
@@ -281,10 +286,9 @@ namespace ArisStudio.Sound
         private const string UiClickSfxFileName = "UI_Button_Touch.wav";
         private const float UiExpandSfxVolumeScale = 0.42f;
         private const float UiExpandSfxPitch = 1.08f;
-        private string cachedUiClickSfxDataPath;
-        private bool hasCheckedUiClickSfx;
-        private bool hasLocalUiClickSfx;
-        private SelectButton cachedSelectButton;
+        private const string ScopeUi = "Sound.Ui";
+        private AudioClip uiClickClip;
+        private readonly List<(float volume, float pitch)> pendingUiSounds = new List<(float, float)>();
 
         private void Awake()
         {
@@ -312,6 +316,7 @@ namespace ArisStudio.Sound
             if (se != null) se.ResetState();
             if (voice != null) voice.ResetState();
             bgmList.Clear();
+            uiClickClip = null;
             soundEffectList.Clear();
             voiceList.Clear();
             ClearAllAudioAssetScopes();
@@ -351,6 +356,7 @@ namespace ArisStudio.Sound
         {
             RuntimeAssetRegistry.Shared.ClearScope(ScopeBgm);
             RuntimeAssetRegistry.Shared.ClearScope(ScopeSe);
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeUi);
             RuntimeAssetRegistry.Shared.ClearScope(ScopeVoice);
             RuntimeAssetRegistry.Shared.ClearScope(ScopeAmb);
             RuntimeAssetRegistry.Shared.ClearScope(ScopeFx);
@@ -469,16 +475,11 @@ namespace ArisStudio.Sound
             var nextSoundEffectDataPath = CombineDataSubPath(rootPath, "SoundEffect");
             if (!string.Equals(soundEffectDataPath, nextSoundEffectDataPath, StringComparison.Ordinal))
             {
-                cachedUiClickSfxDataPath = null;
-                hasCheckedUiClickSfx = false;
-                hasLocalUiClickSfx = false;
-
-                if (soundEffectList.TryGetValue(UiClickSfxFileName, out var oldUiClickClip))
-                {
-                    DetachClipFromSources(oldUiClickClip);
-                    soundEffectList.Remove(UiClickSfxFileName);
-                    RuntimeAssetRegistry.Shared.ReleaseKey(ScopeSe, UiClickSfxFileName);
-                }
+                pendingUiSounds.Clear();
+                l2dSfxSessionVersion++;
+                if (uiClickClip != null) DetachClipFromSources(uiClickClip);
+                uiClickClip = null;
+                RuntimeAssetRegistry.Shared.ClearScope(ScopeUi);
 
                 StopAllFxAudioInternal(destroyChannels: false);
                 fxClipCache.Clear();
@@ -498,6 +499,7 @@ namespace ArisStudio.Sound
             CancelEndingBgmFade();
             CancelL2dBgmState();
             CancelL2dVoiceState();
+            pendingUiSounds.Clear();
             l2dSfxSessionVersion++;
             StopAllFxAudioInternal(destroyChannels: true);
             fxClipCache.Clear();
@@ -517,6 +519,7 @@ namespace ArisStudio.Sound
             bgm?.ReleaseClips();
             bgm?.RefreshVolumeFromSlider();
 
+            uiClickClip = null;
             soundEffectList.Clear();
             se?.ResetState();
 
@@ -1642,6 +1645,7 @@ namespace ArisStudio.Sound
             bgm?.Stop();
             se?.Stop();
             StopVoice();
+            pendingUiSounds.Clear();
             l2dSfxSessionVersion++;
             StopAllFxAudio();
         }
@@ -2739,112 +2743,50 @@ namespace ArisStudio.Sound
 
         public void PlayUiClickSfx()
         {
-            if (HasLocalUiClickSfx() && se != null)
-            {
-                PlayOneShotSeFromData(UiClickSfxFileName, 1f);
-                return;
-            }
-
-            PlayFallbackSelectSound();
+            PlayUiSound(1f, 1f);
         }
 
         public void PlayUiExpandSfx()
         {
-            if (HasLocalUiClickSfx() && se != null)
-            {
-                PlayOneShotSeInternal(UiClickSfxFileName, UiExpandSfxVolumeScale, UiExpandSfxPitch, silentOnMissing: true);
-                return;
-            }
-
-            if (cachedSelectButton == null)
-            {
-                cachedSelectButton = FindObjectOfType<SelectButton>(true);
-            }
-
-            if (cachedSelectButton != null && cachedSelectButton.selectSound != null && cachedSelectButton.selectSound.clip != null)
-            {
-                if (se != null)
-                {
-                    se.PlayOneShotWithParams(
-                        "ui:select_open",
-                        cachedSelectButton.selectSound.clip,
-                        UiExpandSfxVolumeScale,
-                        UiExpandSfxPitch);
-                    return;
-                }
-
-                var effectiveGain = ComputeEffectiveSeGain(UiExpandSfxVolumeScale);
-                var prevPitch = cachedSelectButton.selectSound.pitch;
-                cachedSelectButton.selectSound.pitch = UiExpandSfxPitch;
-                cachedSelectButton.selectSound.volume = effectiveGain;
-                cachedSelectButton.selectSound.Play();
-                OfflineAudioMixer.PlayOneShotDirect(
-                    "ui:select_open",
-                    cachedSelectButton.selectSound.clip,
-                    effectiveGain,
-                    UiExpandSfxPitch);
-                if (Mathf.Approximately(effectiveGain, 0f))
-                {
-                    cachedSelectButton.selectSound.pitch = prevPitch;
-                }
-                return;
-            }
-
-            PlayUiClickSfx();
+            PlayUiSound(UiExpandSfxVolumeScale, UiExpandSfxPitch);
         }
 
-        private bool HasLocalUiClickSfx()
+        // Script-defined SE ids can shadow a file name. Keep the UI clip independent.
+        private void PlayUiSound(float volume, float pitch)
         {
-            if (string.IsNullOrEmpty(soundEffectDataPath))
+            if (se == null) return;
+            if (uiClickClip != null)
             {
-                return false;
+                se.PlayOneShotWithParams(UiClickSfxFileName, uiClickClip, volume, pitch);
+                return;
             }
-
-            if (hasCheckedUiClickSfx &&
-                string.Equals(cachedUiClickSfxDataPath, soundEffectDataPath, StringComparison.Ordinal))
+            if (pendingUiSounds.Count > 0)
             {
-                return hasLocalUiClickSfx;
+                pendingUiSounds.Add((volume, pitch));
+                return;
             }
-
-            cachedUiClickSfxDataPath = soundEffectDataPath;
-            hasCheckedUiClickSfx = true;
-
-            if (SafePathResolver.IsHttpRoot(soundEffectDataPath))
-            {
-                hasLocalUiClickSfx = false;
-                return false;
-            }
-
-            if (!SafePathResolver.TryResolveMedia(soundEffectDataPath, UiClickSfxFileName, out _, out var localFilePath, out _))
-            {
-                hasLocalUiClickSfx = false;
-                return false;
-            }
-
-            hasLocalUiClickSfx = File.Exists(localFilePath);
-            return hasLocalUiClickSfx;
+            if (string.IsNullOrEmpty(soundEffectDataPath) ||
+                !TryResolveSfxRequest(UiClickSfxFileName, out _, out var uri, out _)) return;
+            pendingUiSounds.Add((volume, pitch));
+            StartCoroutine(LoadUiSound(uri, l2dSfxSessionVersion));
         }
 
-        private void PlayFallbackSelectSound()
+        private IEnumerator LoadUiSound(string uri, int sessionVersion)
         {
-            if (cachedSelectButton == null)
+            var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeUi);
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.WAV))
             {
-                cachedSelectButton = FindObjectOfType<SelectButton>(true);
-            }
-
-            if (cachedSelectButton != null && cachedSelectButton.selectSound != null)
-            {
-                var effectiveGain = ComputeEffectiveSeGain(se != null ? se.GlobalVolume : 1f);
-                cachedSelectButton.selectSound.volume = effectiveGain;
-                cachedSelectButton.selectSound.Play();
-                if (cachedSelectButton.selectSound.clip != null)
-                {
-                    OfflineAudioMixer.PlayOneShotDirect(
-                        "ui:select",
-                        cachedSelectButton.selectSound.clip,
-                        effectiveGain,
-                        cachedSelectButton.selectSound.pitch);
-                }
+                yield return www.SendWebRequest();
+                if (sessionVersion != l2dSfxSessionVersion) yield break;
+                var requests = pendingUiSounds.ToArray();
+                pendingUiSounds.Clear();
+                if (www.result != UnityWebRequest.Result.Success ||
+                    !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeUi, scopeVersion)) yield break;
+                uiClickClip = DownloadHandlerAudioClip.GetContent(www);
+                if (uiClickClip == null) yield break;
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeUi, UiClickSfxFileName, uiClickClip);
+                foreach (var request in requests)
+                    se?.PlayOneShotWithParams(UiClickSfxFileName, uiClickClip, request.volume, request.pitch);
             }
         }
 
@@ -2993,19 +2935,55 @@ namespace ArisStudio.Sound
             if (string.IsNullOrEmpty(clipName)) return;
             var key = string.IsNullOrEmpty(fxKey) ? clipName : fxKey;
 
+            var weather = key.StartsWith(WeatherKeyPrefix, StringComparison.OrdinalIgnoreCase);
+            if (weather && activeFxRequestVersions.ContainsKey(key)) return;
             StopFxAudio(key);
             var requestVersion = ++fxAudioRequestCounter;
             activeFxRequestVersions[key] = requestVersion;
 
-            if (TryGetCachedFxClip(clipName, out var cachedClip) ||
+            if ((fxClipCache.TryGetValue(clipName, out var cachedClip) && cachedClip != null) ||
+                (!weather && TryGetCachedSoundEffect(clipName, out cachedClip)) ||
                 (!string.IsNullOrEmpty(fallbackClipName) && TryGetCachedFxClip(fallbackClipName, out cachedClip)))
             {
                 PlayFxClipImmediate(key, cachedClip, loop, volume);
                 return;
             }
 
-            StartCoroutine(LoadAndPlayFxAudioCoroutine(
-                key, clipName, fallbackClipName, loop, volume, requestVersion, fxAudioSessionVersion));
+            if (string.IsNullOrEmpty(soundEffectDataPath) ||
+                !TryResolveFxAudio(clipName, fallbackClipName, out var resolvedName, out var uri))
+            {
+                activeFxRequestVersions.Remove(key);
+                return;
+            }
+
+            // One download per URI. Each listener can be stopped or superseded independently.
+            void Complete(AudioClip clip)
+            {
+                if (!activeFxRequestVersions.TryGetValue(key, out var current) || current != requestVersion) return;
+                if (clip == null)
+                {
+                    activeFxRequestVersions.Remove(key);
+                    return;
+                }
+                fxClipCache[clipName] = clip;
+                PlayFxClipImmediate(key, clip, loop, volume);
+            }
+
+            if (pendingFxLoads.TryGetValue(uri, out var listeners))
+            {
+                listeners.Add(Complete);
+                return;
+            }
+            pendingFxLoads[uri] = new List<Action<AudioClip>> { Complete };
+            StartCoroutine(LoadFxAudioCoroutine(resolvedName, uri, fxAudioSessionVersion));
+        }
+
+        internal void StopBgFxAudio()
+        {
+            foreach (var key in new List<string>(activeFxRequestVersions.Keys))
+            {
+                if (!key.StartsWith(WeatherKeyPrefix, StringComparison.OrdinalIgnoreCase)) StopFxAudio(key);
+            }
         }
 
         public void StopFxAudio(string fxKey)
@@ -3015,9 +2993,12 @@ namespace ArisStudio.Sound
             activeFxRequestVersions.Remove(fxKey);
             if (fxAudioChannels.TryGetValue(fxKey, out var channel) && channel?.source != null)
             {
+                var previous = channel.source.clip;
                 channel.source.Stop();
                 channel.source.loop = false;
                 channel.source.clip = null;
+                if (previous != null && fxKey.StartsWith(WeatherKeyPrefix, StringComparison.OrdinalIgnoreCase))
+                    UpdateWeatherOverlap(previous, false);
             }
 
             OfflineAudioMixer.StopFxAudio(fxKey);
@@ -3032,6 +3013,7 @@ namespace ArisStudio.Sound
         {
             fxAudioSessionVersion++;
             activeFxRequestVersions.Clear();
+            pendingFxLoads.Clear();
 
             foreach (var channel in fxAudioChannels.Values)
             {
@@ -3064,8 +3046,31 @@ namespace ArisStudio.Sound
             foreach (var channel in fxAudioChannels.Values)
             {
                 if (channel?.source == null) continue;
-                channel.source.volume = ComputeEffectiveFxGain(channel.channelVolume);
+                channel.source.volume = ComputeEffectiveFxGain(channel.MixVolume);
             }
+        }
+
+        // Keep both timelines so hiding either visual leaves the other at its current position.
+        // A matching legacy loop already plays at full gain, so suppress the BG FX copy.
+        private void UpdateWeatherOverlap(AudioClip clip, bool visible)
+        {
+            foreach (var pair in fxAudioChannels)
+            {
+                var channel = pair.Value;
+                if (channel?.source == null || channel.source.clip != clip || !channel.source.loop ||
+                    pair.Key.StartsWith(WeatherKeyPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                channel.coveredByWeather = visible;
+                channel.source.volume = ComputeEffectiveFxGain(channel.MixVolume);
+                OfflineAudioMixer.SetFxVolume(pair.Key, channel.MixVolume);
+            }
+        }
+
+        private bool HasWeatherLoop(AudioClip clip)
+        {
+            foreach (var pair in fxAudioChannels)
+                if (pair.Key.StartsWith(WeatherKeyPrefix, StringComparison.OrdinalIgnoreCase) &&
+                    pair.Value?.source != null && pair.Value.source.clip == clip) return true;
+            return false;
         }
 
         private bool TryGetCachedFxClip(string clipName, out AudioClip clip)
@@ -3099,88 +3104,60 @@ namespace ArisStudio.Sound
                 fxAudioChannels[fxKey] = channel;
             }
 
+            var weather = fxKey.StartsWith(WeatherKeyPrefix, StringComparison.OrdinalIgnoreCase);
+            if (weather) UpdateWeatherOverlap(clip, true);
+            channel.coveredByWeather = loop && !weather && HasWeatherLoop(clip);
             channel.channelVolume = Mathf.Clamp01(volume);
             channel.source.Stop();
             channel.source.clip = clip;
             channel.source.loop = loop;
             channel.source.pitch = 1f;
-            channel.source.volume = ComputeEffectiveFxGain(channel.channelVolume);
+            channel.source.volume = ComputeEffectiveFxGain(channel.MixVolume);
             channel.source.Play();
 
-            OfflineAudioMixer.PlayFxAudio(fxKey, clip, loop, channel.channelVolume);
+            OfflineAudioMixer.PlayFxAudio(fxKey, clip, loop, channel.MixVolume);
         }
 
-        private IEnumerator LoadAndPlayFxAudioCoroutine(
-            string fxKey,
-            string clipName,
-            string fallbackClipName,
-            bool loop,
-            float volume,
-            int requestVersion,
-            int sessionVersion)
+        private bool TryResolveFxAudio(string clipName, string fallbackClipName,
+            out string resolvedName, out string requestUri)
         {
-            if (string.IsNullOrEmpty(soundEffectDataPath)) yield break;
-
-            if (!TryResolveSfxRequest(clipName, out var resolvedName, out var requestUri, out var pathError))
+            if (TryResolveSfxRequest(clipName, out resolvedName, out requestUri, out var error)) return true;
+            if (string.IsNullOrEmpty(error) && !string.IsNullOrEmpty(fallbackClipName))
             {
-                if (!string.IsNullOrEmpty(pathError))
-                {
-                    debugConsole?.PrintLog($"<color=red>Rejected FX audio path: {clipName} ({pathError})</color>");
-                    yield break;
-                }
-
-                if (string.IsNullOrEmpty(fallbackClipName) ||
-                    !TryResolveSfxRequest(fallbackClipName, out resolvedName, out requestUri, out pathError))
-                {
-                    if (!string.IsNullOrEmpty(pathError))
-                    {
-                        debugConsole?.PrintLog($"<color=red>Rejected FX audio path: {fallbackClipName} ({pathError})</color>");
-                    }
-                    yield break;
-                }
+                clipName = fallbackClipName;
+                if (TryResolveSfxRequest(clipName, out resolvedName, out requestUri, out error)) return true;
             }
+            if (!string.IsNullOrEmpty(error))
+                debugConsole?.PrintLog($"<color=red>Rejected FX audio path: {clipName} ({error})</color>");
+            return false;
+        }
 
+        private IEnumerator LoadFxAudioCoroutine(string resolvedName, string uri, int sessionVersion)
+        {
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeFx);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(uri, SelectAudioType(resolvedName)))
             {
                 yield return www.SendWebRequest();
-                if (www.result != UnityWebRequest.Result.Success) yield break;
-
-                var clip = DownloadHandlerAudioClip.GetContent(www);
-                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeFx, scopeVersion) ||
-                    sessionVersion != fxAudioSessionVersion ||
-                    !activeFxRequestVersions.TryGetValue(fxKey, out var activeVersion) ||
-                    activeVersion != requestVersion)
-                {
-                    RuntimeAssetRegistry.DestroyUnityObject(clip);
+                if (sessionVersion != fxAudioSessionVersion || !pendingFxLoads.TryGetValue(uri, out var listeners))
                     yield break;
-                }
+                pendingFxLoads.Remove(uri);
 
-                if (clip == null) yield break;
-
-                var stem = Path.GetFileNameWithoutExtension(resolvedName);
-                var registryKey = !string.IsNullOrEmpty(stem) ? stem : clipName;
-                if (fxClipCache.TryGetValue(registryKey, out var existingClip) &&
-                    existingClip != null &&
-                    !ReferenceEquals(existingClip, clip))
+                AudioClip clip = null;
+                if (www.result == UnityWebRequest.Result.Success &&
+                    RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeFx, scopeVersion))
                 {
-                    DetachClipFromSources(existingClip);
+                    var stem = Path.GetFileNameWithoutExtension(resolvedName);
+                    if (!fxClipCache.TryGetValue(stem, out clip) || clip == null)
+                    {
+                        clip = DownloadHandlerAudioClip.GetContent(www);
+                        if (clip != null)
+                        {
+                            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeFx, stem, clip);
+                            fxClipCache[stem] = clip;
+                        }
+                    }
                 }
-                else if (fxClipCache.TryGetValue(clipName, out var existingNamedClip) &&
-                         existingNamedClip != null &&
-                         !ReferenceEquals(existingNamedClip, clip))
-                {
-                    DetachClipFromSources(existingNamedClip);
-                }
-
-                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeFx, registryKey, clip);
-                fxClipCache[clipName] = clip;
-                if (!string.IsNullOrEmpty(stem))
-                {
-                    fxClipCache[stem] = clip;
-                }
-
-                PlayFxClipImmediate(fxKey, clip, loop, volume);
+                foreach (var complete in listeners) complete(clip);
             }
         }
 

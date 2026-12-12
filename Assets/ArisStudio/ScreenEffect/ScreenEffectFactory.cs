@@ -40,12 +40,67 @@ namespace ArisStudio.ScreenEffect
             slTimer = 0f;
             if (curtain != null) curtain.HideD();
             if (speedLine != null) speedLine.enabled = false;
-            if (smokeFront != null) smokeFront.SetActive(false);
-            if (smokeBack != null) smokeBack.SetActive(false);
-            if (dust != null) dust.SetActive(false);
-            if (snow != null) snow.SetActive(false);
-            if (rain != null) rain.SetActive(false);
+            SetWeather("smoke", "hide");
+            SetWeather("dust", "hide");
+            SetWeather("snow", "hide");
+            SetWeather("rain", "hide");
             if (shot != null) shot.SetActive(false);
+        }
+
+        private void Awake()
+        {
+            DisableSceneAudio(smokeFront);
+            DisableSceneAudio(smokeBack);
+            DisableSceneAudio(dust);
+            DisableSceneAudio(snow);
+            DisableSceneAudio(rain);
+        }
+
+        private static void DisableSceneAudio(GameObject root)
+        {
+            if (root == null) return;
+            foreach (var source in root.GetComponentsInChildren<AudioSource>(true))
+            {
+                source.playOnAwake = false;
+                source.Stop();
+                source.clip = null;
+                source.enabled = false;
+            }
+        }
+
+        internal void ResumeVisibleWeather()
+        {
+            if (smokeFront != null && smokeFront.activeSelf || smokeBack != null && smokeBack.activeSelf)
+                SetWeather("smoke", "show");
+            if (dust != null && dust.activeSelf) SetWeather("dust", "show");
+            if (snow != null && snow.activeSelf) SetWeather("snow", "show");
+            if (rain != null && rain.activeSelf) SetWeather("rain", "show");
+        }
+
+        private void SetWeather(string effect, string action)
+        {
+            if (action != "show" && action != "hide") return;
+            var show = action == "show";
+            GameObject target;
+            string clip;
+            switch (effect)
+            {
+                case "smoke":
+                    if (smokeBack != null) smokeBack.SetActive(show);
+                    target = smokeFront != null ? smokeFront : smokeBack;
+                    clip = "UI_FX_BG_SandStorm_L";
+                    break;
+                case "dust": target = dust; clip = "UI_FX_BG_Dust_L"; break;
+                case "snow": target = snow; clip = "UI_FX_BG_Snow_L"; break;
+                case "rain": target = rain; clip = "UI_FX_BG_Rain_L"; break;
+                default: return;
+            }
+            if (target != null) target.SetActive(show);
+            var sound = GetComponent<Sound.SoundFactory>();
+            if (sound == null) return;
+            var key = Sound.SoundFactory.WeatherKeyPrefix + effect;
+            if (show && target != null) sound.PlayFxAudio(key, clip, true, 1f);
+            else sound.StopFxAudio(key);
         }
 
         public void ScreenEffectCommand(string sec)
@@ -59,57 +114,10 @@ namespace ArisStudio.ScreenEffect
                 #region Old ScreenEffect Command
 
                 case "smoke":
-                    switch (l[1])
-                    {
-                        case "show":
-                            if (smokeBack != null) smokeBack.SetActive(true);
-                            if (smokeFront != null) smokeFront.SetActive(true);
-                            break;
-                        case "hide":
-                            if (smokeBack != null) smokeBack.SetActive(false);
-                            if (smokeFront != null) smokeFront.SetActive(false);
-                            break;
-                    }
-
-                    break;
-
                 case "dust":
-                    switch (l[1])
-                    {
-                        case "show":
-                            if (dust != null) dust.SetActive(true);
-                            break;
-                        case "hide":
-                            if (dust != null) dust.SetActive(false);
-                            break;
-                    }
-
-                    break;
-
                 case "snow":
-                    switch (l[1])
-                    {
-                        case "show":
-                            if (snow != null) snow.SetActive(true);
-                            break;
-                        case "hide":
-                            if (snow != null) snow.SetActive(false);
-                            break;
-                    }
-
-                    break;
-
                 case "rain":
-                    switch (l[1])
-                    {
-                        case "show":
-                            if (rain != null) rain.SetActive(true);
-                            break;
-                        case "hide":
-                            if (rain != null) rain.SetActive(false);
-                            break;
-                    }
-
+                    SetWeather(l[0], l[1]);
                     break;
 
                 case "speedline":
@@ -205,61 +213,10 @@ namespace ArisStudio.ScreenEffect
                             break;
 
                         case "smoke":
-                            if (l.Length < 3) break;
-                            switch (l[2])
-                            {
-                                case "show":
-                                    if (smokeBack != null) smokeBack.SetActive(true);
-                                    if (smokeFront != null) smokeFront.SetActive(true);
-                                    break;
-                                case "hide":
-                                    if (smokeBack != null) smokeBack.SetActive(false);
-                                    if (smokeFront != null) smokeFront.SetActive(false);
-                                    break;
-                            }
-
-                            break;
-
                         case "dust":
-                            if (l.Length < 3) break;
-                            switch (l[2])
-                            {
-                                case "show":
-                                    if (dust != null) dust.SetActive(true);
-                                    break;
-                                case "hide":
-                                    if (dust != null) dust.SetActive(false);
-                                    break;
-                            }
-
-                            break;
-
                         case "snow":
-                            if (l.Length < 3) break;
-                            switch (l[2])
-                            {
-                                case "show":
-                                    if (snow != null) snow.SetActive(true);
-                                    break;
-                                case "hide":
-                                    if (snow != null) snow.SetActive(false);
-                                    break;
-                            }
-
-                            break;
-
                         case "rain":
-                            if (l.Length < 3) break;
-                            switch (l[2])
-                            {
-                                case "show":
-                                    if (rain != null) rain.SetActive(true);
-                                    break;
-                                case "hide":
-                                    if (rain != null) rain.SetActive(false);
-                                    break;
-                            }
-
+                            if (l.Length >= 3) SetWeather(l[1], l[2]);
                             break;
 
                         case "speedline":
