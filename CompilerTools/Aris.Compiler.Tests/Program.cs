@@ -13,7 +13,7 @@ internal static class Test
         try
         {
             var workspace = new DirectoryInfo(AppContext.BaseDirectory);
-            while (workspace != null && !Directory.Exists(Path.Combine(workspace.FullName, "repos/Tools/_official_dump/compiler/golden")))
+            while (workspace != null && !Directory.Exists(Path.Combine(workspace.FullName, GoldenTests.RelativeDirectory)))
                 workspace = workspace.Parent;
             if (workspace == null) throw new DirectoryNotFoundException("Workspace golden fixtures not found.");
             var assets = Path.Combine(workspace.FullName, "repos/ArisStudio/Assets/ArisStudio");

@@ -9,6 +9,8 @@ namespace Aris.Compiler.Tests;
 
 internal static class GoldenTests
 {
+    internal const string RelativeDirectory = "tools/_official_dump/compiler/golden";
+
     // Recreate the isolated missing-Resources host used by GoldenCollectorEditor.
     // The production service must reject the same configuration at startup.
     private sealed class MissingTransitions(CliEngineCapabilities validated) : IEngineCapabilities
@@ -27,7 +29,7 @@ internal static class GoldenTests
 
     public static void Run(string workspace, Generation generation)
     {
-        var dir = Path.Combine(workspace, "repos/Tools/_official_dump/compiler/golden");
+        var dir = Path.Combine(workspace, RelativeDirectory);
         var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dir, "manifest.json"))).RootElement;
         var inputs = manifest.GetProperty("Inputs").EnumerateArray().ToDictionary(
             x => x.GetProperty("Path").GetString()!, x => x.GetProperty("Sha256").GetString()!);
@@ -49,7 +51,11 @@ internal static class GoldenTests
             {
                 var path = input.GetProperty("Path").GetString()!;
                 Test.Require(seen.Add(path), $"Duplicate golden input {path}.");
-                var source = File.ReadAllBytes(Path.Combine(workspace, path));
+                // Preserve the recorded path as the snapshot key, mapping only the file read.
+                const string legacyPrefix = "repos/Tools/";
+                var sourcePath = path.StartsWith(legacyPrefix, StringComparison.Ordinal)
+                    ? Path.Combine("tools", path[legacyPrefix.Length..]) : path;
+                var source = File.ReadAllBytes(Path.Combine(workspace, sourcePath));
                 Test.Equal(inputs[path], Convert.ToHexStringLower(SHA256.HashData(source)), path);
                 var text = CompilerService.Utf8.GetString(source);
                 if (!missing)
