@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using ArisStudio.Core;
 using Aris.Compiler;
 using ArisStudio.ScreenEffect;
@@ -25,6 +27,9 @@ namespace ArisStudio.Spr
 
         private string sprDataPath, charDataPath;
         private PortraitIndex portraitIndex;
+        private readonly Dictionary<string, string> extraCharacterFolders = new Dictionary<string, string>();
+        private readonly CharacterOffsets characterOffsets = new CharacterOffsets();
+
         // 官方 Spine 缩放：0.01 * 111 * WorldUnitsPerPixel = 1 / 75 = 0.013333333f
         private const float SprScale = 0.01f * 111f * OfficialScenarioSpace.WorldUnitsPerPixel;
 
@@ -189,6 +194,7 @@ namespace ArisStudio.Spr
             portraitIndex = null;
             ssList.Clear();
             idToAssetName.Clear();
+            extraCharacterFolders.Clear();
             controllerTargets.Clear();
             loading.Clear();
             showList.Clear();
@@ -349,6 +355,13 @@ namespace ArisStudio.Spr
             portraitIndex = null;
             controllerTargets.Clear();
             foreach (var request in loading.Values) request.Commands.Clear();
+
+            // Incremental previews reuse loaded sprites after metadata-only edits.
+            if (extraCharacterFolders.Count == 0) return;
+            characterOffsets.Refresh(SafePathResolver.ExtraDirectory(sprDataPath));
+            foreach (var pair in extraCharacterFolders)
+                if (ssList.TryGetValue(pair.Key, out var go) && go != null)
+                    characterOffsets.Apply(go.transform, pair.Value);
         }
 
         internal void TracePreviewQueues(int sourceLine)
@@ -387,7 +400,8 @@ namespace ArisStudio.Spr
             }
         }
 
-        private void RegisterLoadedSpr(string nameId, GameObject sprGo, IDisposable assetHandle, PortraitLoad request)
+        private void RegisterLoadedSpr(string nameId, GameObject sprGo, IDisposable assetHandle, PortraitLoad request,
+            string extraFolder = null)
         {
             if (!loading.TryGetValue(nameId, out var current) || current != request)
             {
@@ -405,6 +419,8 @@ namespace ArisStudio.Spr
             RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(AssetRegistryScope, nameId, assetHandle);
 
             ssList[nameId] = sprGo;
+            if (extraFolder == null) extraCharacterFolders.Remove(nameId);
+            else extraCharacterFolders[nameId] = extraFolder;
             if (scenarioColorFilter.HasValue)
             {
                 sprGo.GetComponent<SprState>()?.SetScenarioColorFilter(scenarioColorFilter);
@@ -1139,6 +1155,81 @@ namespace ArisStudio.Spr
             StartPortraitLoad(nameId, charFolder, request => LoadAndCreateCharacterGameObject(nameId, scale, charFolder, charImgList, commMaterial, request));
         }
 
+        private sealed class CharacterOffsets
+        {
+            [DataContract]
+            private sealed class Metadata
+            {
+                [DataMember] public Dictionary<string, Character> characters { get; set; }
+            }
+
+            [DataContract]
+            private sealed class Character
+            {
+                [DataMember] public string kind { get; set; }
+                [DataMember] public string assetName { get; set; }
+                [DataMember] public object offsetY { get; set; }
+            }
+
+            private readonly Dictionary<string, float> offsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            private string cachedPath;
+            private DateTime modified;
+            private long size;
+
+            public void Refresh(string extraSpr)
+            {
+                try
+                {
+                    var file = Path.Combine(Path.GetDirectoryName(extraSpr), "custom_meta.json");
+                    var info = new FileInfo(file);
+                    if (info.Exists && cachedPath == file && modified == info.LastWriteTimeUtc && size == info.Length) return;
+
+                    cachedPath = null;
+                    offsets.Clear();
+                    if (!info.Exists) return;
+
+                    var reader = new DataContractJsonSerializer(typeof(Metadata),
+                        new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true });
+                    using (var stream = File.OpenRead(file))
+                    {
+                        // Unity Mono's JSON reader does not consume a UTF-8 BOM.
+                        if (stream.ReadByte() != 0xef || stream.ReadByte() != 0xbb || stream.ReadByte() != 0xbf)
+                            stream.Position = 0;
+                        var meta = (Metadata)reader.ReadObject(stream);
+                        if (meta?.characters == null) return;
+                        foreach (var entry in meta.characters.Values)
+                        {
+                            if (entry?.kind != "char" || string.IsNullOrEmpty(entry.assetName)) continue;
+                            var value = entry.offsetY;
+                            if (!(value is int || value is long || value is decimal || value is double)) continue;
+                            var pixels = Convert.ToDouble(value);
+                            if (double.IsFinite(pixels))
+                                offsets[entry.assetName] = (float)Math.Max(-1080d, Math.Min(1080d, pixels));
+                        }
+                    }
+                    modified = info.LastWriteTimeUtc;
+                    size = info.Length;
+                    cachedPath = file;
+                }
+                catch (Exception)
+                {
+                    // An optional file may be mid-save. Retry without stale values.
+                    cachedPath = null;
+                    offsets.Clear();
+                }
+            }
+
+            public void Apply(Transform sprite, string folder)
+            {
+                offsets.TryGetValue(folder, out var offsetY);
+                // KeiEditor uses 1080p pixels, independent of the official 1665px slot space.
+                const float baseLocalY = OfficialScenarioSpace.SlotPivotWorldY - OfficialScenarioSpace.ReferenceOrthographicSize;
+                var position = sprite.localPosition;
+                position.y = baseLocalY + offsetY * (2f * OfficialScenarioSpace.ReferenceOrthographicSize / 1080f);
+                sprite.localPosition = position;
+            }
+        }
+
         private bool TryResolveCharacterImage(string root, string relative, out string uri, out bool extra)
         {
             var extraSpr = SafePathResolver.ExtraDirectory(sprDataPath);
@@ -1164,7 +1255,7 @@ namespace ArisStudio.Spr
             var createdTextures = new List<Texture2D>();
             var createdSprites = new List<Sprite>();
             Sprite firstSprite = null;
-            var bottomAligned = false;
+            string extraFolder = null;
             var trimmedFolder = (charFolder ?? string.Empty).Trim();
 
             if (charImgList != null)
@@ -1214,8 +1305,9 @@ namespace ArisStudio.Spr
                     createdTextures.Add(texture);
 
                     // Anchor all expressions at the same baseline. Preserve the legacy Character pivot.
-                    if (firstSprite == null) bottomAligned = extra;
-                    var pivot = new Vector2(0.5f, bottomAligned ? 0f : 0.4f);
+                    if (firstSprite == null && extra)
+                        extraFolder = Path.GetFileName(Path.GetDirectoryName(relSubPath)) ?? string.Empty;
+                    var pivot = new Vector2(0.5f, extraFolder != null ? 0f : 0.4f);
                     var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), pivot);
                     sprite.name = spriteKey;
                     createdSprites.Add(sprite);
@@ -1246,11 +1338,10 @@ namespace ArisStudio.Spr
             var charBaseClone = Instantiate(sprBaseGo);
             charBaseClone.name = nameId;
             var charGo = charBaseClone.transform.Find("SprObject").gameObject;
-            if (bottomAligned)
+            if (extraFolder != null)
             {
-                var position = charGo.transform.localPosition;
-                position.y = OfficialScenarioSpace.SlotPivotWorldY - OfficialScenarioSpace.ReferenceOrthographicSize;
-                charGo.transform.localPosition = position;
+                characterOffsets.Refresh(SafePathResolver.ExtraDirectory(sprDataPath));
+                characterOffsets.Apply(charGo.transform, extraFolder);
             }
             charGo.transform.localScale = new Vector3(scale, scale, 1);
 
@@ -1286,7 +1377,7 @@ namespace ArisStudio.Spr
             charGo.GetComponent<SprState>().CharInit(charSpriteDic, defMaterial, commMaterial);
             charGo.GetComponent<OldSprEmotion>().InitEmoticon(scale);
 
-            RegisterLoadedSpr(nameId, charGo, handle, request);
+            RegisterLoadedSpr(nameId, charGo, handle, request, extraFolder);
         }
 
         public void DimAllActiveCharacters()
