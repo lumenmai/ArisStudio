@@ -58,7 +58,8 @@ internal static class Program
                 }
             }
             if (!server && script == null) throw new ArgumentException(Usage);
-            var service = new CompilerService(Generation.Load(config));
+            var generation = Generation.Load(config);
+            var service = new CompilerService(generation);
             if (server)
             {
                 new RpcServer(service).Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
@@ -66,6 +67,7 @@ internal static class Program
             }
             var text = CompilerService.Utf8.GetString(File.ReadAllBytes(script!));
             var result = service.Diagnostics(new(text, 0, mode));
+            result = result with { Diagnostics = [.. result.Diagnostics, .. generation.Warnings.Select(w => new Diagnostic("warning", null, w))] };
             Console.Error.WriteLine(JsonSerializer.Serialize(result, WireJson.Default.DiagnosticsResult));
             return result.Diagnostics.Any(d => d.Severity == "error") ? 1 : 0;
         }

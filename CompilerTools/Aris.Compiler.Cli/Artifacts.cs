@@ -132,7 +132,9 @@ internal static class Artifacts
             AtomicWrite(output, AsstStringTableCodec.Write(table));
             return 0;
         }
-        var report = Compile(Generation.Load(config), CompilerService.Utf8.GetString(bytes), null, 0, output, map);
+        var generation = Generation.Load(config);
+        foreach (var warning in generation.Warnings) Console.Error.WriteLine($"warning: {warning}");
+        var report = Compile(generation, CompilerService.Utf8.GetString(bytes), null, 0, output, map);
         foreach (var d in report.Diagnostics) Console.Error.WriteLine(d);
         Console.WriteLine(JsonSerializer.Serialize(report, WireJson.Default.CompileReport));
         return report.ArtifactSha256 == null ? 1 : 0;

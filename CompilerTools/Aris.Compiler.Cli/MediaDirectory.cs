@@ -52,38 +52,92 @@ internal sealed class MediaDirectory
         names.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)Array.AsReadOnly(
             kv.Value.Keys.Order(StringComparer.Ordinal).ToArray()));
 
-    public void AddIndex(string root, ConfigurationReader reader)
+    // A configured AI directory overrides individual files, never the entire base catalog.
+    private static string? BaseIndex(string root)
     {
-        IEnumerable<IndexEntry> Entries(string name)
-        {
-            var index = reader.Read(Path.Combine(root, name + "_index.json"), HostJson.Default.AssetIndex);
-            var rows = name == "voice" ? index.voices : index.items;
-            if (rows is null || rows.Values.Any(row => row is null))
-                throw new InvalidDataException($"Missing entries in {name} index.");
-            return rows.Values;
-        }
+        var dir = new DirectoryInfo(root);
+        return dir.Name.Equals("AssetIndex", StringComparison.OrdinalIgnoreCase) &&
+               dir.Parent?.Name.Equals("AI", StringComparison.OrdinalIgnoreCase) == true &&
+               dir.Parent.Parent is { } home ? Path.Combine(home.FullName, "AssetIndex") : null;
+    }
 
-        foreach (var item in Entries("characters_and_spr"))
+    public string[] MergeIndex(string? root, ConfigurationReader reader, bool local)
+    {
+        if (root == null) return local ? ["No asset index configured. Using installed files."] : [];
+        var warnings = new List<string>();
+        string fallback = local ? "Using installed files." : "No local Data. Skipping category.";
+        var secondary = BaseIndex(root);
+        foreach (var name in new[] { "characters_and_spr", "bg_image", "bgm", "sfx", "voice", "l2d" })
         {
-            if (item.skel_path is null && item.atlas_path is null)
-                throw new InvalidDataException("Sprite has neither a skeleton nor an atlas.");
-            if (item.skel_path != null) AddPrefixed(AssetFolder.Spr, item.skel_path);
-            if (item.atlas_path != null) AddPrefixed(AssetFolder.Spr, item.atlas_path);
-        }
-        foreach (var item in Entries("bg_image"))
-        {
-            switch (item.folder)
+            string file = name + "_index.json";
+            MediaDirectory? category = null;
+            string problem = "missing";
+            foreach (var dir in new[] { root, secondary })
             {
-                case "Background": AddPrefixed(AssetFolder.Background, item.rel_path); break;
-                case "Cover": AddPrefixed(AssetFolder.Cover, item.rel_path); break;
-                case "Avatar" when IsRelativeKey(item.rel_path) && item.rel_path!.StartsWith("Image/Avatar/", StringComparison.Ordinal): break;
-                default: throw new InvalidDataException($"Invalid image folder/path: {item.folder}/{item.rel_path}.");
+                if (dir == null) continue;
+                string path = Path.Combine(dir, file);
+                if (!File.Exists(path)) continue;
+                try
+                {
+                    var candidate = new MediaDirectory();
+                    candidate.ReadCategory(name, reader.Read(path, HostJson.Default.AssetIndex));
+                    category = candidate;
+                    if (dir != root) warnings.Add($"{file}: {problem} in AI/AssetIndex. Using AssetIndex.");
+                    break;
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    problem = "invalid or unreadable";
+                }
+            }
+            if (category == null)
+            {
+                warnings.Add($"{file}: {problem}. {fallback}");
+                continue;
+            }
+
+            // Disk was scanned first, including custom files. Never install a name from metadata.
+            int absent = 0;
+            foreach (var (folder, entries) in category.names)
+                foreach (var key in entries.Keys)
+                    if (local && !names[folder].ContainsKey(key)) absent++;
+                    else Add(folder, key); // Reject ambiguous case even on case-insensitive volumes.
+            if (absent > 0) warnings.Add($"{file}: ignored {absent} uninstalled paths. Using installed files.");
+        }
+        return warnings.ToArray();
+    }
+
+    private void ReadCategory(string name, AssetIndex index)
+    {
+        var rows = name == "voice" ? index.voices : index.items;
+        if (rows == null || rows.Count == 0) throw new InvalidDataException();
+        foreach (var item in rows.Values)
+        {
+            if (item == null) throw new InvalidDataException();
+            switch (name)
+            {
+                case "characters_and_spr":
+                    if (item.skel_path == null && item.atlas_path == null) throw new InvalidDataException();
+                    if (item.skel_path != null) AddPrefixed(AssetFolder.Spr, item.skel_path);
+                    if (item.atlas_path != null) AddPrefixed(AssetFolder.Spr, item.atlas_path);
+                    break;
+                case "bg_image":
+                    switch (item.folder)
+                    {
+                        case "Background": AddPrefixed(AssetFolder.Background, item.rel_path); break;
+                        case "Cover": AddPrefixed(AssetFolder.Cover, item.rel_path); break;
+                        case "Avatar" when IsRelativeKey(item.rel_path) &&
+                            item.rel_path!.StartsWith("Image/Avatar/", StringComparison.Ordinal): break;
+                        default: throw new InvalidDataException();
+                    }
+                    break;
+                case "bgm": AddPrefixed(AssetFolder.Bgm, item.rel_path); break;
+                case "sfx": AddPrefixed(AssetFolder.SoundEffect, item.rel_path); break;
+                case "voice": AddPrefixed(AssetFolder.Voice, item.rel_path); break;
+                case "l2d": AddPrefixed(AssetFolder.L2d, item.skel_path); break;
+                default: throw new InvalidDataException();
             }
         }
-        foreach (var item in Entries("bgm")) AddPrefixed(AssetFolder.Bgm, item.rel_path);
-        foreach (var item in Entries("sfx")) AddPrefixed(AssetFolder.SoundEffect, item.rel_path);
-        foreach (var item in Entries("voice")) AddPrefixed(AssetFolder.Voice, item.rel_path);
-        foreach (var item in Entries("l2d")) AddPrefixed(AssetFolder.L2d, item.skel_path);
     }
 
     public static IReadOnlyDictionary<AssetFolder, IReadOnlyList<string>> Scan(string? root, string? indexDir)
@@ -91,7 +145,7 @@ internal sealed class MediaDirectory
         var result = new MediaDirectory();
         if (root is null)
         {
-            if (indexDir != null) result.ScanFolder(AssetPaths.ExtraRoot(indexDir, "AssetIndex"), true);
+            if (indexDir != null) result.ScanFolder(AssetPaths.ExtraRoot(BaseIndex(indexDir) ?? indexDir, "AssetIndex"), true);
             return result.Freeze();
         }
         if (Uri.TryCreate(root, UriKind.Absolute, out var uri))

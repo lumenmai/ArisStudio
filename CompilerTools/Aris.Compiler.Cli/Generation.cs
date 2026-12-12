@@ -43,8 +43,9 @@ internal sealed class ConfigurationReader
     }
 }
 
-internal sealed class Generation(Configuration configuration, CliEngineCapabilities capabilities, CliAssetCatalog catalog)
+internal sealed class Generation(Configuration configuration, CliEngineCapabilities capabilities, CliAssetCatalog catalog, string[] warnings)
 {
+    public string[] Warnings { get; } = warnings;
     public Configuration Configuration { get; } = configuration;
     public CliEngineCapabilities Capabilities { get; } = capabilities;
     public CliAssetCatalog Catalog { get; } = catalog;
@@ -57,15 +58,17 @@ internal sealed class Generation(Configuration configuration, CliEngineCapabilit
         var caps = new CliEngineCapabilities(reader.Read(configuration.TransitionTablePath, HostJson.Default.TransitionTable));
         var music = reader.Read(configuration.BgmTablePath, HostJson.Default.BgmTable);
         var files = new MediaDirectory();
-        if (configuration.AssetIndexDir is {} index) files.AddIndex(index, reader);
         var disk = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         foreach (var (folder, names) in disk)
             foreach (var name in names) files.Add(folder, name);
+        bool local = configuration.DataRoot is { } root &&
+            (!Uri.TryCreate(root, UriKind.Absolute, out var uri) || uri.IsFile);
+        var warnings = files.MergeIndex(configuration.AssetIndexDir, reader, local);
         var catalog = new CliAssetCatalog(music, files.Freeze());
         var verify = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         if (disk.Any(entry => !entry.Value.SequenceEqual(verify[entry.Key], StringComparer.Ordinal)))
             throw new InvalidDataException("Media directory changed during load.");
         reader.Verify();
-        return new(configuration, caps, catalog);
+        return new(configuration, caps, catalog, warnings);
     }
 }

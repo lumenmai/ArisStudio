@@ -71,7 +71,7 @@ internal sealed class CompilerService(Generation generation)
                 return JsonSerializer.SerializeToElement(new InitializeResult(1, AsbBinaryCodec.CompilerVersion, "P4",
                     ["diagnostics", "lookupOfficialTransition", "lookupOfficialBgm", "lookupTransition", "lookupBgm", "listTables", "reload",
                      "parse", "format", "applyNodeEdit", "compile", "i18nDiff"],
-                    ids.ProfileId, ids.SnapshotId, g.Capabilities.Rows.Count, g.Catalog.Rows.Count), wire.InitializeResult);
+                    ids.ProfileId, ids.SnapshotId, g.Capabilities.Rows.Count, g.Catalog.Rows.Count, g.Warnings), wire.InitializeResult);
             case "diagnostics":
                 return JsonSerializer.SerializeToElement(Diagnostics(Read(p, wire.DiagnosticParams)), wire.DiagnosticsResult);
             case "compile":
@@ -182,7 +182,7 @@ internal sealed class CompilerService(Generation generation)
         generation = candidate;
         var next = candidate.Ids;
         if (old != next) Changed = next;
-        return new(old, next, old.ProfileId, next.ProfileId, old.SnapshotId, next.SnapshotId, old != next, []);
+        return new(old, next, old.ProfileId, next.ProfileId, old.SnapshotId, next.SnapshotId, old != next, candidate.Warnings);
     }
 
     public GenerationIds? TakeChange()

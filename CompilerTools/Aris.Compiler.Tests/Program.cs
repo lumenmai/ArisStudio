@@ -12,7 +12,7 @@ internal static class Test
     {
         try
         {
-            var workspace = new DirectoryInfo(AppContext.BaseDirectory);
+            var workspace = new DirectoryInfo(Environment.GetEnvironmentVariable("ARIS_TEST_WORKSPACE") ?? AppContext.BaseDirectory);
             while (workspace != null && !Directory.Exists(Path.Combine(workspace.FullName, GoldenTests.RelativeDirectory)))
                 workspace = workspace.Parent;
             if (workspace == null) throw new DirectoryNotFoundException("Workspace golden fixtures not found.");
@@ -24,13 +24,14 @@ internal static class Test
                 Path.Combine(assets, "ScreenEffect/Resources/scenario_transition_table.json"),
                 Path.Combine(assets, "Sound/Resources/bgm_official_table.json"));
             var g = Generation.Load(config);
-            GoldenTests.Run(workspace.FullName, g);
+            IndexFallbackTests.Run(config);
             CstTests.Edges();
             AsbTests.Edges(g);
             InteractionTests.Run(g);
             CatalogTests.Run(workspace.FullName, g);
             if (args is ["--native", var exe]) NativeTests.Run(exe, config);
             else if (args.Length != 0) throw new ArgumentException("Usage: Aris.Compiler.Tests [--asset-index] [--native <aris-compiler.exe>]");
+            GoldenTests.Run(workspace.FullName, g);
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

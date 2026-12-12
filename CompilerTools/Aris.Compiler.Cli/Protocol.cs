@@ -5,7 +5,7 @@ namespace Aris.Compiler.Cli;
 
 internal sealed record GenerationIds(string ProfileId, string SnapshotId);
 internal sealed record InitializeResult(int ProtocolVersion, string CompilerVersion, string Phase, string[] Capabilities,
-    string ProfileId, string SnapshotId, int TransitionCount, int BgmCount);
+    string ProfileId, string SnapshotId, int TransitionCount, int BgmCount, string[] Warnings);
 internal sealed record Diagnostic(string Severity, int? SourceLine, string Message);
 internal sealed record DiagnosticsResult(string? DocId, long Revision, long DocVersion, string SourceSha256,
     string ProfileId, string SnapshotId, Diagnostic[] Diagnostics, List<string> ImplicitPreloads,
