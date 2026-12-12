@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using ArisStudio.Core;
+using Aris.Compiler;
 using ArisStudio.ScreenEffect;
 using Spine;
 using Spine.Unity;
@@ -23,6 +24,7 @@ namespace ArisStudio.Spr
         private GameObject sprBaseGo;
 
         private string sprDataPath, charDataPath;
+        private PortraitIndex portraitIndex;
         // 官方 Spine 缩放：0.01 * 111 * WorldUnitsPerPixel = 1 / 75 = 0.013333333f
         private const float SprScale = 0.01f * 111f * OfficialScenarioSpace.WorldUnitsPerPixel;
 
@@ -165,6 +167,7 @@ namespace ArisStudio.Spr
                 charDataPath = Path.Combine(localRoot, "Character");
             }
 
+            portraitIndex = null;
             OldEmoticonScript.SetEmoticonDataPath(rootPath);
         }
 
@@ -183,6 +186,7 @@ namespace ArisStudio.Spr
                 RuntimeAssetRegistry.DestroyUnityObject(root);
             }
 
+            portraitIndex = null;
             ssList.Clear();
             idToAssetName.Clear();
             controllerTargets.Clear();
@@ -342,6 +346,7 @@ namespace ArisStudio.Spr
 
         internal void ResetPreviewBindings()
         {
+            portraitIndex = null;
             controllerTargets.Clear();
             foreach (var request in loading.Values) request.Commands.Clear();
         }
@@ -506,21 +511,50 @@ namespace ArisStudio.Spr
 
         public void CreateSprGameObjectWithDef(string nameId, string sprName)
         {
-            StartPortraitLoad(nameId, sprName, request => LoadAndCreateSprGameObject(nameId, sprName, defMaterial, request));
+            CreatePortrait(nameId, sprName, false);
         }
 
         public void CreateSprGameObjectWithComm(string nameId, string sprName)
         {
-            StartPortraitLoad(nameId, sprName, request => LoadAndCreateSprGameObject(nameId, sprName, commMaterial, request));
+            CreatePortrait(nameId, sprName, true);
         }
 
-        // ReSharper disable Unity.PerformanceAnalysis
-        private IEnumerator LoadAndCreateSprGameObject(string nameId, string sprName, Material stateMaterial, PortraitLoad request)
+        private string ResolvePortrait(string name, out string root, out string[] images)
+        {
+            root = sprDataPath;
+            images = null;
+            if (SafePathResolver.IsHttpRoot(root) || !SafePathResolver.IsSafeRelativeSubpath(name)) return name;
+
+            portraitIndex ??= new PortraitIndex(UnityAssetCatalog.ReadMedia(Path.GetDirectoryName(root), AssetFolder.Spr));
+            if (portraitIndex.TryFind(name, false, out var matched, out images)) name = matched;
+            name = name.Replace('\\', '/');
+            if (AssetPaths.IsExtra(name))
+            {
+                root = SafePathResolver.ExtraDirectory(root);
+                name = AssetPaths.Relative(name, "Spr");
+            }
+            return name;
+        }
+
+        public void CreatePortrait(string nameId, string sprName, bool comm, float scale = 1f)
+        {
+            var name = ResolvePortrait(sprName, out var root, out var images);
+            var material = comm ? commMaterial : defMaterial;
+            if (images != null)
+            {
+                StartPortraitLoad(nameId, sprName, request =>
+                    LoadAndCreateCharacterGameObject(nameId, scale, name, images, material, request, root));
+                return;
+            }
+            StartPortraitLoad(nameId, sprName, request => LoadAndCreateSprGameObject(nameId, root, name, material, request));
+        }
+
+        private IEnumerator LoadAndCreateSprGameObject(string nameId, string root, string sprName, Material stateMaterial, PortraitLoad request)
         {
             var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
             var trimmedSprName = (sprName ?? string.Empty).Trim();
-            if (!TryResolveAssetUri(sprDataPath, $"{trimmedSprName}.atlas", out var atlasUri, debugConsole) ||
-                !TryResolveAssetUri(sprDataPath, $"{trimmedSprName}.skel", out var skelUri, debugConsole))
+            if (!TryResolveAssetUri(root, $"{trimmedSprName}.atlas", out var atlasUri, debugConsole) ||
+                !TryResolveAssetUri(root, $"{trimmedSprName}.skel", out var skelUri, debugConsole))
             {
                 yield break;
             }
@@ -550,7 +584,7 @@ namespace ArisStudio.Spr
             {
                 var pageFile = pageFiles[i];
                 var pageRelPath = string.IsNullOrEmpty(relDir) ? pageFile : $"{relDir}/{pageFile}";
-                if (!TryResolveAssetUri(sprDataPath, pageRelPath, out var imgUri, debugConsole))
+                if (!TryResolveAssetUri(root, pageRelPath, out var imgUri, debugConsole))
                 {
                     DestroyTemporaryTextures(textures);
                     yield break;
@@ -689,9 +723,9 @@ namespace ArisStudio.Spr
             Material stateMaterial, PortraitLoad request)
         {
             var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
-            var trimmedCustomName = (customName ?? string.Empty).Trim();
-            if (!TryResolveAssetUri(sprDataPath, $"{trimmedCustomName}.atlas", out var atlasUri, debugConsole) ||
-                !TryResolveAssetUri(sprDataPath, $"{trimmedCustomName}.skel", out var skelUri, debugConsole))
+            var trimmedCustomName = ResolvePortrait((customName ?? string.Empty).Trim(), out var root, out _);
+            if (!TryResolveAssetUri(root, $"{trimmedCustomName}.atlas", out var atlasUri, debugConsole) ||
+                !TryResolveAssetUri(root, $"{trimmedCustomName}.skel", out var skelUri, debugConsole))
             {
                 yield break;
             }
@@ -713,7 +747,14 @@ namespace ArisStudio.Spr
                     var imgRel = imgList[i]?.Trim();
                     if (string.IsNullOrEmpty(imgRel)) continue;
 
-                    if (!TryResolveAssetUri(sprDataPath, imgRel, out var imgUri, debugConsole))
+                    imgRel = AssetPaths.Relative(imgRel.Replace('\\', '/'), "Spr");
+                    if (imgRel.IndexOf('/') < 0 && trimmedCustomName.LastIndexOf('/') >= 0)
+                    {
+                        var nested = trimmedCustomName.Substring(0, trimmedCustomName.LastIndexOf('/') + 1) + imgRel;
+                        if (SafePathResolver.TryResolveUnderRoot(root, nested, out var local) && File.Exists(local))
+                            imgRel = nested;
+                    }
+                    if (!TryResolveAssetUri(root, imgRel, out var imgUri, debugConsole))
                     {
                         DestroyTemporaryTextures(textureList);
                         yield break;
@@ -1098,15 +1139,32 @@ namespace ArisStudio.Spr
             StartPortraitLoad(nameId, charFolder, request => LoadAndCreateCharacterGameObject(nameId, scale, charFolder, charImgList, commMaterial, request));
         }
 
-        // ReSharper disable Unity.PerformanceAnalysis
+        private bool TryResolveCharacterImage(string root, string relative, out string uri, out bool extra)
+        {
+            var extraSpr = SafePathResolver.ExtraDirectory(sprDataPath);
+            extra = root != null && root == extraSpr;
+            if (root != null) return TryResolveAssetUri(root, relative, out uri, debugConsole);
+            // Legacy lists must still prefer Data/Character over Data/Spr.
+            foreach (var location in SafePathResolver.MediaLocations(relative, sprDataPath, charDataPath))
+            {
+                if (location.root == sprDataPath) continue;
+                if (!SafePathResolver.TryResolveUnderRoot(location.root, location.name, out uri, out var local, out _)
+                    || (local != null && !File.Exists(local))) continue;
+                extra = location.root == extraSpr;
+                return true;
+            }
+            return SafePathResolver.TryResolveMedia(sprDataPath, relative, out uri, out _, out _);
+        }
+
         private IEnumerator LoadAndCreateCharacterGameObject(string nameId, float scale, string charFolder, string[] charImgList,
-            Material stateMaterial, PortraitLoad request)
+            Material stateMaterial, PortraitLoad request, string root = null)
         {
             var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
             var charSpriteDic = new Dictionary<string, Sprite>();
             var createdTextures = new List<Texture2D>();
             var createdSprites = new List<Sprite>();
             Sprite firstSprite = null;
+            var bottomAligned = false;
             var trimmedFolder = (charFolder ?? string.Empty).Trim();
 
             if (charImgList != null)
@@ -1117,7 +1175,7 @@ namespace ArisStudio.Spr
                     if (string.IsNullOrEmpty(sImg)) continue;
 
                     var relSubPath = string.IsNullOrEmpty(trimmedFolder) ? sImg : $"{trimmedFolder}/{sImg}";
-                    if (!TryResolveAssetUri(charDataPath, relSubPath, out var imgUri, debugConsole))
+                    if (!TryResolveCharacterImage(root, relSubPath, out var imgUri, out var extra))
                     {
                         DestroyTemporarySpritesAndTextures(createdSprites, createdTextures);
                         yield break;
@@ -1155,7 +1213,10 @@ namespace ArisStudio.Spr
                     texture.name = spriteKey;
                     createdTextures.Add(texture);
 
-                    var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.4f));
+                    // Anchor all expressions at the same baseline. Preserve the legacy Character pivot.
+                    if (firstSprite == null) bottomAligned = extra;
+                    var pivot = new Vector2(0.5f, bottomAligned ? 0f : 0.4f);
+                    var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), pivot);
                     sprite.name = spriteKey;
                     createdSprites.Add(sprite);
 
@@ -1185,6 +1246,12 @@ namespace ArisStudio.Spr
             var charBaseClone = Instantiate(sprBaseGo);
             charBaseClone.name = nameId;
             var charGo = charBaseClone.transform.Find("SprObject").gameObject;
+            if (bottomAligned)
+            {
+                var position = charGo.transform.localPosition;
+                position.y = OfficialScenarioSpace.SlotPivotWorldY - OfficialScenarioSpace.ReferenceOrthographicSize;
+                charGo.transform.localPosition = position;
+            }
             charGo.transform.localScale = new Vector3(scale, scale, 1);
 
             var handle = new SpriteSetHandle

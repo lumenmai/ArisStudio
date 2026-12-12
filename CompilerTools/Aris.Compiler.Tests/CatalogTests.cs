@@ -13,10 +13,12 @@ internal static class CatalogTests
         Test.Equal("4677c4a461df8c1b1037d0b1948030f3ea329f4ced001afc1d3a69e79188995e", disk.Catalog.TableDigest, "BGM digest");
         Test.Equal(Profile, disk.Ids.ProfileId, "profile vector");
         var config = disk.Configuration;
+        CheckExtra(config);
         Test.Equal(Empty, Generation.Load(config with { DataRoot = "https://media.invalid/Data", AssetIndexDir = null }).Ids.SnapshotId, "empty media vector");
 
         var index = config with { DataRoot = null, AssetIndexDir = Path.Combine(root, "runtime/ArisStudio/AssetIndex") };
-        var indexed = Generation.Load(index);
+        // The reference vector describes the shipped index alone, independent of user files.
+        var indexed = Generation.Load(index with { DataRoot = "https://media.invalid/Data" });
         Test.Equal("d4e78806c818ae6a460e13af195cf65f6a2a87d1a96a6c9b391ebfa596a3118c", indexed.Ids.SnapshotId, "index vector");
         var temp = Directory.CreateTempSubdirectory("aris-catalog-");
         try
@@ -60,5 +62,73 @@ internal static class CatalogTests
         }
         Console.WriteLine("All 15 official background overlaps passed.");
         Console.WriteLine($"Catalog vectors, aliases, file URI, HTTP, index and custom overlay passed. Snapshot {disk.Ids.SnapshotId}");
+    }
+
+    private static void CheckExtra(Configuration config)
+    {
+        var temp = Directory.CreateTempSubdirectory("aris-extra-");
+        try
+        {
+            void Add(string relative)
+            {
+                var file = Path.Combine(temp.FullName, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllBytes(file, []);
+            }
+
+            Add("Data/Spr/oc_spr.skel");
+            Add("Data/Bgm/song.ogg");
+            Add("Data/Image/Background/city.jpg");
+            Add("Data/Image/Background/old.png");
+            var host = config with { DataRoot = Path.Combine(temp.FullName, "Data"), AssetIndexDir = null };
+            var original = Generation.Load(host);
+            foreach (var path in new[] { "Spr/oc/02.png", "Spr/oc/01.png", "Spr/rig/other.skel", "Spr/rig/other.atlas",
+                "Spr/rig/skin.png", "Image/Background/city.png", "Image/Cover/card.png", "Bgm/song.wav",
+                "Voice/JP_Actor/line.ogg", "SoundEffect/tick.mp3", "L2D/home/home.skel",
+                "L2D/SpineBG/scene.skel", "Video/clip.mp4" }) Add("Extra/" + path);
+            var g = Generation.Load(host);
+            Test.Require(original.Ids != g.Ids, "overlay missing from snapshot");
+            Test.Equal(g.Ids, Generation.Load(host with { DataRoot = new Uri(host.DataRoot!).AbsoluteUri }).Ids, "overlay file URI");
+
+            void Check(AssetKind kind, string request, string expected)
+            {
+                var actual = g.Resolver.ResolveFile(kind, request, out var exists);
+                Test.Require(exists, request);
+                Test.Equal(expected, actual, request);
+            }
+            Check(AssetKind.Background, "city", "Extra/Image/Background/city.png");
+            Check(AssetKind.Background, "old", "old.png");
+            Check(AssetKind.Cover, @"Extra\Image\Cover\card", "Extra/Image/Cover/card.png");
+            Check(AssetKind.Bgm, "song", "Extra/Bgm/song.wav");
+            Check(AssetKind.Effect, "tick", "Extra/SoundEffect/tick.mp3");
+            Check(AssetKind.Voice, "JP_Actor/line", "Extra/Voice/JP_Actor/line.ogg");
+            Check(AssetKind.Ambience, "song", "Extra/Bgm/song.wav");
+            Check(AssetKind.L2d, "home", "Extra/L2D/home/home.skel");
+            Check(AssetKind.SpineBackground, "scene", "Extra/L2D/SpineBG/scene.skel");
+            Check(AssetKind.Video, "clip", "Extra/Video/clip.mp4");
+            Check(AssetKind.Sprite, "oc/02.png", "Extra/Spr/oc/02.png");
+            Check(AssetKind.Sprite, "rig", "Extra/Spr/rig/other");
+            foreach (var invalid in new[] { "Extra/Image/Background/old", "Extra/../old", "/old", "file:///old" })
+            {
+                g.Resolver.ResolveFile(AssetKind.Background, invalid, out var exists);
+                Test.Require(!exists, invalid);
+            }
+            Test.Require(g.Resolver.TryResolveSprite("oc", true, out var asset) && asset == "Extra/Spr/oc", "Extra beats Data suffix");
+            var portraits = new PortraitIndex(g.Catalog.GetRelativeFiles(AssetFolder.Spr));
+            Test.Require(portraits.TryFind("Extra/Spr/oc", false, out _, out var images) &&
+                images.SequenceEqual(new[] { "01.png", "02.png" }), "static expression order");
+            Test.Require(portraits.TryFind("rig", false, out var rig, out var pages) &&
+                rig == "Extra/Spr/rig/other" && pages == null, "nested skeleton");
+            Test.Require(!portraits.TryFind("Extra/Spr/../oc", false, out _, out _), "invalid portrait");
+            var script = ScriptPreprocessorCore.ProcessDetailed(["char oc", "char custom spr=rig", "bg set city 0", "bgm set song"],
+                g.Capabilities, g.Catalog, g.Resolver);
+            Test.Require(script.Diagnostics.Count == 0 && script.ImplicitPreloadCommands.SequenceEqual(new[]
+            {
+                "load spr oc Extra/Spr/oc", "load spr custom Extra/Spr/rig/other",
+                "load bg city Extra/Image/Background/city.png", "load bgm song Extra/Bgm/song.wav"
+            }), string.Join("\n", script.ImplicitPreloadCommands.Concat(script.Diagnostics)));
+            Console.WriteLine("Extra overlay, explicit paths, portraits, media priorities and Data fallback passed.");
+        }
+        finally { temp.Delete(true); }
     }
 }

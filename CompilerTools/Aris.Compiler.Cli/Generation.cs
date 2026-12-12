@@ -58,11 +58,11 @@ internal sealed class Generation(Configuration configuration, CliEngineCapabilit
         var music = reader.Read(configuration.BgmTablePath, HostJson.Default.BgmTable);
         var files = new MediaDirectory();
         if (configuration.AssetIndexDir is {} index) files.AddIndex(index, reader);
-        var disk = MediaDirectory.Scan(configuration.DataRoot);
+        var disk = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         foreach (var (folder, names) in disk)
             foreach (var name in names) files.Add(folder, name);
         var catalog = new CliAssetCatalog(music, files.Freeze());
-        var verify = MediaDirectory.Scan(configuration.DataRoot);
+        var verify = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         if (disk.Any(entry => !entry.Value.SequenceEqual(verify[entry.Key], StringComparer.Ordinal)))
             throw new InvalidDataException("Media directory changed during load.");
         reader.Verify();

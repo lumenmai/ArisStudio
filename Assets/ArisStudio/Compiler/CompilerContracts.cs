@@ -3,9 +3,9 @@ using System.Globalization;
 
 namespace Aris.Compiler
 {
-    public enum AssetKind { Sprite, Background, Cover, Bgm, Effect, Voice, Ambience, L2d, SpineBackground }
+    public enum AssetKind { Sprite, Background, Cover, Bgm, Effect, Voice, Ambience, L2d, SpineBackground, Video }
 
-    public enum AssetFolder { Spr, Background, Cover, Bgm, SoundEffect, Voice, L2d }
+    public enum AssetFolder { Spr, Background, Cover, Bgm, SoundEffect, Voice, L2d, Video, Ambience }
 
     public enum TransitionStatus
     {

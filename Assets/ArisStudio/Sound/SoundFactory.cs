@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using ArisStudio.Core;
+using Aris.Compiler;
 using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
@@ -1242,6 +1243,40 @@ namespace ArisStudio.Sound
             }
         }
 
+        // Exhaust all supported extensions in Extra before considering any Data candidate.
+        private bool TryResolveAudio(string request, string kind, out string resolvedName, out string uri,
+            out string error, params string[] roots)
+        {
+            resolvedName = uri = null;
+            error = "Invalid audio path or unavailable media root.";
+            var effect = kind == "SoundEffect";
+            var exact = SelectAudioType(request) != AudioType.UNKNOWN;
+            var extensions = exact ? new[] { "" }
+                : effect ? new[] { "", ".wav", ".ogg", ".mp3" }
+                : kind == "Ambience" ? new[] { "", ".ogg", ".wav", ".mp3" }
+                : new[] { ".ogg", ".wav", ".mp3", "" };
+            foreach (var location in SafePathResolver.MediaLocations(request, roots))
+            {
+                if (SafePathResolver.IsHttpRoot(location.root))
+                {
+                    resolvedName = exact ? location.name : location.name + (effect ? ".wav" : ".ogg");
+                    return SafePathResolver.TryResolveUnderRoot(location.root, resolvedName, out uri, out _, out error);
+                }
+                foreach (var extension in extensions)
+                {
+                    var candidate = location.name + extension;
+                    if (!SafePathResolver.TryResolveUnderRoot(location.root, candidate, out var candidateUri,
+                        out var local, out error)) return false;
+                    if (!File.Exists(local)) continue;
+                    resolvedName = candidate;
+                    uri = candidateUri;
+                    return true;
+                }
+            }
+            error = $"Audio file not found: {request}";
+            return false;
+        }
+
         private IEnumerator LoadSound(string nameId, string soundName, string soundType)
         {
             string basePath;
@@ -1269,14 +1304,14 @@ namespace ArisStudio.Sound
                     yield break;
             }
 
-            if (!SafePathResolver.TryResolveUnderRoot(basePath, soundName, out var requestUri, out _, out var pathError))
+            if (!TryResolveAudio(soundName, soundType, out var resolvedName, out var requestUri, out var pathError, basePath))
             {
                 debugConsole?.PrintLog($"<color=red>Rejected {soundType} path: {soundName} ({pathError})</color>");
                 yield break;
             }
 
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(scope);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(soundName)))
+            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
             {
                 yield return www.SendWebRequest();
                 if (www.result != UnityWebRequest.Result.Success)
@@ -2353,7 +2388,7 @@ namespace ArisStudio.Sound
         {
             if (bgmList.TryGetValue(bgmIdOrFile, out clip) && clip != null) return true;
 
-            var stem = Path.GetFileNameWithoutExtension(bgmIdOrFile);
+            var stem = AssetPaths.IsExtra(bgmIdOrFile) ? null : Path.GetFileNameWithoutExtension(bgmIdOrFile);
             foreach (var kv in bgmList)
             {
                 if (kv.Value == null) continue;
@@ -2379,51 +2414,7 @@ namespace ArisStudio.Sound
             out string requestUri,
             out string error)
         {
-            resolvedFileName = null;
-            requestUri = null;
-            error = null;
-
-            if (string.IsNullOrWhiteSpace(bgmDataPath))
-            {
-                error = "BGM data path is not configured.";
-                return false;
-            }
-
-            if (SelectAudioType(bgmIdOrFile) != AudioType.UNKNOWN)
-            {
-                resolvedFileName = bgmIdOrFile;
-                return SafePathResolver.TryResolveUnderRoot(bgmDataPath, bgmIdOrFile, out requestUri, out _, out error);
-            }
-
-            if (!SafePathResolver.IsHttpRoot(bgmDataPath))
-            {
-                string[] candidates =
-                {
-                    $"{bgmIdOrFile}.ogg",
-                    $"{bgmIdOrFile}.wav",
-                    $"{bgmIdOrFile}.mp3",
-                    bgmIdOrFile
-                };
-                for (var i = 0; i < candidates.Length; i++)
-                {
-                    if (!SafePathResolver.TryResolveUnderRoot(
-                            bgmDataPath, candidates[i], out var candUri, out var candLocal, out var candErr))
-                    {
-                        error = candErr;
-                        return false;
-                    }
-
-                    if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
-                    {
-                        resolvedFileName = candidates[i];
-                        requestUri = candUri;
-                        return true;
-                    }
-                }
-            }
-
-            resolvedFileName = $"{bgmIdOrFile}.ogg";
-            return SafePathResolver.TryResolveUnderRoot(bgmDataPath, resolvedFileName, out requestUri, out _, out error);
+            return TryResolveAudio(bgmIdOrFile, "Bgm", out resolvedFileName, out requestUri, out error, bgmDataPath);
         }
 
         #endregion
@@ -2676,7 +2667,7 @@ namespace ArisStudio.Sound
         {
             if (voiceList.TryGetValue(voiceIdOrFile, out clip) && clip != null) return true;
 
-            var stem = Path.GetFileNameWithoutExtension(voiceIdOrFile);
+            var stem = AssetPaths.IsExtra(voiceIdOrFile) ? null : Path.GetFileNameWithoutExtension(voiceIdOrFile);
             foreach (var kv in voiceList)
             {
                 if (kv.Value == null) continue;
@@ -2702,51 +2693,7 @@ namespace ArisStudio.Sound
             out string requestUri,
             out string error)
         {
-            resolvedFileName = null;
-            requestUri = null;
-            error = null;
-
-            if (string.IsNullOrWhiteSpace(voiceDataPath))
-            {
-                error = "Voice data path is not configured.";
-                return false;
-            }
-
-            if (SelectAudioType(voiceIdOrFile) != AudioType.UNKNOWN)
-            {
-                resolvedFileName = voiceIdOrFile;
-                return SafePathResolver.TryResolveUnderRoot(voiceDataPath, voiceIdOrFile, out requestUri, out _, out error);
-            }
-
-            if (!SafePathResolver.IsHttpRoot(voiceDataPath))
-            {
-                string[] candidates =
-                {
-                    $"{voiceIdOrFile}.ogg",
-                    $"{voiceIdOrFile}.wav",
-                    $"{voiceIdOrFile}.mp3",
-                    voiceIdOrFile
-                };
-                for (var i = 0; i < candidates.Length; i++)
-                {
-                    if (!SafePathResolver.TryResolveUnderRoot(
-                            voiceDataPath, candidates[i], out var candUri, out var candLocal, out var candErr))
-                    {
-                        error = candErr;
-                        return false;
-                    }
-
-                    if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
-                    {
-                        resolvedFileName = candidates[i];
-                        requestUri = candUri;
-                        return true;
-                    }
-                }
-            }
-
-            resolvedFileName = $"{voiceIdOrFile}.ogg";
-            return SafePathResolver.TryResolveUnderRoot(voiceDataPath, resolvedFileName, out requestUri, out _, out error);
+            return TryResolveAudio(voiceIdOrFile, "Voice", out resolvedFileName, out requestUri, out error, voiceDataPath);
         }
 
         #endregion
@@ -2831,7 +2778,7 @@ namespace ArisStudio.Sound
                 return false;
             }
 
-            if (!SafePathResolver.TryResolveLocalFileUnderRoot(soundEffectDataPath, UiClickSfxFileName, out var localFilePath, out _))
+            if (!SafePathResolver.TryResolveMedia(soundEffectDataPath, UiClickSfxFileName, out _, out var localFilePath, out _))
             {
                 hasLocalUiClickSfx = false;
                 return false;
@@ -2960,7 +2907,7 @@ namespace ArisStudio.Sound
         {
             if (soundEffectList.TryGetValue(clipName, out clip) && clip != null) return true;
 
-            var stem = Path.GetFileNameWithoutExtension(clipName);
+            var stem = AssetPaths.IsExtra(clipName) ? null : Path.GetFileNameWithoutExtension(clipName);
             foreach (var kv in soundEffectList)
             {
                 if (kv.Value == null) continue;
@@ -2992,44 +2939,7 @@ namespace ArisStudio.Sound
             out string requestUri,
             out string error)
         {
-            resolvedFileName = null;
-            requestUri = null;
-            error = null;
-
-            if (string.IsNullOrWhiteSpace(soundEffectDataPath))
-            {
-                return false;
-            }
-
-            if (SafePathResolver.IsHttpRoot(soundEffectDataPath))
-            {
-                resolvedFileName = SelectAudioType(clipName) != AudioType.UNKNOWN ? clipName : $"{clipName}.wav";
-                return SafePathResolver.TryResolveUnderRoot(
-                    soundEffectDataPath, resolvedFileName, out requestUri, out _, out error);
-            }
-
-            string[] candidates = SelectAudioType(clipName) != AudioType.UNKNOWN
-                ? new[] { clipName }
-                : new[] { clipName, $"{clipName}.wav", $"{clipName}.ogg", $"{clipName}.mp3" };
-
-            for (var i = 0; i < candidates.Length; i++)
-            {
-                if (!SafePathResolver.TryResolveUnderRoot(
-                        soundEffectDataPath, candidates[i], out var candUri, out var candLocal, out var candErr))
-                {
-                    error = candErr;
-                    return false;
-                }
-
-                if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
-                {
-                    resolvedFileName = candidates[i];
-                    requestUri = candUri;
-                    return true;
-                }
-            }
-
-            return false;
+            return TryResolveAudio(clipName, "SoundEffect", out resolvedFileName, out requestUri, out error, soundEffectDataPath);
         }
 
         #endregion
@@ -3762,7 +3672,7 @@ namespace ArisStudio.Sound
             }
 
             if (ambienceList.TryGetValue(idOrFile, out clip) && clip != null) return true;
-            var stem = Path.GetFileNameWithoutExtension(idOrFile);
+            var stem = AssetPaths.IsExtra(idOrFile) ? null : Path.GetFileNameWithoutExtension(idOrFile);
             if (!string.IsNullOrEmpty(stem) && ambienceList.TryGetValue(stem, out clip) && clip != null) return true;
 
             if (TryGetCachedSoundEffect(idOrFile, out clip)) return true;
@@ -3778,58 +3688,7 @@ namespace ArisStudio.Sound
             out string requestUri,
             out string error)
         {
-            resolvedFileName = null;
-            requestUri = null;
-            error = null;
-
-            string[] roots = { ambienceDataPath, soundEffectDataPath, bgmDataPath };
-            string[] candidates = SelectAudioType(fileName) != AudioType.UNKNOWN
-                ? new[] { fileName }
-                : new[] { fileName, $"{fileName}.ogg", $"{fileName}.wav", $"{fileName}.mp3" };
-
-            for (var r = 0; r < roots.Length; r++)
-            {
-                var root = roots[r];
-                if (string.IsNullOrEmpty(root)) continue;
-
-                if (SafePathResolver.IsHttpRoot(root))
-                {
-                    var cand = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
-                    if (SafePathResolver.TryResolveUnderRoot(root, cand, out requestUri, out _, out error))
-                    {
-                        resolvedFileName = cand;
-                        return true;
-                    }
-                    return false;
-                }
-
-                for (var c = 0; c < candidates.Length; c++)
-                {
-                    if (!SafePathResolver.TryResolveUnderRoot(
-                            root, candidates[c], out var candUri, out var candLocal, out var candErr))
-                    {
-                        error = candErr;
-                        return false;
-                    }
-
-                    if (!string.IsNullOrEmpty(candLocal) && File.Exists(candLocal))
-                    {
-                        resolvedFileName = candidates[c];
-                        requestUri = candUri;
-                        return true;
-                    }
-                }
-            }
-
-            var fallbackRoot = !string.IsNullOrEmpty(ambienceDataPath) ? ambienceDataPath : soundEffectDataPath;
-            if (string.IsNullOrEmpty(fallbackRoot))
-            {
-                error = "Ambience path not configured.";
-                return false;
-            }
-
-            resolvedFileName = SelectAudioType(fileName) != AudioType.UNKNOWN ? fileName : $"{fileName}.ogg";
-            return SafePathResolver.TryResolveUnderRoot(fallbackRoot, resolvedFileName, out requestUri, out _, out error);
+            return TryResolveAudio(fileName, "Ambience", out resolvedFileName, out requestUri, out error, ambienceDataPath, soundEffectDataPath, bgmDataPath);
         }
 
         private IEnumerator LoadAmbienceClipCoroutine(string nameId, string fileName, int sessionVersion, Action<AudioClip> onLoaded)

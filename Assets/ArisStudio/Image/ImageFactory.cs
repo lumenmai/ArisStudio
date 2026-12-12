@@ -507,7 +507,7 @@ namespace ArisStudio.Image
             var baseDir = isBackground ? backgroundDataPath : coverDataPath;
             var capturedScopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(scope);
 
-            if (!SafePathResolver.TryResolveUnderRoot(baseDir, imageName, out var resolvedUri, out _, out var pathError))
+            if (!SafePathResolver.TryResolveMedia(baseDir, imageName, out var resolvedUri, out _, out var pathError))
             {
                 Debug.LogWarning($"[ImageFactory] Rejected {imageType} path '{imageName}': {pathError}");
                 debugConsole?.PrintLog($"<color=red>Rejected {imageType} path: {imageName} ({pathError})</color>");

@@ -28,13 +28,6 @@ internal sealed class MediaDirectory
     private readonly Dictionary<AssetFolder, Dictionary<string, string>> names =
         Enum.GetValues<AssetFolder>().ToDictionary(f => f, _ => new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 
-    private static string Prefix(AssetFolder folder) => folder switch
-    {
-        AssetFolder.Background or AssetFolder.Cover => "Image/" + folder,
-        AssetFolder.L2d => "L2D",
-        _ => folder.ToString()
-    };
-
     internal static bool IsRelativeKey(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.IndexOfAny([':', '\0', '\\']) < 0 &&
         path.Split('/').All(segment => segment is not ("" or "." or ".."));
@@ -49,7 +42,7 @@ internal sealed class MediaDirectory
 
     private void AddPrefixed(AssetFolder folder, string? path)
     {
-        string prefix = Prefix(folder) + "/";
+        string prefix = AssetPaths.Folder(folder) + "/";
         if (path is null || !path.StartsWith(prefix, StringComparison.Ordinal))
             throw new InvalidDataException($"Expected {prefix} path, got '{path}'.");
         Add(folder, path[prefix.Length..]);
@@ -93,10 +86,14 @@ internal sealed class MediaDirectory
         foreach (var item in Entries("l2d")) AddPrefixed(AssetFolder.L2d, item.skel_path);
     }
 
-    public static IReadOnlyDictionary<AssetFolder, IReadOnlyList<string>> Scan(string? root)
+    public static IReadOnlyDictionary<AssetFolder, IReadOnlyList<string>> Scan(string? root, string? indexDir)
     {
         var result = new MediaDirectory();
-        if (root is null) return result.Freeze();
+        if (root is null)
+        {
+            if (indexDir != null) result.ScanFolder(AssetPaths.ExtraRoot(indexDir, "AssetIndex"), true);
+            return result.Freeze();
+        }
         if (Uri.TryCreate(root, UriKind.Absolute, out var uri))
         {
             if (uri.Scheme is "http" or "https") return result.Freeze();
@@ -104,20 +101,27 @@ internal sealed class MediaDirectory
             root = uri.LocalPath;
         }
         if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"Missing data root '{root}'.");
+        result.ScanFolder(root, false);
+        result.ScanFolder(AssetPaths.ExtraRoot(root), true);
+        return result.Freeze();
+    }
+
+    private void ScanFolder(string? root, bool extra)
+    {
+        if (root is null || !Directory.Exists(root)) return;
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint
         };
         foreach (var folder in Enum.GetValues<AssetFolder>())
         {
-            var subdir = new DirectoryInfo(Path.Combine(root, Prefix(folder)));
+            var subdir = new DirectoryInfo(Path.Combine(root, AssetPaths.Folder(folder)));
             if (!subdir.Exists) continue;
             var parent = subdir;
             while (parent != null && !parent.Attributes.HasFlag(FileAttributes.ReparsePoint)) parent = parent.Parent;
             if (parent != null) continue;
             foreach (var file in Directory.EnumerateFiles(subdir.FullName, "*", options))
-                result.Add(folder, Path.GetRelativePath(subdir.FullName, file).Replace('\\', '/'));
+                Add(folder, AssetPaths.CatalogKey(folder, Path.GetRelativePath(subdir.FullName, file).Replace('\\', '/'), extra));
         }
-        return result.Freeze();
     }
 }

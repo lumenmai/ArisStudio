@@ -124,6 +124,7 @@ internal sealed class CliAssetCatalog : IAssetCatalog
             WriteString(writer, "aris.asset-catalog/windows-v1");
             foreach (var folder in Enum.GetValues<AssetFolder>())
             {
+                if (!AssetPaths.IncludeInSnapshot(folder, folders[folder].Count)) continue;
                 WriteString(writer, folder.ToString());
                 writer.Write(folders[folder].Count);
                 foreach (var name in folders[folder]) WriteString(writer, name);

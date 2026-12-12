@@ -162,7 +162,13 @@ namespace ArisStudio
             try
             {
                 var textSplit = CommandTokenizer.SplitValues(text ?? string.Empty);
-                if (textSplit.Length < 4) return false;
+                if (textSplit.Length < 3) return false;
+                if (textSplit.Length == 3)
+                {
+                    var kind = textSplit[1].ToLowerInvariant();
+                    if (kind != "spr" && kind != "sprc" && kind != "char" && kind != "charc") return false;
+                    textSplit = new[] { textSplit[0], textSplit[1], textSplit[2], textSplit[2] };
+                }
 
                 var loadType = textSplit[1].ToLowerInvariant();
                 var assetId = textSplit[2];
@@ -210,16 +216,22 @@ namespace ArisStudio
                         break;
                     }
                     case "char":
-                    {
-                        if (!TryExtractBracketList(text, out var charImgList) || textSplit.Length < 5) break;
-                        sprFactory.CreateCharGameObjectWithDef(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], charImgList);
-                        startedAsyncLoad = true;
-                        break;
-                    }
                     case "charc":
                     {
-                        if (!TryExtractBracketList(text, out var charImgList) || textSplit.Length < 5) break;
-                        sprFactory.CreateCharGameObjectWithComm(assetId, float.Parse(textSplit[3], CultureInfo.InvariantCulture), textSplit[4], charImgList);
+                        var comm = loadType == "charc";
+                        var scale = 1f;
+                        var folder = textSplit[3];
+                        if (textSplit.Length >= 5 && !textSplit[4].StartsWith("[", StringComparison.Ordinal))
+                        {
+                            scale = float.Parse(textSplit[3], CultureInfo.InvariantCulture);
+                            folder = textSplit[4];
+                        }
+                        if (!TryExtractBracketList(text, out var charImgList))
+                            sprFactory.CreatePortrait(assetId, folder, comm, scale);
+                        else if (comm)
+                            sprFactory.CreateCharGameObjectWithComm(assetId, scale, folder, charImgList);
+                        else
+                            sprFactory.CreateCharGameObjectWithDef(assetId, scale, folder, charImgList);
                         startedAsyncLoad = true;
                         break;
                     }

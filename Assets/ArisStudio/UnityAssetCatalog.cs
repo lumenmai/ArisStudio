@@ -22,7 +22,7 @@ namespace ArisStudio
                 root = Uri.TryCreate(root, UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : null;
 
             foreach (AssetFolder folder in Enum.GetValues(typeof(AssetFolder)))
-                folders.Add(folder, ReadFolder(root, folder));
+                folders.Add(folder, ReadMedia(root, folder));
             snapshotId = new Lazy<string>(ComputeSnapshotId);
         }
 
@@ -40,11 +40,18 @@ namespace ArisStudio
             return false;
         }
 
+        internal static IReadOnlyList<string> ReadMedia(string root, AssetFolder folder)
+        {
+            var data = ReadFolder(root, folder);
+            var extra = ReadFolder(AssetPaths.ExtraRoot(root), folder);
+            if (extra.Count == 0) return data;
+            return Array.AsReadOnly(data.Concat(extra.Select(file => AssetPaths.CatalogKey(folder, file, true)))
+                .OrderBy(file => file, StringComparer.Ordinal).ToArray());
+        }
+
         private static IReadOnlyList<string> ReadFolder(string root, AssetFolder folder)
         {
-            var subdir = folder.ToString();
-            if (folder == AssetFolder.Background || folder == AssetFolder.Cover) subdir = "Image/" + subdir;
-            if (folder == AssetFolder.L2d) subdir = "L2D";
+            var subdir = AssetPaths.Folder(folder);
             if (root == null || !SafePathResolver.TryResolveUnderRoot(root, subdir, out var directory))
                 return Array.Empty<string>();
 
@@ -98,6 +105,7 @@ namespace ArisStudio
                 CompilerFingerprint.WriteString(writer, "aris.asset-catalog/windows-v1");
                 foreach (AssetFolder folder in Enum.GetValues(typeof(AssetFolder)))
                 {
+                    if (!AssetPaths.IncludeInSnapshot(folder, folders[folder].Count)) continue;
                     CompilerFingerprint.WriteString(writer, folder.ToString());
                     writer.Write(folders[folder].Count);
                     foreach (var file in folders[folder]) CompilerFingerprint.WriteString(writer, file);

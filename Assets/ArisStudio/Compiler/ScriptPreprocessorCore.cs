@@ -978,13 +978,12 @@ namespace Aris.Compiler
                         if (hasNameOverride) profile.DisplayName = nameOverride;
                         if (hasClubOverride) profile.Club = clubOverride;
 
-                        if (!hasNameOverride && !hasClubOverride && !ctx.KnownSprIds.ContainsKey(id))
+                        if (!ctx.KnownSprIds.ContainsKey(id) &&
+                            ctx.Resolver.TryResolveSprite(id, true, out var probedAsset) &&
+                            ((!hasNameOverride && !hasClubOverride) || AssetPaths.IsExtra(probedAsset)))
                         {
-                            if (ctx.Resolver.TryResolveSprite(id, true, out var probedAsset))
-                            {
-                                profile.HasSprite = true;
-                                EnsureImplicitSpr(ctx, id, probedAsset, isComm);
-                            }
+                            profile.HasSprite = true;
+                            EnsureImplicitSpr(ctx, id, probedAsset, isComm);
                         }
 
                         ctx.CharProfiles[id] = profile;
@@ -2690,6 +2689,8 @@ namespace Aris.Compiler
             }
             if (string.IsNullOrEmpty(sprAsset)) return id;
 
+            if (!AssetPaths.IsExtra(sprAsset) && ctx.Resolver.TryResolveSprite(sprAsset, false, out var resolved) &&
+                AssetPaths.IsExtra(resolved)) sprAsset = resolved;
             ctx.KnownSprIds[id] = id;
             ctx.ImplicitSprIds.Add(id);
             ctx.Result.ImplicitPreloadCommands.Add((isComm ? "load sprC " : "load spr ") + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(sprAsset));
@@ -2798,7 +2799,9 @@ namespace Aris.Compiler
 
             ctx.KnownL2dIds[id] = id;
             ctx.ImplicitL2dIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add("load l2d " + id + " " + id);
+            var resolved = ctx.Resolver.ResolveFile(AssetKind.L2d, id, out var found);
+            var asset = found && AssetPaths.IsExtra(resolved) ? resolved : id;
+            ctx.Result.ImplicitPreloadCommands.Add("load l2d " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(asset));
             return id;
         }
 
@@ -2812,7 +2815,9 @@ namespace Aris.Compiler
 
             ctx.KnownSpineBgIds[id] = id;
             ctx.ImplicitSpineBgIds.Add(id);
-            ctx.Result.ImplicitPreloadCommands.Add("load spinebg " + id + " " + id);
+            var resolved = ctx.Resolver.ResolveFile(AssetKind.SpineBackground, id, out var found);
+            var asset = found && AssetPaths.IsExtra(resolved) ? resolved : id;
+            ctx.Result.ImplicitPreloadCommands.Add("load spinebg " + FormatPreloadPathArg(id) + " " + FormatPreloadPathArg(asset));
             return id;
         }
 

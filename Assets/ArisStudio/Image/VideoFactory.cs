@@ -116,7 +116,7 @@ namespace ArisStudio.Image
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(relPath)) return;
 
-            if (!SafePathResolver.TryResolveUnderRoot(videoDataPath, relPath, out var resolvedUri, out _, out var err))
+            if (!SafePathResolver.TryResolveMedia(videoDataPath, relPath, out var resolvedUri, out _, out var err))
             {
                 debugConsole?.PrintLog($"<color=red>Invalid video path '{relPath}': {err}</color>");
                 return;

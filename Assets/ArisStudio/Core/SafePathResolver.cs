@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Aris.Compiler;
 
 namespace ArisStudio.Core
 {
@@ -35,6 +36,58 @@ namespace ArisStudio.Core
             var trimmed = rootPathOrUrl.Trim();
             return trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                    trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Only factories supply these category roots. Script paths are always checked
+        // against the selected category, never against the application directory.
+        public static string ExtraDirectory(string dataDirectory)
+        {
+            if (string.IsNullOrEmpty(dataDirectory) || IsHttpRoot(dataDirectory)) return null;
+            var directory = new DirectoryInfo(StripFileUriPrefix(dataDirectory));
+            var parent = directory.Parent;
+            if (parent == null) return null;
+            var folder = directory.Name;
+            if (parent.Name.Equals("Image", StringComparison.OrdinalIgnoreCase) ||
+                parent.Name.Equals("L2D", StringComparison.OrdinalIgnoreCase))
+            {
+                folder = Path.Combine(parent.Name, folder);
+                parent = parent.Parent;
+            }
+            var extra = AssetPaths.ExtraRoot(parent?.FullName);
+            return extra == null ? null : Path.Combine(extra, folder);
+        }
+
+        public static IEnumerable<(string root, string name)> MediaLocations(string request, params string[] dataDirectories)
+        {
+            if (!IsSafeRelativeSubpath(request)) yield break;
+            var name = request.Trim().Trim('"').Replace('\\', '/');
+            foreach (var data in dataDirectories)
+            {
+                var extra = ExtraDirectory(data);
+                if (extra == null) continue;
+                var category = Path.GetFileName(extra);
+                if (category == "Background" || category == "Cover") category = "Image/" + category;
+                else if (category == "SpineBG") category = "L2D/SpineBG";
+                var relative = AssetPaths.Relative(name, category);
+                if (IsSafeRelativeSubpath(relative)) yield return (extra, relative);
+            }
+            if (AssetPaths.IsExtra(name)) yield break;
+            foreach (var data in dataDirectories)
+                if (!string.IsNullOrEmpty(data)) yield return (data, name);
+        }
+
+        public static bool TryResolveMedia(string dataDirectory, string request,
+            out string uri, out string localPath, out string error)
+        {
+            uri = localPath = null;
+            error = "Invalid media path or unavailable media root.";
+            foreach (var location in MediaLocations(request, dataDirectory))
+            {
+                if (!TryResolveUnderRoot(location.root, location.name, out uri, out localPath, out error)) return false;
+                if (localPath == null || File.Exists(localPath)) return true;
+            }
+            // Return the validated missing path for the existing factory error handlers.
+            return uri != null;
         }
 
         /// <summary>
