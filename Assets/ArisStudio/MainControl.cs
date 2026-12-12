@@ -200,6 +200,8 @@ namespace ArisStudio
         {
             localDataRootPath = root;
             if (transitionController != null) transitionController.SetDataPath(root);
+            if (banner != null) banner.SetDataPath(root);
+            if (end != null) end.SetDataPath(root);
             if (topBarPopup != null) topBarPopup.SetDataPath(root);
         }
         private string textDataPath;

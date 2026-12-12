@@ -46,7 +46,6 @@ namespace ArisStudio
         private const float BorderThicknessPx = 2f;
         private const float FrameBlackOverscanPx = 16f;
         private const int OfficialEndTextFontSize = 67; // Official 90px @ 1440p -> 67.5px @ 1080p
-        private const string FrameBlackResourceName = "Scenario_Frame_Black";
 
         private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
         private static readonly Color OfficialEndTextShadowColor = new Color(0f, 0f, 0f, 0.80f);
@@ -77,7 +76,24 @@ namespace ArisStudio
         private readonly List<CanvasGroup> fadedForegroundGroups = new List<CanvasGroup>();
         private readonly Dictionary<RectTransform, Vector2> savedAnchoredPositions = new Dictionary<RectTransform, Vector2>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
+        private readonly EffectPng frameBlack = new EffectPng(EffectPng.Asset.Scenario_Frame_Black);
         private Sprite frameBlackSprite;
+        private RectTransform activeFrameRoot;
+
+        internal void SetDataPath(string root) => frameBlack.Load(root, RefreshFrameBlack);
+
+        private void RefreshFrameBlack()
+        {
+            if (frameBlackSprite != null) Destroy(frameBlackSprite);
+            frameBlackSprite = null;
+            if (activeFrameRoot != null)
+                ApplyFrameBlack(activeFrameRoot, frameBlack.Texture != null ? GetOrCreateFrameBlackSprite() : null);
+        }
+
+        private void Update()
+        {
+            if (activeFrameRoot != null && IsPlayingSequence) frameBlack.Retry();
+        }
 
         private void Awake()
         {
@@ -211,6 +227,7 @@ namespace ArisStudio
 
             ClearEndingScreenBlur(0f);
 
+            activeFrameRoot = null;
             for (var i = 0; i < runtimeObjects.Count; i++)
             {
                 if (runtimeObjects[i] != null)
@@ -234,6 +251,8 @@ namespace ArisStudio
         {
             ClearEndingScreenBlur(0f);
 
+            if (activeFrameRoot != null) activeFrameRoot.gameObject.SetActive(false);
+            frameBlack.Dispose();
             if (frameBlackSprite != null)
             {
                 Destroy(frameBlackSprite);
@@ -1145,10 +1164,25 @@ namespace ArisStudio
             cg.blocksRaycasts = false;
 
             var vignetteSprite = GetOrCreateFrameBlackSprite();
+            activeFrameRoot = frameRt;
+            ApplyFrameBlack(frameRt, vignetteSprite);
+            runtimeObjects.Add(frameGo);
+            return cg;
+        }
+
+        private static void ApplyFrameBlack(RectTransform frameRt, Sprite vignetteSprite)
+        {
+            // Keep the animated group and its current alpha when a web texture arrives or the root changes.
+            foreach (Transform child in frameRt)
+            {
+                child.gameObject.SetActive(false);
+                Destroy(child.gameObject);
+            }
+
             if (vignetteSprite != null)
             {
                 var vignetteGo = new GameObject("ScenarioFrameBlack", typeof(RectTransform), typeof(UnityEngine.UI.Image));
-                vignetteGo.layer = parent.gameObject.layer;
+                vignetteGo.layer = frameRt.gameObject.layer;
                 var vignetteRt = vignetteGo.GetComponent<RectTransform>();
                 vignetteRt.SetParent(frameRt, false);
                 vignetteRt.anchorMin = Vector2.zero;
@@ -1165,7 +1199,6 @@ namespace ArisStudio
             }
             else
             {
-                // Fallback border only when Scenario_Frame_Black is unavailable in Resources.
                 CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
                     new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
                     new Vector2(-BorderInsetPx, -BorderInsetPx));
@@ -1179,25 +1212,9 @@ namespace ArisStudio
                     new Vector2(-(BorderInsetPx + BorderThicknessPx), BorderInsetPx),
                     new Vector2(-BorderInsetPx, -BorderInsetPx));
             }
-
-            runtimeObjects.Add(frameGo);
-            return cg;
         }
 
-        private Sprite GetOrCreateFrameBlackSprite()
-        {
-            if (frameBlackSprite != null) return frameBlackSprite;
-
-            var tex = Resources.Load<Texture2D>(FrameBlackResourceName);
-            if (tex == null) return null;
-
-            frameBlackSprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f);
-            return frameBlackSprite;
-        }
+        private Sprite GetOrCreateFrameBlackSprite() => frameBlack.GetOrCreateSprite(ref frameBlackSprite);
 
         private static void CreateBorderStrip(Transform parent, string stripName, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)
         {

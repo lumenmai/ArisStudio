@@ -31,9 +31,6 @@ namespace ArisStudio
         private const int OfficialSubtitleFontSize = 46;
         private const float OfficialBannerBarHeight = 290f;
 
-        private const string TitleFrameResourceName = "Scenario_Title_Frame";
-        private const string FxLineResourceName = "FX_TEX_Gra_W_Line_01";
-        private const string FxTriangleResourceName = "FX_TEX_Triangle_02";
         private const string AdditiveShaderResourceName = "ArisStudioUiAdditive";
         private const string AdditiveShaderName = "ArisStudio/UIAdditive";
         private const string RubyOverlayContainerName = "RuntimeBannerRubyContainer";
@@ -91,10 +88,43 @@ namespace ArisStudio
         private Rect lastSafeArea;
 
         private Material uiAdditiveMaterial;
+        private readonly EffectPng titleFramePng = new EffectPng(EffectPng.Asset.Scenario_Title_Frame);
+        private readonly EffectPng fxLinePng = new EffectPng(EffectPng.Asset.FX_TEX_Gra_W_Line_01);
+        private readonly EffectPng fxTrianglePng = new EffectPng(EffectPng.Asset.FX_TEX_Triangle_02);
+        private RectTransform activeFrameRoot;
         private Sprite titleFrameSprite;
         private Sprite fxLineSprite;
         private Sprite fxTriangleSprite;
         private TitleEffectRig activeEffectRig;
+
+        internal void SetDataPath(string root)
+        {
+            titleFramePng.Load(root, RefreshTitleFrame);
+            fxLinePng.Load(root, RefreshFxLine);
+            fxTrianglePng.Load(root, RefreshFxTriangle);
+        }
+
+        private void RefreshTitleFrame()
+        {
+            if (titleFrameSprite != null) Destroy(titleFrameSprite);
+            titleFrameSprite = null;
+            if (activeFrameRoot != null)
+                ApplyTitleFrame(activeFrameRoot, titleFramePng.Texture != null ? GetOrCreateTitleFrameSprite() : null);
+        }
+
+        private void RefreshFxLine()
+        {
+            if (fxLineSprite != null) Destroy(fxLineSprite);
+            fxLineSprite = null;
+            activeEffectRig?.SetLineSprite(fxLinePng.Texture != null ? GetOrCreateFxLineSprite() : null);
+        }
+
+        private void RefreshFxTriangle()
+        {
+            if (fxTriangleSprite != null) Destroy(fxTriangleSprite);
+            fxTriangleSprite = null;
+            activeEffectRig?.SetTriangleSprite(fxTrianglePng.Texture != null ? GetOrCreateFxTriangleSprite() : null);
+        }
 
         private void Awake()
         {
@@ -113,6 +143,12 @@ namespace ArisStudio
             if (IsBannerActive())
             {
                 ApplySafeAreaLayout(force: false);
+                if (activeFrameRoot != null) titleFramePng.Retry();
+                if (activeEffectRig != null && sequenceCoroutine != null)
+                {
+                    fxLinePng.Retry();
+                    fxTrianglePng.Retry();
+                }
             }
         }
 
@@ -196,6 +232,10 @@ namespace ArisStudio
         private void OnDestroy()
         {
             ClearBannerScreenBlur(0f);
+
+            titleFramePng.Dispose();
+            fxLinePng.Dispose();
+            fxTrianglePng.Dispose();
 
             if (uiAdditiveMaterial != null)
             {
@@ -355,6 +395,7 @@ namespace ArisStudio
             ClearBannerScreenBlur(0f);
 
             activeEffectRig = null;
+            activeFrameRoot = null;
             activeDecoFrameRect = null;
             activeFallbackBorderRoot = null;
             for (var i = 0; i < runtimeObjects.Count; i++)
@@ -1780,9 +1821,23 @@ namespace ArisStudio
             cg.interactable = false;
             cg.blocksRaycasts = false;
 
-            GetSafeAreaInsets(out var safeLeft, out var safeRight, out var safeBottom, out var safeTop);
-
             var titleFrame = GetOrCreateTitleFrameSprite();
+            activeFrameRoot = frameRt;
+            ApplyTitleFrame(frameRt, titleFrame);
+            runtimeObjects.Add(frameGo);
+            return cg;
+        }
+
+        private void ApplyTitleFrame(RectTransform frameRt, Sprite titleFrame)
+        {
+            // Keep the animated group and its current alpha across texture changes.
+            foreach (Transform child in frameRt)
+            {
+                child.gameObject.SetActive(false);
+                Destroy(child.gameObject);
+            }
+
+            GetSafeAreaInsets(out var safeLeft, out var safeRight, out var safeBottom, out var safeTop);
             if (titleFrame != null)
             {
                 var decoGo = new GameObject("ScenarioTitleFrame", typeof(RectTransform), typeof(UnityEngine.UI.Image));
@@ -1811,7 +1866,6 @@ namespace ArisStudio
             }
             else
             {
-                // Fallback 4-bar border only when Scenario_Title_Frame is unavailable in Resources.
                 CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
                     new Vector2(BorderInsetPx + safeLeft, -(BorderInsetPx + safeTop + BorderThicknessPx)),
                     new Vector2(-(BorderInsetPx + safeRight), -(BorderInsetPx + safeTop)));
@@ -1827,9 +1881,6 @@ namespace ArisStudio
                 activeDecoFrameRect = null;
                 activeFallbackBorderRoot = frameRt;
             }
-
-            runtimeObjects.Add(frameGo);
-            return cg;
         }
 
         private static void ApplyFallbackBorderStripOffsets(RectTransform frameRt, float safeLeft, float safeRight, float safeBottom, float safeTop)
@@ -1877,54 +1928,11 @@ namespace ArisStudio
             return uiAdditiveMaterial;
         }
 
-        private Sprite GetOrCreateTitleFrameSprite()
-        {
-            if (titleFrameSprite != null) return titleFrameSprite;
+        private Sprite GetOrCreateTitleFrameSprite() => titleFramePng.GetOrCreateSprite(ref titleFrameSprite);
 
-            var tex = Resources.Load<Texture2D>(TitleFrameResourceName);
-            if (tex == null) return null;
+        private Sprite GetOrCreateFxLineSprite() => fxLinePng.GetOrCreateSprite(ref fxLineSprite);
 
-            // Official NGUI border (left=84, top=82, right=84, bottom=86) -> Unity Vector4(left=84, bottom=86, right=84, top=82)
-            titleFrameSprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f,
-                0,
-                SpriteMeshType.FullRect,
-                new Vector4(84f, 86f, 84f, 82f));
-            return titleFrameSprite;
-        }
-
-        private Sprite GetOrCreateFxLineSprite()
-        {
-            if (fxLineSprite != null) return fxLineSprite;
-
-            var tex = Resources.Load<Texture2D>(FxLineResourceName);
-            if (tex == null) return null;
-
-            fxLineSprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f);
-            return fxLineSprite;
-        }
-
-        private Sprite GetOrCreateFxTriangleSprite()
-        {
-            if (fxTriangleSprite != null) return fxTriangleSprite;
-
-            var tex = Resources.Load<Texture2D>(FxTriangleResourceName);
-            if (tex == null) return null;
-
-            fxTriangleSprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f);
-            return fxTriangleSprite;
-        }
+        private Sprite GetOrCreateFxTriangleSprite() => fxTrianglePng.GetOrCreateSprite(ref fxTriangleSprite);
 
         private static List<UnityEngine.UI.Image> CollectPatternImages(GameObject panel)
         {
@@ -1981,7 +1989,7 @@ namespace ArisStudio
         {
             var lineSprite = GetOrCreateFxLineSprite();
             var triSprite = GetOrCreateFxTriangleSprite();
-            if (lineSprite == null && triSprite == null) return null;
+            // Keep the timeline even while both requests are pending. Only available emitters create images.
 
             var rootGo = new GameObject("RuntimeBannerEffect", typeof(RectTransform));
             rootGo.layer = gameObject.layer;
@@ -2263,12 +2271,13 @@ namespace ArisStudio
             private readonly float centerStartTime;
             private readonly float loopStartTime;
             private readonly float burstStartTime;
-            private readonly RectTransform flareRightRt;
-            private readonly UnityEngine.UI.Image flareRightImg;
-            private readonly RectTransform flareLeftRt;
-            private readonly UnityEngine.UI.Image flareLeftImg;
-            private readonly RectTransform flareCenterRt;
-            private readonly UnityEngine.UI.Image flareCenterImg;
+            private readonly Material additiveMat;
+            private RectTransform flareRightRt;
+            private UnityEngine.UI.Image flareRightImg;
+            private RectTransform flareLeftRt;
+            private UnityEngine.UI.Image flareLeftImg;
+            private RectTransform flareCenterRt;
+            private UnityEngine.UI.Image flareCenterImg;
             private readonly List<TriangleParticle> triangles = new List<TriangleParticle>(56);
 
             public TitleEffectRig(
@@ -2287,6 +2296,20 @@ namespace ArisStudio
                 loopStartTime = startTime + LoopStartOffset;
                 burstStartTime = startTime + BurstStartOffset;
 
+                this.additiveMat = additiveMat;
+                SetLineSprite(lineSprite);
+                SetTriangleSprite(triangleSprite);
+            }
+
+            public void SetLineSprite(Sprite lineSprite)
+            {
+                if (root == null) return;
+                RemoveParticle(flareRightRt);
+                RemoveParticle(flareLeftRt);
+                RemoveParticle(flareCenterRt);
+                flareRightRt = flareLeftRt = flareCenterRt = null;
+                flareRightImg = flareLeftImg = flareCenterImg = null;
+
                 // Emitters 1 & 2: Flare (2) right-sweep & Flare (3) left-sweep
                 // Emitter 3: Flare (center) (1) stationary wide cyan glow bar
                 if (lineSprite != null)
@@ -2294,8 +2317,18 @@ namespace ArisStudio
                     CreateParticleImage(root, "Flare_Right", lineSprite, additiveMat, out flareRightRt, out flareRightImg);
                     CreateParticleImage(root, "Flare_Left", lineSprite, additiveMat, out flareLeftRt, out flareLeftImg);
                     CreateParticleImage(root, "Flare_Center", lineSprite, additiveMat, out flareCenterRt, out flareCenterImg);
+                    // Flare images must stay behind triangles even if their request finishes last.
+                    flareCenterRt.SetAsFirstSibling();
+                    flareLeftRt.SetAsFirstSibling();
+                    flareRightRt.SetAsFirstSibling();
                 }
+            }
 
+            public void SetTriangleSprite(Sprite triangleSprite)
+            {
+                if (root == null) return;
+                foreach (var particle in triangles) RemoveParticle(particle.Rect);
+                triangles.Clear();
                 if (triangleSprite != null)
                 {
                     // Deterministic PRNG guarantees identical visual playback in live play and offline video export.
@@ -2309,6 +2342,13 @@ namespace ArisStudio
                     BuildBurstTriangles(rng, -1f, -300f, "TriBurst_L", triangleSprite, additiveMat);
                     BuildBurstTriangles(rng, 1f, 300f, "TriBurst_R", triangleSprite, additiveMat);
                 }
+            }
+
+            private static void RemoveParticle(RectTransform rect)
+            {
+                if (rect == null) return;
+                rect.gameObject.SetActive(false);
+                Destroy(rect.gameObject);
             }
 
             public void SetVisible(bool visible)
