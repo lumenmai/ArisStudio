@@ -36,7 +36,7 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `char <id> "<名称>" "<社团>" [spr=<spr_asset>\|spr=none] [comm]` | `Data/Spr/` | 声明角色档案并自动预加载立绘；社团留空 `""` 时页面不显示社团栏；`spr=none` 表示无立绘纯画外音；带 `comm` 启用全息材质 |
 | `load end` | — | 显式结束资源预加载区，进入正文演出 |
 
-> **导入自定义素材说明**：自定义角色（静态多差分 PNG 放入 `Data/Character/<目录>/` 用 `load char`；自定义 Spine 4.2 `.skel/.atlas/.png` 放入 `Data/Spr/` 用 `load spr` 或 `load custom`）、自定义背景/插图（`Data/Image/Background/`、`Data/Image/Cover/`）、自定义音频（`Data/Bgm/`、`Data/SoundEffect/`、`Data/Voice/`）、自定义视频（`Data/Video/`）、自定义 L2D（`Data/L2D/`）及自定义字体（`.otf`/`.ttf`/`.ttc` 放入 `Extra/Fonts/`，同目录的 `.zip` 自动解压，成功后删除原包）均可按上表直接载入。
+> **导入自定义素材说明**：自定义角色（静态多差分 PNG 单独放入 `Extra/Spr/<目录>/`，用 `load char` 载入，可在 `Extra/custom_meta.json` 中设置纵向偏移，显式列出图片时也兼容 `Extra/Character/<目录>/`；Spine 4.2 的 `.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/Spr/`，用 `load spr` 或 `load custom` 载入）、自定义背景/插图（`Extra/Image/Background/`、`Extra/Image/Cover/`，支持 `.jpg`、`.jpeg`、`.png`）、自定义音频（背景音乐 `Extra/Bgm/`、音效 `Extra/SoundEffect/`、语音 `Extra/Voice/`，支持 `.ogg`、`.wav`、`.mp3`）、自定义视频（`Extra/Video/`，编译器默认补全 `.mp4`）、自定义 L2D（`.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/L2D/`，也可从 `Extra/Spr/` 加载）及自定义字体（`.otf`/`.ttf`/`.ttc` 放入 `Extra/Fonts/`，同目录的 `.zip` 自动解压，成功后删除原包）均可按上表载入，查找本地媒体时优先使用 `Extra/`，未显式指定 `Extra/` 且未找到匹配项时再查找 `Data/`。
 
 ### 1.2 显式加载与隐式加载规则
 
