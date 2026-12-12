@@ -63,6 +63,8 @@ namespace ArisStudio.Sound
         private static CachedClip bgmClip;
         private static double bgmFramePos;
         private static bool bgmPlaying;
+        internal static bool IsBgmPlaying => bgmPlaying;
+        private static CustomBgmLoop customLoop;
         private static bool bgmLoop = true;
         private static bool bgmHasLoopInterval;
         private static double bgmLoopStartFrame;
@@ -84,6 +86,7 @@ namespace ArisStudio.Sound
         private static CachedClip fadeOutBgmClip;
         private static double fadeOutBgmFramePos;
         private static bool fadeOutBgmLoop;
+        private static CustomBgmLoop fadeOutCustomLoop;
         private static bool fadeOutBgmHasLoopInterval;
         private static double fadeOutBgmLoopStartFrame;
         private static double fadeOutBgmLoopEndFrame;
@@ -169,6 +172,7 @@ namespace ArisStudio.Sound
             bgmFramePos = 0;
             bgmPlaying = false;
             bgmLoop = true;
+            customLoop = default;
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
             bgmLoopEndFrame = 0;
@@ -271,6 +275,7 @@ namespace ArisStudio.Sound
                 fadeOutBgmClip = bgmClip;
                 fadeOutBgmFramePos = bgmFramePos;
                 fadeOutBgmLoop = bgmLoop;
+                fadeOutCustomLoop = customLoop;
                 fadeOutBgmHasLoopInterval = bgmHasLoopInterval;
                 fadeOutBgmLoopStartFrame = bgmLoopStartFrame;
                 fadeOutBgmLoopEndFrame = bgmLoopEndFrame;
@@ -284,6 +289,7 @@ namespace ArisStudio.Sound
             }
 
             bgmClip = nextClip;
+            customLoop = default;
             bgmLoop = loop;
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
@@ -300,7 +306,15 @@ namespace ArisStudio.Sound
         public static void PlayBgm()
         {
             if (!isRecording || bgmClip == null) return;
+            if (customLoop.Valid && !bgmPlaying && !bgmLoop && bgmFramePos >= customLoop.End) bgmFramePos = 0;
             bgmPlaying = true;
+        }
+
+        internal static void SetCustomBgmLoop(CustomBgmLoop range)
+        {
+            if (!isRecording || bgmClip == null) return;
+            ClearBgmLoopInterval();
+            customLoop = range;
         }
 
         private static void ResetLoopTail()
@@ -363,6 +377,7 @@ namespace ArisStudio.Sound
         {
             if (!isRecording || bgmClip == null) return;
             if (startSec < 0f || startSec >= endSec) return;
+            customLoop = default;
             bgmHasLoopInterval = true;
             bgmLoop = true;
             bgmLoopStartFrame = startSec * bgmClip.Frequency;
@@ -379,6 +394,7 @@ namespace ArisStudio.Sound
         public static void ClearBgmLoopInterval()
         {
             if (!isRecording) return;
+            customLoop = default;
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
             bgmLoopEndFrame = 0;
@@ -871,7 +887,11 @@ namespace ArisStudio.Sound
 
                 if (bgmPlaying && bgmClip != null)
                 {
-                    if (bgmHasLoopInterval && bgmLoopEndFrame > bgmLoopStartFrame)
+                    if (customLoop.Valid)
+                    {
+                        bgmPlaying = AdvanceCustomLoop(ref bgmFramePos, customLoop, bgmLoop);
+                    }
+                    else if (bgmHasLoopInterval && bgmLoopEndFrame > bgmLoopStartFrame)
                     {
                         var wrapFrame = bgmLoopEndFrame - bgmLoopOffsetSec * bgmClip.Frequency;
                         if (wrapFrame <= bgmLoopStartFrame) wrapFrame = bgmLoopEndFrame;
@@ -897,7 +917,7 @@ namespace ArisStudio.Sound
 
                     if (bgmPlaying)
                     {
-                        SampleStereo(bgmClip, bgmFramePos, out var l, out var r);
+                        SampleStereo(bgmClip, bgmFramePos, out var l, out var r, customLoop, bgmLoop);
                         var g = (bgmStartGain + (bgmEndGain - bgmStartGain) * t) * bgmDuckCurrentScale;
                         mixL += l * g;
                         mixR += r * g;
@@ -954,7 +974,12 @@ namespace ArisStudio.Sound
                     }
                     else
                     {
-                        if (fadeOutBgmHasLoopInterval && fadeOutBgmLoopEndFrame > fadeOutBgmLoopStartFrame)
+                        if (fadeOutCustomLoop.Valid)
+                        {
+                            if (!AdvanceCustomLoop(ref fadeOutBgmFramePos, fadeOutCustomLoop, fadeOutBgmLoop))
+                                fadeOutBgmClip = null;
+                        }
+                        else if (fadeOutBgmHasLoopInterval && fadeOutBgmLoopEndFrame > fadeOutBgmLoopStartFrame)
                         {
                             if (fadeOutBgmFramePos >= fadeOutBgmLoopEndFrame)
                             {
@@ -977,7 +1002,7 @@ namespace ArisStudio.Sound
                         {
                             var fadeRatio = 1f - (float)((double)fadeOutBgmElapsedSamples / fadeOutBgmTotalSamples);
                             var g = fadeOutBgmStartGain * Mathf.Clamp01(fadeRatio) * bgmDuckCurrentScale;
-                            SampleStereo(fadeOutBgmClip, fadeOutBgmFramePos, out var l, out var r);
+                            SampleStereo(fadeOutBgmClip, fadeOutBgmFramePos, out var l, out var r, fadeOutCustomLoop, fadeOutBgmLoop);
                             mixL += l * g;
                             mixR += r * g;
                             fadeOutBgmFramePos += fadeOutBgmStep;
@@ -1152,7 +1177,17 @@ namespace ArisStudio.Sound
             wavStream = null;
         }
 
-        private static void SampleStereo(CachedClip clip, double framePos, out float left, out float right)
+        private static bool AdvanceCustomLoop(ref double position, CustomBgmLoop range, bool repeat)
+        {
+            if (position < range.End) return true;
+            if (!repeat) return false;
+            // Carry fractional overshoot across wraps when resampling to 48 kHz.
+            position = range.Start + (position - range.End);
+            return true;
+        }
+
+        private static void SampleStereo(CachedClip clip, double framePos, out float left, out float right,
+            CustomBgmLoop range = default, bool repeat = false)
         {
             var idx0 = (int)framePos;
             if (idx0 < 0) idx0 = 0;
@@ -1164,6 +1199,8 @@ namespace ArisStudio.Sound
             }
 
             var idx1 = idx0 + 1 < clip.Frames ? idx0 + 1 : idx0;
+            // The interpolation neighbour must not leak the first frame of the discarded outro.
+            if (range.Valid && idx0 + 1 >= range.End) idx1 = repeat ? range.Start : idx0;
             var frac = (float)(framePos - idx0);
             var ch = clip.Channels;
             var samples = clip.Samples;

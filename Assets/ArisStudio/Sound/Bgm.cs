@@ -30,6 +30,9 @@ namespace ArisStudio.Sound
         private bool loopEnabled = true;
         private bool isPaused;
         private float pausedTimeSec;
+        private CustomBgmLoop customLoop;
+        private AudioClip loopRegion;
+        private int pausedFrame;
 
         // DSP sample-accurate dual-source intro+loop scheduler state
         private bool hasLoopInterval;
@@ -101,6 +104,7 @@ namespace ArisStudio.Sound
             {
                 EnsureSources();
                 if (isPaused) return false;
+                if (customLoop.Valid && OfflineAudioMixer.IsRecording) return OfflineAudioMixer.IsBgmPlaying;
                 if (dspLoopActive && currentClip != null) return true;
                 return (bgm != null && bgm.isPlaying) ||
                        (loopCompanionSource != null && loopCompanionSource.isPlaying);
@@ -113,6 +117,7 @@ namespace ArisStudio.Sound
             {
                 EnsureSources();
                 if (isPaused) return pausedTimeSec;
+                if (customLoop.Valid) return CustomFrame / (float)currentClip.frequency;
                 var src = ActiveSource;
                 if (src != null && src.isPlaying) return src.time;
                 var other = InactiveSource;
@@ -125,6 +130,7 @@ namespace ArisStudio.Sound
         public float FadeScale => fadeScale;
         public float DuckScale => duckScale;
         public bool HasLoopInterval => hasLoopInterval;
+        internal bool HasCustomLoop => customLoop.Valid;
         public float LoopStartSec => loopStartSec;
         public float LoopEndSec => loopEndSec;
         internal float LoopTransitionSec => loopTransitionSec;
@@ -454,7 +460,74 @@ namespace ArisStudio.Sound
             }
         }
 
-        public void SetBgm(AudioClip ac, float initialFadeScale = 1f)
+        // Schedule the intro once. Unity loops the exact PCM region natively, including
+        // 50 ms intervals shorter than a single slow Update. Neither source plays the outro.
+        private int CustomFrame => bgm.isPlaying ? bgm.timeSamples :
+            loopCompanionSource.isPlaying ? customLoop.Start + loopCompanionSource.timeSamples : 0;
+
+        private void StartCustomPlayback(int frame)
+        {
+            if (OfflineAudioMixer.IsRecording) return;
+            var start = AudioSettings.dspTime + DspStartSafetyDelay;
+            var boundary = start + Math.Max(0, customLoop.Start - frame) / (double)currentClip.frequency;
+            if (frame < customLoop.Start)
+            {
+                bgm.loop = false;
+                bgm.timeSamples = frame;
+                bgm.PlayScheduled(start);
+                bgm.SetScheduledEndTime(boundary);
+            }
+            loopCompanionSource.clip = loopRegion;
+            loopCompanionSource.loop = loopEnabled;
+            loopCompanionSource.timeSamples = Mathf.Clamp(frame - customLoop.Start, 0, loopRegion.samples - 1);
+            loopCompanionSource.PlayScheduled(boundary);
+        }
+
+        private bool PrepareCustomLoop(CustomBgmLoop range)
+        {
+            if (!range.Valid) return false;
+            if (!OfflineAudioMixer.IsRecording)
+            {
+                var frames = range.End - range.Start;
+                var channels = currentClip.channels;
+                loopRegion = AudioClip.Create("BGM loop", frames, channels, currentClip.frequency, false);
+                // Keep scratch memory bounded for long tracks.
+                const int chunk = 65536;
+                var buffer = new float[Math.Min(chunk, frames) * channels];
+                for (var i = 0; i < frames; i += chunk)
+                {
+                    if (i > 0 && frames - i < chunk) buffer = new float[(frames - i) * channels];
+                    if (currentClip.GetData(buffer, range.Start + i) && loopRegion.SetData(buffer, i)) continue;
+                    ReleaseCustomLoop();
+                    return false;
+                }
+            }
+            customLoop = range;
+            return true;
+        }
+
+        private void ReleaseCustomLoop()
+        {
+            customLoop = default;
+            if (loopRegion == null) return;
+            if (loopCompanionSource != null)
+            {
+                loopCompanionSource.Stop();
+                loopCompanionSource.clip = null;
+            }
+            Destroy(loopRegion);
+            loopRegion = null;
+        }
+
+        private void OnDestroy()
+        {
+            if (customLoop.Valid && bgm != null) bgm.Stop();
+            ReleaseCustomLoop();
+        }
+
+        public void SetBgm(AudioClip ac, float initialFadeScale = 1f) => SetBgm(ac, initialFadeScale, default);
+
+        internal void SetBgm(AudioClip ac, float initialFadeScale, CustomBgmLoop range)
         {
             EnsureSources();
             StopFade();
@@ -480,11 +553,19 @@ namespace ArisStudio.Sound
             ApplyRealtimeVolumesOnly();
             if (src != null && ac != null)
             {
-                primaryPlayStartDsp = AudioSettings.dspTime;
-                primaryPlayStartOffsetSec = 0f;
-                src.Play();
+                if (PrepareCustomLoop(range))
+                {
+                    StartCustomPlayback(0);
+                }
+                else
+                {
+                    primaryPlayStartDsp = AudioSettings.dspTime;
+                    primaryPlayStartOffsetSec = 0f;
+                    src.Play();
+                }
             }
             OfflineAudioMixer.SetBgm(ac, 0f, true, baseGain);
+            if (customLoop.Valid) OfflineAudioMixer.SetCustomBgmLoop(customLoop);
         }
 
         public void StartFadeIn(float duration)
@@ -551,7 +632,11 @@ namespace ArisStudio.Sound
             if (isPaused)
             {
                 isPaused = false;
-                if (hasLoopInterval)
+                if (customLoop.Valid)
+                {
+                    StartCustomPlayback(pausedFrame);
+                }
+                else if (hasLoopInterval)
                 {
                     StartDspLoopFromTime(pausedTimeSec);
                 }
@@ -562,7 +647,11 @@ namespace ArisStudio.Sound
             }
             else if (!IsPlaying)
             {
-                if (hasLoopInterval)
+                if (customLoop.Valid)
+                {
+                    StartCustomPlayback(0);
+                }
+                else if (hasLoopInterval)
                 {
                     StartDspLoopFromTime(0f);
                 }
@@ -590,7 +679,12 @@ namespace ArisStudio.Sound
             pausedTimeSec = CurrentTime;
             isPaused = true;
 
-            if (dspLoopActive)
+            if (customLoop.Valid)
+            {
+                pausedFrame = CustomFrame;
+                StopPrimarySources();
+            }
+            else if (dspLoopActive)
             {
                 // Cancel any scheduled companion segment so paused audio never fires spuriously.
                 InactiveSource?.Stop();
@@ -642,7 +736,8 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             loopEnabled = true;
-            if (!dspLoopActive && ActiveSource != null)
+            if (customLoop.Valid) loopCompanionSource.loop = true;
+            else if (!dspLoopActive && ActiveSource != null)
             {
                 ActiveSource.loop = true;
             }
@@ -653,6 +748,12 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             loopEnabled = false;
+            if (customLoop.Valid)
+            {
+                loopCompanionSource.loop = false;
+                OfflineAudioMixer.SetBgmLoop(false);
+                return;
+            }
             ClearLoopIntervalInternal(notifyOffline: true, resumeWithoutInterval: true);
             if (ActiveSource != null)
             {
@@ -673,6 +774,7 @@ namespace ArisStudio.Sound
             if (startSec < 0f || startSec >= endSec || endSec > clip.length + 0.001f) return false;
             if (endSec - startSec < 0.1f) return false;
 
+            if (customLoop.Valid) ClearLoopInterval();
             hasLoopInterval = true;
             loopStartSec = startSec;
             loopEndSec = Mathf.Min(endSec, clip.length);
@@ -696,8 +798,9 @@ namespace ArisStudio.Sound
 
         private void ClearLoopIntervalInternal(bool notifyOffline, bool resumeWithoutInterval)
         {
-            var wasDspActive = dspLoopActive;
+            var wasDspActive = dspLoopActive || (customLoop.Valid && (isPaused || IsPlaying));
             var resumeTime = wasDspActive && !isPaused ? CurrentTime : pausedTimeSec;
+            ReleaseCustomLoop();
 
             hasLoopInterval = false;
             loopStartSec = 0f;
@@ -706,7 +809,7 @@ namespace ArisStudio.Sound
             loopOffsetSec = 0f;
             ResetDspLoopRuntimeState();
 
-            if (wasDspActive && resumeWithoutInterval && !isPaused && currentClip != null)
+            if (wasDspActive && resumeWithoutInterval && currentClip != null)
             {
                 // Re-start active source without SetScheduledEndTime so Unity does not stop at old loopEndSec.
                 StopPrimarySources();
@@ -718,6 +821,7 @@ namespace ArisStudio.Sound
                     src.time = Mathf.Clamp(resumeTime, 0f, Mathf.Max(0f, currentClip.length - 0.02f));
                     src.volume = ComputeRealtimeEffectiveVolume();
                     src.Play();
+                    if (isPaused) src.Pause();
                 }
             }
 

@@ -128,6 +128,9 @@ namespace ArisStudio.Sound
             new Lazy<Dictionary<int, OfficialBgmEntry>>(LoadOfficialBgmTable);
 
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
+        private readonly CustomBgmMetadata customMetadata = new CustomBgmMetadata();
+        private readonly Dictionary<AudioClip, (string Id, string Path)> customBgmFiles =
+            new Dictionary<AudioClip, (string, string)>();
         private readonly Dictionary<(string Id, int ScopeVersion), int> pendingBgmLoads =
             new Dictionary<(string Id, int ScopeVersion), int>();
         readonly Dictionary<string, AudioClip> soundEffectList = new Dictionary<string, AudioClip>();
@@ -508,6 +511,7 @@ namespace ArisStudio.Sound
             OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor, immediateReset: true);
 
             bgmList.Clear();
+            customBgmFiles.Clear();
             bgmLoopPoints.Clear();
             bgmManualLoopOverrides.Clear();
             bgm?.ReleaseClips();
@@ -1175,6 +1179,27 @@ namespace ArisStudio.Sound
             return true;
         }
 
+        private void RegisterBgmLoop(string id, string requested, string resolved, AudioClip clip)
+        {
+            if (!AssetPaths.IsExtra(resolved))
+            {
+                ApplyOfficialBgmLoopIfApplicable(id, requested, clip);
+                return;
+            }
+
+            // Keep the resolved file (including its extension) even for aliases and implicit loads.
+            customBgmFiles[clip] = (id, AssetPaths.Relative(resolved, "Bgm"));
+            if (!bgmManualLoopOverrides.Contains(id)) bgmLoopPoints.Remove(id);
+        }
+
+        private CustomBgmLoop GetCustomLoop(AudioClip clip)
+        {
+            if (!customBgmFiles.TryGetValue(clip, out var file) || bgmManualLoopOverrides.Contains(file.Id))
+                return default;
+            // Incremental preview may reuse the AudioClip after only the metadata changed.
+            return customMetadata.Find(SafePathResolver.ExtraDirectory(bgmDataPath), file.Path, clip);
+        }
+
         private void ApplyOfficialBgmLoopIfApplicable(string nameId, string fileName, AudioClip clip)
         {
             if (string.IsNullOrEmpty(nameId) || clip == null) return;
@@ -1201,6 +1226,7 @@ namespace ArisStudio.Sound
             if (clip == null) return;
 
             bgm?.DetachClipIfMatches(clip);
+            customBgmFiles.Remove(clip);
             se?.DetachClipIfMatches(clip);
             voice?.DetachClipIfMatches(clip);
 
@@ -1268,7 +1294,9 @@ namespace ArisStudio.Sound
                     if (!SafePathResolver.TryResolveUnderRoot(location.root, candidate, out var candidateUri,
                         out var local, out error)) return false;
                     if (!File.Exists(local)) continue;
-                    resolvedName = candidate;
+                    resolvedName = kind == "Bgm" && location.root == SafePathResolver.ExtraDirectory(bgmDataPath)
+                        ? AssetPaths.CatalogKey(AssetFolder.Bgm, Path.GetRelativePath(location.root, local).Replace('\\', '/'), true)
+                        : candidate;
                     uri = candidateUri;
                     return true;
                 }
@@ -1348,7 +1376,7 @@ namespace ArisStudio.Sound
 
                 if (soundType == "Bgm")
                 {
-                    ApplyOfficialBgmLoopIfApplicable(nameId, soundName, clip);
+                    RegisterBgmLoop(nameId, soundName, resolvedName, clip);
                 }
             }
 
@@ -1570,16 +1598,19 @@ namespace ArisStudio.Sound
         private void PlayScenarioBgm(string id, AudioClip clip, float? fadeIn)
         {
             var hasLoop = bgmLoopPoints.TryGetValue(id, out var loop);
+            var custom = GetCustomLoop(clip);
             // useStartFadeIn in the official player applies to playback without a manual loop.
-            var duration = fadeIn ?? (hasLoop ? 0f : ScenarioBgmFadeSeconds);
-            bgm.SetBgm(clip, duration > 0f ? 0f : 1f);
+            var duration = fadeIn ?? (hasLoop || custom.Valid ? 0f : ScenarioBgmFadeSeconds);
+            bgm.SetBgm(clip, duration > 0f ? 0f : 1f, custom);
             if (hasLoop) bgm.SetLoopInterval(loop.startSec, loop.endSec, loop.transitionSec, loop.offsetSec);
             if (duration > 0f) bgm.StartFadeIn(duration);
             debugConsole?.PrintLog($"Set Bgm: <color=lime>{id}</color>");
             var track = TryGetOfficialBgmForKey(id, out var entry)
                 ? $"official ID {entry.Id} ({entry.Path})"
                 : $"file/alias {id}";
-            var interval = bgm.HasLoopInterval
+            var interval = bgm.HasCustomLoop
+                ? FormattableString.Invariant($"custom hard cut [{custom.Start / (double)clip.frequency:0.######}, {custom.End / (double)clip.frequency:0.######})s")
+                : bgm.HasLoopInterval
                 ? FormattableString.Invariant(
                     $"{bgm.LoopStartSec:0.###} -> {bgm.LoopEndSec:0.###}s, transition={bgm.LoopTransitionSec:0.###}s, offset={bgm.LoopOffsetSec:0.###}s")
                 : "full track";
@@ -2244,7 +2275,7 @@ namespace ArisStudio.Sound
 
                     RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeBgm, bgmIdOrFile, clip);
                     bgmList[bgmIdOrFile] = clip;
-                    ApplyOfficialBgmLoopIfApplicable(bgmIdOrFile, fileName, clip);
+                    RegisterBgmLoop(bgmIdOrFile, fileName, fileName, clip);
                 }
             }
 
@@ -2270,10 +2301,10 @@ namespace ArisStudio.Sound
 
             bgm.ClearLoopInterval();
             bgm.SetVolume(0f);
-            bgm.SetBgm(clip);
+            bgm.SetBgm(clip, 1f, GetCustomLoop(clip));
             if (bgmLoopPoints.TryGetValue(bgmIdOrFile, out var presetLoop) ||
                 TryFindLoopRangeForClip(clip, out presetLoop) ||
-                (!bgmManualLoopOverrides.Contains(bgmIdOrFile) &&
+                (!customBgmFiles.ContainsKey(clip) && !bgmManualLoopOverrides.Contains(bgmIdOrFile) &&
                  TryResolveOfficialBgmLoopRange(bgmIdOrFile, clip, out presetLoop)))
             {
                 bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec, presetLoop.transitionSec, presetLoop.offsetSec);
@@ -2308,7 +2339,13 @@ namespace ArisStudio.Sound
 
             if (shouldRestore)
             {
-                bgm.PlayClipAtTime(savedClip, 0f, 0f);
+                var custom = GetCustomLoop(savedClip);
+                if (custom.Valid && !savedLoop.HasValue)
+                {
+                    bgm.SetVolume(0f);
+                    bgm.SetBgm(savedClip, 1f, custom);
+                }
+                else bgm.PlayClipAtTime(savedClip, 0f, 0f);
                 if (savedLoop is BgmLoopRange range)
                 {
                     bgm.SetLoopInterval(range.startSec, range.endSec, range.transitionSec, range.offsetSec);
