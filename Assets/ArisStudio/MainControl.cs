@@ -246,7 +246,7 @@ namespace ArisStudio
 
             InitializeV050Modules();
 
-            SetLocalDataPath();
+            InitializeLocalDataPath();
             var hasCliScript = ApplyCommandLineArguments();
             if (!hasCliScript)
             {
@@ -460,6 +460,12 @@ namespace ArisStudio
 
         public void SetLocalDataPath()
         {
+            InitializeLocalDataPath();
+            textArea?.ReloadFonts();
+        }
+
+        private void InitializeLocalDataPath()
+        {
 #if UNITY_ANDROID
             var rootPath = $"file:///{Application.persistentDataPath}";
 #elif UNITY_STANDALONE_OSX
@@ -476,11 +482,6 @@ namespace ArisStudio
             videoFactory?.SetVideoDataPath(localDataPath);
             bgFxFactory?.SetDataPath(localDataPath);
             textDataPath = Path.Combine(rootPath, "0Txt");
-
-            if (textArea != null)
-            {
-                textArea.LoadDataFont(localDataPath);
-            }
 
             debugConsole.PrintLog("Set Local Data Path");
         }

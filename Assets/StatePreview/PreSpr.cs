@@ -1,6 +1,7 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using ArisStudio.Core;
 using ArisStudio.Spr;
 using Spine.Unity;
 using UnityEngine;
@@ -29,6 +30,7 @@ namespace StatePreview
 
         private void Start()
         {
+            RuntimeFontResolver.Reload();
             ArisStudio.TextArea.ApplyChineseReferenceToScene();
             var rootPath = Directory.GetParent(Application.dataPath).ToString();
             var localDataPath = Path.Combine(rootPath, "Data");
@@ -40,6 +42,8 @@ namespace StatePreview
                 Directory.CreateDirectory(cutDataPath);
             }
         }
+
+        private void OnDestroy() => RuntimeFontResolver.Release();
 
         public void ReturnArisStudio()
         {
