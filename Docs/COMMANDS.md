@@ -469,10 +469,14 @@ wait 1.0
 - **对话框样式与富文本**：
   - `text mode auto|box|frameless`：默认 `auto` 在普通背景、Spine 背景及记忆大厅中均使用底部渐变对话框。`box` 显式选择该样式；`frameless` 显式选择无框对白，有说话人时在正文前加 `— `。
   - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，也支持正整数字号。普通对白在 1920×1080、默认字号下的基线步长约为 59.7 px。
-  - `text font <FontName>`：切换剧本字体。中文默认使用本机国服字体包中的 MainFont 和 MainFont_Bold，若未安装完整字体包，则使用随包的 ResourceHanRoundedCN-Medium。设置中选定的字体、`Data/Font/` 中的自定义字体以及剧本显式字体仍可覆盖默认值。
-  - `text lang zh|ja`：在 `load end` 后指定后续文本语言。每个剧本从 `zh` 开始；写 `text lang ja` 后，纯汉字台词也按日文显示。写 `text lang zh` 会恢复切换日文字体前的字体，包括用户设置的字体或剧本指定的字体。日文字体包缺失时保留当前字体。语言由作者指定，台词内容不触发切换。
-  - 国服字面从本机字体目录 `%LOCALAPPDATA%/ArisStudio/Fonts/` 加载，播放器使用 `cn-scenario-fonts.bundle`，其中同时包含 `MainFont.otf` 和 `MainFont_Bold.otf`。普通正文、选项、信件、字幕和注音使用常规字面，姓名、所属、地点、章节与结束标题等使用粗体字面。
-  - 日服字面从本机字体目录 `%LOCALAPPDATA%/ArisStudio/Fonts/` 加载。播放器使用校对包 `arisstudio-jp-reference-fonts`，内含 `assets/shinmgoupr-medium.otf` 和 `assets/shinmgoupr-debold.otf`；编辑器使用同目录内的 `ShinMGoUpr-Medium.otf` 和 `ShinMGoUpr-DeBold.otf`。播放器也可用环境变量 `ARISSTUDIO_JP_REFERENCE_FONTS` 指定校对包目录。`text font jp-reference` 可用于显式选择本机日服校对字体。
+  - `text font <FontName>`：切换剧本字体。自定义字体支持独立的 `.otf`、`.ttf`、`.ttc` 文件，可按文件名指定（可省略扩展名），同名时优先于系统字体。设置中选定的字体或剧本显式指定的字体可覆盖默认值。`text font jp-reference` 可显式选择日服校对字体。
+  - `text lang zh|ja`：在 `load end` 后指定后续文本语言。每个剧本从 `zh` 开始。写 `text lang ja` 后，纯汉字台词也按日文显示。写 `text lang zh` 会恢复切换日文字体前的字体，包括用户设置的字体或剧本指定的字体。语言由作者指定，台词内容不触发切换。
+  - **字体目录**：播放器只扫描 `<ArisStudio 根目录>/Extra/Fonts/` 第一层，不再扫描 `%LOCALAPPDATA%\ArisStudio\Fonts\` 或 `Data/Font/`。中、日文分别优先加载下列常规和粗体文件。两份文件不齐或字形检查失败时，改用同目录的对应备用包。备用包也不可用时，回退到内置开源字体 `ResourceHanRoundedCN-Medium`。
+    - 国服：`MainFont.otf` 和 `MainFont_Bold.otf`，备用包为 `cn-scenario-fonts.bundle`。普通正文、选项、信件、字幕和注音使用常规字面，姓名、所属、地点、章节与结束标题等使用粗体字面。
+    - 日服：`ShinMGoUpr-Medium.otf` 和 `ShinMGoUpr-DeBold.otf`，备用包为 `arisstudio-jp-reference-fonts`（无扩展名）。
+  - **ZIP 自动导入**：播放器扫描字体前自动解压 `Extra/Fonts/*.zip`，只将支持的字体文件、`.bundle` 和 `arisstudio-jp-reference-fonts` 按文件名平铺到该目录。全部校验并写入成功后自动删除原包。失败时保留原包，日志中的 `Font ZIP retained` 会列出包名和原因，如 `Font name conflict`（字体重名）或 `Corrupt entry`（条目损坏）。
+    - 每个 ZIP 最多 257 MiB、256 个条目。单个条目和全部条目解压后的大小均不得超过 256 MiB，未导入的条目也计入总量。
+    - 拒绝绝对路径、`..` 路径穿越、符号链接、重解析点和特殊文件。校验条目长度、CRC 和字体内容。包内字体重名或与目录中已有文件、文件夹同名时拒绝导入，不覆盖原文件。
   - `text interval <sec>`：逐字打字间隔，默认 `0.04s`。显式换行到下一字额外加 `0.20s`，默认合计 `0.24s`。普通标点使用基础间隔，`[wa:毫秒]` 指定的停顿另计。
   - `text hide`：结束当前打字并隐藏底部对话框
   - 富文本与内联标记：
