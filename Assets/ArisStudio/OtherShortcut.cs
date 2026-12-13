@@ -57,7 +57,7 @@ namespace ArisStudio
 
             if (mainControl != null && mainControl.IsDialogueLogOpen)
             {
-                if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.L))
+                if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.L) || Input.GetMouseButtonDown(1))
                 {
                     mainControl.CloseDialogueLog();
                 }
