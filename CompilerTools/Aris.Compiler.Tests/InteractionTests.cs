@@ -10,6 +10,19 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        var hide = Compile("""
+            load spr aris aris_spr
+            load end
+            s aris al f3
+            beat:
+              hide aris@f3
+            end beat
+            aris(pos=f2): "Back"
+            """);
+        Test.Require(hide.Diagnostics.Count == 0, string.Join("\n", hide.Diagnostics));
+        Test.Require(hide.ExpandedLines.Contains("s aris hide"), "hide strips the slot inside a beat");
+        Test.Require(hide.ExpandedLines.Contains("spr show aris f2"), "hidden sprite re-enters on positioned dialogue");
+
         const string source = """
             beat:
               text lang ja

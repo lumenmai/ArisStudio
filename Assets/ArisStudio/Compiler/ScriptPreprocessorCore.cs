@@ -1634,7 +1634,10 @@ namespace Aris.Compiler
 
             for (var i = 1; i < tokens.Length; i++)
             {
-                var id = ResolveCanonicalSprId(ctx, tokens[i]);
+                var token = tokens[i];
+                var at = token.IndexOf('@');
+                if (at > 0) token = token.Substring(0, at);
+                var id = ResolveCanonicalSprId(ctx, token);
                 outLines.Add("s " + id + " hide");
                 ctx.ShownSprIds.Remove(id);
             }
