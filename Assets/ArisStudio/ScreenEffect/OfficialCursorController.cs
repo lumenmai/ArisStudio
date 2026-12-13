@@ -1,3 +1,6 @@
+using System;
+using System.IO;
+using ArisStudio.Core;
 using UnityEngine;
 
 namespace ArisStudio
@@ -6,12 +9,26 @@ namespace ArisStudio
     internal sealed class OfficialCursorController : MonoBehaviour
     {
         private const float ControllerClickScale = 0.8f;
+        private static readonly byte[] PngHeader = { 137, 80, 78, 71, 13, 10, 26, 10 };
+        private static readonly byte[] PngEnd = { 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130 };
+        private string root;
         private Texture2D mouse;
         private Texture2D controller;
         private Texture2D controllerDown;
         private bool usingController;
         private bool receivedMouseMovement;
         private Texture2D applied;
+
+        internal void SetDataPath(string dataRoot)
+        {
+            if (root == dataRoot) return;
+            root = dataRoot;
+            if (!isActiveAndEnabled) return;
+
+            ReleaseCursors();
+            mouse = LoadCursor("PCIcon_MousePoint");
+            Apply(CurrentCursor());
+        }
 
         private void OnEnable()
         {
@@ -45,6 +62,12 @@ namespace ArisStudio
             else if (usingController && (!string.IsNullOrEmpty(Input.inputString) || MouseMoved()))
                 usingController = false;
 
+            var next = CurrentCursor();
+            if (next != applied) Apply(next);
+        }
+
+        private Texture2D CurrentCursor()
+        {
             var next = mouse;
             if (usingController)
             {
@@ -56,7 +79,7 @@ namespace ArisStudio
                     next = controllerDown;
                 }
             }
-            if (next != applied) Apply(next);
+            return next;
         }
 
         private bool MouseMoved()
@@ -77,19 +100,53 @@ namespace ArisStudio
             applied = texture;
         }
 
-        private static Texture2D LoadCursor(string name)
+        private Texture2D LoadCursor(string name)
         {
-            var png = Resources.Load<TextAsset>(name);
-            if (png == null) return null;
-            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            if (!texture.LoadImage(png.bytes))
+            // Only local Extra/Effect and Data/Effect override the bundled cursors.
+            var localRoot = SafePathResolver.StripFileUriPrefix(root);
+            if (!SafePathResolver.IsHttpRoot(root) && Path.IsPathRooted(localRoot))
             {
-                Destroy(texture);
-                return null;
+                var effectDir = Path.Combine(localRoot, "Effect");
+                foreach (var location in SafePathResolver.MediaLocations(name + ".png", effectDir))
+                {
+                    if (!SafePathResolver.TryResolveUnderRoot(location.root, location.name, out var path) ||
+                        !File.Exists(path)) continue;
+                    try
+                    {
+                        var cursor = DecodeCursor(name, File.ReadAllBytes(path));
+                        if (cursor == null) continue;
+                        var source = location.root == effectDir ? "Data" : "Extra";
+                        Debug.Log($"[Cursor] Loaded {source}/Effect/{location.name}");
+                        return cursor;
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        // An unreadable override should not prevent the next fallback.
+                    }
+                }
             }
-            texture.name = name;
-            texture.wrapMode = TextureWrapMode.Clamp;
-            return texture;
+
+            var png = Resources.Load<TextAsset>(name);
+            return png != null ? DecodeCursor(name, png.bytes) : null;
+        }
+
+        private static Texture2D DecodeCursor(string name, byte[] bytes)
+        {
+            if (bytes.Length < 45 || !bytes.AsSpan().StartsWith(PngHeader) ||
+                !bytes.AsSpan().EndsWith(PngEnd)) return null;
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                if (texture.LoadImage(bytes))
+                {
+                    texture.name = name;
+                    texture.wrapMode = TextureWrapMode.Clamp;
+                    return texture;
+                }
+            }
+            catch (UnityException) { /* Invalid override, try the next source. */ }
+            Destroy(texture);
+            return null;
         }
 
         private static Texture2D CreateScaledTexture(Texture2D source, float scale)
@@ -115,6 +172,11 @@ namespace ArisStudio
         }
 
         private void OnDisable()
+        {
+            ReleaseCursors();
+        }
+
+        private void ReleaseCursors()
         {
             Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
             applied = null;

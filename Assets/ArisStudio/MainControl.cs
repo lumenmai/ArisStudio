@@ -78,7 +78,7 @@ namespace ArisStudio
         private bool isAuto;
         private double? autoAdvanceAt;
         private float autoSeconds = 1.5f;
-        private bool autoSelectEnabled;
+        private bool autoSelectEnabled = true;
         private bool optionShowScriptOnSelection;
 
         private const int MaxCommandsPerFrame = 64;
@@ -193,6 +193,7 @@ namespace ArisStudio
             }
         }
 
+        private OfficialCursorController cursorController;
         private string localDataRootPath;
         internal string EffectDataRoot => localDataRootPath;
         internal readonly UiEffectImages UiImages = new UiEffectImages();
@@ -203,6 +204,7 @@ namespace ArisStudio
             OfficialTableLoader.SetDataRoot(root);
             ScenarioUiDataLibrary.SetDataRoot(root);
             UiImages.SetDataPath(root);
+            if (cursorController != null) cursorController.SetDataPath(root);
             if (textArea != null) textArea.SetGradientDataPath(root);
             if (transitionController != null) transitionController.SetDataPath(root);
             if (banner != null) banner.SetDataPath(root);
@@ -223,7 +225,8 @@ namespace ArisStudio
         private void Start()
         {
 #if UNITY_STANDALONE_WIN
-            gameObject.AddComponent<OfficialCursorController>();
+            cursorController = gameObject.AddComponent<OfficialCursorController>();
+            cursorController.SetDataPath(EffectDataRoot);
 #endif
             sprFactory = GetComponent<SprFactory>();
             imageFactory = GetComponent<ImageFactory>();
@@ -1479,7 +1482,7 @@ namespace ArisStudio
             ClearPendingDelayedCues();
 
             autoAdvanceAt = null;
-            autoSelectEnabled = false;
+            autoSelectEnabled = true;
             optionShowScriptOnSelection = false;
             runLineNumber = 0;
             isPlaying = false;

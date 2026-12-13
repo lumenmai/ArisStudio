@@ -547,7 +547,10 @@ namespace ArisStudio
 
             foreach (var kv in optionRubyHosts)
             {
-                var pool = kv.Value?.Pool;
+                var host = kv.Value;
+                if (host?.TargetLabel != null && host.TargetLabel.gameObject.activeInHierarchy)
+                    host.TargetLabel.text = TextArea.WrapCjkSpaces(host.TargetLabel, host.Preparsed.ProcessedText);
+                var pool = host?.Pool;
                 if (pool == null) continue;
                 for (var i = 0; i < pool.Count; i++)
                 {
@@ -758,7 +761,6 @@ namespace ArisStudio
 
             var preparsed = ParseOptionText(optionText);
             var formattedText = preparsed.ProcessedText;
-            label.text = formattedText;
             BindOptionRubyHost(btn, label, preparsed);
 
             btn.transform.localScale = Vector3.one;
@@ -804,7 +806,6 @@ namespace ArisStudio
                 var preparsed = ParseOptionText(tokens[1 + i * 4]);
                 var formattedText = preparsed.ProcessedText;
 
-                label.text = formattedText;
                 BindOptionRubyHost(btn, label, preparsed);
                 rt.sizeDelta = new Vector2(buttonWidth, OfficialButtonHeight);
                 rt.anchoredPosition = new Vector2(centerOffsetX, startY - i * spacing);
@@ -1297,6 +1298,7 @@ namespace ArisStudio
 
             host.TargetLabel = label;
             host.Preparsed = preparsed ?? PreparsedRichText.Empty;
+            label.text = TextArea.WrapCjkSpaces(label, host.Preparsed.ProcessedText);
             if (host.Preparsed.RubySpans.Count == 0)
             {
                 HideOptionRubyOverlays(btn);

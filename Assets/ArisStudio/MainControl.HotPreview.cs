@@ -27,7 +27,7 @@ namespace ArisStudio
             isBanner = false;
             isBannerClosing = false;
             autoAdvanceAt = null;
-            autoSelectEnabled = false;
+            autoSelectEnabled = true;
             optionShowScriptOnSelection = false;
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;

@@ -299,6 +299,67 @@ namespace ArisStudio
             return inkTop / bodyPpu + gap - bottom / rubyPpu;
         }
 
+        // UGUI backs up to the last ASCII space even when the following CJK run
+        // is wider than a whole line. Keep display indices aligned with the script.
+        internal static string WrapCjkSpaces(Text label, string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf(' ') < 0 ||
+                label.horizontalOverflow != HorizontalWrapMode.Wrap) return text;
+
+            char[] display = null;
+            List<int> spaces = null;
+            var hasCjk = false;
+            for (var i = 0; i <= text.Length; i++)
+            {
+                if (i == text.Length || text[i] == '\n' || text[i] == '\r')
+                {
+                    if (hasCjk && spaces != null && spaces.Count > 0)
+                    {
+                        if (display == null)
+                        {
+                            if (!HasMatchingSpace(label)) return text;
+                            display = text.ToCharArray();
+                        }
+                        foreach (var index in spaces) display[index] = '\u00a0';
+                    }
+                    spaces?.Clear();
+                    hasCjk = false;
+                    continue;
+                }
+
+                var c = text[i];
+                if (c == '<' || c == '[')
+                {
+                    var end = text.IndexOf(c == '<' ? '>' : ']', i + 1);
+                    if (end > i && text.IndexOf('\n', i, end - i) < 0 && text.IndexOf('\r', i, end - i) < 0)
+                    {
+                        i = end;
+                        continue;
+                    }
+                }
+                if (c == ' ') (spaces ??= new List<int>()).Add(i);
+                else if ((c >= '\u3000' && c <= '\u9fff') || (c >= '\uac00' && c <= '\ud7af') ||
+                         (c >= '\uf900' && c <= '\ufaff') || (c >= '\uff00' && c <= '\uffef'))
+                    hasCjk = true;
+            }
+            return display == null ? text : new string(display);
+        }
+
+        private static bool HasMatchingSpace(Text label)
+        {
+            var font = label.font;
+            if (font == null || !font.dynamic || !font.HasCharacter('\u00a0')) return false;
+            var size = label.fontSize;
+            var style = label.fontStyle;
+            font.RequestCharactersInTexture(" \u00a0", size, style);
+            // Unity may synthesize whitespace even when the source file lacks it.
+            // Reject zero advance and visible replacement glyphs on custom faces.
+            return font.GetCharacterInfo(' ', out var space, size, style) &&
+                   font.GetCharacterInfo('\u00a0', out var nbsp, size, style) &&
+                   nbsp.advance > 0 && nbsp.advance == space.advance &&
+                   nbsp.glyphWidth == space.glyphWidth && nbsp.glyphHeight == space.glyphHeight;
+        }
+
         internal static string ApplyFontForContent(Text label, Font font, string text, FontStyle style)
         {
             // UGUI can use the real face when one bold span covers the whole label.
@@ -317,11 +378,11 @@ namespace ArisStudio
                     var boldStyle = style == FontStyle.Italic || style == FontStyle.BoldAndItalic
                         ? FontStyle.BoldAndItalic : FontStyle.Bold;
                     ApplyFont(label, font, boldStyle);
-                    return text.Remove(end - 4, 4).Remove(start, 3);
+                    return WrapCjkSpaces(label, text.Remove(end - 4, 4).Remove(start, 3));
                 }
             }
             ApplyFont(label, font, style);
-            return text;
+            return WrapCjkSpaces(label, text);
         }
 
         internal static PreparsedRichText ApplyFontForContent(Text label, Font font, PreparsedRichText text)

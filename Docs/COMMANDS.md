@@ -503,7 +503,7 @@ wait 1.0
 | `target <label>` / `jump <label>` | 定义跳转锚点 / 无条件跳转至锚点 |
 | `bookmark <id>` / `loop <id>` | 定义循环书签 / 回跳至指定书签（兼容跳回 `target` 锚点） |
 | `option showscript on\|off` | 选中选项后是否在对话框复述显示该选项文本（默认 `off`） |
-| `auto select on\|off` | Auto 播放遇到普通选项分支时，按 `2.0s × 选项数` 倒计时后选择首项（默认 `off`） |
+| `auto select on\|off` | Auto 播放遇到普通选项分支时，按 `2.0s × 选项数` 倒计时后选择首项（默认 `on`） |
 
 #### 触摸热区与提问
 
@@ -556,7 +556,7 @@ target after
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
 | `auto waitvoice on\|off` | 旧指令，无效果。Auto 等待当前剧情语音源停止播放后用实时计时。L2D 待播队列不参与等待，离线导出使用逐帧时钟 |
-| `auto select on\|off` | Auto 模式下按 `2.0s × 选项数` 倒计时后选择普通分支的首项（默认 `off`） |
+| `auto select on\|off` | Auto 模式下按 `2.0s × 选项数` 倒计时后选择普通分支的首项（默认 `on`） |
 | `user name "<名称>"` / `user callname "<称呼>"` | 设定玩家名称与称呼（持久化保存，替换 `[USERNAME]` / `[CALLNAME]` 占位符） |
 | `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
 | `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |

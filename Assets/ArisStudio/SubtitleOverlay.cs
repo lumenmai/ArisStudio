@@ -47,6 +47,7 @@ namespace ArisStudio
             public RectTransform RubyContainer;
             public readonly List<Text> RubyPool = new List<Text>();
             public readonly StringBuilder RevealBuilder = new StringBuilder(128);
+            public string SourceText;
             public PreparsedRichText Preparsed = PreparsedRichText.Empty;
             public Coroutine ActiveCoroutine;
             public bool InUse;
@@ -286,7 +287,8 @@ namespace ArisStudio
             var targetFont = slot.Text.font != null ? slot.Text.font : currentFont;
             var substituted = StringExt.SubstitutePlaceholders(content ?? string.Empty);
             var dashed = TextArea.NormalizeConnectedDashes(substituted, targetFont);
-            var preparsed = PreparsedRichText.Parse(dashed, skipPlaceholderSubstitution: true);
+            slot.SourceText = StringExt.PreprocessScenarioText(dashed, out var pauses, out var ruby, skipPlaceholderSubstitution: true);
+            var preparsed = PreparsedRichText.FromProcessed(TextArea.WrapCjkSpaces(slot.Text, slot.SourceText), pauses, ruby);
             slot.Preparsed = preparsed;
 
             var normalizedMode = string.IsNullOrWhiteSpace(mode)
@@ -407,6 +409,7 @@ namespace ArisStudio
                 slot.IsTyping = false;
                 slot.IsFadingIn = false;
                 slot.ActivationOrder = 0;
+                slot.SourceText = null;
                 slot.Preparsed = PreparsedRichText.Empty;
                 HideSlotRubyOverlays(slot);
 
@@ -457,6 +460,17 @@ namespace ArisStudio
                 if (slot.Text != null)
                 {
                     TextArea.ApplyFont(slot.Text, font, FontStyle.Normal);
+                    if (slot.InUse && !slot.IsStm)
+                    {
+                        var display = TextArea.WrapCjkSpaces(slot.Text, slot.SourceText);
+                        if (display != slot.Preparsed.ProcessedText)
+                        {
+                            slot.Preparsed = PreparsedRichText.FromProcessed(display, slot.Preparsed.PauseMap, slot.Preparsed.RubySpans);
+                            slot.Text.text = slot.IsTyping
+                                ? slot.Preparsed.RevealWithHiddenTail(slot.RevealedVisibleCount, slot.RevealBuilder)
+                                : display;
+                        }
+                    }
                 }
 
                 for (var r = 0; r < slot.RubyPool.Count; r++)
@@ -760,6 +774,7 @@ namespace ArisStudio
                     yield break;
                 }
 
+                slot.RevealedVisibleCount = currentPos;
                 slot.Text.text = preparsed.RevealWithHiddenTail(currentPos, slot.RevealBuilder);
                 if (preparsed.HasRubyEndInRange(0, currentPos))
                 {
@@ -782,6 +797,7 @@ namespace ArisStudio
 
             while (currentPos < totalLength)
             {
+                preparsed = slot.Preparsed;
                 var interval = ResolveTypingInterval();
                 if (interval <= 0f && !preparsed.HasPauseAtOrAfter(currentPos))
                 {
@@ -828,6 +844,7 @@ namespace ArisStudio
                         break;
                     }
 
+                    slot.RevealedVisibleCount = currentPos;
                     slot.Text.text = preparsed.RevealWithHiddenTail(currentPos, slot.RevealBuilder);
                     if (preparsed.HasRubyEndInRange(prevPos, currentPos))
                     {

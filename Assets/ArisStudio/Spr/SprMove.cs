@@ -559,7 +559,8 @@ namespace ArisStudio.Spr
         private float ComputeSlotAndCloseDeltaY()
         {
             var pivotDistanceY = logicalBaseY - OfficialScenarioSpace.SlotPivotWorldY;
-            return (slotScale - 1f) * pivotDistanceY + slotOffsetY
+            var compositeScale = slotScale * (isCloseUp ? OfficialCloseUpScale : 1f);
+            return (compositeScale - 1f) * pivotDistanceY + slotOffsetY
                 + (isCloseUp ? OfficialCloseUpOffsetY : 0f);
         }
 
