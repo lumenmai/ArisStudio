@@ -1,4 +1,5 @@
-Defeat.otf — Noto Sans TC
+Defeat.otf — Noto Sans TC Medium, Version 2.002
+© 2014-2020 Adobe (http://www.adobe.com/).
 License: SIL Open Font License 1.1 (OFL-1.1)
 
 字体文件内的 fontName 字段为 Noto Sans TC。Noto Sans TC 属于 Noto Sans CJK 系列，

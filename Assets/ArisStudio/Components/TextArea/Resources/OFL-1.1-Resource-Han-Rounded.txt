@@ -1,5 +1,6 @@
 Resource Han Rounded (资源圆体)
 Copyright © 2018-2019 Cyano Hao
+Portions © 2014, 2015, 2018 Adobe (http://www.adobe.com/).
 Source: https://github.com/CyanoHao/Resource-Han-Rounded
 License: SIL Open Font License 1.1 (OFL-1.1)
 

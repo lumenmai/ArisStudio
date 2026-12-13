@@ -1,0 +1,9 @@
+Aris.Compiler
+Copyright 2026 lumenmai
+
+This component comprises the standalone script compiler implementation under:
+- CompilerTools/
+- Assets/ArisStudio/Compiler/
+- Assets/ArisStudio/CompilerFingerprint.cs
+
+Developed independently by lumenmai and licensed under the Apache License, Version 2.0.
