@@ -36,7 +36,7 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `char <id> "<名称>" "<社团>" [spr=<spr_asset>\|spr=none] [comm]` | `Data/Spr/` | 声明角色档案并自动预加载立绘；社团留空 `""` 时页面不显示社团栏；`spr=none` 表示无立绘纯画外音；带 `comm` 启用全息材质 |
 | `load end` | — | 显式结束资源预加载区，进入正文演出 |
 
-> **导入自定义素材说明**：自定义角色（静态多差分 PNG 单独放入 `Extra/Spr/<目录>/`，用 `load char` 载入，可在 `Extra/custom_meta.json` 中设置纵向偏移，显式列出图片时也兼容 `Extra/Character/<目录>/`；Spine 4.2 的 `.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/Spr/`，用 `load spr` 或 `load custom` 载入）、自定义背景/插图（`Extra/Image/Background/`、`Extra/Image/Cover/`，支持 `.jpg`、`.jpeg`、`.png`）、自定义音频（背景音乐 `Extra/Bgm/`、音效 `Extra/SoundEffect/`、语音 `Extra/Voice/`，支持 `.ogg`、`.wav`、`.mp3`）、自定义视频（`Extra/Video/`，编译器默认补全 `.mp4`）、自定义 L2D（`.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/L2D/`，也可从 `Extra/Spr/` 加载）及自定义字体（`.otf`/`.ttf`/`.ttc` 放入 `Extra/Fonts/`，同目录的 `.zip` 自动解压，成功后删除原包）均可按上表载入，查找本地媒体时优先使用 `Extra/`，未显式指定 `Extra/` 且未找到匹配项时再查找 `Data/`。
+> **导入自定义素材说明**：自定义角色（静态多差分 PNG 单独放入 `Extra/Spr/<目录>/`，用 `load char` 载入，可在 `Extra/custom_meta.json` 中设置纵向偏移，显式列出图片时也兼容 `Extra/Character/<目录>/`；Spine 4.2 的 `.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/Spr/`，用 `load spr` 或 `load custom` 载入）、自定义背景/插图（`Extra/Image/Background/`、`Extra/Image/Cover/`，支持 `.jpg`、`.jpeg`、`.png`）、自定义音频（背景音乐 `Extra/Bgm/`、音效 `Extra/SoundEffect/`、语音 `Extra/Voice/`，支持 `.ogg`、`.wav`、`.mp3`）、自定义视频（`Extra/Video/`，编译器默认补全 `.mp4`）、自定义 L2D（`.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/L2D/`，也可从 `Extra/Spr/` 加载）及自定义字体（`.otf`/`.ttf`/`.ttc` 放入 `Extra/Fonts/`，ZIP 导入与原包保留规则见下文「字体目录」）均可按上表载入，查找本地媒体时优先使用 `Extra/`，未显式指定 `Extra/` 且未找到匹配项时再查找 `Data/`。
 
 ### 1.2 显式加载与隐式加载规则
 
@@ -129,10 +129,10 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> hideD` | `0.0s` | 瞬时隐藏角色 |
 | `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色 |
 | `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、滤镜或隐藏（兼容 `#all`/`all_front`/`all_back`） |
-| `s <id> al [slot]` | `0.6s` EaseOutQuad | **Appear moving Left**：从**右侧屏外 (`+22`)** 向左滑入目标槽位 |
-| `s <id> ar [slot]` | `0.6s` EaseOutQuad | **Appear moving Right**：从**左侧屏外 (`-22`)** 向右滑入目标槽位 |
-| `s <id> dl` | `0.6s` EaseOutQuad | **Disappear Left**：向**左侧屏外 (`-22`)** 滑出并隐藏 |
-| `s <id> dr` | `0.6s` EaseOutQuad | **Disappear Right**：向**右侧屏外 (`+22`)** 滑出并隐藏 |
+| `s <id> al [slot]` | `0.6s` EaseOutQuad | 从目标槽位对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
+| `s <id> ar [slot]` | `0.6s` EaseOutQuad | 从目标槽位对应的左侧屏外起点向右滑入，如 `f1` 从 `X = -2500 px` 滑至 `-925 px` |
+| `s <id> dl` | `0.6s` EaseOutQuad | 从当前位置滑至左侧屏外并隐藏，八个槽位的终点均为 `X = -3000 px` |
+| `s <id> dr` | `0.6s` EaseOutQuad | 滑至当前槽位对应的右侧屏外终点并隐藏，如 `f1` 为 `X = 3500 px`、`b2` 为 `3000 px` |
 | `s <id> pos <slot\|x>` | `0.0s` | 瞬时将角色定位到官方槽位或世界 X 坐标 |
 | `s <id> move <slot\|x> <speed>` | 按速度计算 | 水平平滑移动到目标槽位或世界 X（推荐 `speed = 20..35`） |
 | `s <id> movex <slot\|x> <speed>` | 按速度计算 | 同 `move`，沿 X 轴平滑移动到槽位或世界 X |
@@ -141,6 +141,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> z <depth>` | `0.0s` | 瞬时设置深度层级（数值越大越靠近镜头） |
 | `s <id> close [0]` / `s <id> closeD` | `0.0s` | 特写瞬时放大至当前槽位倍率的 **`1.4` 倍**，同时下移 **`195 px`**（官方坐标） |
 | `s <id> back [0]` / `s <id> backD` | `0.0s` | 瞬时恢复原槽位倍率及位置 |
+
+滑动坐标使用官方像素，以画面中心为 `X = 0`。滑入按目标 X、滑出按当前 X 匹配所在排最近的槽位。相差超过 `0.5` 个世界单位时，左、右屏外坐标分别取 `-3000 px`、`3000 px`。
 
 ### 3.2 官方 10 角色动作
 
@@ -209,7 +211,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 指令语法 | 默认时长 / 缓动 | 说明 |
 | :--- | :--- | :--- |
-| `bg set <id> [sec]` | `0.5s` Linear | 不传时长：从黑淡入（0.5s）；传入时长：交叉淡入（`0` = 瞬切） |
+| `bg set <id> [sec]` | `0.0s` | 省略时长时立即更换贴图，并将背景颜色设为不透明白色以显示原图。指定时长时交叉淡入，`0` 为瞬切 |
 | `bg fade <id> [sec=0.5]` | `0.5s` Linear | 平滑交叉淡入切换至目标背景 |
 | `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
 | `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
@@ -265,9 +267,9 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | 全屏 | `filter gray [intensity] [sec]` | `0.900` | `0.00s` | 全屏去饱和灰阶 |
 | 全屏 | `filter sepia [intensity] [sec]` | `1.000` | `0.00s` | 全屏暖棕回忆滤镜 |
 | 全屏 | `filter blur [intensity] [sec]` | `1.000` | `0.00s` | 全屏 Dual Kawase 4-pass 模糊 |
-| 全屏 | `filter wave [intensity\|off]` | `1.000` | `0.00s` | 水波扭曲（自动委托官方 `UI_FX_BG_Wave_F`） |
-| 全屏 | `filter waveshort [intensity] [sec]` | `1.000` | `0.85s` | 单次短水波冲击脉冲 |
-| 全屏 | `filter tvnoise [intensity\|off]` | `1.000` | `0.00s` | 电视雪花干扰（自动委托官方 `UI_FX_BG_TvNoise`） |
+| 全屏 | `filter wave [intensity\|off]` | `1.0` | `0.00s` | 水波扭曲。使用官方特效包 `UI_FX_BG_Wave_F`，无包时着色器默认强度为 `0.7` |
+| 全屏 | `filter waveshort [intensity] [sec]` | `1.0` | 着色器 `0.85s` | 短水波脉冲。官方特效包 `UI_FX_BG_WaveShort_F` 自带时序，无包时着色器默认强度为 `0.85`，可用 `sec` 指定时长 |
+| 全屏 | `filter tvnoise [intensity\|off]` | `1.0` | `0.00s` | 电视雪花干扰。使用官方特效包 `UI_FX_BG_TvNoise`，无包时着色器默认强度为 `0.75` |
 | 全屏 | `filter flash [color=white] [sec]` | `1.000` | `0.40s` | 单次全屏闪白/闪色（15% 上升 + 85% 衰减） |
 | 全屏 | `filter vignette [intensity] [sec]` | `1.000` | `0.00s` | 暗角压边 |
 | 全屏 | `filter invert [intensity] [sec]` | `1.000` | `0.00s` | 反色滤镜 |
@@ -418,7 +420,7 @@ end beat
 
 | 官方转场名 | 标准指令 | 方向 | 默认时长 | 结束自动隐藏 |
 | :--- | :--- | :--- | ---: | :--- |
-| `UI_FX_CircleTransition` | `transition CircleTransition` | Full | `2.0s` | 是 |
+| `UI_FX_CircleTransition` | `transition CircleTransition` | Full | `3.0s` | 是 |
 | `UI_FX_CircleTransition_In` | `transition CircleTransition_In` | In | `1.0s` | 否（保持遮黑） |
 | `UI_FX_CircleTransition_Out` | `transition CircleTransition_Out` | Out | `1.0s` | 是 |
 | `UI_FX_HorSwipe_LtoR` | `transition HorSwipe_LtoR` | Full | `2.0s` | 是 |
@@ -428,7 +430,7 @@ end beat
 | `UI_FX_HorSwipe_RtoL_In` | `transition HorSwipe_RtoL_In` | In | `1.0s` | 否（保持遮黑） |
 | `UI_FX_HorSwipe_RtoL_Out` | `transition HorSwipe_RtoL_Out` | Out | `1.0s` | 是 |
 | `UI_FX_HorSwipe_M_In` | `transition HorSwipe_M_In` | In | `1.5s` | 是 |
-| `UI_FX_HorSwipe_M_Out` | `transition HorSwipe_M_Out` | Out | `1.5s` | 是 |
+| `UI_FX_HorSwipe_M_Out` | `transition HorSwipe_M_Out` | Out | `1.5s` | 否（保持遮罩激活） |
 | `UI_FX_VerSwipe_BtoT` | `transition VerSwipe_BtoT` | Full | `2.0s` | 是 |
 | `UI_FX_VerSwipe_BtoT_In` | `transition VerSwipe_BtoT_In` | In | `1.0s` | 否（保持遮黑） |
 | `UI_FX_VerSwipe_BtoT_Out` | `transition VerSwipe_BtoT_Out` | Out | `1.0s` | 是 |
@@ -465,18 +467,21 @@ wait 1.0
 - **底层对话指令**（**必须**使用反引号 `` ` `` 包裹三个字段；**严禁写成双引号 `t "..." "" "..."`**，否则引擎会判定格式错误并静默跳过该行，导致无字幕且语音与下一句台词抢拍）：
   - `` th <id> `<名称>` `<社团>` `<正文>` ``：阻塞对话，自动高亮 `<id>` 为 `1.0`、其余在场角色压暗为官方 `0.5`
   - `` t `<名称>` `<社团>` `<正文>` ``：阻塞对话（旁白或无立绘角色发言），自动将当前在场角色压暗为 `0.5`（空社团写作 `` `` ``，如 `` t `？？？` `` `台词` ``）
-  - `` tc `<名称>` `<社团>` `<正文>` ``：非阻塞更新对话框文本并压暗在场角色
+  - `` tc `<名称>` `<社团>` `<正文>` `` 更新对话框并压暗在场角色。单独成行时等打字完成后自动推进，无需点击。在 `beat:` 内由整拍的推进规则决定何时继续。
 - **对话框样式与富文本**：
   - `text mode auto|box|frameless`：默认 `auto` 在普通背景、Spine 背景及记忆大厅中均使用底部渐变对话框。`box` 显式选择该样式；`frameless` 显式选择无框对白，有说话人时在正文前加 `— `。
   - `text size small|medium|big|<N>`：预设字号分别对应 `32` / `44`（默认）/ `60`，也支持正整数字号。普通对白在 1920×1080、默认字号下的基线步长约为 59.7 px。
   - `text font <FontName>`：切换剧本字体。自定义字体支持独立的 `.otf`、`.ttf`、`.ttc` 文件，可按文件名指定（可省略扩展名），同名时优先于系统字体。设置中选定的字体或剧本显式指定的字体可覆盖默认值。`text font jp-reference` 可显式选择日服校对字体。
   - `text lang zh|ja`：在 `load end` 后指定后续文本语言。每个剧本从 `zh` 开始。写 `text lang ja` 后，纯汉字台词也按日文显示。写 `text lang zh` 会恢复切换日文字体前的字体，包括用户设置的字体或剧本指定的字体。语言由作者指定，台词内容不触发切换。
-  - **字体目录**：播放器只扫描 `<ArisStudio 根目录>/Extra/Fonts/` 第一层，不再扫描 `%LOCALAPPDATA%\ArisStudio\Fonts\` 或 `Data/Font/`。中、日文分别优先加载下列常规和粗体文件。两份文件不齐或字形检查失败时，改用同目录的对应备用包。备用包也不可用时，回退到内置开源字体 `ResourceHanRoundedCN-Medium`。
+  - **字体目录**仅扫描 `Data/Fonts/` 和 `Extra/Fonts/` 第一层。`Extra/Fonts/` 提供用户自定义字体（`.otf`、`.ttf`、`.ttc`）。`Data/Fonts/` 提供中、日文默认字体和参考字体包。每种语言优先加载下列常规与粗体文件，缺少任一文件或字形检查失败时改用同目录的备用包。备用包也不可用时，回退到内置开源字体 `ResourceHanRoundedCN-Medium`。
     - 国服：`MainFont.otf` 和 `MainFont_Bold.otf`，备用包为 `cn-scenario-fonts.bundle`。普通正文、选项、信件、字幕和注音使用常规字面，姓名、所属、地点、章节与结束标题等使用粗体字面。
     - 日服：`ShinMGoUpr-Medium.otf` 和 `ShinMGoUpr-DeBold.otf`，备用包为 `arisstudio-jp-reference-fonts`（无扩展名）。
-  - **ZIP 自动导入**：播放器扫描字体前自动解压 `Extra/Fonts/*.zip`，只将支持的字体文件、`.bundle` 和 `arisstudio-jp-reference-fonts` 按文件名平铺到该目录。全部校验并写入成功后自动删除原包。失败时保留原包，日志中的 `Font ZIP retained` 会列出包名和原因，如 `Font name conflict`（字体重名）或 `Corrupt entry`（条目损坏）。
+  - **ZIP 自动导入**在扫描字体前执行。两个目录中的 ZIP 都按文件名平铺导入到原目录，忽略包内的子目录层级。
+    - `Data/Fonts/` 导入字体文件、`.bundle` 和 `arisstudio-jp-reference-fonts`，始终保留 ZIP。
+    - `Extra/Fonts/` 只导入字体文件。成功后删除原 ZIP，但只要包内含 `.bundle` 或 `arisstudio-jp-reference-fonts`，就保留原 ZIP，混合包也只导入其中的字体文件。
+    - 导入失败时保留原 ZIP 并回滚本次新增文件。日志中的 `Font ZIP retained` 给出包名和原因。
     - 每个 ZIP 最多 257 MiB、256 个条目。单个条目和全部条目解压后的大小均不得超过 256 MiB，未导入的条目也计入总量。
-    - 拒绝绝对路径、`..` 路径穿越、符号链接、重解析点和特殊文件。校验条目长度、CRC 和字体内容。包内字体重名或与目录中已有文件、文件夹同名时拒绝导入，不覆盖原文件。
+    - 拒绝绝对路径、`..` 路径穿越、符号链接、重解析点和特殊文件。校验条目长度、CRC 和待导入的字体内容。需保留原包时跳过已安装的同名文件。其余待导入文件如有重名或与现有文件、目录冲突，整包导入失败，不覆盖原文件。
   - `text interval <sec>`：逐字打字间隔，默认 `0.04s`。显式换行到下一字额外加 `0.20s`，默认合计 `0.24s`。普通标点使用基础间隔，`[wa:毫秒]` 指定的停顿另计。
   - `text hide`：结束当前打字并隐藏底部对话框
   - 富文本与内联标记：
@@ -693,17 +698,19 @@ l2d hide aris_home restorebgm
 
 | 功能模块 | 官方时长 | 缓动曲线 | 是否阻塞 |
 | :--- | ---: | :--- | :--- |
-| `s <id> show` / `s <id> hide` | `1.000s` / `0.600s` | Linear | 非阻塞 |
+| `s <id> show` / `s <id> hide` | `0.700s` / `0.700s` | SmoothStep | 非阻塞 |
 | `s <id> al` / `ar` / `dl` / `dr` | `0.600s` | EaseOutQuad | 非阻塞 |
-| `s <id> close` / `back` (`1.2x` / `1.0x`) | `0.700s` | EaseOutQuad | 非阻塞 |
+| `s <id> close` / `back`（槽位倍率 × `1.4`、Y 偏移 `-195 px` / 恢复槽位） | `0.000s` | 瞬时 | 非阻塞 |
 | `Jump` / `Shake` / `Hophop` / `Greeting` / `Stiff` | `0.333s` / `0.483s` / `0.650s` / `0.717s` / `0.783s` | Official 60fps | 非阻塞 |
 | `FalldownLeft` / `FalldownRight` | `1.783s`（自动隐藏） | Official 60fps | 非阻塞 |
 | 20 种官方情绪气泡 | `1.033s` – `2.833s` | Official 60fps | 非阻塞 |
-| `bg set` / `bg fade` / `bg show` / `bg hide` | `0.500s` | Linear | 非阻塞 |
+| `bg set`（省略时长） | `0.000s` | 瞬时 | 非阻塞 |
+| `bg fade` / `bg show` / `bg hide` | `0.500s` | Linear | 非阻塞 |
 | `bg shakeX 0 0 0` / `bg shakeY 0 0 0` | `0.600s` | 8-key Hermite | 非阻塞 |
 | `bg scale/scroll/reset`、`cam`、`curtain` | `1.000s` | Linear | 非阻塞 |
 | `filter` / `filter bg`（常驻滤镜） | `0.000s`（瞬时） | `>0` 时 SmoothStep | 非阻塞 |
-| `transition ... in/out` / `full` / `horswipe_m` | `1.000s` / `2.000s` / `1.500s` | Hermite Smooth | 非阻塞 |
+| `transition` 单段 / 完整转场（以下特例除外） | `1.000s` / `2.000s` | Hermite Smooth | 非阻塞 |
+| `transition CircleTransition`（完整） / `HorSwipe_M_In`、`HorSwipe_M_Out` | `3.000s` / `1.500s` | 按效果曲线播放 | 非阻塞，`HorSwipe_M_Out` 结束后保持遮罩 |
 | `label` 地点牌 | `3.500s` | TweenAlpha | 非阻塞 |
 | `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s` 进场 + `0.500s` 淡出 | Official 60fps | 阻塞（Auto 自动推进） |
 | `nextepisode`（`UIAni_Scenario_NextEpisode`） | `3.350s` | Official 60fps | 自动推进（可点击跳过） |

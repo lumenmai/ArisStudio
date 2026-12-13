@@ -18,33 +18,49 @@ internal static class Test
                 TableTests.Reference(transitions, bgms);
                 return 0;
             }
-            var workspace = new DirectoryInfo(Environment.GetEnvironmentVariable("ARIS_TEST_WORKSPACE") ?? AppContext.BaseDirectory);
-            while (workspace != null && !Directory.Exists(Path.Combine(workspace.FullName, GoldenTests.RelativeDirectory)))
-                workspace = workspace.Parent;
-            if (workspace == null) throw new DirectoryNotFoundException("Workspace golden fixtures not found.");
-            var assets = Path.Combine(workspace.FullName, "repos/ArisStudio/Assets/ArisStudio");
-            string Fixture(string folder, string name)
-            {
-                var external = Path.Combine(workspace.FullName, "runtime/ArisStudio/Data/Tables", name);
-                return File.Exists(external) ? external : Path.Combine(assets, folder, "Resources", name);
-            }
-            var transition = Fixture("ScreenEffect", "scenario_transition_table.json");
-            var bgm = Fixture("Sound", "bgm_official_table.json");
-            TableTests.Reference(transition, bgm);
-            bool indexOnly = args.Contains("--asset-index");
-            args = args.Where(a => a != "--asset-index").ToArray();
-            var config = new Configuration(indexOnly ? null : Path.Combine(workspace.FullName, "runtime/ArisStudio/Data"),
-                indexOnly ? Path.Combine(workspace.FullName, "runtime/ArisStudio/AssetIndex") : null,
-                transition, bgm);
-            var g = Generation.Load(config);
-            IndexFallbackTests.Run(config);
+            IndexFallbackTests.Run(Configuration.Default);
+            CatalogTests.CheckExtra(Configuration.Default);
             CstTests.Edges();
-            AsbTests.Edges(g);
-            InteractionTests.Run(g);
-            CatalogTests.Run(workspace.FullName, g);
-            if (args is ["--native", var exe]) NativeTests.Run(exe, config);
-            else if (args.Length != 0) throw new ArgumentException("Usage: Aris.Compiler.Tests [--asset-index] [--native <aris-compiler.exe>] | --tables <transition.json> <bgm.json>");
-            GoldenTests.Run(workspace.FullName, g);
+            // ASB edge cases exercise one numeric transition without redistributing reference data.
+            var overlap = new TransitionRow(375948222, "bgoverlap", "bgoverlap", 200, 1, "", "");
+            var standalone = new Generation(Configuration.Default, new CliEngineCapabilities(new([overlap])),
+                Generation.Load(Configuration.Default).Catalog, []);
+            AsbTests.Edges(standalone);
+            InteractionTests.Run(standalone);
+
+            var golden = Environment.GetEnvironmentVariable("ARIS_GOLDEN_DIR");
+            string? runtime = null, native = null;
+            bool indexOnly = false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                switch (args[i])
+                {
+                    case "--runtime" when i + 1 < args.Length: runtime = args[++i]; break;
+                    case "--native" when i + 1 < args.Length: native = args[++i]; break;
+                    case "--asset-index": indexOnly = true; break;
+                    default: throw new ArgumentException("Usage: Aris.Compiler.Tests [--runtime <dir>] [--asset-index] [--native <aris-compiler.exe>] | --tables <transition.json> <bgm.json>");
+                }
+            }
+            if (string.IsNullOrWhiteSpace(golden))
+                Console.WriteLine("Skipping golden snapshots. Set ARIS_GOLDEN_DIR to the directory containing manifest.json to enable them.");
+            else runtime ??= golden;
+            if (runtime == null)
+            {
+                if (indexOnly || native != null) throw new ArgumentException("Specify --runtime <dir> for index or native checks.");
+                Console.WriteLine("Skipping reference catalog checks. Use --runtime <dir> with Data/Tables and AssetIndex to enable them.");
+                return 0;
+            }
+            runtime = Path.GetFullPath(runtime);
+            var data = Path.Combine(runtime, "Data");
+            var transition = Path.Combine(data, "Tables", "scenario_transition_table.json");
+            var bgm = Path.Combine(data, "Tables", "bgm_official_table.json");
+            TableTests.Reference(transition, bgm);
+            var config = new Configuration(indexOnly ? null : data, indexOnly ? Path.Combine(runtime, "AssetIndex") : null,
+                transition, bgm);
+            var generation = Generation.Load(config);
+            CatalogTests.Run(runtime, generation);
+            if (native != null) NativeTests.Run(native, config);
+            if (!string.IsNullOrWhiteSpace(golden)) GoldenTests.Run(golden, generation);
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

@@ -69,8 +69,8 @@ namespace ArisStudio
         private static readonly Color OfficialTextLineColor = new Color(1f, 1f, 1f, OfficialTextLineAlpha);
         private static readonly Color OfficialDialogueBgColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.98f);
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
-        // LOCKED: UIScenarioNew.prefab, FrontUI/Script/NextArrow/NextArrowIcon.
-        // Confirm geometry changes with the user and update LOCKED.md.
+        // NextArrowIcon uses the bottom pivot of the Script widget in UIScenarioNew.prefab.
+        // Keep its size, offset and bounce in the same NGUI coordinate space.
         private const float LockedNextArrowContainerWidthNgui = 2960f; // Script/UIWidget.mWidth
         private static readonly Vector2 LockedNextArrowOffsetNgui = new Vector2(1254f, 120f); // NextArrowIcon.m_LocalPosition, Script/UIWidget.mPivot=Bottom
         private static readonly Vector2 LockedNextArrowSizeNgui = new Vector2(45f, 28f); // NextArrowIcon/UISprite.mWidth and mHeight

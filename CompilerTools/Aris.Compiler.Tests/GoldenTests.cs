@@ -9,12 +9,11 @@ namespace Aris.Compiler.Tests;
 
 internal static class GoldenTests
 {
-    internal const string RelativeDirectory = "tools/_official_dump/compiler/golden";
-
-    public static void Run(string workspace, Generation generation)
+    public static void Run(string dir, Generation generation)
     {
-        var dir = Path.Combine(workspace, RelativeDirectory);
-        var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dir, "manifest.json"))).RootElement;
+        var inputRoot = Environment.GetEnvironmentVariable("ARIS_TEST_WORKSPACE") ?? dir;
+        using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dir, "manifest.json")));
+        var manifest = document.RootElement;
         var inputs = manifest.GetProperty("Inputs").EnumerateArray().ToDictionary(
             x => x.GetProperty("Path").GetString()!, x => x.GetProperty("Sha256").GetString()!);
         Test.Equal(20, inputs.Count, "manifest inputs");
@@ -37,11 +36,8 @@ internal static class GoldenTests
             {
                 var path = input.GetProperty("Path").GetString()!;
                 Test.Require(seen.Add(path), $"Duplicate golden input {path}.");
-                // Preserve the recorded path as the snapshot key, mapping only the file read.
-                const string legacyPrefix = "repos/Tools/";
-                var sourcePath = path.StartsWith(legacyPrefix, StringComparison.Ordinal)
-                    ? Path.Combine("tools", path[legacyPrefix.Length..]) : path;
-                var source = File.ReadAllBytes(Path.Combine(workspace, sourcePath));
+                // Keep the recorded key unchanged even when the corpus is relocated.
+                var source = File.ReadAllBytes(Path.Combine(inputRoot, path));
                 Test.Equal(inputs[path], Convert.ToHexStringLower(SHA256.HashData(source)), path);
                 var text = CompilerService.Utf8.GetString(source);
                 if (!missing)

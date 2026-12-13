@@ -13,10 +13,9 @@ internal static class CatalogTests
         Test.Equal("4677c4a461df8c1b1037d0b1948030f3ea329f4ced001afc1d3a69e79188995e", disk.Catalog.TableDigest, "BGM digest");
         Test.Equal(Profile, disk.Ids.ProfileId, "profile vector");
         var config = disk.Configuration;
-        CheckExtra(config);
         Test.Equal(Empty, Generation.Load(config with { DataRoot = "https://media.invalid/Data", AssetIndexDir = null }).Ids.SnapshotId, "empty media vector");
 
-        var index = config with { DataRoot = null, AssetIndexDir = Path.Combine(root, "runtime/ArisStudio/AssetIndex") };
+        var index = config with { DataRoot = null, AssetIndexDir = Path.Combine(root, "AssetIndex") };
         // The reference vector describes the shipped index alone, independent of user files.
         var indexed = Generation.Load(index with { DataRoot = "https://media.invalid/Data" });
         Test.Equal("d4e78806c818ae6a460e13af195cf65f6a2a87d1a96a6c9b391ebfa596a3118c", indexed.Ids.SnapshotId, "index vector");
@@ -64,7 +63,7 @@ internal static class CatalogTests
         Console.WriteLine($"Catalog vectors, aliases, file URI, HTTP, index and custom overlay passed. Snapshot {disk.Ids.SnapshotId}");
     }
 
-    private static void CheckExtra(Configuration config)
+    internal static void CheckExtra(Configuration config)
     {
         var temp = Directory.CreateTempSubdirectory("aris-extra-");
         try
