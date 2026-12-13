@@ -528,7 +528,7 @@ jump ask
 target after
 ```
 
-同一剧情会话中，跳回相同提问行会保留已选组号。已用项以 70% 不透明度显示，仍可手选。开启 Auto 或离线导出时，首个未用选项显示倒计时，等待秒数为未用项数 × 2。上例依次选择 2、3、1，各等待 6、4、2 秒。选择后播放选中动画再跳转。空题或全部用完时直接继续本题之后的剧情。重载或重置剧情会清空记录。普通选项的 `auto select` 开关仅控制普通选项。编译版可用同名语言 `.str` 覆盖标题及各项文字，缺键时保留原文。
+同一剧情会话中，跳回相同提问行会保留已选组号。已用项以 70% 不透明度显示，仍可手选。开启 Auto 或离线导出时，提问块的首个未用选项显示倒计时，等待秒数为未用项数 × 2。上例依次选择 2、3、1，各等待 6、4、2 秒。选择后播放选中动画再跳转。空题或全部用完时直接继续本题之后的剧情。重载或重置剧情会清空记录。普通选项的 `auto select` 开关仅控制普通选项；普通选项（`choice` / `button` / `sensei`）在离线导出中默认不显示倒计时环，需在 `--export-config` 中设置 `showChoiceCountdown: true` 才会渲染官方 Auto 倒计时条。编译版可用同名语言 `.str` 覆盖标题及各项文字，缺键时保留原文。
 
 ### 7.3 地点牌 (`label`)、章节卡 (`banner`) 与 10 槽无框字幕 (`st` / `stm` / `str`)
 
@@ -733,6 +733,29 @@ l2d hide aris_home restorebgm
 | `--target <label>` | 配合 `--script` 跳转至指定 `target <label>` 开始播放 |
 | `--auto` | 启动后自动开启 Auto 播放模式 |
 | `--preview-port <port>` | 开启本地 HTTP 热预览桥（`GET /health`、`POST /preview`，内置 `127.0.0.1` / `Origin` 防护与 4MB 请求上限），启动首帧自动隐藏 `Run` 管理面板 |
-| `--preview-token <token>` | 可选本地预览桥鉴权令牌（亦支持环境变量 `ARIS_PREVIEW_TOKEN`），开启后请求需携带 `X-Aris-Token` 或 `Authorization: Bearer` |
-| `--export-config <json_path>` | 启动离线视频导出流程（锁定输入与浮层，结合外部 FFmpeg 渲染输出视频） |
+| `--preview-token <token>` | 可选本地预览桥鉴权令牌（亦支持环境变量 `ARIS_PREVIEW_TOKEN`），开启后请求需携带 `X-Preview-Token` 或 `Authorization: Bearer <token>` |
+| `--export-config <json_path>` | 启动离线视频导出流程（锁定输入与浮层，结合外部 FFmpeg 定帧渲染并混音封装 MP4），配置结构见下表 |
 | `-screen-width <W> -screen-height <H> -screen-fullscreen <0\|1>` | Unity 标准窗口分辨率与全屏控制参数 |
+
+### 10.1 `--export-config` JSON 配置字段
+
+| 字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `scriptPath` | `string` | 必填 | 待导出的剧本文本路径（UTF-8） |
+| `outputPath` | `string` | 必填 | 最终 MP4 输出路径 |
+| `statusPath` | `string` | 必填 | 实时写入导出进度 JSON 的状态文件路径 |
+| `ffmpegPath` | `string` | 必填 | 外部 `ffmpeg.exe` 可执行文件路径 |
+| `width` / `height` | `int` | `1920` / `1080` | 离屏渲染输出分辨率 |
+| `fps` | `int` | `60` | 虚拟固定帧率（`30` 或 `60`） |
+| `videoCodec` | `string` | `"h264"` | 编码器：`h264`（`libx264`）或 `h265`（`libx265`） |
+| `crf` / `preset` | `int` / `string` | `18` / `"medium"` | FFmpeg 恒定画质参数与编码速度预设 |
+| `audioBitrateKbps` | `int` | `192` | 离线混音后 AAC 音频码率（kbps） |
+| `autoSeconds` | `float` | `1.5` | 句间自动推进停顿秒数 |
+| `choiceDelaySeconds` | `float` | `2.0` | 分支选项停留秒数 |
+| `choices` | `int[]` | `null` | 按出现顺序回退使用的分支选项序号（1-based） |
+| `choiceLines` / `choiceOptions` | `int[]` | `null` | 按 1-based 源码行号精确映射每个分支点的目标选项序号 |
+| `tailSeconds` | `float` | `4.3` | 结尾收尾留白秒数（遇 `end` 指令时自动对齐完整片尾动画） |
+| `startLine` | `int` | `0` | 导出起点（1-based 行号，`0` 表示从头导出） |
+| `hideUiMenu` | `bool` | `false` | 是否隐藏右上角 `AUTO` / `MENU` 按钮 |
+| `showChoiceCountdown` | `bool` | `false` | 是否在普通分支选项停留期间渲染官方 Auto 环形倒计时条（按虚拟帧进度同步推进） |
+| `maxDurationSeconds` | `int` | `1800` | 导出时长保护上限（秒） |
