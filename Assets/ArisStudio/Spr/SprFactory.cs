@@ -173,6 +173,7 @@ namespace ArisStudio.Spr
             }
 
             portraitIndex = null;
+            ScenarioAnimationLibrary.SetDataRoot(rootPath);
             OldEmoticonScript.SetEmoticonDataPath(rootPath);
         }
 

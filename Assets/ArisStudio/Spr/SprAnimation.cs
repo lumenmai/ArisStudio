@@ -4,15 +4,88 @@ using UnityEngine;
 
 namespace ArisStudio.Spr
 {
+    /// <summary>
+    /// 官方 UIScenarioNew 坐标系 (2960 × 1440 Constraint.Fit -> 16:9 等效 2960 × 1665) 与 ArisStudio 世界坐标之间的换算基准。
+    /// </summary>
+    public static class OfficialScenarioSpace
+    {
+        /// <summary>官方 NGUI UIRoot 设计参考宽度 (px)。</summary>
+        public const float ReferenceDesignWidth = 2960f;
+
+        /// <summary>官方 NGUI UIRoot 设计参考高度 (px)。</summary>
+        public const float ReferenceDesignHeight = 1440f;
+
+        /// <summary>16:9 画面在 Constraint.Fit (FitWidth) 下的逻辑高度 = 2960 * 9 / 16 = 1665 px。</summary>
+        public const float Reference16x9LogicalHeight = 1665f;
+
+        /// <summary>向后兼容别名：官方 NGUI 设计参考高度 (1440 px)。</summary>
+        public const float ReferenceHeightPx = ReferenceDesignHeight;
+
+        /// <summary>ArisStudio 场景主相机的基准正交尺寸 (ArisStudio.unity: Main Camera orthographic size = 10)。</summary>
+        public const float ReferenceOrthographicSize = 10f;
+
+        /// <summary>
+        /// 1 官方像素对应的世界单位 = 2 * 10 / 1665 = 20 / 1665 ≈ 0.012012012 wu/px。
+        /// 刻意使用基准正交尺寸而非实时 Camera.main.orthographicSize：
+        /// CameraController 的 cam zoom 会改写 orthographicSize，若实时换算会把镜头缩放二次叠加到角色动作幅度上。
+        /// </summary>
+        public const float WorldUnitsPerPixel = ReferenceOrthographicSize * 2f / Reference16x9LogicalHeight;
+
+        /// <summary>
+        /// 官方 Slot_Fx/TweenController 的原点 (= 屏幕中心高度) 在 ArisStudio 世界坐标下的 Y
+        /// (ArisStudio.unity: Main Camera y = 10.8, ortho 10 → 可视范围 0.8..20.8)。
+        /// 官方 Animator 旋转/缩放与 Closeup TweenScale 均以该点为枢轴。
+        /// </summary>
+        public const float SlotPivotWorldY = 10.8f;
+
+        /// <summary>
+        /// 计算官方 Constraint.Fit 规则下任意画幅宽高比对应的相机正交尺寸：
+        /// - aspect &lt;= 2960/1440 (含 16:9 与 4:3)：按 FitWidth 保持 2960px 水平视野完整可见（16:9 精确 = 10.0，4:3 = 13.333333）；
+        /// - aspect &gt; 2960/1440 (如 21:9)：按 FitHeight 保持 1440px 垂直视野（= 8.648649）。
+        /// </summary>
+        public static float ComputeFitOrthoSize(float aspect)
+        {
+            if (aspect <= 0f)
+            {
+                return ReferenceOrthographicSize;
+            }
+
+            const float designAspect = ReferenceDesignWidth / ReferenceDesignHeight;
+            if (aspect <= designAspect)
+            {
+                return (ReferenceDesignWidth * WorldUnitsPerPixel) / (2f * aspect);
+            }
+
+            return (ReferenceDesignHeight * WorldUnitsPerPixel) * 0.5f;
+        }
+
+        /// <summary>
+        /// 官方 TweenPosition/TweenScale 曲线 (t=0,v=0,out=2) → (t=1,v=1,in=0) 的 Hermite 精确解：1 - (1 - u)^2。
+        /// </summary>
+        public static float EaseOutQuad(float u)
+        {
+            u = Mathf.Clamp01(u);
+            var inv = 1f - u;
+            return 1f - inv * inv;
+        }
+    }
+
     public class SprAnimation : MonoBehaviour
     {
         private Animator sprAnimator;
-        private float characterWorldHeight = 30.12f;
         private float appliedAnimOffsetX;
         private float appliedAnimOffsetY;
+        private float appliedScaleYFactor = 1f;
         private bool hasSavedBaseRotation;
         private Quaternion savedBaseLocalRotation;
         private Coroutine activeAnimCoroutine;
+        private ActionClip activeClip;
+        private Action activeOnComplete;
+        private bool activeRestoreBaselineOnComplete = true;
+        private Vector2 activePivotToBase;
+        private float activeSlotScale = 1f;
+
+        public bool HasActiveTransition => activeAnimCoroutine != null;
 
         private void Start()
         {
@@ -24,14 +97,6 @@ namespace ArisStudio.Spr
             ResetProceduralPose();
         }
 
-        public void SetCharacterWorldHeight(float heightWorld)
-        {
-            if (heightWorld > 1f)
-            {
-                characterWorldHeight = heightWorld;
-            }
-        }
-
         public void Empty()
         {
             ResetProceduralPose();
@@ -39,52 +104,16 @@ namespace ArisStudio.Spr
             if (sprAnimator != null) sprAnimator.Play("Empty");
         }
 
-        public void Down()
-        {
-            ResetProceduralPose();
-            EnsureAnimator();
-            if (sprAnimator != null) sprAnimator.Play("SprDown");
-        }
+        public void Jump() => PlayClip("Jump");
+        public void HopHop() => PlayClip("Hophop");
+        public void Greeting() => PlayClip("Greeting");
+        public void Stiff() => PlayClip("Stiff");
+        public void Shake() => PlayClip("Shake");
 
-        public void Up()
+        // A held fall keeps its final pose until the next explicit pose reset.
+        public void FallDown(bool toRight, Action onHidden = null, bool restoreBaselineOnComplete = true)
         {
-            ResetProceduralPose();
-            EnsureAnimator();
-            if (sprAnimator != null) sprAnimator.Play("SprUp");
-        }
-
-        public void Jump()
-        {
-            StartProceduralVerticalWave(1, 0.25f, 0.03f * characterWorldHeight);
-        }
-
-        public void HopHop()
-        {
-            StartProceduralVerticalWave(2, 0.25f, 0.05f * characterWorldHeight);
-        }
-
-        public void Greeting()
-        {
-            StartProceduralVerticalWave(1, 0.40f, -0.04f * characterWorldHeight);
-        }
-
-        public void Stiff()
-        {
-            ResetProceduralPose();
-            if (!gameObject.activeInHierarchy) return;
-            activeAnimCoroutine = StartCoroutine(PlayStiffCoroutine());
-        }
-
-        public void FallDown(bool toRight, Action onHidden = null)
-        {
-            ResetProceduralPose();
-            if (!gameObject.activeInHierarchy)
-            {
-                onHidden?.Invoke();
-                return;
-            }
-
-            activeAnimCoroutine = StartCoroutine(PlayFallDownCoroutine(toRight, onHidden));
+            PlayClip(toRight ? "FalldownRight" : "FalldownLeft", onHidden, restoreBaselineOnComplete);
         }
 
         private void EnsureAnimator()
@@ -114,13 +143,57 @@ namespace ArisStudio.Spr
                 activeAnimCoroutine = null;
             }
 
+            activeClip = null;
+            activeOnComplete = null;
+            activeRestoreBaselineOnComplete = true;
+
             RestoreProceduralBaseline();
+        }
+
+        public void SnapAnimationToEnd()
+        {
+            if (activeAnimCoroutine == null) return;
+
+            StopCoroutine(activeAnimCoroutine);
+            activeAnimCoroutine = null;
+
+            var clip = activeClip;
+            var onComplete = activeOnComplete;
+            var restoreBaseline = activeRestoreBaselineOnComplete;
+            var pivotToBase = activePivotToBase;
+            var slotScale = activeSlotScale;
+
+            activeClip = null;
+            activeOnComplete = null;
+            activeRestoreBaselineOnComplete = true;
+
+            if (restoreBaseline)
+            {
+                RestoreProceduralBaseline();
+            }
+            else if (clip != null)
+            {
+                var baseTf = GetBaseTransform();
+                var sprMove = GetComponent<SprMove>();
+                if (baseTf != null)
+                {
+                    ApplyFrame(clip, clip.Duration, baseTf, sprMove, pivotToBase, slotScale);
+                }
+            }
+
+            onComplete?.Invoke();
         }
 
         private void RestoreProceduralBaseline()
         {
             var baseTf = GetBaseTransform();
-            if (baseTf != null)
+            var sprMove = GetComponent<SprMove>();
+
+            if (sprMove != null)
+            {
+                sprMove.ClearAnimationOffset();
+            }
+            else if (baseTf != null)
             {
                 if (appliedAnimOffsetX != 0f || appliedAnimOffsetY != 0f)
                 {
@@ -131,154 +204,213 @@ namespace ArisStudio.Spr
                         pos.z);
                 }
 
-                if (hasSavedBaseRotation)
+                if (!Mathf.Approximately(appliedScaleYFactor, 1f) && Mathf.Abs(appliedScaleYFactor) > 1e-5f)
                 {
-                    baseTf.localRotation = savedBaseLocalRotation;
+                    var scale = baseTf.localScale;
+                    baseTf.localScale = new Vector3(scale.x, scale.y / appliedScaleYFactor, scale.z);
                 }
+            }
+
+            if (baseTf != null && hasSavedBaseRotation)
+            {
+                baseTf.localRotation = savedBaseLocalRotation;
             }
 
             appliedAnimOffsetX = 0f;
             appliedAnimOffsetY = 0f;
+            appliedScaleYFactor = 1f;
             hasSavedBaseRotation = false;
         }
 
-        private void StartProceduralVerticalWave(int hops, float hopDuration, float peakOffset)
+        private void PlayClip(string name, Action onComplete = null, bool restoreBaselineOnComplete = true)
         {
             ResetProceduralPose();
-            if (!gameObject.activeInHierarchy) return;
-            activeAnimCoroutine = StartCoroutine(PlayVerticalWaveCoroutine(hops, hopDuration, peakOffset));
+            if (!gameObject.activeInHierarchy)
+            {
+                onComplete?.Invoke();
+                return;
+            }
+
+            var clip = new ActionClip(name, ScenarioAnimationLibrary.GetAction(name));
+            activeClip = clip;
+            activeOnComplete = onComplete;
+            activeRestoreBaselineOnComplete = restoreBaselineOnComplete;
+            activeAnimCoroutine = StartCoroutine(PlayClipCoroutine(clip, onComplete, restoreBaselineOnComplete));
         }
 
-        private IEnumerator PlayStiffCoroutine()
+        private IEnumerator PlayClipCoroutine(ActionClip clip, Action onComplete, bool restoreBaselineOnComplete)
         {
-            const int cycles = 4;
-            const float halfCycleDuration = 0.06f;
-            const float amplitude = 0.25f;
-            const float cycleDuration = halfCycleDuration * 2f;
-            const float totalDuration = cycles * cycleDuration;
-
             var baseTf = GetBaseTransform();
-            var elapsed = 0f;
+            var sprMove = GetComponent<SprMove>();
+            var slotScale = sprMove != null && sprMove.SlotScale > 1e-4f ? sprMove.SlotScale : 1f;
+            var slotOffsetY = sprMove != null ? sprMove.SlotOffsetY : 0f;
 
-            while (elapsed < totalDuration)
+            if (clip.HasRotation)
+            {
+                savedBaseLocalRotation = baseTf.localRotation;
+                hasSavedBaseRotation = true;
+            }
+
+            // 官方 Animator 驱动 Slot_*/TweenController（枢轴 = 槽位原点 = SlotPivotWorldY + slotOffsetY），
+            // 后排 B1..B3 处于 Slot_Bx (scale=0.8, y=+185px) 下，位移需乘 slotScale 且旋转/缩放绕后排枢轴。
+            var pivotWorldY = OfficialScenarioSpace.SlotPivotWorldY + slotOffsetY;
+            var restBaseY = sprMove != null ? sprMove.GetRestLocalY() : baseTf.localPosition.y;
+            var pivotToBase = new Vector2(0f, restBaseY - pivotWorldY);
+            activePivotToBase = pivotToBase;
+            activeSlotScale = slotScale;
+
+            var elapsed = 0f;
+            ApplyFrame(clip, 0f, baseTf, sprMove, pivotToBase, slotScale);
+            while (elapsed < clip.Duration)
             {
                 yield return null;
                 elapsed += Time.deltaTime;
-
-                var clampedElapsed = Mathf.Min(elapsed, totalDuration);
-                var nextOffsetX = 0f;
-                if (clampedElapsed < totalDuration)
-                {
-                    nextOffsetX = amplitude * Mathf.Sin(2f * Mathf.PI * clampedElapsed / cycleDuration);
-                }
-
-                var deltaX = nextOffsetX - appliedAnimOffsetX;
-                var pos = baseTf.localPosition;
-                baseTf.localPosition = new Vector3(pos.x + deltaX, pos.y, pos.z);
-                appliedAnimOffsetX = nextOffsetX;
+                ApplyFrame(clip, Mathf.Min(elapsed, clip.Duration), baseTf, sprMove, pivotToBase, slotScale);
             }
 
-            RestoreProceduralBaseline();
             activeAnimCoroutine = null;
+            activeClip = null;
+            activeOnComplete = null;
+            activeRestoreBaselineOnComplete = true;
+            if (restoreBaselineOnComplete)
+            {
+                RestoreProceduralBaseline();
+            }
+            onComplete?.Invoke();
         }
 
-        private IEnumerator PlayFallDownCoroutine(bool toRight, Action onHidden)
+        private void ApplyFrame(
+            ActionClip clip,
+            float time,
+            Transform baseTf,
+            SprMove sprMove,
+            Vector2 pivotToBase,
+            float slotScale)
         {
-            const float leanDuration = 0.25f;
-            const float dropDuration = 0.45f;
+            clip.Sample(time, out var curveX, out var curveY, out var scaleY, out var rotation);
 
-            var baseTf = GetBaseTransform();
-            savedBaseLocalRotation = baseTf.localRotation;
-            hasSavedBaseRotation = true;
+            // 绕官方枢轴的 R * S 变换带来的 sprBase 原点位移
+            var transformed = rotation * new Vector3(pivotToBase.x, pivotToBase.y * scaleY, 0f);
+            var pivotOffsetX = transformed.x - pivotToBase.x;
+            var pivotOffsetY = transformed.y - pivotToBase.y;
 
-            var leanAngle = toRight ? -10f : 10f;
-            var recoilAngle = toRight ? 3f : -3f;
-            var dropY = -Mathf.Clamp(characterWorldHeight * 0.55f, 12f, 18f);
-            var driftX = toRight ? 3.5f : -3.5f;
+            var motionUnit = OfficialScenarioSpace.WorldUnitsPerPixel * slotScale;
+            var nextOffsetX = curveX * motionUnit + pivotOffsetX;
+            var nextOffsetY = curveY * motionUnit + pivotOffsetY;
 
-            var elapsed = 0f;
-            while (elapsed < leanDuration)
+            if (sprMove != null)
             {
-                yield return null;
-                elapsed += Time.deltaTime;
-                var t = Mathf.Clamp01(elapsed / leanDuration);
-                var angle = Mathf.Lerp(0f, leanAngle, t);
-                baseTf.localRotation = savedBaseLocalRotation * Quaternion.Euler(0f, 0f, angle);
+                sprMove.SetAnimationOffset(nextOffsetX, nextOffsetY, scaleY);
+                appliedAnimOffsetX = nextOffsetX;
+                appliedAnimOffsetY = nextOffsetY;
+                appliedScaleYFactor = scaleY;
             }
-
-            baseTf.localRotation = savedBaseLocalRotation * Quaternion.Euler(0f, 0f, leanAngle);
-
-            elapsed = 0f;
-            while (elapsed < dropDuration)
+            else
             {
-                yield return null;
-                elapsed += Time.deltaTime;
-                var t = Mathf.Clamp01(elapsed / dropDuration);
-                var yEase = t * t;
-
-                var nextOffsetX = Mathf.Lerp(0f, driftX, t);
-                var nextOffsetY = Mathf.Lerp(0f, dropY, yEase);
-                var nextAngle = Mathf.Lerp(leanAngle, recoilAngle, t);
-
-                var deltaX = nextOffsetX - appliedAnimOffsetX;
-                var deltaY = nextOffsetY - appliedAnimOffsetY;
                 var pos = baseTf.localPosition;
-                baseTf.localPosition = new Vector3(pos.x + deltaX, pos.y + deltaY, pos.z);
+                baseTf.localPosition = new Vector3(
+                    pos.x + (nextOffsetX - appliedAnimOffsetX),
+                    pos.y + (nextOffsetY - appliedAnimOffsetY),
+                    pos.z);
                 appliedAnimOffsetX = nextOffsetX;
                 appliedAnimOffsetY = nextOffsetY;
 
-                baseTf.localRotation = savedBaseLocalRotation * Quaternion.Euler(0f, 0f, nextAngle);
+                if (clip.HasScale && Mathf.Abs(appliedScaleYFactor) > 1e-5f)
+                {
+                    var scale = baseTf.localScale;
+                    baseTf.localScale = new Vector3(scale.x, scale.y / appliedScaleYFactor * scaleY, scale.z);
+                    appliedScaleYFactor = scaleY;
+                }
             }
 
-            var finalDeltaX = driftX - appliedAnimOffsetX;
-            var finalDeltaY = dropY - appliedAnimOffsetY;
-            if (finalDeltaX != 0f || finalDeltaY != 0f)
+            if (hasSavedBaseRotation)
             {
-                var pos = baseTf.localPosition;
-                baseTf.localPosition = new Vector3(pos.x + finalDeltaX, pos.y + finalDeltaY, pos.z);
-                appliedAnimOffsetX = driftX;
-                appliedAnimOffsetY = dropY;
+                baseTf.localRotation = savedBaseLocalRotation * rotation;
             }
-            baseTf.localRotation = savedBaseLocalRotation * Quaternion.Euler(0f, 0f, recoilAngle);
-
-            activeAnimCoroutine = null;
-            RestoreProceduralBaseline();
-            onHidden?.Invoke();
         }
 
-        private IEnumerator PlayVerticalWaveCoroutine(int hops, float hopDuration, float peakOffset)
+        /// <summary>
+        /// Unity Streamed AnimationClip 的分段三次多项式：每个 key 存储 (t, c0=v, c1, c2, c3)，
+        /// 区间 [t_i, t_i+1) 内 value = c0 + c1*dt + c2*dt^2 + c3*dt^3，最后一个 key 之后保持常量。
+        /// </summary>
+        private static float Evaluate(float[] keys, float time)
         {
-            var baseTf = GetBaseTransform();
-            var totalDuration = hops * hopDuration;
-            var elapsed = 0f;
+            const int Stride = 5;
+            var count = keys.Length / Stride;
+            if (count == 0) return 0f;
+            if (time <= keys[0]) return keys[1];
 
-            while (elapsed < totalDuration)
+            var index = count - 1;
+            for (var i = 1; i < count; i++)
             {
-                yield return null;
-                elapsed += Time.deltaTime;
-
-                var clampedElapsed = Mathf.Min(elapsed, totalDuration);
-                var nextOffset = 0f;
-                if (clampedElapsed < totalDuration)
+                if (time < keys[i * Stride])
                 {
-                    var hopProgress = (clampedElapsed % hopDuration) / hopDuration;
-                    nextOffset = peakOffset * Mathf.Sin(Mathf.PI * hopProgress);
+                    index = i - 1;
+                    break;
+                }
+            }
+
+            var o = index * Stride;
+            if (index == count - 1) return keys[o + 1];
+
+            var dt = time - keys[o];
+            return keys[o + 1] + dt * (keys[o + 2] + dt * (keys[o + 3] + dt * keys[o + 4]));
+        }
+
+        // Resolve once at playback start so a retry or root change cannot alter an in-flight action.
+        private sealed class ActionClip
+        {
+            public readonly float Duration;
+            private readonly string proceduralName;
+            private readonly float[] posX, posY, scaleY, rotZ, rotW;
+
+            public ActionClip(string name, ScenarioAnimationLibrary.CharacterAction data)
+            {
+                if (data == null)
+                {
+                    proceduralName = name;
+                    Duration = ProceduralScenarioAnimation.Duration(name);
+                    return;
                 }
 
-                var delta = nextOffset - appliedAnimOffsetY;
-                var pos = baseTf.localPosition;
-                baseTf.localPosition = new Vector3(pos.x, pos.y + delta, pos.z);
-                appliedAnimOffsetY = nextOffset;
+                Duration = data.duration;
+                foreach (var track in data.tracks)
+                {
+                    switch (track.prop)
+                    {
+                        case "PosX": posX = track.keys; break;
+                        case "PosY": posY = track.keys; break;
+                        case "ScaleY": scaleY = track.keys; break;
+                        case "RotZ": rotZ = track.keys; break;
+                        case "RotW": rotW = track.keys; break;
+                    }
+                }
             }
 
-            if (appliedAnimOffsetY != 0f)
+            public bool HasRotation => rotZ != null || proceduralName is "FalldownLeft" or "FalldownRight";
+            public bool HasScale => scaleY != null || proceduralName == "Greeting";
+
+            public void Sample(float time, out float x, out float y, out float scale, out Quaternion rotation)
             {
-                var pos = baseTf.localPosition;
-                baseTf.localPosition = new Vector3(pos.x, pos.y - appliedAnimOffsetY, pos.z);
-                appliedAnimOffsetY = 0f;
-            }
+                if (proceduralName != null)
+                {
+                    ProceduralScenarioAnimation.SampleAction(proceduralName, time / Duration, out x, out y,
+                        out scale, out rotation);
+                    return;
+                }
 
-            activeAnimCoroutine = null;
+                x = posX != null ? Evaluate(posX, time) : 0f;
+                y = posY != null ? Evaluate(posY, time) : 0f;
+                scale = scaleY != null ? Evaluate(scaleY, time) : 1f;
+                rotation = Quaternion.identity;
+                if (!HasRotation) return;
+
+                var z = Evaluate(rotZ, time);
+                var w = Evaluate(rotW, time);
+                var magnitude = Mathf.Sqrt(z * z + w * w);
+                if (magnitude > 1e-6f)
+                    rotation = new Quaternion(0f, 0f, z / magnitude, w / magnitude);
+            }
         }
     }
 }

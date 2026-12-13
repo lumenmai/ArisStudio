@@ -150,6 +150,81 @@ namespace ArisStudio.Image
                 new Dictionary<string, SortedDictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
         }
 
+        // Each row is the transform path from a scenario wrapper to one SkeletonAnimation.
+        // The same skel can occur in different wrappers with different target bindings.
+#pragma warning disable 0649
+        [Serializable]
+        private sealed class FramingTable { public PrefabFraming[] entries; }
+
+        [Serializable]
+        private sealed class PrefabFraming
+        {
+            public string skeleton, prefabName;
+            public float mostWideScale, mostNarrowScale;
+            public string[] scaleTransforms;
+            public string asset;
+            public bool ambiguous;
+            public float wideScale;
+            public float narrowScale;
+            public int aspectNode;
+            public FramingNode[] nodes;
+        }
+
+        [Serializable]
+        private sealed class FramingNode
+        {
+            public string name;
+            public Vector3 position;
+            public Vector3 scale;
+        }
+#pragma warning restore 0649
+
+        private static readonly OfficialTableLoader.Cache<Dictionary<string, PrefabFraming>> FramingByAsset =
+            new OfficialTableLoader.Cache<Dictionary<string, PrefabFraming>>("spine_bg_framing_table.json",
+                LoadFramingTable, new Dictionary<string, PrefabFraming>(StringComparer.OrdinalIgnoreCase));
+
+        private static bool IsFiniteTransform(Vector3 value) =>
+            float.IsFinite(value.x) && float.IsFinite(value.y) && float.IsFinite(value.z);
+
+        private static Dictionary<string, PrefabFraming> LoadFramingTable(string text)
+        {
+            var table = JsonUtility.FromJson<FramingTable>(text);
+            if (table?.entries == null || table.entries.Length == 0)
+                throw new InvalidDataException("No SpineBG framing rows.");
+
+            var result = new Dictionary<string, PrefabFraming>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in table.entries)
+            {
+                if (row?.nodes == null || row.aspectNode < 0 || row.aspectNode >= row.nodes.Length)
+                    throw new InvalidDataException("Invalid SpineBG transform path.");
+                foreach (var node in row.nodes)
+                    if (string.IsNullOrWhiteSpace(node?.name) || !IsFiniteTransform(node.position) ||
+                        !IsFiniteTransform(node.scale) || node.scale.x == 0 || node.scale.y == 0)
+                        throw new InvalidDataException("Invalid SpineBG transform.");
+
+                // The worker resolves the target by Transform ID. Names may include off-path siblings.
+                if (!string.IsNullOrEmpty(row.skeleton))
+                {
+                    if (row.prefabName != row.nodes[0].name || row.skeleton != row.nodes[row.nodes.Length - 1].name ||
+                        row.scaleTransforms == null || Array.IndexOf(row.scaleTransforms, row.nodes[row.aspectNode].name) < 0)
+                        throw new InvalidDataException("Invalid SpineBG aspect binding.");
+                    row.asset = row.skeleton;
+                    row.wideScale = row.mostWideScale;
+                    row.narrowScale = row.mostNarrowScale;
+                }
+                if (string.IsNullOrWhiteSpace(row.asset) || !float.IsFinite(row.wideScale) ||
+                    !float.IsFinite(row.narrowScale) || row.wideScale <= 0 || row.narrowScale <= 0)
+                    throw new InvalidDataException("Invalid SpineBG framing.");
+
+                // A partial install may contain just one of the two known wrappers.
+                var ambiguous = row.ambiguous || result.ContainsKey(row.asset) ||
+                    row.asset.Equals("CH0233_BG", StringComparison.OrdinalIgnoreCase) ||
+                    row.asset.Equals("SC12000_01", StringComparison.OrdinalIgnoreCase);
+                result[row.asset] = ambiguous ? null : row;
+            }
+            return result;
+        }
+
         private sealed class BgSprEntry
         {
             public GameObject gameObject;
@@ -166,7 +241,10 @@ namespace ArisStudio.Image
             public Vector3 moveTargetLocalPos;
             public Vector3 scaleTargetLocalScale = Vector3.one;
             public bool autoFrame;
-            public Transform sc11000AspectRoot;
+            public PrefabFraming framing;
+            public Transform aspectRoot;
+            public bool playSc11000IntroEffects;
+            public Action reloadParticles;
             public Vector2 boundsSize;
             public Vector3 localCenterOffset;
             public Vector2 userOffset;
@@ -277,6 +355,7 @@ namespace ArisStudio.Image
 
         public void SetDataPath(string rootPath)
         {
+            SetParticleDataRoot(rootPath);
             l2dDataPath = BuildPath(rootPath, "L2D");
             spineBgDataPath = BuildPath(l2dDataPath, "SpineBG");
             sprDataPath = BuildPath(rootPath, "Spr");
@@ -404,28 +483,449 @@ namespace ArisStudio.Image
             viewH = CamViewHeight;
         }
 
-        private static GameObject CreateSc11000Renderer(Transform stageRoot, out Transform aspectRoot)
+        private static GameObject CreatePrefabRenderer(Transform stageRoot, PrefabFraming framing, out Transform aspectRoot)
         {
             // AS commands operate in world units. Convert once outside the prefab hierarchy.
             stageRoot.localScale = Vector3.one * Spr.OfficialScenarioSpace.WorldUnitsPerPixel;
-            var instance = new GameObject("SpineBG_SC11000_01").transform;
-            instance.SetParent(stageRoot, false);
-            // MIRROR_GAP_BC.md:50-55, ScenarioBGName 3608265408: table X/Y = 0/0, scale = 1.
-            instance.localPosition = Vector3.zero;
-            instance.localScale = Vector3.one;
-
-            aspectRoot = new GameObject("SC11000_01LobbySpine").transform;
-            aspectRoot.SetParent(instance, false);
-            var renderer = new GameObject("SC11000_01");
-            renderer.transform.SetParent(aspectRoot, false);
-            // MIRROR_GAP_BC.md:55: render node (0,-962,0), scale (100,100,100);
-            // SkeletonBinary reads this asset at AutoFrameRefScale (0.01).
-            renderer.transform.localPosition = new Vector3(0f, -962f, 0f);
-            renderer.transform.localScale = Vector3.one * 100f;
-            return renderer;
+            aspectRoot = null;
+            var parent = stageRoot;
+            for (var i = 0; i < framing.nodes.Length; i++)
+            {
+                var source = framing.nodes[i];
+                var node = new GameObject(source.name).transform;
+                node.SetParent(parent, false);
+                node.localPosition = source.position;
+                node.localScale = source.scale;
+                if (i == framing.aspectNode) aspectRoot = node;
+                parent = node;
+            }
+            return parent.gameObject;
         }
 
-        private static void RefreshSc11000Aspect(Transform aspectRoot)
+        // Share one runtime material per source within this factory. Never mutate the prefab.
+        private sealed class ParticleTexture : IDisposable
+        {
+            private readonly EffectPng image;
+            private readonly Material material;
+            private readonly List<ParticleSystemRenderer> renderers = new List<ParticleSystemRenderer>();
+
+            internal ParticleTexture(EffectPng.Asset asset, Material source)
+            {
+                image = new EffectPng(asset);
+                material = new Material(source) { name = source.name };
+            }
+
+            internal void Bind(ParticleSystemRenderer renderer, Color color)
+            {
+                material.SetColor("_Color", color);
+                renderer.sharedMaterial = material;
+                renderer.enabled = image.Texture != null;
+                if (!renderers.Contains(renderer)) renderers.Add(renderer);
+            }
+
+            internal void Load(string root)
+            {
+                renderers.RemoveAll(r => r == null);
+                image.Load(root, Refresh);
+            }
+
+            private void Refresh()
+            {
+                material.SetTexture("_Texture", image.Texture);
+                foreach (var renderer in renderers)
+                    if (renderer != null) renderer.enabled = image.Texture != null;
+            }
+
+            public void Dispose()
+            {
+                image.Dispose();
+                UnityEngine.Object.Destroy(material);
+                renderers.Clear();
+            }
+        }
+
+        private string particleDataRoot;
+        private readonly Dictionary<EffectPng.Asset, ParticleTexture> particleTextures =
+            new Dictionary<EffectPng.Asset, ParticleTexture>();
+
+#pragma warning disable 0649
+        [Serializable]
+        private sealed class ParticleFile
+        {
+            public int version;
+            public ParticleMaterial[] materials;
+            public ParticleNode[] nodes;
+        }
+
+        [Serializable]
+        private sealed class ParticleMaterial
+        {
+            public string name;
+            public float[] color;
+        }
+
+        [Serializable]
+        private sealed class ParticleRange
+        {
+            public int mode;
+            public float constant, min, max;
+
+            public ParticleSystem.MinMaxCurve Value => mode == 3
+                ? new ParticleSystem.MinMaxCurve(min, max)
+                : new ParticleSystem.MinMaxCurve(constant);
+        }
+
+        [Serializable]
+        private sealed class ParticleBurst
+        {
+            public float time, repeatInterval, probability;
+            public int count, cycleCount;
+        }
+
+        [Serializable] private sealed class RgbKey { public float t, r, g, b; }
+        [Serializable] private sealed class AlphaKey { public float t, a; }
+        [Serializable] private sealed class SizeKey { public float t, v, inT, outT; }
+
+        [Serializable]
+        private sealed class ParticleGradient
+        {
+            public RgbKey[] colorKeys;
+            public AlphaKey[] alphaKeys;
+
+            public Gradient Build()
+            {
+                if ((colorKeys != null && Array.Exists(colorKeys, k => k == null)) ||
+                    (alphaKeys != null && Array.Exists(alphaKeys, k => k == null))) throw new InvalidDataException();
+                var colors = Array.ConvertAll(colorKeys ?? Array.Empty<RgbKey>(),
+                    k => new GradientColorKey(new Color(k.r, k.g, k.b), k.t));
+                var alphas = Array.ConvertAll(alphaKeys ?? Array.Empty<AlphaKey>(),
+                    k => new GradientAlphaKey(k.a, k.t));
+                // Unity requires two to eight keys per channel, even for a flat color.
+                var rgb = colors.Length == 0 ? Color.white : colors[0].color;
+                var alpha = alphas.Length == 0 ? 1f : alphas[0].alpha;
+                if (colors.Length < 2) colors = new[] { new GradientColorKey(rgb, 0), new GradientColorKey(rgb, 1) };
+                if (alphas.Length < 2) alphas = new[] { new GradientAlphaKey(alpha, 0), new GradientAlphaKey(alpha, 1) };
+                if (colors.Length > 8 || alphas.Length > 8) throw new InvalidDataException();
+                var gradient = new Gradient();
+                gradient.SetKeys(colors, alphas);
+                return gradient;
+            }
+        }
+
+        [Serializable]
+        private sealed class ParticleNode
+        {
+            public string name, materialName;
+            public int parentIndex, simulationSpace, scalingMode, maxParticles, shapeType, colorOverLifetimeMode, sortingOrder;
+            public bool active, hasParticleSystem, looping, prewarm, playOnAwake, emissionEnabled, shapeEnabled;
+            public bool velocityEnabled, velocityInWorldSpace, colorOverLifetimeEnabled, sizeOverLifetimeEnabled, rendererEnabled;
+            public float[] localPosition, localRotation, localScale, startColor, shapePosition, shapeRotation, shapeScale;
+            public float duration, rateOverTime, shapeRadius, shapeAngle, sizeCurveMultiplier;
+            public float velocityX, velocityY, velocityZ, velocitySpeedModifier;
+            public ParticleRange startDelay, startLifetime, startSpeed, startSize, startRotation, gravityModifier;
+            public ParticleBurst[] bursts;
+            public ParticleGradient colorGradMax, colorGradMin;
+            public SizeKey[] sizeCurveKeys;
+
+            public bool IsValid()
+            {
+                if (string.IsNullOrWhiteSpace(name) || localPosition?.Length != 3 ||
+                    localRotation?.Length != 4 || localScale?.Length != 3) return false;
+                if (!hasParticleSystem) return true;
+                if (!(duration > 0) || maxParticles <= 0 || startDelay == null || startLifetime == null ||
+                    startSpeed == null || startSize == null || startRotation == null || gravityModifier == null ||
+                    startColor?.Length != 4) return false;
+                if (bursts != null && Array.Exists(bursts, b => b == null || b.count < 0 || b.cycleCount < 0)) return false;
+                if (shapeEnabled && (shapePosition?.Length != 3 || shapeRotation?.Length != 3 || shapeScale?.Length != 3))
+                    return false;
+                if (colorOverLifetimeEnabled && (colorGradMax == null ||
+                    (colorOverLifetimeMode == (int)ParticleSystemGradientMode.TwoGradients && colorGradMin == null)))
+                    return false;
+                return !sizeOverLifetimeEnabled || (sizeCurveKeys != null && sizeCurveKeys.Length > 0 &&
+                    !Array.Exists(sizeCurveKeys, k => k == null));
+            }
+        }
+#pragma warning restore 0649
+
+        private static Vector3 ParticleVector(float[] v) => new Vector3(v[0], v[1], v[2]);
+        private static Color ParticleColor(float[] v) => new Color(v[0], v[1], v[2], v[3]);
+
+        private void SetParticleDataRoot(string root)
+        {
+            particleDataRoot = root;
+            foreach (var slot in particleTextures.Values) slot.Dispose();
+            particleTextures.Clear();
+            foreach (var entry in bgSprList.Values)
+                if (entry?.skeletonAnimation != null) entry.reloadParticles?.Invoke();
+        }
+
+        private void BindParticleTextures(ParticleSystemRenderer renderer, string materialName, ParticleMaterial[] materials)
+        {
+            renderer.enabled = false;
+            EffectPng.Asset key;
+            switch (materialName)
+            {
+                case "Spine_boke_00Material": key = EffectPng.Asset.Spine_boke_00; break;
+                case "Spine_boke_04Material": key = EffectPng.Asset.Spine_boke_04; break;
+                case "Spine_TEX_Star_02Material": key = EffectPng.Asset.Spine_TEX_Star_02; break;
+                default: return;
+            }
+            var source = Resources.Load<Material>("Sc11000/" + materialName);
+            var spec = Array.Find(materials, m => m?.name == materialName);
+            if (source == null || spec?.color?.Length != 4) return;
+            if (!particleTextures.TryGetValue(key, out var slot))
+            {
+                slot = new ParticleTexture(key, source);
+                particleTextures.Add(key, slot);
+                slot.Load(particleDataRoot);
+            }
+            slot.Bind(renderer, ParticleColor(spec.color));
+        }
+
+        private void ConfigureParticle(ParticleSystem ps, ParticleNode n, ParticleMaterial[] materials)
+        {
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var main = ps.main;
+            main.duration = n.duration;
+            main.loop = n.looping;
+            main.prewarm = n.looping && n.prewarm;
+            main.playOnAwake = n.playOnAwake;
+            main.simulationSpace = n.simulationSpace == 1 ? ParticleSystemSimulationSpace.World : ParticleSystemSimulationSpace.Local;
+            main.scalingMode = n.scalingMode == 1 ? ParticleSystemScalingMode.Local : ParticleSystemScalingMode.Hierarchy;
+            main.maxParticles = n.maxParticles;
+            main.startDelay = n.startDelay.Value;
+            main.startLifetime = n.startLifetime.Value;
+            main.startSpeed = n.startSpeed.Value;
+            main.startSize = n.startSize.Value;
+            main.startRotation = n.startRotation.Value; // radians
+            main.gravityModifier = n.gravityModifier.Value;
+            main.startColor = ParticleColor(n.startColor);
+
+            var emission = ps.emission;
+            emission.enabled = n.emissionEnabled;
+            emission.rateOverTime = n.rateOverTime;
+            if (n.bursts != null)
+                emission.SetBursts(Array.ConvertAll(n.bursts, b => new ParticleSystem.Burst(
+                    b.time, new ParticleSystem.MinMaxCurve(b.count), b.cycleCount, Mathf.Max(0.01f, b.repeatInterval))
+                    { probability = Mathf.Clamp01(b.probability) }));
+
+            var shape = ps.shape;
+            shape.enabled = n.shapeEnabled;
+            if (n.shapeEnabled)
+            {
+                shape.shapeType = Enum.IsDefined(typeof(ParticleSystemShapeType), n.shapeType)
+                    ? (ParticleSystemShapeType)n.shapeType : ParticleSystemShapeType.Box;
+                shape.position = ParticleVector(n.shapePosition);
+                shape.rotation = ParticleVector(n.shapeRotation); // degrees
+                shape.scale = ParticleVector(n.shapeScale);
+                shape.radius = n.shapeRadius;
+                shape.angle = n.shapeAngle;
+            }
+
+            var velocity = ps.velocityOverLifetime;
+            velocity.enabled = n.velocityEnabled;
+            if (n.velocityEnabled)
+            {
+                velocity.space = n.velocityInWorldSpace ? ParticleSystemSimulationSpace.World : ParticleSystemSimulationSpace.Local;
+                velocity.x = n.velocityX;
+                velocity.y = n.velocityY;
+                velocity.z = n.velocityZ;
+                velocity.speedModifier = n.velocitySpeedModifier;
+            }
+
+            var color = ps.colorOverLifetime;
+            color.enabled = n.colorOverLifetimeEnabled;
+            if (n.colorOverLifetimeEnabled)
+            {
+                var max = n.colorGradMax.Build();
+                color.color = n.colorOverLifetimeMode == (int)ParticleSystemGradientMode.TwoGradients
+                    ? new ParticleSystem.MinMaxGradient(n.colorGradMin.Build(), max)
+                    : new ParticleSystem.MinMaxGradient(max);
+            }
+
+            var size = ps.sizeOverLifetime;
+            size.enabled = n.sizeOverLifetimeEnabled;
+            if (n.sizeOverLifetimeEnabled)
+            {
+                var curve = new AnimationCurve(Array.ConvertAll(n.sizeCurveKeys, k => new Keyframe(k.t, k.v, k.inT, k.outT)));
+                size.size = new ParticleSystem.MinMaxCurve(n.sizeCurveMultiplier, curve);
+            }
+
+            var renderer = ps.GetComponent<ParticleSystemRenderer>();
+            if (renderer == null) return;
+            renderer.enabled = false;
+            renderer.sortingOrder = n.sortingOrder;
+            if (n.rendererEnabled) BindParticleTextures(renderer, n.materialName, materials);
+        }
+
+        private GameObject BuildParticles(BgSprEntry entry, float skeletonScale, GameObject[] groups)
+        {
+            GameObject particles = null;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(particleDataRoot) || SafePathResolver.IsHttpRoot(particleDataRoot) ||
+                    !SafePathResolver.TryResolveMedia(BuildPath(particleDataRoot, "Effect"), "SC11000_01_particles.json",
+                        out _, out var path, out _) || !File.Exists(path)) return null;
+                var file = JsonUtility.FromJson<ParticleFile>(File.ReadAllText(path));
+                if (file?.version != 1 || file.nodes == null || file.nodes.Length == 0 || file.materials == null) return null;
+
+                var nodes = file.nodes;
+                var roots = new HashSet<string>();
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    var n = nodes[i];
+                    if (n == null || !n.IsValid()) return null;
+                    if (n.parentIndex == -1) roots.Add(n.name);
+                    // Allow forward references but reject cycles before parenting Unity objects.
+                    var parent = n.parentIndex;
+                    for (int depth = 0; parent != -1; depth++)
+                    {
+                        if (parent < 0 || parent >= nodes.Length || nodes[parent] == null || depth >= nodes.Length) return null;
+                        parent = nodes[parent].parentIndex;
+                    }
+                }
+                if (!roots.Contains("FX_All") || !roots.Contains("FX_intro1") ||
+                    !roots.Contains("FX_intro2") || !roots.Contains("FX_intro3")) return null;
+
+                var prefab = Resources.Load<GameObject>("Sc11000/Sc11000Particles");
+                if (prefab == null) return null;
+                particles = Instantiate(prefab, entry.skeletonAnimation.transform, false);
+                particles.SetActive(false);
+                var transforms = new Transform[nodes.Length];
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    var child = new GameObject(nodes[i].name);
+                    child.transform.SetParent(particles.transform, false);
+                    child.SetActive(nodes[i].active);
+                    transforms[i] = child.transform;
+                }
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    var n = nodes[i];
+                    var tr = transforms[i];
+                    if (n.parentIndex >= 0) tr.SetParent(transforms[n.parentIndex], false);
+                    tr.localPosition = ParticleVector(n.localPosition);
+                    var q = n.localRotation;
+                    tr.localRotation = new Quaternion(q[0], q[1], q[2], q[3]);
+                    tr.localScale = ParticleVector(n.localScale);
+                    if (n.parentIndex == -1) tr.localScale *= skeletonScale / AutoFrameRefScale;
+                    if (n.hasParticleSystem)
+                        ConfigureParticle(tr.gameObject.AddComponent<ParticleSystem>(), n, file.materials);
+                }
+
+                var follow = particles.AddComponent<BoneFollower>();
+                follow.skeletonRenderer = entry.skeletonAnimation;
+                follow.boneName = "All_Layer";
+                follow.followLocalScale = true;
+                follow.followParentWorldScale = true;
+                follow.Initialize();
+                for (int i = 0; i < groups.Length; i++)
+                    groups[i] = particles.transform.Find("FX_intro" + (i + 1))?.gameObject;
+                particles.SetActive(true);
+                foreach (var ps in particles.GetComponentsInChildren<ParticleSystem>())
+                    if (ps.main.playOnAwake && ps.gameObject.activeInHierarchy) ps.Play(false);
+                return particles;
+            }
+            catch (Exception)
+            {
+                // Optional external effects must never interrupt the skeleton or composite track.
+                Array.Clear(groups, 0, groups.Length);
+                if (particles != null)
+                {
+                    particles.SetActive(false);
+                    Destroy(particles);
+                }
+                return null;
+            }
+        }
+
+        private void BindSc11000Effects(BgSprEntry entry, float skeletonScale)
+        {
+            // The prefab's Glow uses a 4x4 solid-white Square at 4 pixels/unit and
+            // Sprites-Default. Express its sibling transform relative to the skeleton.
+            var glow = new GameObject("Glow").AddComponent<SpriteRenderer>();
+            glow.transform.SetParent(entry.skeletonAnimation.transform, false);
+            glow.transform.localPosition = Vector3.up * (962f * skeletonScale);
+            glow.transform.localScale = new Vector3(4000f * skeletonScale, 3500f * skeletonScale, 1f);
+            var white = Texture2D.whiteTexture;
+            var sprite = Sprite.Create(white, new Rect(0, 0, white.width, white.height),
+                new Vector2(0.5f, 0.5f), white.width);
+            entry.assetHandle.ExtraObjects.Add(sprite);
+            glow.sprite = sprite;
+            glow.sortingOrder = 6;
+            glow.enabled = false;
+            var composite = new Material(Resources.Load<Shader>("Sc11000/Sc11000Composite"));
+            entry.assetHandle.ExtraObjects.Add(composite);
+            glow.sharedMaterial = composite;
+            var glowAlphaId = Shader.PropertyToID("_GlowAlpha");
+            var exposureId = Shader.PropertyToID("_PostExposure");
+
+            // The source prefab attaches FX_All and the three Control Track groups to
+            // the All_Layer bone, inheriting both its scale and its intro camera moves.
+            var groups = new GameObject[3];
+            var particles = BuildParticles(entry, skeletonScale, groups);
+            var activeGroup = -1;
+            var version = -1;
+            entry.reloadParticles = () =>
+            {
+                if (particles != null)
+                {
+                    particles.SetActive(false);
+                    Destroy(particles);
+                }
+                Array.Clear(groups, 0, groups.Length);
+                activeGroup = -1;
+                version = -1;
+                particles = BuildParticles(entry, skeletonScale, groups);
+            };
+
+            // The official infinite clip on SC11000_01_BG animates Glow.m_Color.a.
+            // All six keys have zero tangents. Read the skeleton clock so seeking,
+            // replay and fixed-step video export sample the same animation frame.
+            entry.skeletonAnimation.UpdateComplete += skeleton =>
+            {
+                var track = entry.skeletonAnimation.AnimationState.GetCurrent(0);
+                var alpha = 0f;
+                var exposureWeight = 0f;
+                var nextGroup = -1;
+                if (entry.playSc11000IntroEffects && track?.Animation?.Name == "Start_Idle_01")
+                {
+                    var t = track.TrackTime;
+                    if (t < 2.7f) nextGroup = 0;
+                    else if (t < 136f / 30f) nextGroup = 1;
+                    else if (t < 269f / 30f) nextGroup = 2;
+                    if (t < 1.3f)
+                        alpha = Mathf.SmoothStep(1f, 0f, t / 1.3f);
+                    else if (t >= 8f && t < 9f)
+                        alpha = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(8f, 269f / 30f, t));
+                    else if (t >= 9f)
+                        alpha = Mathf.SmoothStep(1f, 0f, Mathf.InverseLerp(9f, 310f / 30f, t));
+                    // The same clip controls the PPV_C weight. Its profile overrides
+                    // ColorAdjustments.postExposure to +5.5 EV.
+                    if (t < 22f / 30f)
+                        exposureWeight = Mathf.SmoothStep(0.3f, 0f, t / (22f / 30f));
+                    else if (t >= 265f / 30f && t < 269f / 30f)
+                        exposureWeight = Mathf.SmoothStep(0f, 0.2f, Mathf.InverseLerp(265f / 30f, 269f / 30f, t));
+                    else if (t >= 269f / 30f && t < 271f / 30f)
+                        exposureWeight = Mathf.SmoothStep(0.2f, 0f, Mathf.InverseLerp(269f / 30f, 271f / 30f, t));
+                }
+                glow.enabled = alpha > 0f || exposureWeight > 0f;
+                if (glow.enabled)
+                {
+                    composite.SetFloat(glowAlphaId, alpha);
+                    composite.SetFloat(exposureId, exposureWeight * 5.5f);
+                }
+                if (activeGroup != nextGroup || version != entry.animVersion)
+                {
+                    if (activeGroup >= 0) groups[activeGroup]?.SetActive(false);
+                    if (nextGroup >= 0) groups[nextGroup]?.SetActive(true);
+                    activeGroup = nextGroup;
+                    version = entry.animVersion;
+                }
+            };
+        }
+
+        private static void RefreshPrefabAspect(BgSprEntry entry)
         {
             var width = Mathf.Max(1, Screen.width);
             var height = Mathf.Max(1, Screen.height);
@@ -441,29 +941,27 @@ namespace ArisStudio.Image
                 safeFactor = Mathf.Min(insetFactor, Mathf.Min(1f, (19.5f / 9f) / aspect));
             }
 
-            // MIRROR_GAP_BC.md:57-59: scale 1.15 at 4:3, 1 at 2960:1440 and wider.
-            const float standard = Spr.OfficialScenarioSpace.ReferenceDesignWidth / Spr.OfficialScenarioSpace.ReferenceDesignHeight;
             var effectiveAspect = aspect / (safeFactor > 0f ? safeFactor : 1f);
-            var narrowAmount = Mathf.InverseLerp(standard, 4f / 3f, effectiveAspect);
-            aspectRoot.localScale = Vector3.one * Mathf.Lerp(1f, 1.15f, narrowAmount);
+            var framing = entry.framing;
+            var multiplier = PrefabAspectScale(effectiveAspect, framing.wideScale, framing.narrowScale);
+            entry.aspectRoot.localScale = framing.nodes[framing.aspectNode].scale * multiplier;
+        }
 
-            // Check the written transform against the reference equation independently.
-            var expected = 1f + 0.15f * Mathf.Clamp01((standard - effectiveAspect) / (standard - 4f / 3f));
-            var actual = aspectRoot.localScale;
-            if (Mathf.Abs(actual.x - expected) > 1e-3f || Mathf.Abs(actual.y - expected) > 1e-3f ||
-                Mathf.Abs(actual.z - expected) > 1e-3f)
-            {
-                Debug.LogError($"[SpineBG] SC11000_01 at {width}x{height}, safe factor {safeFactor}: expected {expected}, got {actual}");
-            }
+        private static float PrefabAspectScale(float aspect, float wideScale, float narrowScale)
+        {
+            const float standard = Spr.OfficialScenarioSpace.ReferenceDesignWidth / Spr.OfficialScenarioSpace.ReferenceDesignHeight;
+            return aspect > standard
+                ? Mathf.Lerp(1f, wideScale, Mathf.InverseLerp(standard, 19.5f / 9f, aspect))
+                : Mathf.Lerp(1f, narrowScale, Mathf.InverseLerp(standard, 4f / 3f, aspect));
         }
 
         private static void ApplyAutoFrameLayout(BgSprEntry entry, float viewW, float viewH)
         {
             if (entry == null) return;
 
-            if (entry.sc11000AspectRoot != null)
+            if (entry.framing != null)
             {
-                RefreshSc11000Aspect(entry.sc11000AspectRoot);
+                RefreshPrefabAspect(entry);
             }
             else if (entry.autoFrame && entry.boundsSize.x > 0.001f && entry.boundsSize.y > 0.001f)
             {
@@ -921,6 +1419,8 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
+            foreach (var slot in particleTextures.Values) slot.Dispose();
+            particleTextures.Clear();
             sessionVersion++;
             StopAllCoroutines();
             foreach (var kv in bgSprList)
@@ -1736,10 +2236,19 @@ namespace ArisStudio.Image
             var assetStem = Path.GetFileNameWithoutExtension(skeletonName);
             var assetKey = string.IsNullOrEmpty(assetStem) ? skeletonName : assetStem;
 
-            // Resolve the actual file so an L2D-relative alias of SpineBG/SC11000_01
-            // gets the same framing, while other directories can contain unrelated namesakes.
-            var useSc11000Framing = autoFrame && string.Equals(BuildPath(resolvedBaseDir, resolvedRelNoExt),
-                BuildPath(spineBgDataPath, "SC11000_01"), StringComparison.OrdinalIgnoreCase);
+            // Match the resolved SpineBG path, including L2D-relative aliases. A namesake
+            // loaded from Spr or another L2D directory has no verified scenario wrapper.
+            var resolvedPath = BuildPath(resolvedBaseDir, resolvedRelNoExt);
+            var scenarioPrefix = spineBgDataPath.Replace('\\', '/').TrimEnd('/') + "/";
+            var isScenarioAsset = resolvedPath.Replace('\\', '/').StartsWith(scenarioPrefix, StringComparison.OrdinalIgnoreCase);
+            var isSc11000 = string.Equals(resolvedPath, BuildPath(spineBgDataPath, "SC11000_01"), StringComparison.OrdinalIgnoreCase);
+            PrefabFraming framing = null;
+            if (autoFrame)
+            {
+                bool matched = isScenarioAsset && FramingByAsset.Value.TryGetValue(assetKey, out framing);
+                if (framing == null)
+                    Debug.Log($"[SpineBG] {assetKey}: {(matched ? "ambiguous wrapper" : "no verified wrapper")}, using bounds.");
+            }
 
             EnsureBgSprBase();
 
@@ -1764,7 +2273,7 @@ namespace ArisStudio.Image
             go.transform.localScale = Vector3.one;
 
             Transform aspectRoot = null;
-            var renderNode = useSc11000Framing ? CreateSc11000Renderer(go.transform, out aspectRoot) : go;
+            var renderNode = framing != null ? CreatePrefabRenderer(go.transform, framing, out aspectRoot) : go;
             var skeletonAnimation = SkeletonAnimation.AddToGameObject(renderNode, skeletonDataAsset);
             skeletonAnimation.Initialize(false);
             if (skeletonAnimation.AnimationState?.Data != null)
@@ -1794,7 +2303,7 @@ namespace ArisStudio.Image
 
             var boundsSize = Vector2.zero;
             var localCenterOffset = Vector3.zero;
-            if (!useSc11000Framing)
+            if (framing == null)
             {
                 // Unknown prefab framing: retain AS's legacy bounds-based default for other
                 // assets, and the existing centered placement for an explicit load scale.
@@ -1830,7 +2339,8 @@ namespace ArisStudio.Image
                 moveTargetLocalPos = go.transform.localPosition,
                 scaleTargetLocalScale = go.transform.localScale,
                 autoFrame = autoFrame,
-                sc11000AspectRoot = aspectRoot,
+                framing = framing,
+                aspectRoot = aspectRoot,
                 boundsSize = boundsSize,
                 localCenterOffset = localCenterOffset,
                 userOffset = Vector2.zero,
@@ -1847,7 +2357,8 @@ namespace ArisStudio.Image
 
             GetLiveCameraViewSize(out var viewW, out var viewH);
             ApplyAutoFrameLayout(entry, viewW, viewH);
-            if (aspectRoot != null)
+            if (isSc11000) BindSc11000Effects(entry, loadScale);
+            if (framing != null)
             {
                 Debug.Log($"[SpineBG] {assetKey} at {Screen.width}x{Screen.height}: {aspectRoot.name} scale {aspectRoot.localScale.x:F6}");
             }
@@ -1869,8 +2380,7 @@ namespace ArisStudio.Image
 
         public void SpineBgCommand(string command)
         {
-            if (string.IsNullOrEmpty(command)) return;
-            var tokens = command.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var tokens = CommandTokenizer.SplitValues(command);
             if (tokens.Length == 0) return;
 
             var startIndex = 0;
@@ -2057,6 +2567,9 @@ namespace ArisStudio.Image
 
             var skeletonData = GetSkeletonData(entry);
             var state = entry.skeletonAnimation != null ? entry.skeletonAnimation.AnimationState : null;
+            entry.playSc11000IntroEffects = playIntro;
+            if (playIntro && string.Equals(entry.assetKey, "SC11000_01", StringComparison.OrdinalIgnoreCase))
+                foreach (var slot in particleTextures.Values) slot.Load(particleDataRoot);
             if (state != null)
             {
                 state.ClearTracks();
@@ -2141,6 +2654,7 @@ namespace ArisStudio.Image
             HideActiveSpineBgsExcept(id);
 
             var wasActive = entry.gameObject.activeSelf;
+            entry.playSc11000IntroEffects = false;
             StopEntryCoroutines(entry);
             entry.animVersion++;
             entry.allowSpineVoiceEvents = autoVoiceEnabled;
@@ -4126,7 +4640,12 @@ namespace ArisStudio.Image
                 return null;
             }
 
-            var voiceRoot = ToLocalFilePath(rawVoicePath);
+            return ResolveAutoVoiceSequence(SafePathResolver.ExtraDirectory(rawVoicePath), entry, slotIndex, partNumber)
+                ?? ResolveAutoVoiceSequence(ToLocalFilePath(rawVoicePath), entry, slotIndex, partNumber);
+        }
+
+        private List<string> ResolveAutoVoiceSequence(string voiceRoot, BgSprEntry entry, int slotIndex, int? partNumber)
+        {
             if (string.IsNullOrEmpty(voiceRoot) || !Directory.Exists(voiceRoot))
             {
                 return null;
@@ -4250,7 +4769,7 @@ namespace ArisStudio.Image
             bgmMap.Clear();
             if (string.IsNullOrEmpty(l2dDataPath) || SafePathResolver.IsHttpRoot(l2dDataPath)) return;
 
-            if (!SafePathResolver.TryResolveLocalFileUnderRoot(l2dDataPath, "l2d_bgm_map.json", out var mapPath, out _) ||
+            if (!SafePathResolver.TryResolveMedia(l2dDataPath, "l2d_bgm_map.json", out _, out var mapPath, out _) ||
                 !File.Exists(mapPath))
             {
                 return;
@@ -5286,7 +5805,12 @@ namespace ArisStudio.Image
                 return null;
             }
 
-            var voiceRoot = ToLocalFilePath(rawVoicePath);
+            return ResolveVoiceClipPathByName(SafePathResolver.ExtraDirectory(rawVoicePath), entry, token)
+                ?? ResolveVoiceClipPathByName(ToLocalFilePath(rawVoicePath), entry, token);
+        }
+
+        private string ResolveVoiceClipPathByName(string voiceRoot, BgSprEntry entry, string token)
+        {
             if (string.IsNullOrEmpty(voiceRoot) || !Directory.Exists(voiceRoot))
             {
                 return null;
@@ -5679,129 +6203,35 @@ namespace ArisStudio.Image
             return true;
         }
 
-        private bool TryResolveSpineBgAssetLocation(
-            string name,
-            out string baseDirOrUrl,
-            out string relAssetNoExt,
-            out string localAssetNoExt)
+        private bool TryResolveSpineBgAssetLocation(string name, out string root, out string relative, out string local)
         {
-            baseDirOrUrl = null;
-            relAssetNoExt = null;
-            localAssetNoExt = null;
-
-            var normalized = NormalizeRelativeAssetNoExt(name);
-            if (string.IsNullOrEmpty(normalized)) return false;
-
-            if (!string.IsNullOrEmpty(spineBgDataPath))
-            {
-                if (SafePathResolver.IsHttpRoot(spineBgDataPath))
-                {
-                    if (TryValidateAssetCandidate(spineBgDataPath, normalized, requireLocalExists: false, out _))
-                    {
-                        baseDirOrUrl = spineBgDataPath;
-                        relAssetNoExt = normalized;
-                        return true;
-                    }
-                    return false;
-                }
-
-                if (TryValidateAssetCandidate(spineBgDataPath, normalized, requireLocalExists: true, out localAssetNoExt))
-                {
-                    baseDirOrUrl = spineBgDataPath;
-                    relAssetNoExt = normalized;
-                    return true;
-                }
-
-                if (normalized.IndexOf('/') < 0)
-                {
-                    var nested = $"{normalized}/{normalized}";
-                    if (TryValidateAssetCandidate(spineBgDataPath, nested, requireLocalExists: true, out localAssetNoExt))
-                    {
-                        baseDirOrUrl = spineBgDataPath;
-                        relAssetNoExt = nested;
-                        return true;
-                    }
-                }
-            }
-
-            return TryResolveL2dAssetLocation(name, out baseDirOrUrl, out relAssetNoExt, out localAssetNoExt);
+            return TryResolveSkeleton(name, out root, out relative, out local, spineBgDataPath, l2dDataPath, sprDataPath);
         }
 
-        private bool TryResolveL2dAssetLocation(
-            string name,
-            out string baseDirOrUrl,
-            out string relAssetNoExt,
-            out string localAssetNoExt)
+        private bool TryResolveL2dAssetLocation(string name, out string root, out string relative, out string local)
         {
-            baseDirOrUrl = null;
-            relAssetNoExt = null;
-            localAssetNoExt = null;
+            return TryResolveSkeleton(name, out root, out relative, out local, l2dDataPath, sprDataPath);
+        }
 
+        // Pin the skeleton, atlas, page textures and companion files to the same directory.
+        private static bool TryResolveSkeleton(string name, out string root, out string relative, out string local,
+            params string[] roots)
+        {
+            root = relative = local = null;
             var normalized = NormalizeRelativeAssetNoExt(name);
-            if (string.IsNullOrEmpty(normalized)) return false;
-
-            if (!string.IsNullOrEmpty(l2dDataPath))
+            foreach (var location in SafePathResolver.MediaLocations(normalized, roots))
             {
-                if (SafePathResolver.IsHttpRoot(l2dDataPath))
+                var candidate = location.name;
+                if (!TryValidateAssetCandidate(location.root, candidate, true, out local))
                 {
-                    if (TryValidateAssetCandidate(l2dDataPath, normalized, requireLocalExists: false, out _))
-                    {
-                        baseDirOrUrl = l2dDataPath;
-                        relAssetNoExt = normalized;
-                        return true;
-                    }
-                    return false;
+                    if (candidate.IndexOf('/') >= 0) continue;
+                    candidate += "/" + location.name;
+                    if (!TryValidateAssetCandidate(location.root, candidate, true, out local)) continue;
                 }
-
-                if (TryValidateAssetCandidate(l2dDataPath, normalized, requireLocalExists: true, out localAssetNoExt))
-                {
-                    baseDirOrUrl = l2dDataPath;
-                    relAssetNoExt = normalized;
-                    return true;
-                }
-
-                if (normalized.IndexOf('/') < 0)
-                {
-                    var nested = $"{normalized}/{normalized}";
-                    if (TryValidateAssetCandidate(l2dDataPath, nested, requireLocalExists: true, out localAssetNoExt))
-                    {
-                        baseDirOrUrl = l2dDataPath;
-                        relAssetNoExt = nested;
-                        return true;
-                    }
-                }
-            }
-
-            if (!string.IsNullOrEmpty(sprDataPath) && !SafePathResolver.IsHttpRoot(sprDataPath))
-            {
-                if (TryValidateAssetCandidate(sprDataPath, normalized, requireLocalExists: true, out localAssetNoExt))
-                {
-                    baseDirOrUrl = sprDataPath;
-                    relAssetNoExt = normalized;
-                    return true;
-                }
-
-                if (normalized.IndexOf('/') < 0)
-                {
-                    var nested = $"{normalized}/{normalized}";
-                    if (TryValidateAssetCandidate(sprDataPath, nested, requireLocalExists: true, out localAssetNoExt))
-                    {
-                        baseDirOrUrl = sprDataPath;
-                        relAssetNoExt = nested;
-                        return true;
-                    }
-                }
-            }
-
-            // 文件尚未存在时仍进行安全边界校验，便于外层统一报告缺失而非跳过 SafePathResolver。
-            if (!string.IsNullOrEmpty(l2dDataPath) &&
-                TryValidateAssetCandidate(l2dDataPath, normalized, requireLocalExists: false, out localAssetNoExt))
-            {
-                baseDirOrUrl = l2dDataPath;
-                relAssetNoExt = normalized;
+                root = location.root;
+                relative = candidate;
                 return true;
             }
-
             return false;
         }
 

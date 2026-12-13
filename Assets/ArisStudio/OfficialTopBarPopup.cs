@@ -1,7 +1,10 @@
 using System.Collections;
 using System.Collections.Generic;
+using ArisStudio.Core;
 using ArisStudio.Sound;
+using ArisStudio.ScreenEffect;
 using UnityEngine;
+using UiAsset = ArisStudio.ScreenEffect.EffectPng.Asset;
 using UnityEngine.UI;
 using UiImage = UnityEngine.UI.Image;
 
@@ -9,20 +12,6 @@ namespace ArisStudio
 {
     public class OfficialTopBarPopup : MonoBehaviour
     {
-        private const string OfficialPopupBg20ResourceName = "Common_Bg_Raius20px";
-        private const string OfficialPopupBg10ResourceName = "Common_Bg_Raius10px";
-        private const string OfficialTopBtnShadowBgResourceName = "Common_Bg_Raius5px_Shadow";
-        private const string OfficialBtnBgResourceName = "Common_Btn_BG";
-        private const string OfficialUiHideIconResourceName = "Common_UIHide_Icon";
-        private const string OfficialTopOptionIconResourceName = "Common_Top_Option_Btn";
-        private const string OfficialLogIconResourceName = "Common_Log_Icon";
-        private const string OfficialSkipIconResourceName = "Common_Skip_Icon";
-        private const string OfficialPopupBgResourceName = "Common_Popup_Bg";
-        private const string OfficialListInboxResourceName = "Common_List_Inbox";
-        private const string OfficialCloseIconResourceName = "Common_Icon_Close";
-        private const string OfficialAutoPatternResourceName = "Common_Btn_Normal_Y_S_Pt";
-        private const string OfficialAutoFlowLineTextureResourceName = "FX_TEX_Gra_W_06b";
-        private const string OfficialAutoFlowCardTextureResourceName = "FX_TEX_Gra_L_01_clamp";
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
 
         private const float OfficialSkewDegrees = 10f;
@@ -31,35 +20,14 @@ namespace ArisStudio
         private const float AutoCardFlashDuration = 0.50f;
         // Official FX_UI_Button_Auto "line" animation: UV.x scrolls 0.0 -> 4.0 over 10.0s.
         private const float AutoFlowScrollCyclesPerSecond = 0.4f;
-        // Official HDR gains (_Color.rgb = 11.98431 for "line", 5.99 for "fx_card") calibrated for LDR.
-        private const float AutoLineHdrScale = 3.0f;
-        private const float AutoCardHdrScale = 1.6f;
-        // Visible yellow card face inset, compensating Common_Bg_Raius5px_Shadow's drop shadow:
-        // the sprite's underside shadow is 15px tall, so the yellow face stops 11px above the button
-        // rect's bottom edge while it starts flush with the top edge (measured on a 1080p export:
-        // card y 32..110 vs button rect y 33..121).
-        private const float AutoFlowFaceInsetLeft = 3.5f;
-        private const float AutoFlowFaceInsetRight = 3.5f;
-        private const float AutoFlowFaceInsetBottom = 12.5f;
-        private const float AutoFlowFaceInsetTop = 0.5f;
-        // The card face is bright yellow, so an additive rim drawn strictly inside it is invisible.
-        // Pushing the ribbon ~1.5px past the outline makes it read as the official golden rim light
-        // while still hugging the card symmetrically on all four edges.
-        private const float AutoFlowLineOutset = 1.5f;
-        private const float AutoFlowCardOutset = 0f;
-        private const float TopBarButtonWidth = 213f;
-        private const float TopBarButtonHeight = 91.5f;
+        private const float AutoLineHdrScale = 11.98431f;
+        private const float AutoCardHdrScale = 5.99f;
+        private const float TopBarButtonWidth = 284f;
+        private const float TopBarButtonHeight = 122f;
         private const float MenuPopupWidth = 542f;
         private const float MenuPopupHeight = 149f;
         private const float MenuIconBtnWidth = 113f;
         private const float MenuIconBtnHeight = 106.5f;
-
-        private static readonly Vector4 PopupBg20Border = new Vector4(22f, 22f, 22f, 22f);
-        private static readonly Vector4 PopupBg10Border = new Vector4(11f, 11f, 11f, 11f);
-        private static readonly Vector4 TopBtnShadowBorder = new Vector4(20f, 30f, 20f, 15f);
-        private static readonly Vector4 BtnBgBorder = new Vector4(30f, 35f, 30f, 30f);
-        private static readonly Vector4 PopupBgBorder = new Vector4(48f, 65f, 48f, 145f);
-        private static readonly Vector4 ListInboxBorder = new Vector4(35f, 30f, 35f, 8f);
 
         private static readonly Color TopButtonInactiveTextColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664
         private static readonly Color MenuOpenBgColor = new Color(21f / 255f, 55f / 255f, 87f / 255f, 0.902f); // #153757 a=0.902
@@ -112,6 +80,8 @@ namespace ArisStudio
         private UiImage menuButtonImage;
         private Text menuButtonLabel;
         private bool topBarButtonsStyled;
+        private Vector2 topBarCanvasSize;
+        private Rect topBarSafeArea;
 
         private GameObject autoSelectGo;
         private AutoButtonFlowGraphic autoFlowCardGraphic;
@@ -128,22 +98,76 @@ namespace ArisStudio
         private Text skipPopupSummaryText;
         private ScrollRect skipPopupScrollRect;
 
-        private Sprite menuPopupBgSprite;
-        private Sprite bgRadius10Sprite;
-        private Sprite topButtonShadowBgSprite;
-        private Sprite iconButtonBgSprite;
-        private Sprite hideIconSprite;
-        private Sprite setIconSprite;
-        private Sprite logIconSprite;
-        private Sprite skipIconSprite;
-        private Sprite skipPopupBgSprite;
-        private Sprite skipInboxBgSprite;
-        private Sprite closeIconSprite;
-        private Sprite autoPatternSprite;
-        private Texture2D autoFlowLineTexture;
-        private Texture2D autoFlowCardTexture;
+        private UiEffectImages uiImages => mainControl.UiImages;
+        private readonly EffectPng line = new EffectPng(UiAsset.FX_TEX_Gra_W_06b);
+        private readonly EffectPng card = new EffectPng(EffectPng.Asset.FX_TEX_Gra_L_01_clamp);
 
-        private readonly List<Sprite> ownedRuntimeSprites = new List<Sprite>();
+        private Texture2D lineFallback;
+        private Texture2D cardFallback;
+
+        internal void SetDataPath(string root)
+        {
+            card.Load(root, RefreshCard);
+            line.Load(root, RefreshLine);
+        }
+
+        private static Texture2D CreateFlowFallback(bool ribbon)
+        {
+            // The card only samples a vertical profile. The ribbon repeats along its length.
+            int width = ribbon ? 256 : 1;
+            int height = ribbon ? 32 : 128;
+            var texture = new Texture2D(width, height, TextureFormat.RGBA32, false)
+            {
+                name = ribbon ? "Fallback_AutoRibbon" : "Fallback_AutoWipe",
+                wrapMode = ribbon ? TextureWrapMode.Repeat : TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            var pixels = new Color32[width * height];
+            for (int y = 0; y < height; ++y)
+            {
+                float v = (float)y / (height - 1);
+                float crossSection = Mathf.SmoothStep(1f, 0f, Mathf.Abs(2f * v - 1f));
+                float wipe = Mathf.SmoothStep(1f, 0f, Mathf.Abs(v - .32f) / .32f);
+                for (int x = 0; x < width; ++x)
+                {
+                    float u = (x + .5f) / width;
+                    float streak = Mathf.SmoothStep(1f, 0f, Mathf.Abs(u - .5f) / .31f);
+                    float value = ribbon ? .78f * streak * crossSection : .86f * wipe;
+                    pixels[y * width + x] = new Color(value, value, value, 1f);
+                }
+            }
+            texture.SetPixels32(pixels);
+            texture.Apply(false, true);
+            return texture;
+        }
+
+        private static void ReleaseFlowFallback(ref Texture2D texture)
+        {
+            if (texture != null) Destroy(texture);
+            texture = null;
+        }
+
+        private void RefreshLine()
+        {
+            if (autoFlowLineGraphic == null) return;
+            if (line.Texture == null && lineFallback == null) lineFallback = CreateFlowFallback(true);
+            autoFlowLineGraphic.Configure(AutoButtonFlowGraphic.FlowMesh.BorderRibbon,
+                line.Texture != null ? line.Texture : lineFallback,
+                AutoFlowLineColor, AutoLineHdrScale, false, false, false, true);
+            if (line.Texture != null) ReleaseFlowFallback(ref lineFallback);
+        }
+
+        private void RefreshCard()
+        {
+            if (autoFlowCardGraphic == null) return;
+            if (card.Texture == null && cardFallback == null) cardFallback = CreateFlowFallback(false);
+            // Keep the current wipe tint and material UV offset on a late download.
+            autoFlowCardGraphic.Configure(AutoButtonFlowGraphic.FlowMesh.CardFace,
+                card.Texture != null ? card.Texture : cardFallback,
+                autoFlowCardGraphic.color, AutoCardHdrScale, false, true, true, false);
+            if (card.Texture != null) ReleaseFlowFallback(ref cardFallback);
+        }
+
         private readonly List<Text> managedTexts = new List<Text>();
         private readonly List<HiddenUiTarget> hiddenUiTargets = new List<HiddenUiTarget>();
 
@@ -193,7 +217,8 @@ namespace ArisStudio
                     : ResolveFallbackFont();
             }
 
-            EnsureSpritesLoaded();
+            if (mainControl == null) return;
+            SetDataPath(mainControl.EffectDataRoot);
             StyleTopBarButtons();
 
             if (!initialized && frontSideRoot != null)
@@ -212,36 +237,19 @@ namespace ArisStudio
             StopUiFadeCoroutine();
             SnapHiddenTargetsRestored();
 
-            for (var i = 0; i < ownedRuntimeSprites.Count; i++)
-            {
-                var sprite = ownedRuntimeSprites[i];
-                if (sprite != null)
-                {
-                    Destroy(sprite);
-                }
-            }
-            ownedRuntimeSprites.Clear();
-
-            menuPopupBgSprite = null;
-            bgRadius10Sprite = null;
-            topButtonShadowBgSprite = null;
-            iconButtonBgSprite = null;
-            hideIconSprite = null;
-            setIconSprite = null;
-            logIconSprite = null;
-            skipIconSprite = null;
-            skipPopupBgSprite = null;
-            skipInboxBgSprite = null;
-            closeIconSprite = null;
-            autoPatternSprite = null;
-            autoFlowLineTexture = null;
-            autoFlowCardTexture = null;
+            if (autoFlowLineGraphic != null) autoFlowLineGraphic.enabled = false;
+            if (autoFlowCardGraphic != null) autoFlowCardGraphic.enabled = false;
+            line.Dispose();
+            card.Dispose();
+            ReleaseFlowFallback(ref lineFallback);
+            ReleaseFlowFallback(ref cardFallback);
             autoFlowCardGraphic = null;
             autoFlowLineGraphic = null;
         }
 
         private void Update()
         {
+            UpdateTopBarLayout();
             UpdateAutoButtonFx();
 
             if (VideoExportController.IsActive)
@@ -659,6 +667,21 @@ namespace ArisStudio
             hiddenUiTargets.Clear();
         }
 
+        private void UpdateTopBarLayout()
+        {
+            if (!(menuTransform is RectTransform menu)) return;
+            var canvasSize = ResolveCanvasSize();
+            if (topBarCanvasSize == canvasSize && topBarSafeArea == Screen.safeArea) return;
+            topBarCanvasSize = canvasSize;
+            topBarSafeArea = Screen.safeArea;
+            TextArea.GetHorizontalSafeAreaInsets(canvasSize.x, out var left, out var right);
+            GetVerticalSafeAreaInsets(canvasSize.y, out var top, out var bottom);
+            var scale = Mathf.Min((canvasSize.x - left - right) / 2960f, (canvasSize.y - top - bottom) / 1440f);
+            menu.anchorMin = menu.anchorMax = menu.pivot = Vector2.one;
+            menu.anchoredPosition = new Vector2(-right, -top);
+            menu.localScale = new Vector3(scale, scale, 1f);
+        }
+
         private void StyleTopBarButtons()
         {
             if (menuTransform == null) return;
@@ -681,11 +704,10 @@ namespace ArisStudio
                 {
                     if (menuButtonRect != null)
                     {
-                        menuButtonRect.anchorMin = new Vector2(1f, 0.5f);
-                        menuButtonRect.anchorMax = new Vector2(1f, 0.5f);
-                        menuButtonRect.pivot = new Vector2(1f, 0.5f);
+                        menuButtonRect.anchorMin = menuButtonRect.anchorMax = Vector2.one;
+                        menuButtonRect.pivot = new Vector2(0.5f, 0.5f);
                         menuButtonRect.sizeDelta = new Vector2(TopBarButtonWidth, TopBarButtonHeight);
-                        menuButtonRect.anchoredPosition = new Vector2(-18f, -2f);
+                        menuButtonRect.anchoredPosition = new Vector2(-178f, -101.4f);
                     }
 
                     EnsureSkewComponent(btnTr.gameObject, OfficialSkewDegrees);
@@ -716,23 +738,19 @@ namespace ArisStudio
             var rt = tr as RectTransform;
             if (rt != null)
             {
-                rt.anchorMin = new Vector2(1f, 0.5f);
-                rt.anchorMax = new Vector2(1f, 0.5f);
-                rt.pivot = new Vector2(1f, 0.5f);
+                rt.anchorMin = rt.anchorMax = Vector2.one;
+                rt.pivot = new Vector2(0.5f, 0.5f);
                 rt.sizeDelta = new Vector2(TopBarButtonWidth, TopBarButtonHeight);
-                rt.anchoredPosition = new Vector2(-246f, -2f);
+                rt.anchoredPosition = new Vector2(-472.4f, -101.1f);
             }
 
             var img = tr.GetComponent<UiImage>();
             if (img != null)
             {
-                if (topButtonShadowBgSprite != null)
-                {
-                    img.sprite = topButtonShadowBgSprite;
-                    img.type = UiImage.Type.Sliced;
-                    img.fillCenter = true;
-                    img.pixelsPerUnitMultiplier = 1f;
-                }
+                uiImages.Bind(img, UiAsset.Common_Bg_Raius5px_Shadow);
+                img.type = UiImage.Type.Sliced;
+                img.fillCenter = true;
+                img.pixelsPerUnitMultiplier = 1f;
                 img.color = isActiveState ? AutoActiveBgColor : Color.white;
             }
 
@@ -779,28 +797,25 @@ namespace ArisStudio
 
             // 1. Right-side yellow pattern decor clipped to the skewed card face.
             var decorMask = CreateAutoCardClipMask(autoSelectTransform, "AutoPatternMask", uiLayer);
-            if (autoPatternSprite != null)
-            {
-                var patGo = new GameObject("PatternDecor", typeof(RectTransform), typeof(UiImage));
-                patGo.layer = uiLayer;
-                var patRt = patGo.GetComponent<RectTransform>();
-                patRt.SetParent(decorMask, false);
-                patRt.anchorMin = new Vector2(0.5f, 0.5f);
-                patRt.anchorMax = new Vector2(0.5f, 0.5f);
-                patRt.pivot = new Vector2(0.5f, 0.5f);
-                patRt.sizeDelta = new Vector2(142f, 79f);
-                patRt.anchoredPosition = new Vector2(36.4f, 4.4f);
-                patRt.localScale = Vector3.one;
+            var patGo = new GameObject("PatternDecor", typeof(RectTransform), typeof(UiImage));
+            patGo.layer = uiLayer;
+            var patRt = patGo.GetComponent<RectTransform>();
+            patRt.SetParent(decorMask, false);
+            patRt.anchorMin = new Vector2(0.5f, 0.5f);
+            patRt.anchorMax = new Vector2(0.5f, 0.5f);
+            patRt.pivot = new Vector2(0.5f, 0.5f);
+            patRt.sizeDelta = new Vector2(189f, 105f);
+            patRt.anchoredPosition = new Vector2(48.5f, 5.8f);
+            patRt.localScale = Vector3.one;
 
-                var patImg = patGo.GetComponent<UiImage>();
-                patImg.sprite = autoPatternSprite;
-                patImg.color = Color.white;
-                patImg.preserveAspect = false;
-                patImg.raycastTarget = false;
-            }
+            var patImg = patGo.GetComponent<UiImage>();
+            uiImages.Bind(patImg, UiAsset.Common_Btn_Normal_Y_S_Pt);
+            patImg.color = Color.white;
+            patImg.preserveAspect = false;
+            patImg.raycastTarget = false;
 
-            // 2. Crisp dark-brown AUTO text with 0.5px Outline8Effect on top of pattern decor.
-            EnsureTopBarButtonLabel(
+            // NGUI label depth 42 sits above both the depth-33 decoration and FX.
+            var label = EnsureTopBarButtonLabel(
                 autoSelectTransform,
                 autoSelectTransform.Find("Label")?.GetComponent<Text>(),
                 "AUTO",
@@ -815,54 +830,23 @@ namespace ArisStudio
             flowRootGo.layer = uiLayer;
             var flowRootRt = flowRootGo.GetComponent<RectTransform>();
             flowRootRt.SetParent(autoSelectTransform, false);
-            flowRootRt.anchorMin = Vector2.zero;
-            flowRootRt.anchorMax = Vector2.one;
-            flowRootRt.offsetMin = new Vector2(AutoFlowFaceInsetLeft, AutoFlowFaceInsetBottom);
-            flowRootRt.offsetMax = new Vector2(-AutoFlowFaceInsetRight, -AutoFlowFaceInsetTop);
+            flowRootRt.anchorMin = flowRootRt.anchorMax = new Vector2(0.5f, 0.5f);
+            flowRootRt.sizeDelta = new Vector2(2f * 0.93461f * 140f * 1.11f, 2f * 0.381543f * 140f);
+            flowRootRt.anchoredPosition = new Vector2(0f, 5.6f);
             flowRootRt.localScale = Vector3.one;
+            label.transform.SetAsLastSibling();
 
-            autoFlowCardGraphic = CreateAutoFlowGraphic(
-                flowRootRt,
-                "FxCard",
-                AutoButtonFlowGraphic.FlowMesh.CardFace,
-                autoFlowCardTexture,
-                new Color(0f, 0f, 0f, 0f),
-                AutoCardHdrScale,
-                useAlphaChannelAsMask: true,
-                forceWhiteRgb: true,
-                flipVerticalUv: true,
-                repeatTexture: false,
-                outset: AutoFlowCardOutset);
-
-            autoFlowLineGraphic = CreateAutoFlowGraphic(
-                flowRootRt,
-                "FxLine",
-                AutoButtonFlowGraphic.FlowMesh.BorderRibbon,
-                autoFlowLineTexture,
-                AutoFlowLineColor,
-                AutoLineHdrScale,
-                useAlphaChannelAsMask: false,
-                forceWhiteRgb: false,
-                flipVerticalUv: false,
-                repeatTexture: true,
-                outset: AutoFlowLineOutset);
+            autoFlowCardGraphic = CreateAutoFlowGraphic(flowRootRt, "FxCard");
+            autoFlowCardGraphic.color = Color.clear;
+            autoFlowLineGraphic = CreateAutoFlowGraphic(flowRootRt, "FxLine");
+            RefreshCard();
+            RefreshLine();
 
             autoCardFlashElapsed = 0f;
             autoFlowScrollElapsed = 0f;
         }
 
-        private AutoButtonFlowGraphic CreateAutoFlowGraphic(
-            RectTransform parent,
-            string name,
-            AutoButtonFlowGraphic.FlowMesh mesh,
-            Texture2D texture,
-            Color tint,
-            float hdrScale,
-            bool useAlphaChannelAsMask,
-            bool forceWhiteRgb,
-            bool flipVerticalUv,
-            bool repeatTexture,
-            float outset)
+        private static AutoButtonFlowGraphic CreateAutoFlowGraphic(RectTransform parent, string name)
         {
             var go = new GameObject(name, typeof(RectTransform));
             go.layer = parent.gameObject.layer;
@@ -876,18 +860,7 @@ namespace ArisStudio
             rt.pivot = new Vector2(0.5f, 0.5f);
             rt.localScale = Vector3.one;
 
-            var graphic = go.AddComponent<AutoButtonFlowGraphic>();
-            graphic.Configure(
-                mesh,
-                texture,
-                tint,
-                hdrScale,
-                useAlphaChannelAsMask,
-                forceWhiteRgb,
-                flipVerticalUv,
-                repeatTexture,
-                outset);
-            return graphic;
+            return go.AddComponent<AutoButtonFlowGraphic>();
         }
 
         private RectTransform CreateAutoCardClipMask(Transform parent, string name, int uiLayer)
@@ -910,12 +883,9 @@ namespace ArisStudio
             maskRt.localScale = Vector3.one;
 
             var maskImg = maskGo.GetComponent<UiImage>();
-            if (bgRadius10Sprite != null)
-            {
-                maskImg.sprite = bgRadius10Sprite;
-                maskImg.type = UiImage.Type.Sliced;
-                maskImg.fillCenter = true;
-            }
+            uiImages.Bind(maskImg, UiAsset.Common_Bg_Raius10px);
+            maskImg.type = UiImage.Type.Sliced;
+            maskImg.fillCenter = true;
             maskImg.color = Color.white;
             maskImg.raycastTarget = false;
 
@@ -948,27 +918,24 @@ namespace ArisStudio
             rt.anchorMin = Vector2.zero;
             rt.anchorMax = Vector2.one;
             rt.pivot = new Vector2(0.5f, 0.5f);
-            // Compensate for Common_Bg_Raius5px_Shadow bottom drop shadow (15px) and uppercase Latin font baseline.
-            rt.offsetMin = new Vector2(-1f, 15.5f);
-            rt.offsetMax = new Vector2(-1f, 5.5f);
+            // The bundled Latin glyphs sit lower and have smaller ink bounds than the
+            // retail UILabel face. Calibrated on the fully visible 11010 [554] labels.
+            var labelOffset = labelContent == "MENU" ? new Vector2(-3.1f, 12.5f) : new Vector2(0.7f, 11.3f);
+            rt.offsetMin = rt.offsetMax = labelOffset;
 
             txt.text = labelContent;
-            txt.font = currentFont != null ? currentFont : ResolveFallbackFont();
-            txt.fontSize = 45;
-            txt.fontStyle = FontStyle.BoldAndItalic;
+            TextArea.ApplyFont(txt, currentFont != null ? currentFont : ResolveFallbackFont(), FontStyle.BoldAndItalic);
+            txt.fontSize = 64;
             txt.alignment = TextAnchor.MiddleCenter;
             txt.color = color;
             txt.horizontalOverflow = HorizontalWrapMode.Overflow;
             txt.verticalOverflow = VerticalWrapMode.Overflow;
             txt.raycastTarget = false;
-
-            if (addOutline8)
-            {
-                var outline = txt.GetComponent<Outline8Effect>() ?? txt.gameObject.AddComponent<Outline8Effect>();
-                outline.effectColor = color;
-                outline.effectDistance = new Vector2(0.5f, 0.5f);
-                outline.useGraphicAlpha = true;
-            }
+            var outline = txt.GetComponent<Outline8Effect>() ?? txt.gameObject.AddComponent<Outline8Effect>();
+            outline.effectColor = color;
+            var stroke = addOutline8 ? 0.9f : 0.25f;
+            outline.effectDistance = new Vector2(stroke, stroke);
+            outline.useGraphicAlpha = true;
 
             if (!managedTexts.Contains(txt))
             {
@@ -989,6 +956,8 @@ namespace ArisStudio
                 return;
             }
 
+            card.Retry();
+            line.Retry();
             if (!wasAutoSelectActive)
             {
                 wasAutoSelectActive = true;
@@ -1008,13 +977,13 @@ namespace ArisStudio
                     var t = Mathf.Clamp01(autoCardFlashElapsed / AutoCardFlashDuration);
                     var fade = 1f - t;
                     autoFlowCardGraphic.color = new Color(
-                        AutoCardFlashColor.r * fade,
-                        AutoCardFlashColor.g * fade,
-                        AutoCardFlashColor.b * fade,
-                        fade);
-                    autoFlowCardGraphic.SetUvOffset(new Vector2(0f, SampleAutoCardWipeUvY(t)));
+                        AutoCardFlashColor.r * 0.471698f * fade,
+                        AutoCardFlashColor.g * 0.265540f * fade,
+                        AutoCardFlashColor.b * 0.122375f * fade,
+                        0f);
+                    autoFlowCardGraphic.SetUvOffset(new Vector2(0f, ScenarioUiDataLibrary.AutoCardWipeCurve.Evaluate(t)));
                 }
-                else if (autoFlowCardGraphic.color.a > 0f)
+                else if (autoFlowCardGraphic.color.r > 0f)
                 {
                     autoFlowCardGraphic.color = new Color(0f, 0f, 0f, 0f);
                     autoFlowCardGraphic.SetUvOffset(Vector2.zero);
@@ -1033,40 +1002,15 @@ namespace ArisStudio
             }
         }
 
-        private static float SampleAutoCardWipeUvY(float t)
-        {
-            // Official fx_card UV.y offset curve: (0.175, -1.0), (0.473, -0.1365), (1.0, +0.1395).
-            if (t <= 0.175f) return -1f;
-            if (t <= 0.473f) return Mathf.Lerp(-1f, -0.1365f, (t - 0.175f) / 0.298f);
-            return Mathf.Lerp(-0.1365f, 0.1395f, (t - 0.473f) / 0.527f);
-        }
-
         private void ApplyMenuButtonOpenState(bool isOpen)
         {
             if (menuButtonImage != null)
             {
-                if (isOpen)
-                {
-                    if (bgRadius10Sprite != null)
-                    {
-                        menuButtonImage.sprite = bgRadius10Sprite;
-                        menuButtonImage.type = UiImage.Type.Sliced;
-                        menuButtonImage.fillCenter = true;
-                        menuButtonImage.pixelsPerUnitMultiplier = 1f;
-                    }
-                    menuButtonImage.color = MenuOpenBgColor;
-                }
-                else
-                {
-                    if (topButtonShadowBgSprite != null)
-                    {
-                        menuButtonImage.sprite = topButtonShadowBgSprite;
-                        menuButtonImage.type = UiImage.Type.Sliced;
-                        menuButtonImage.fillCenter = true;
-                        menuButtonImage.pixelsPerUnitMultiplier = 1f;
-                    }
-                    menuButtonImage.color = Color.white;
-                }
+                uiImages.Bind(menuButtonImage, isOpen ? UiAsset.Common_Bg_Raius10px : UiAsset.Common_Bg_Raius5px_Shadow);
+                menuButtonImage.type = UiImage.Type.Sliced;
+                menuButtonImage.fillCenter = true;
+                menuButtonImage.pixelsPerUnitMultiplier = 1f;
+                menuButtonImage.color = isOpen ? MenuOpenBgColor : Color.white;
             }
 
             if (menuButton != null)
@@ -1085,110 +1029,9 @@ namespace ArisStudio
             if (menuButtonLabel != null)
             {
                 menuButtonLabel.color = isOpen ? Color.white : TopButtonInactiveTextColor;
+                var outline = menuButtonLabel.GetComponent<Outline8Effect>();
+                if (outline != null) outline.effectColor = menuButtonLabel.color;
             }
-        }
-
-        private void EnsureSpritesLoaded()
-        {
-            if (menuPopupBgSprite == null)
-            {
-                menuPopupBgSprite = LoadOwnedSprite(OfficialPopupBg20ResourceName, PopupBg20Border);
-            }
-
-            if (bgRadius10Sprite == null)
-            {
-                bgRadius10Sprite = LoadOwnedSprite(OfficialPopupBg10ResourceName, PopupBg10Border);
-            }
-
-            if (topButtonShadowBgSprite == null)
-            {
-                topButtonShadowBgSprite = LoadOwnedSprite(OfficialTopBtnShadowBgResourceName, TopBtnShadowBorder);
-            }
-
-            if (iconButtonBgSprite == null)
-            {
-                iconButtonBgSprite = LoadOwnedSprite(OfficialBtnBgResourceName, BtnBgBorder);
-            }
-
-            if (hideIconSprite == null)
-            {
-                hideIconSprite = LoadOwnedSprite(OfficialUiHideIconResourceName, Vector4.zero);
-            }
-
-            if (setIconSprite == null)
-            {
-                setIconSprite = LoadOwnedSprite(OfficialTopOptionIconResourceName, Vector4.zero);
-            }
-
-            if (logIconSprite == null)
-            {
-                logIconSprite = LoadOwnedSprite(OfficialLogIconResourceName, Vector4.zero);
-            }
-
-            if (skipIconSprite == null)
-            {
-                skipIconSprite = LoadOwnedSprite(OfficialSkipIconResourceName, Vector4.zero);
-            }
-
-            if (skipPopupBgSprite == null)
-            {
-                skipPopupBgSprite = LoadOwnedSprite(OfficialPopupBgResourceName, PopupBgBorder);
-            }
-
-            if (skipInboxBgSprite == null)
-            {
-                skipInboxBgSprite = LoadOwnedSprite(OfficialListInboxResourceName, ListInboxBorder);
-            }
-
-            if (closeIconSprite == null)
-            {
-                closeIconSprite = LoadOwnedSprite(OfficialCloseIconResourceName, Vector4.zero);
-            }
-
-            if (autoPatternSprite == null)
-            {
-                autoPatternSprite = LoadOwnedSprite(OfficialAutoPatternResourceName, Vector4.zero);
-            }
-
-            if (autoFlowLineTexture == null)
-            {
-                autoFlowLineTexture = Resources.Load<Texture2D>(OfficialAutoFlowLineTextureResourceName);
-            }
-
-            if (autoFlowCardTexture == null)
-            {
-                autoFlowCardTexture = Resources.Load<Texture2D>(OfficialAutoFlowCardTextureResourceName);
-            }
-        }
-
-        private Sprite LoadOwnedSprite(string resourceName, Vector4 border)
-        {
-            var tex = Resources.Load<Texture2D>(resourceName);
-            if (tex == null) return null;
-
-            var clamped = border;
-            if (clamped.x + clamped.z >= tex.width)
-            {
-                clamped.x = 0f;
-                clamped.z = 0f;
-            }
-            if (clamped.y + clamped.w >= tex.height)
-            {
-                clamped.y = 0f;
-                clamped.w = 0f;
-            }
-
-            var sprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f,
-                0u,
-                SpriteMeshType.FullRect,
-                clamped);
-
-            ownedRuntimeSprites.Add(sprite);
-            return sprite;
         }
 
         private void BuildMenuPopup()
@@ -1244,14 +1087,10 @@ namespace ArisStudio
             menuPopupPanelRect.localScale = Vector3.one;
 
             var panelImg = panelGo.GetComponent<UiImage>();
-            var popupSprite = menuPopupBgSprite ?? bgRadius10Sprite;
-            if (popupSprite != null)
-            {
-                panelImg.sprite = popupSprite;
-                panelImg.type = UiImage.Type.Sliced;
-                panelImg.fillCenter = true;
-                panelImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(panelImg, UiAsset.Common_Bg_Raius20px);
+            panelImg.type = UiImage.Type.Sliced;
+            panelImg.fillCenter = true;
+            panelImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
             panelImg.color = MenuPopupBgColor;
             panelImg.raycastTarget = true;
 
@@ -1261,12 +1100,12 @@ namespace ArisStudio
             panelShadow.effectColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.22f);
             panelShadow.effectDistance = new Vector2(0f, -4f);
 
-            // 4 horizontal pure-icon buttons: HideBtn / SetBtn / LogBtn / SkipBtn.
+            // Icon buttons use a short caption while the texture is unavailable.
             // Official 1440p X coordinates (-106, +61, +228, +398) centered around 146 -> (-252, -85, +82, +252) * 0.75.
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "HideBtn",
-                hideIconSprite,
+                UiAsset.Common_UIHide_Icon, "隐藏",
                 new Vector2(67f, 56f),
                 new Vector2(-189f, 0f),
                 OnClickHide);
@@ -1274,7 +1113,7 @@ namespace ArisStudio
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "SetBtn",
-                setIconSprite,
+                UiAsset.Common_Top_Option_Btn, "设置",
                 new Vector2(58.5f, 59f),
                 new Vector2(-63.75f, 0f),
                 OnClickSet);
@@ -1282,7 +1121,7 @@ namespace ArisStudio
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "LogBtn",
-                logIconSprite,
+                UiAsset.Common_Log_Icon, "记录",
                 new Vector2(64.5f, 46.5f),
                 new Vector2(61.5f, 0f),
                 OnClickLog);
@@ -1290,7 +1129,7 @@ namespace ArisStudio
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "SkipBtn",
-                skipIconSprite,
+                UiAsset.Common_Skip_Icon, "跳过",
                 new Vector2(65f, 38f),
                 new Vector2(189f, 0f),
                 OnClickSkip);
@@ -1302,7 +1141,7 @@ namespace ArisStudio
         private void CreateMenuIconButton(
             Transform parent,
             string objName,
-            Sprite iconSprite,
+            UiAsset iconAsset, string fallbackText,
             Vector2 iconSize,
             Vector2 anchoredPos,
             UnityEngine.Events.UnityAction onClick)
@@ -1320,14 +1159,10 @@ namespace ArisStudio
             rt.localScale = Vector3.one;
 
             var img = btnGo.GetComponent<UiImage>();
-            var btnSprite = iconButtonBgSprite ?? bgRadius10Sprite;
-            if (btnSprite != null)
-            {
-                img.sprite = btnSprite;
-                img.type = UiImage.Type.Sliced;
-                img.fillCenter = true;
-                img.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(img, UiAsset.Common_Btn_BG);
+            img.type = UiImage.Type.Sliced;
+            img.fillCenter = true;
+            img.pixelsPerUnitMultiplier = SliceScale1440To1080;
             img.color = Color.white;
 
             EnsureSkewComponent(btnGo, OfficialSkewDegrees);
@@ -1357,10 +1192,24 @@ namespace ArisStudio
             iconRt.localScale = Vector3.one;
 
             var iconImg = iconGo.GetComponent<UiImage>();
-            iconImg.sprite = iconSprite;
             iconImg.color = Color.white;
             iconImg.preserveAspect = true;
             iconImg.raycastTarget = false;
+
+            var captionGo = new GameObject("Fallback", typeof(RectTransform), typeof(Text));
+            captionGo.layer = uiLayer;
+            var caption = captionGo.GetComponent<Text>();
+            caption.rectTransform.SetParent(rt, false);
+            caption.rectTransform.anchorMin = Vector2.zero;
+            caption.rectTransform.anchorMax = Vector2.one;
+            caption.rectTransform.offsetMin = caption.rectTransform.offsetMax = Vector2.zero;
+            TextArea.ApplyFont(caption, currentFont);
+            caption.text = fallbackText;
+            caption.fontSize = 32;
+            caption.alignment = TextAnchor.MiddleCenter;
+            caption.raycastTarget = false;
+            managedTexts.Add(caption);
+            uiImages.Bind(iconImg, iconAsset, caption);
         }
 
         private void BuildShowUiButton()
@@ -1454,14 +1303,10 @@ namespace ArisStudio
             cardRt.localScale = Vector3.one;
 
             var cardImg = cardGo.GetComponent<UiImage>();
-            var popupFrameSprite = skipPopupBgSprite ?? menuPopupBgSprite ?? bgRadius10Sprite;
-            if (popupFrameSprite != null)
-            {
-                cardImg.sprite = popupFrameSprite;
-                cardImg.type = UiImage.Type.Sliced;
-                cardImg.fillCenter = true;
-                cardImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(cardImg, UiAsset.Common_Popup_Bg);
+            cardImg.type = UiImage.Type.Sliced;
+            cardImg.fillCenter = true;
+            cardImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
             cardImg.color = Color.white;
             cardImg.raycastTarget = true;
 
@@ -1537,41 +1382,32 @@ namespace ArisStudio
                 CloseSkipPopup();
             });
 
-            if (closeIconSprite != null)
-            {
-                var closeIconGo = new GameObject("Icon", typeof(RectTransform), typeof(UiImage));
-                closeIconGo.layer = uiLayer;
-                var closeIconRt = closeIconGo.GetComponent<RectTransform>();
-                closeIconRt.SetParent(closeBtnRt, false);
-                closeIconRt.anchorMin = new Vector2(0.5f, 0.5f);
-                closeIconRt.anchorMax = new Vector2(0.5f, 0.5f);
-                closeIconRt.pivot = new Vector2(0.5f, 0.5f);
-                closeIconRt.anchoredPosition = Vector2.zero;
-                closeIconRt.sizeDelta = new Vector2(44f, 44f);
-                closeIconRt.localScale = Vector3.one;
+            var closeIconGo = new GameObject("Icon", typeof(RectTransform), typeof(UiImage));
+            closeIconGo.layer = uiLayer;
+            var closeIconRt = closeIconGo.GetComponent<RectTransform>();
+            closeIconRt.SetParent(closeBtnRt, false);
+            closeIconRt.anchorMin = new Vector2(0.5f, 0.5f);
+            closeIconRt.anchorMax = new Vector2(0.5f, 0.5f);
+            closeIconRt.pivot = new Vector2(0.5f, 0.5f);
+            closeIconRt.anchoredPosition = Vector2.zero;
+            closeIconRt.sizeDelta = new Vector2(44f, 44f);
+            closeIconRt.localScale = Vector3.one;
 
-                var closeIconImg = closeIconGo.GetComponent<UiImage>();
-                closeIconImg.sprite = closeIconSprite;
-                closeIconImg.color = Color.white;
-                closeIconImg.preserveAspect = true;
-                closeIconImg.raycastTarget = false;
+            var closeIconImg = closeIconGo.GetComponent<UiImage>();
+            uiImages.Bind(closeIconImg, UiAsset.Common_Icon_Close);
+            closeIconImg.color = Color.white;
+            closeIconImg.preserveAspect = true;
+            closeIconImg.raycastTarget = false;
 
-                closeBtn.targetGraphic = closeIconImg;
-                closeBtn.transition = Selectable.Transition.ColorTint;
-                var closeColors = closeBtn.colors;
-                closeColors.normalColor = CloseIconNormalColor;
-                closeColors.highlightedColor = CloseIconHoverColor;
-                closeColors.pressedColor = CloseIconPressedColor;
-                closeColors.selectedColor = CloseIconNormalColor;
-                closeColors.fadeDuration = 0.06f;
-                closeBtn.colors = closeColors;
-            }
-            else
-            {
-                closeBtn.transition = Selectable.Transition.None;
-                CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarA", 45f);
-                CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarB", -45f);
-            }
+            closeBtn.targetGraphic = closeIconImg;
+            closeBtn.transition = Selectable.Transition.ColorTint;
+            var closeColors = closeBtn.colors;
+            closeColors.normalColor = CloseIconNormalColor;
+            closeColors.highlightedColor = CloseIconHoverColor;
+            closeColors.pressedColor = CloseIconPressedColor;
+            closeColors.selectedColor = CloseIconNormalColor;
+            closeColors.fadeDuration = 0.06f;
+            closeBtn.colors = closeColors;
 
             // Recessed scrollable summary container using Common_List_Inbox.
             var scrollGo = new GameObject("SummaryScrollView", typeof(RectTransform), typeof(UiImage), typeof(ScrollRect));
@@ -1584,15 +1420,11 @@ namespace ArisStudio
             scrollRt.offsetMax = new Vector2(-46f, -124f);
 
             var scrollBgImg = scrollGo.GetComponent<UiImage>();
-            var inboxSprite = skipInboxBgSprite ?? menuPopupBgSprite ?? bgRadius10Sprite;
-            if (inboxSprite != null)
-            {
-                scrollBgImg.sprite = inboxSprite;
-                scrollBgImg.type = UiImage.Type.Sliced;
-                scrollBgImg.fillCenter = true;
-                scrollBgImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
-            scrollBgImg.color = skipInboxBgSprite != null ? Color.white : new Color(0.92f, 0.94f, 0.97f, 0.9f);
+            uiImages.Bind(scrollBgImg, UiAsset.Common_List_Inbox);
+            scrollBgImg.type = UiImage.Type.Sliced;
+            scrollBgImg.fillCenter = true;
+            scrollBgImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            scrollBgImg.color = Color.white;
             scrollBgImg.raycastTarget = true;
 
             var viewportGo = new GameObject("Viewport", typeof(RectTransform), typeof(UiImage), typeof(RectMask2D));
@@ -1720,14 +1552,10 @@ namespace ArisStudio
             rt.localScale = Vector3.one;
 
             var img = btnGo.GetComponent<UiImage>();
-            var btnSprite = iconButtonBgSprite ?? bgRadius10Sprite;
-            if (btnSprite != null)
-            {
-                img.sprite = btnSprite;
-                img.type = UiImage.Type.Sliced;
-                img.fillCenter = true;
-                img.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(img, UiAsset.Common_Btn_BG);
+            img.type = UiImage.Type.Sliced;
+            img.fillCenter = true;
+            img.pixelsPerUnitMultiplier = SliceScale1440To1080;
             img.color = Color.white;
 
             EnsureSkewComponent(btnGo, OfficialSkewDegrees);
@@ -1925,25 +1753,6 @@ namespace ArisStudio
             {
                 child.gameObject.SetActive(false);
             }
-        }
-
-        private static void CreateCloseCrossBar(Transform parent, int uiLayer, string name, float angleDeg)
-        {
-            var barGo = new GameObject(name, typeof(RectTransform), typeof(UiImage));
-            barGo.layer = uiLayer;
-            var barRt = barGo.GetComponent<RectTransform>();
-            barRt.SetParent(parent, false);
-            barRt.anchorMin = new Vector2(0.5f, 0.5f);
-            barRt.anchorMax = new Vector2(0.5f, 0.5f);
-            barRt.pivot = new Vector2(0.5f, 0.5f);
-            barRt.anchoredPosition = Vector2.zero;
-            barRt.sizeDelta = new Vector2(26f, 4f);
-            barRt.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
-            barRt.localScale = Vector3.one;
-
-            var barImg = barGo.GetComponent<UiImage>();
-            barImg.color = ModalTitleColor;
-            barImg.raycastTarget = false;
         }
 
         private static Font ResolveFallbackFont()

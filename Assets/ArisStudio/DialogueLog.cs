@@ -142,7 +142,7 @@ namespace ArisStudio
             { EntryType.Choice, new Stack<LogCardView>() },
             { EntryType.Narrator, new Stack<LogCardView>() }
         };
-        private readonly Dictionary<string, string> avatarRelativePathIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> avatarUriIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Sprite> avatarSpriteCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> avatarFailedUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<AvatarBindWaiter>> pendingAvatarWaiters = new Dictionary<string, List<AvatarBindWaiter>>(StringComparer.OrdinalIgnoreCase);
@@ -1541,25 +1541,15 @@ namespace ArisStudio
             }
 
             EnsureAvatarIndex();
-            if (avatarRelativePathIndex.Count == 0 || string.IsNullOrEmpty(indexedLocalDataPath))
+            if (avatarUriIndex.Count == 0 || string.IsNullOrEmpty(indexedLocalDataPath))
             {
                 return;
             }
 
             var trimmedId = speakerId.Trim();
             var assetName = characterAssetResolver?.Invoke(trimmedId);
-            var relativeSubPath = FindAvatarRelativePath(assetName, trimmedId);
-            if (string.IsNullOrEmpty(relativeSubPath))
-            {
-                return;
-            }
-
-            if (!SafePathResolver.TryResolveUnderRoot(
-                    indexedLocalDataPath,
-                    relativeSubPath,
-                    out var requestUri,
-                    out _,
-                    out _))
+            var requestUri = FindAvatarUri(assetName, trimmedId);
+            if (string.IsNullOrEmpty(requestUri))
             {
                 return;
             }
@@ -1745,7 +1735,7 @@ namespace ArisStudio
 
             indexedLocalDataPath = normalizedDataPath;
             hasIndexedAvatarFolder = true;
-            avatarRelativePathIndex.Clear();
+            avatarUriIndex.Clear();
             ClearAvatarCache();
 
             if (string.IsNullOrEmpty(normalizedDataPath))
@@ -1753,7 +1743,13 @@ namespace ArisStudio
                 return;
             }
 
-            // Support both Data/Image/Avatar (project asset layout) and Data/Avatar (custom override).
+            // Keep the first validated URI for each stem, including its actual root.
+            var extraRoot = Aris.Compiler.AssetPaths.ExtraRoot(normalizedDataPath);
+            if (extraRoot != null)
+            {
+                IndexAvatarDirectory(extraRoot, "Image/Avatar");
+                IndexAvatarDirectory(extraRoot, "Avatar");
+            }
             IndexAvatarDirectory(normalizedDataPath, "Image/Avatar");
             IndexAvatarDirectory(normalizedDataPath, "Avatar");
         }
@@ -1786,9 +1782,10 @@ namespace ArisStudio
 
                     var fileName = Path.GetFileName(filePath);
                     var key = Path.GetFileNameWithoutExtension(filePath);
-                    if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(fileName))
+                    if (!string.IsNullOrEmpty(key) && !avatarUriIndex.ContainsKey(key) &&
+                        SafePathResolver.TryResolveUnderRoot(directoryPath, fileName, out var uri, out _, out _))
                     {
-                        avatarRelativePathIndex[key] = $"{relativeDir}/{fileName}";
+                        avatarUriIndex.Add(key, uri);
                     }
                 }
             }
@@ -1798,11 +1795,11 @@ namespace ArisStudio
             }
         }
 
-        private string FindAvatarRelativePath(string assetName, string speakerId)
+        private string FindAvatarUri(string assetName, string speakerId)
         {
             if (!string.IsNullOrWhiteSpace(assetName))
             {
-                var match = FindAvatarRelativePathForToken(assetName.Trim());
+                var match = FindAvatarUriForToken(assetName.Trim());
                 if (!string.IsNullOrEmpty(match))
                 {
                     return match;
@@ -1811,7 +1808,7 @@ namespace ArisStudio
 
             if (!string.IsNullOrWhiteSpace(speakerId))
             {
-                var match = FindAvatarRelativePathForToken(speakerId.Trim());
+                var match = FindAvatarUriForToken(speakerId.Trim());
                 if (!string.IsNullOrEmpty(match))
                 {
                     return match;
@@ -1821,7 +1818,7 @@ namespace ArisStudio
             return null;
         }
 
-        private string FindAvatarRelativePathForToken(string rawToken)
+        private string FindAvatarUriForToken(string rawToken)
         {
             if (string.IsNullOrWhiteSpace(rawToken))
             {
@@ -1839,20 +1836,20 @@ namespace ArisStudio
 
             for (var i = 0; i < candidates.Count; i++)
             {
-                if (TryLookupAvatarCandidate(candidates[i], out var relPath))
+                if (TryLookupAvatarCandidate(candidates[i], out var uri))
                 {
-                    return relPath;
+                    return uri;
                 }
             }
 
             return null;
         }
 
-        private bool TryLookupAvatarCandidate(string baseName, out string relativeSubPath)
+        private bool TryLookupAvatarCandidate(string baseName, out string uri)
         {
             if (string.IsNullOrEmpty(baseName))
             {
-                relativeSubPath = null;
+                uri = null;
                 return false;
             }
 
@@ -1871,13 +1868,13 @@ namespace ArisStudio
 
             for (var i = 0; i < patterns.Length; i++)
             {
-                if (avatarRelativePathIndex.TryGetValue(patterns[i], out relativeSubPath))
+                if (avatarUriIndex.TryGetValue(patterns[i], out uri))
                 {
                     return true;
                 }
             }
 
-            relativeSubPath = null;
+            uri = null;
             return false;
         }
 

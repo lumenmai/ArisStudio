@@ -200,6 +200,8 @@ namespace ArisStudio
         private void SetEffectDataRoot(string root)
         {
             localDataRootPath = root;
+            OfficialTableLoader.SetDataRoot(root);
+            ScenarioUiDataLibrary.SetDataRoot(root);
             UiImages.SetDataPath(root);
             if (textArea != null) textArea.SetGradientDataPath(root);
             if (transitionController != null) transitionController.SetDataPath(root);

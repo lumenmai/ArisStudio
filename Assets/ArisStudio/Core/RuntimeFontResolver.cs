@@ -19,8 +19,6 @@ namespace ArisStudio.Core
         private const string ChineseHeavy = "MainFont_Bold.otf";
         private const string JapaneseNormal = "ShinMGoUpr-Medium.otf";
         private const string JapaneseHeavy = "ShinMGoUpr-DeBold.otf";
-        private static readonly HashSet<string> Reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { ChineseNormal, ChineseHeavy, JapaneseNormal, JapaneseHeavy };
         private static readonly Dictionary<string, string> CustomPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, Font> CustomFonts = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
         private static readonly List<Object> Owned = new List<Object>();
@@ -58,29 +56,43 @@ namespace ArisStudio.Core
         {
             Release();
             Rounded = Resources.Load<Font>("ResourceHanRoundedCN-Medium");
+            ScanFonts(official: false);
+            var data = ScanFonts(official: true);
+            (ChineseRegular, ChineseBold) = LoadPair(data, "CN", ChineseNormal, ChineseHeavy, ChineseBundle, '中');
+            (JapaneseRegular, JapaneseBold) = LoadPair(data, "JP", JapaneseNormal, JapaneseHeavy, JapaneseBundle, 'あ');
+        }
+
+        private static string ScanFonts(bool official)
+        {
+            var folder = official ? "Data" : "Extra";
             try
             {
-                var root = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Extra", "Fonts");
-                var extra = Directory.GetParent(root).FullName;
-                if (Directory.Exists(extra)) RuntimeFontArchive.RejectLink(extra);
-                if (!Directory.Exists(root)) Directory.CreateDirectory(root);
+                var parent = Path.Combine(Directory.GetParent(Application.dataPath).FullName, folder);
+                var root = Path.Combine(parent, "Fonts");
+                if (Directory.Exists(parent)) RuntimeFontArchive.RejectLink(parent);
+                if (!Directory.Exists(root))
+                {
+                    if (official) return null;
+                    Directory.CreateDirectory(root);
+                }
                 RuntimeFontArchive.RejectLink(root);
-                try { RuntimeFontArchive.Import(root); }
-                catch (Exception ex) { Debug.LogWarning($"[ArisStudio] Font ZIP scan skipped: {ex.Message}"); }
+                try { RuntimeFontArchive.Import(root, official); }
+                catch (Exception ex) { Debug.LogWarning($"[ArisStudio] {folder}/Fonts ZIP scan skipped: {ex.Message}"); }
 
-                (ChineseRegular, ChineseBold) = LoadPair(root, "CN", ChineseNormal, ChineseHeavy, ChineseBundle, '中');
-                (JapaneseRegular, JapaneseBold) = LoadPair(root, "JP", JapaneseNormal, JapaneseHeavy, JapaneseBundle, 'あ');
+                if (official) return root;
                 foreach (var path in Directory.GetFiles(root).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
                 {
                     var name = Path.GetFileName(path);
-                    if (!RuntimeFontArchive.IsFace(name) || Reserved.Contains(name) ||
+                    if (!RuntimeFontArchive.IsFace(name) || CustomPaths.ContainsKey(name) ||
                         (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
-                    CustomPaths[name] = path;
+                    CustomPaths.Add(name, path);
                 }
+                return root;
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[ArisStudio] Cannot scan Extra/Fonts: {ex.Message}");
+                Debug.LogWarning($"[ArisStudio] Cannot scan {folder}/Fonts: {ex.Message}");
+                return null;
             }
         }
 
@@ -143,7 +155,19 @@ namespace ArisStudio.Core
             return font.GetCharacterInfo(sample, out var info, 40) && info.advance > 0;
         }
 
-        private static (Font, Font) LoadPair(string root, string language, string normal, string heavy,
+        private static (Font, Font) LoadPair(string data, string language, string normal, string heavy,
+            string bundleName, char sample)
+        {
+            if (data != null)
+            {
+                var pair = TryLoadPair(data, language, normal, heavy, bundleName, sample);
+                if (pair.Item1 != null) return pair;
+            }
+            Debug.Log($"[ArisStudio] {language}_FONT=fallback ResourceHanRoundedCN-Medium");
+            return (null, null);
+        }
+
+        private static (Font, Font) TryLoadPair(string root, string language, string normal, string heavy,
             string bundleName, char sample)
         {
             var normalPath = Path.Combine(root, normal);
@@ -151,15 +175,22 @@ namespace ArisStudio.Core
             if (File.Exists(normalPath) && File.Exists(heavyPath))
             {
                 int first = Owned.Count;
-                var regular = LoadFile(normalPath);
-                var bold = LoadFile(heavyPath);
-                if (HasGlyph(regular, sample) && HasGlyph(bold, sample))
+                try
                 {
-                    Debug.Log($"[ArisStudio] {language}_FONT=raw {normal} / {heavy}");
-                    return (regular, bold);
+                    var regular = LoadFile(normalPath);
+                    var bold = LoadFile(heavyPath);
+                    if (HasGlyph(regular, sample) && HasGlyph(bold, sample))
+                    {
+                        Debug.Log($"[ArisStudio] {language}_FONT=raw {normal} / {heavy}");
+                        return (regular, bold);
+                    }
+                    Debug.LogWarning($"[ArisStudio] {language} font pair failed glyph check");
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ArisStudio] Cannot check {language} font pair: {ex.Message}");
                 }
                 ReleaseFrom(first);
-                Debug.LogWarning($"[ArisStudio] {language} font pair failed glyph check");
             }
 
             var path = Path.Combine(root, bundleName);
@@ -191,7 +222,6 @@ namespace ArisStudio.Core
                     Debug.LogWarning($"[ArisStudio] Cannot load {bundleName}: {ex.Message}");
                 }
             }
-            Debug.Log($"[ArisStudio] {language}_FONT=fallback ResourceHanRoundedCN-Medium");
             return (null, null);
         }
     }

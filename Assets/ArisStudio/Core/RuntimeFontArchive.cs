@@ -32,7 +32,7 @@ namespace ArisStudio.Core
                 throw new InvalidDataException($"Reparse point rejected: {path}");
         }
 
-        internal static void Import(string root)
+        internal static void Import(string root, bool official)
         {
             if (Directory.GetFiles(root, "*.zip").Length == 0) return;
             var path = Path.Combine(root, ".font-import.lock");
@@ -58,7 +58,7 @@ namespace ArisStudio.Core
                     try
                     {
                         RejectLink(zip);
-                        ImportOne(root, zip);
+                        ImportOne(root, zip, official);
                     }
                     catch (Exception ex)
                     {
@@ -68,11 +68,13 @@ namespace ArisStudio.Core
             }
         }
 
-        private static void ImportOne(string root, string zip)
+        private static void ImportOne(string root, string zip, bool official)
         {
             var stage = Path.Combine(root, ".font-stage-" + Guid.NewGuid().ToString("N"));
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var installed = new List<string>();
+            var alreadyInstalled = false;
+            var keepSource = official;
             var source = new FileInfo(zip);
             var originalSize = source.Length;
             var originalTime = source.LastWriteTimeUtc;
@@ -85,6 +87,12 @@ namespace ArisStudio.Core
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
                 {
                     if (archive.Entries.Count > MaxEntries) throw new InvalidDataException("Too many entries");
+                    // Preserve mixed Extra ZIPs and skip already imported faces on later scans.
+                    if (!official)
+                    {
+                        foreach (var entry in archive.Entries)
+                            if (IsBundle(entry.Name)) { keepSource = true; break; }
+                    }
                     var remaining = MaxBytes;
                     var buffer = new byte[65536];
                     foreach (var entry in archive.Entries)
@@ -94,12 +102,19 @@ namespace ArisStudio.Core
                             throw new InvalidDataException("Expanded size exceeds 256 MiB");
                         remaining -= entry.Length;
                         // Flatten wrapper directories. No archive path ever creates a directory.
-                        if (name == null || (!IsFace(name) && !IsBundle(name)))
+                        if (name == null || (!IsFace(name) && !(official && IsBundle(name))))
                         {
                             CopyChecked(entry, Stream.Null, buffer);
                             continue;
                         }
                         var dest = Path.Combine(root, name);
+                        // Never replace an installed face when rescanning retained ZIPs.
+                        if (keepSource && File.Exists(dest))
+                        {
+                            RejectLink(dest);
+                            alreadyInstalled = true;
+                            continue;
+                        }
                         if (!names.Add(name) || File.Exists(dest) || Directory.Exists(dest))
                             throw new IOException($"Font name conflict: {name}");
                         var temp = Path.Combine(stage, name);
@@ -109,7 +124,7 @@ namespace ArisStudio.Core
                         VerifyFontContent(temp);
                     }
                 }
-                if (names.Count == 0) throw new InvalidDataException("No supported font files");
+                if (names.Count == 0 && !alreadyInstalled) throw new InvalidDataException("No supported font files");
                 foreach (var name in names)
                 {
                     var path = Path.Combine(root, name);
@@ -122,7 +137,7 @@ namespace ArisStudio.Core
                 RejectLink(zip);
                 if (source.Length != originalSize || source.LastWriteTimeUtc != originalTime)
                     throw new IOException("ZIP changed during import");
-                File.Delete(zip);
+                if (!keepSource) File.Delete(zip);
             }
             catch
             {
@@ -135,7 +150,8 @@ namespace ArisStudio.Core
                 }
                 throw;
             }
-            Debug.Log($"[ArisStudio] Imported {names.Count} fonts and removed {Path.GetFileName(zip)}");
+            if (names.Count > 0)
+                Debug.Log($"[ArisStudio] Imported {names.Count} fonts from {Path.GetFileName(zip)} (kept source: {keepSource})");
         }
 
         // A structurally plausible header alone is insufficient to discard a user's archive.

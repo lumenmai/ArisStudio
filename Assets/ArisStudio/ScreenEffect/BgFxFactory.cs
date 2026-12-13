@@ -3,15 +3,83 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using ArisStudio.Core;
+using ArisStudio.Sound;
 using UnityEngine;
 using UnityEngine.Networking;
 
 namespace ArisStudio.ScreenEffect
 {
+    internal readonly struct ScenarioColorFilter
+    {
+        private const string Keyword = "_COLOR_FILTER_MODE";
+        private static readonly int RedId = Shader.PropertyToID("_ColorFilterR");
+        private static readonly int GreenId = Shader.PropertyToID("_ColorFilterG");
+        private static readonly int BlueId = Shader.PropertyToID("_ColorFilterB");
+        private static readonly int IntensityId = Shader.PropertyToID("_ColorIntensity");
+        private static readonly int ThresholdId = Shader.PropertyToID("_ThresholdParams");
+
+        private static readonly Vector4 Gray = new Vector4(0.30f, 0.59f, 0.11f, 0f);
+        private static readonly Dictionary<string, ScenarioColorFilter> Presets =
+            new Dictionary<string, ScenarioColorFilter>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "gray", new ScenarioColorFilter(Gray, Gray, Gray, 0.85f) },
+                { "sepia", new ScenarioColorFilter(
+                    new Vector4(0.393f, 0.796f, 0.189f, 0f),
+                    new Vector4(0.349f, 0.686f, 0.168f, 0f),
+                    new Vector4(0.272f, 0.534f, 0.131f, 0f), 1f) },
+                { "sepia_brown", new ScenarioColorFilter(
+                    new Vector4(0.358f, 0.704f, 0.136f, 0f),
+                    new Vector4(0.299f, 0.587f, 0.114f, 0f),
+                    new Vector4(0.239f, 0.469f, 0.091f, 0f), 0.80f) },
+                { "night_vision", new ScenarioColorFilter(
+                    new Vector4(0.20f, 0.20f, 0.20f, 0f),
+                    new Vector4(0.75f, 0.75f, 0.75f, 0f),
+                    new Vector4(0.20f, 0.20f, 0.20f, 0f), 0.70f) }
+            };
+
+        private readonly Vector4 red;
+        private readonly Vector4 green;
+        private readonly Vector4 blue;
+        private readonly float intensity;
+
+        private ScenarioColorFilter(Vector4 red, Vector4 green, Vector4 blue, float intensity)
+        {
+            this.red = red;
+            this.green = green;
+            this.blue = blue;
+            this.intensity = intensity;
+        }
+
+        public static bool IsCommandName(string name) => name.StartsWith("Shader_", StringComparison.OrdinalIgnoreCase);
+
+        public static bool TryGet(string commandName, out ScenarioColorFilter filter, out bool backgroundOnly)
+        {
+            var key = commandName.Substring("Shader_".Length);
+            backgroundOnly = key.EndsWith("_bg", StringComparison.OrdinalIgnoreCase);
+            if (backgroundOnly) key = key.Substring(0, key.Length - "_bg".Length);
+            return Presets.TryGetValue(key, out filter);
+        }
+
+        public static void Apply(Material material, ScenarioColorFilter? filter)
+        {
+            if (material == null || !material.HasProperty(IntensityId)) return;
+
+            material.SetVector(RedId, filter?.red ?? new Vector4(1f, 0f, 0f, 0f));
+            material.SetVector(GreenId, filter?.green ?? new Vector4(0f, 1f, 0f, 0f));
+            material.SetVector(BlueId, filter?.blue ?? new Vector4(0f, 0f, 1f, 0f));
+            material.SetFloat(IntensityId, filter?.intensity ?? 0f);
+            material.SetVector(ThresholdId, Vector4.zero);
+            if (filter.HasValue) material.EnableKeyword(Keyword);
+            else material.DisableKeyword(Keyword);
+        }
+    }
+
     public class BgFxFactory : MonoBehaviour
     {
         public DebugConsole debugConsole;
         public ScreenFilterEffect screenFilterEffect;
+        public SoundFactory soundFactory;
 
         // Band centres. Read from ArisStudio.unity: the main camera is orthographic at z=-10,
         // BackSide's canvas plane sits at z=10 (planeDistance 20) and FrontSide's at z=-5
@@ -26,6 +94,7 @@ namespace ArisStudio.ScreenEffect
 
         /// <summary>Half-height of the ordering window inside a band, in world units.</summary>
         internal const float EffectZSlop = 0.5f;
+        private const string TextureRegistryScope = "BgFx.Tex";
         private static readonly Vector3 BgFxBasePosition = new Vector3(0f, 10.8f, 0f);
 
         private string effectDataPath;
@@ -58,6 +127,21 @@ namespace ArisStudio.ScreenEffect
             VerticalFadeTop = 1 << 7
         }
 
+        [Flags]
+        private enum FilterChannels
+        {
+            None = 0,
+            Gray = 1 << 0,
+            Sepia = 1 << 1,
+            Vignette = 1 << 2,
+            Tint = 1 << 3,
+            Wave = 1 << 4,
+            TvNoise = 1 << 5,
+            BgGray = 1 << 6,
+            BgSepia = 1 << 7,
+            BgTint = 1 << 8
+        }
+
         private sealed class ActiveFxEntry
         {
             public string preset;
@@ -66,11 +150,29 @@ namespace ArisStudio.ScreenEffect
             public Action onDestroyCleanup;
             public bool official;
             public float transitionMode = -1f;
+            public string fxAudioKey;
+            public FilterChannels filterChannels;
+            public string filterBridgeVerb;
+            public float filterBridgeAmount;
+            public float filterBridgeVignette;
+            public Color filterBridgeColor = Color.white;
             public readonly List<Material> materials = new List<Material>();
         }
 
+        // Legacy exports used the prefab name for these clips, except Fire's extra "_L".
+        private static readonly HashSet<string> LegacyFxAudioNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "UI_FX_BG_BigDust_L", "UI_FX_BG_Cherryblossom_Fly_Sound", "UI_FX_BG_Fire",
+            "UI_FX_BG_SnowStorm2_Sound", "UI_FX_BG_SnowStorm_Sound", "UI_FX_BG_Sweetrain_L_Sound",
+            "UI_FX_BG_TvNoise_Sound", "UI_FX_BG_TvTurnOff_Sound", "UI_FX_BG_UnderFire_R"
+        };
+
+        private string soundEffectDataPath;
+        private bool fxAudioEnabled = true;
+
         private readonly OfficialFxBundleLoader bundleLoader = new OfficialFxBundleLoader();
         private TransitionController transitionControllerCache;
+        private string configuredBundleDataPath;
 
         private OfficialFxBundleLoader BundleLoader => bundleLoader;
 
@@ -78,12 +180,18 @@ namespace ArisStudio.ScreenEffect
         {
             get
             {
-                if (!string.IsNullOrEmpty(effectDataPath))
-                {
-                    bundleLoader.SetDataRoot(effectDataPath);
-                }
+                EnsureBundleRootSynced();
                 return bundleLoader.IsAvailable;
             }
+        }
+
+        private void EnsureBundleRootSynced()
+        {
+            if (string.IsNullOrEmpty(effectDataPath)) return;
+            if (string.Equals(configuredBundleDataPath, effectDataPath, StringComparison.Ordinal)) return;
+
+            configuredBundleDataPath = effectDataPath;
+            bundleLoader.SetDataRoot(effectDataPath);
         }
 
         private readonly Dictionary<string, ActiveFxEntry> activeEntries = new Dictionary<string, ActiveFxEntry>(StringComparer.OrdinalIgnoreCase);
@@ -94,21 +202,47 @@ namespace ArisStudio.ScreenEffect
         private readonly List<Coroutine> webLoadCoroutines = new List<Coroutine>();
         private int pathVersion;
 
-        public void Configure(DebugConsole console, ScreenFilterEffect filterEffect = null)
+        private Image.ImageFactory imageFactory;
+        private Image.BgSprFactory bgSprFactory;
+        private Spr.SprFactory sprFactory;
+        private string activeShaderPreset;
+
+        internal void BindScenarioFilterTargets(Image.ImageFactory images, Image.BgSprFactory backgrounds, Spr.SprFactory characters)
+        {
+            imageFactory = images;
+            bgSprFactory = backgrounds;
+            sprFactory = characters;
+        }
+
+        private void ApplyScenarioFilter(string commandName, ScenarioColorFilter? filter, bool backgroundOnly = false)
+        {
+            activeShaderPreset = commandName;
+            if (imageFactory != null) imageFactory.SetScenarioColorFilter(filter);
+            if (bgSprFactory != null) bgSprFactory.SetScenarioColorFilter(filter);
+            if (sprFactory != null) sprFactory.SetScenarioColorFilter(backgroundOnly ? null : filter);
+        }
+
+        public void Configure(DebugConsole console, ScreenFilterEffect filterEffect = null, SoundFactory soundFactory = null)
         {
             debugConsole = console;
             if (filterEffect != null)
             {
                 screenFilterEffect = filterEffect;
             }
+            if (soundFactory != null)
+            {
+                this.soundFactory = soundFactory;
+            }
             EnsureBgFxBase();
             EnsureShaders();
+            UiCameraSeparation.EnsureInitialized();
         }
 
         private void Awake()
         {
             EnsureBgFxBase();
             EnsureShaders();
+            UiCameraSeparation.EnsureInitialized();
         }
 
         public void SetDataPath(string rootPath)
@@ -117,6 +251,7 @@ namespace ArisStudio.ScreenEffect
             if (string.Equals(effectDataPath, newPath, StringComparison.Ordinal)) return;
 
             effectDataPath = newPath;
+            soundEffectDataPath = BuildPath(rootPath, "SoundEffect");
             pathVersion++;
             StopWebLoadCoroutines();
             pendingTextureMaterials.Clear();
@@ -128,17 +263,21 @@ namespace ArisStudio.ScreenEffect
             // The loader re-resolves manifest.json for the new root and drops bundles that
             // belonged to the old one; instanced prefabs keep their own bundle references
             // alive until they are destroyed, so a root change is safe mid-show as well.
+            configuredBundleDataPath = newPath;
             bundleLoader.Configure(debugConsole, newPath);
         }
 
         public void Initialize()
         {
+            if (activeShaderPreset != null) ApplyScenarioFilter(null, null);
             var keys = new List<string>(activeEntries.Keys);
             foreach (var key in keys)
             {
                 DestroyEntry(key);
             }
             activeEntries.Clear();
+            ResolveSoundFactory()?.StopBgFxAudio();
+            fxAudioEnabled = true;
         }
 
         private void OnDestroy()
@@ -153,10 +292,11 @@ namespace ArisStudio.ScreenEffect
             // Every official instance is gone by now (Initialize destroyed them), so the cached
             // bundles can be released without leaving a live renderer pointing at unloaded assets.
             bundleLoader.UnloadAll();
+            configuredBundleDataPath = null;
 
             if (fallbackTexture != null)
             {
-                Destroy(fallbackTexture);
+                RuntimeAssetRegistry.DestroyUnityObject(fallbackTexture);
                 fallbackTexture = null;
             }
         }
@@ -180,6 +320,14 @@ namespace ArisStudio.ScreenEffect
                 case "hide":
                     if (tokens.Length >= 3)
                     {
+                        if (ScenarioColorFilter.IsCommandName(tokens[2]))
+                        {
+                            if (string.Equals(tokens[2], activeShaderPreset, StringComparison.OrdinalIgnoreCase))
+                            {
+                                ApplyScenarioFilter(null, null);
+                            }
+                            break;
+                        }
                         if (OfficialFxCatalog.TryGet(tokens[2], out var hideOfficial) && hideOfficial != null)
                         {
                             DestroyEntry(KeyFor(hideOfficial.officialName));
@@ -189,11 +337,16 @@ namespace ArisStudio.ScreenEffect
                         {
                             DestroyEntry(target);
                         }
+                        DestroyEntry(KeyFor(tokens[2].Trim()));
                     }
                     else
                     {
                         Initialize();
                     }
+                    break;
+
+                case "audio":
+                    HandleAudioCommand(tokens);
                     break;
 
                 case "clear":
@@ -208,6 +361,19 @@ namespace ArisStudio.ScreenEffect
             if (tokens.Length < 3) return;
 
             var requested = tokens[2];
+            if (ScenarioColorFilter.IsCommandName(requested))
+            {
+                if (ScenarioColorFilter.TryGet(requested, out var filter, out var backgroundOnly))
+                {
+                    ApplyScenarioFilter(requested, filter, backgroundOnly);
+                }
+                else
+                {
+                    debugConsole?.PrintLog($"<color=yellow>Unknown Shader_ preset: {requested}</color>");
+                }
+                return;
+            }
+
             var preset = NormalizePreset(requested, out var impliedIntensity);
 
             var intensity = impliedIntensity > 0f ? impliedIntensity : 1f;
@@ -263,6 +429,10 @@ namespace ArisStudio.ScreenEffect
             }
 
             activeEntries[preset] = entry;
+            if (OfficialFxCatalog.TryGet(requested, out var fallbackOfficial) && fallbackOfficial != null)
+            {
+                StartCompanionAudio(entry, fallbackOfficial.officialName, preset);
+            }
             debugConsole?.PrintLog($"FX Show: <color=lime>{preset}</color> (x{intensity.ToString("0.##", CultureInfo.InvariantCulture)}, {(isBgLayer ? "bg" : "front")})");
         }
 
@@ -299,7 +469,7 @@ namespace ArisStudio.ScreenEffect
 
         private bool ShowBundle(OfficialFxCatalog.Entry official, float intensity, bool isBgLayer)
         {
-            BundleLoader.SetDataRoot(effectDataPath);
+            EnsureBundleRootSynced();
             if (!BundleLoader.IsAvailable) return false;
 
             var layer = isBgLayer
@@ -317,11 +487,10 @@ namespace ArisStudio.ScreenEffect
             holder.transform.localPosition = new Vector3(0f, 0f, 0f);
             holder.transform.localScale = Vector3.one;
 
-            // An explicit `bg` keeps the whole prefab behind the character; otherwise the
-            // official UIScenarioEffectDepthControl split (AboveBg / AboveChar / AboveUI) is used.
+            // An explicit bg keeps the entire instance behind the character.
             var instance = BundleLoader.Instantiate(
                 official.officialName, holder.transform, Vector3.zero,
-                intensity, layer, out var ownedMaterials, applyOfficialDepthSplit: !isBgLayer);
+                intensity, layer, out var ownedMaterials, out var layers, applyOfficialDepthSplit: !isBgLayer);
 
             if (instance == null)
             {
@@ -331,6 +500,15 @@ namespace ArisStudio.ScreenEffect
                 }
                 Destroy(holder);
                 return false;
+            }
+
+            if (!isBgLayer && (layers.WholeAboveAll || layers.HasAboveAllNodes))
+            {
+                UiCameraSeparation.EnsureInitialized();
+                if (layers.WholeAboveAll)
+                    UiCameraSeparation.SetLayerRecursively(instance.transform, UiCameraSeparation.AboveAllFxLayer);
+                else
+                    ApplyAboveAllNodes(instance.transform, layers.Nodes, false);
             }
 
             var entry = new ActiveFxEntry
@@ -351,11 +529,24 @@ namespace ArisStudio.ScreenEffect
             // `fx hide` / `fx clear` explicitly removes it. Removing them on a timer would cut
             // a `tvturnoff` black screen away mid-scene.
             activeEntries[key] = entry;
+            StartCompanionAudio(entry, official.officialName, key);
             debugConsole?.PrintLog(
                 $"FX Show: <color=lime>{official.officialName}</color> (official bundle, " +
                 $"x{intensity.ToString("0.##", CultureInfo.InvariantCulture)}, " +
                 $"{(layer == OfficialFxBundleLoader.OfficialFxLayer.Background ? "bg" : "front")})");
             return true;
+        }
+
+        private static void ApplyAboveAllNodes(Transform node,
+            IReadOnlyDictionary<Transform, OfficialFxBundleLoader.VisualBand> nodes, bool aboveAll)
+        {
+            // Inherit the parent band unless this node has a more specific override.
+            if (nodes.TryGetValue(node, out var band))
+                aboveAll = band == OfficialFxBundleLoader.VisualBand.AboveAll;
+
+            if (aboveAll) node.gameObject.layer = UiCameraSeparation.AboveAllFxLayer;
+            for (var i = 0; i < node.childCount; i++)
+                ApplyAboveAllNodes(node.GetChild(i), nodes, aboveAll);
         }
 
         private void ApplyCompanionFilter(ActiveFxEntry entry, string companionVerb, float baseIntensity, float fxIntensity, bool isBgLayer)
@@ -370,39 +561,26 @@ namespace ArisStudio.ScreenEffect
             if (isBgLayer && verb == "gray") verb = "bg gray";
             else if (isBgLayer && verb == "sepia") verb = "bg sepia";
 
+            entry.filterBridgeVerb = verb;
+            entry.filterBridgeAmount = amount;
+
             switch (verb)
             {
                 case "gray":
+                    entry.filterChannels |= FilterChannels.Gray;
                     filter.FilterCommand($"filter gray {amountStr} 0");
-                    entry.onDestroyCleanup = () =>
-                    {
-                        var f = ResolveScreenFilterEffect();
-                        if (f != null) f.FilterCommand("filter gray 0 0");
-                    };
                     break;
                 case "bg gray":
+                    entry.filterChannels |= FilterChannels.BgGray;
                     filter.FilterCommand($"filter bg gray {amountStr} 0");
-                    entry.onDestroyCleanup = () =>
-                    {
-                        var f = ResolveScreenFilterEffect();
-                        if (f != null) f.FilterCommand("filter bg gray 0 0");
-                    };
                     break;
                 case "sepia":
+                    entry.filterChannels |= FilterChannels.Sepia;
                     filter.FilterCommand($"filter sepia {amountStr} 0");
-                    entry.onDestroyCleanup = () =>
-                    {
-                        var f = ResolveScreenFilterEffect();
-                        if (f != null) f.FilterCommand("filter sepia 0 0");
-                    };
                     break;
                 case "bg sepia":
+                    entry.filterChannels |= FilterChannels.BgSepia;
                     filter.FilterCommand($"filter bg sepia {amountStr} 0");
-                    entry.onDestroyCleanup = () =>
-                    {
-                        var f = ResolveScreenFilterEffect();
-                        if (f != null) f.FilterCommand("filter bg sepia 0 0");
-                    };
                     break;
             }
         }
@@ -421,43 +599,75 @@ namespace ArisStudio.ScreenEffect
                 verb = "bg tint";
             }
 
+            var entry = new ActiveFxEntry
+            {
+                preset = key,
+                root = null,
+                official = true,
+                filterBridgeVerb = verb
+            };
+
             switch (verb)
             {
                 case "gray":
                     var grayAmount = Mathf.Clamp01(official.companionFilterIntensity * intensity);
+                    entry.filterChannels = FilterChannels.Gray;
+                    entry.filterBridgeAmount = grayAmount;
                     filter.FilterCommand(
                         $"filter gray {grayAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
                     break;
                 case "red":
+                    var redAmount = Mathf.Clamp01(intensity);
+                    entry.filterChannels = FilterChannels.Tint;
+                    entry.filterBridgeAmount = redAmount;
+                    entry.filterBridgeColor = Color.red;
                     filter.FilterCommand(
-                        $"filter red {Mathf.Clamp01(intensity).ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                        $"filter red {redAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
                     break;
                 case "bg red":
+                    var bgRedAmount = Mathf.Clamp01(intensity);
+                    entry.filterChannels = FilterChannels.BgTint;
+                    entry.filterBridgeAmount = bgRedAmount;
+                    entry.filterBridgeColor = Color.red;
                     filter.FilterCommand(
-                        $"filter bg red {Mathf.Clamp01(intensity).ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                        $"filter bg red {bgRedAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
                     break;
                 case "wave":
+                    entry.filterChannels = FilterChannels.Wave;
+                    entry.filterBridgeAmount = intensity;
                     filter.SetWave(intensity);
                     break;
                 case "waveshort":
                     filter.PlayWaveShort(intensity);
                     break;
                 case "tvnoise":
+                    entry.filterChannels = FilterChannels.TvNoise;
+                    entry.filterBridgeAmount = intensity;
                     filter.SetTvNoise(intensity);
                     break;
                 case "sepia":
-                    // Bundle-missing fallback: official sepia matrix plus soft vignette approximating
-                    // Filter_Flashback's Invert_Glow vignette quad.
+                    // Approximate the missing bundle with sepia and a soft vignette.
+                    var sepiaAmount = Mathf.Clamp01(intensity);
+                    var vigAmount = 0.35f * Mathf.Clamp(intensity, 0.05f, 5f);
+                    entry.filterChannels = FilterChannels.Sepia | FilterChannels.Vignette;
+                    entry.filterBridgeAmount = sepiaAmount;
+                    entry.filterBridgeVignette = vigAmount;
                     filter.FilterCommand(
-                        $"filter sepia {Mathf.Clamp01(intensity).ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                        $"filter sepia {sepiaAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
                     filter.FilterCommand(
-                        $"filter vignette {(0.35f * Mathf.Clamp(intensity, 0.05f, 5f)).ToString("0.##", CultureInfo.InvariantCulture)} 0");
+                        $"filter vignette {vigAmount.ToString("0.##", CultureInfo.InvariantCulture)} 0");
                     break;
                 case "bg sepia":
+                    entry.filterChannels = FilterChannels.BgSepia;
+                    entry.filterBridgeAmount = intensity;
                     filter.SetBgSepia(intensity);
                     break;
                 case "bg tint":
-                    filter.SetBgTint(ParseFilterColor(official.filterColor), intensity);
+                    var bgTintColor = ParseFilterColor(official.filterColor);
+                    entry.filterChannels = FilterChannels.BgTint;
+                    entry.filterBridgeAmount = intensity;
+                    entry.filterBridgeColor = bgTintColor;
+                    filter.SetBgTint(bgTintColor, intensity);
                     break;
                 case "flash":
                     // "filter flash" is the effect's own one-shot white-out; it already clamps
@@ -466,18 +676,17 @@ namespace ArisStudio.ScreenEffect
                         $"filter flash {Mathf.Clamp(intensity, 0.05f, 5f).ToString("0.##", CultureInfo.InvariantCulture)}");
                     break;
                 default:
-                    filter.SetTint(ParseFilterColor(official.filterColor), intensity);
+                    var tintColor = ParseFilterColor(official.filterColor);
+                    entry.filterChannels = FilterChannels.Tint;
+                    entry.filterBridgeAmount = intensity;
+                    entry.filterBridgeColor = tintColor;
+                    filter.SetTint(tintColor, intensity);
                     break;
             }
 
             // Filters own no GameObject; a marker entry keeps `fx hide <name>` symmetric.
-            var entry = new ActiveFxEntry
-            {
-                preset = key,
-                root = null,
-                official = true
-            };
             activeEntries[key] = entry;
+            StartCompanionAudio(entry, official.officialName, key);
 
             debugConsole?.PrintLog(
                 $"FX Show: <color=lime>{official.officialName}</color> (filter bridge: {verb})");
@@ -588,10 +797,10 @@ namespace ArisStudio.ScreenEffect
                     BuildSnowstorm(entry, intensity);
                     return true;
                 case "underfire":
-                    BuildUnderFire(entry, intensity, leftToRight: true);
+                    BuildUnderFire(entry, intensity, leftToRight: false);
                     return true;
                 case "underfire_r":
-                    BuildUnderFire(entry, intensity, leftToRight: false);
+                    BuildUnderFire(entry, intensity, leftToRight: true);
                     return true;
                 case "scrolll":
                     BuildScrollLines(entry, intensity, Vector2.left);
@@ -979,7 +1188,6 @@ namespace ArisStudio.ScreenEffect
 
         private void BuildLove(ActiveFxEntry entry, float intensity)
         {
-            // Extracted BA UI_FX_BG_Love_L palette: vivid rose-red (1.0, 0.316, 0.316) + soft pink (1.0, 0.75, 0.75)
             var ps = CreateParticleSystem(entry, "Hearts", "FX_TEX_Img_Heart_01.png", additive: false);
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -1024,7 +1232,7 @@ namespace ArisStudio.ScreenEffect
             ApplyFadeColorOverLifetime(ps, 0.18f, 0.72f);
             ps.Play();
 
-            // Official BA UI_FX_BG_Love_L expanding soft pink bokeh rings (FX_TEX_SCN_Ring_02.png, life 2..4s).
+            // Expanding soft pink bokeh rings.
             var rings = CreateParticleSystem(entry, "LoveRings", "FX_TEX_SCN_Ring_02.png", additive: true);
             rings.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -1064,7 +1272,6 @@ namespace ArisStudio.ScreenEffect
 
         private void BuildShining(ActiveFxEntry entry, float intensity)
         {
-            // Extracted BA UI_FX_BG_Shining_L dual palette: warm gold (1.0, 0.906, 0.7) + soft lavender (0.71, 0.6, 1.0)
             var ps = CreateParticleSystem(entry, "Stars", "FX_TEX_Flare_02_B.png", additive: true);
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -1106,7 +1313,7 @@ namespace ArisStudio.ScreenEffect
             ApplyFadeColorOverLifetime(ps, 0.15f, 0.85f);
             ps.Play();
 
-            // Official BA UI_FX_BG_Shining_L side bokeh glow rings (Ring_L / Ring_R, life 2..3s).
+            // Side bokeh rings.
             var rings = CreateParticleSystem(entry, "ShineRings", "FX_TEX_SCN_Ring_02.png", additive: true);
             rings.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -1301,10 +1508,7 @@ namespace ArisStudio.ScreenEffect
 
         private void BuildSnowstorm(ActiveFxEntry entry, float intensity)
         {
-            // Official UI_FX_BG_SnowStorm_Sound uses FX_TEX_Snow_06 with a One/Zero (premultiplied) blend,
-            // i.e. the sheet is an opaque RGB cloud and black pixels simply add nothing. Loaded through the
-            // standard alpha blend that same sheet shows up as hard-edged grey paper strips, so here alpha is
-            // derived from luminance and a radial edge mask is applied before it is stretched into snow silk.
+            // Derive alpha from luminance and soften the edges before stretching the snow texture.
             const TexturePrep snowPrep = TexturePrep.LuminanceAlpha | TexturePrep.RadialSoftEdge;
 
             var snowBack = CreateParticleSystem(entry, "SnowBack", "FX_TEX_Snow_06.png", additive: false, prep: snowPrep);
@@ -1432,8 +1636,7 @@ namespace ArisStudio.ScreenEffect
             ApplyFadeColorOverLifetime(flakes, 0.10f, 0.80f);
             flakes.Play();
 
-            // FX_TEX_SCN_Mist_01 is a 265x256 RGB sheet (no alpha channel at all): used raw it paints a
-            // visible translucent rectangle over the scene, so luminance alpha + radial falloff is mandatory.
+            // Soften the opaque sheet to hide the rectangle around the haze.
             var wind = CreateParticleSystem(entry, "WindHaze", "FX_TEX_SCN_Mist_01.png", additive: true,
                 prep: TexturePrep.LuminanceAlpha | TexturePrep.RadialSoftEdge);
             wind.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
@@ -1479,14 +1682,12 @@ namespace ArisStudio.ScreenEffect
 
         private void BuildUnderFire(ActiveFxEntry entry, float intensity, bool leftToRight)
         {
-            // Official UI_FX_BG_UnderFire(_R): hit_ground flash (0.981, 0.797, 0.421), Back_smoke
-            // (0.434, 0.393, 0.325) and hit_ground_particle sparks (1.0, 0.558, 0.25).
             // Camera is orthographic size 10 at y = 10.8, so local Y 0 is screen centre and the dialogue
             // box covers roughly local -10 .. -3.9. The glow band therefore sits at local -4.2 (just above
             // the box) and the smoke/sparks rise from there, otherwise the effect hides behind the textbox.
             const float glowLocalY = -4.2f;
 
-            var isRed = !leftToRight;
+            var isRed = leftToRight; // UnderFire_R retains its red palette.
             var glowColor = isRed ? new Color(1.0f, 0.16f, 0.10f, 1f) : new Color(1.0f, 0.60f, 0.20f, 1f);
             var glowCore = isRed ? new Color(1.0f, 0.42f, 0.30f, 1f) : new Color(1.0f, 0.85f, 0.55f, 1f);
             var smokeColor = isRed ? new Color(0.36f, 0.07f, 0.05f, 1f) : new Color(0.55f, 0.40f, 0.24f, 1f);
@@ -1601,7 +1802,7 @@ namespace ArisStudio.ScreenEffect
             ApplyFadeColorOverLifetime(embers, 0.08f, 0.55f);
             embers.Play();
 
-            // --- Layer 4: sweeping impact volleys (burst emissions, official hit_ground cadence) ---
+            // --- Layer 4: sweeping impact volleys ---
             var smokePs = CreateParticleSystem(entry, "ImpactSmoke", "FX_TEX_Smoke_01.png", additive: false);
             smokePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
             var smRenderer = smokePs.GetComponent<ParticleSystemRenderer>();
@@ -1831,7 +2032,7 @@ namespace ArisStudio.ScreenEffect
 
         private void BuildScrollLines(ActiveFxEntry entry, float intensity, Vector2 direction)
         {
-            // Extracted BA UI_FX_BG_Scroll*: FX_TEX_Speed_line_13a.png high-speed directional streaks along borders.
+            // High-speed directional streaks along the borders.
             // The sheet is opaque RGB stripes, and the stripe bands run right up to the texture border, so
             // luminance alpha alone would leave a blunt vertical cut; the trailing edge gets a fade as well.
             var speedMult = Mathf.Clamp(intensity, 0.35f, 3.0f);
@@ -2036,34 +2237,40 @@ namespace ArisStudio.ScreenEffect
 
             if (!string.IsNullOrEmpty(effectDataPath))
             {
-                if (IsHttpUrl(effectDataPath))
+                if (!SafePathResolver.TryResolveMedia(effectDataPath, fileName, out var requestUri, out var localFile, out var pathError))
+                {
+                    debugConsole?.PrintLog($"<color=yellow>FX texture path rejected ({fileName}): {pathError}</color>");
+                    return GetFallbackTexture();
+                }
+
+                if (SafePathResolver.IsHttpRoot(effectDataPath) || string.IsNullOrEmpty(localFile))
                 {
                     if (targetMaterial != null)
                     {
-                        if (!pendingTextureMaterials.TryGetValue(fileName, out var list))
+                        if (!pendingTextureMaterials.TryGetValue(cacheKey, out var list))
                         {
                             list = new List<Material>();
-                            pendingTextureMaterials[fileName] = list;
+                            pendingTextureMaterials[cacheKey] = list;
                         }
                         list.Add(targetMaterial);
                     }
 
                     if (prep != TexturePrep.None)
                     {
-                        pendingTexturePrep[fileName] = prep;
+                        pendingTexturePrep[cacheKey] = prep;
                     }
 
-                    if (!loadingWebTextures.Contains(fileName))
+                    if (!loadingWebTextures.Contains(cacheKey))
                     {
-                        loadingWebTextures.Add(fileName);
-                        var routine = StartCoroutine(LoadWebTextureCoroutine(fileName, pathVersion));
+                        loadingWebTextures.Add(cacheKey);
+                        var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(TextureRegistryScope);
+                        var routine = StartCoroutine(LoadWebTextureCoroutine(fileName, cacheKey, requestUri, pathVersion, scopeVersion));
                         webLoadCoroutines.Add(routine);
                     }
 
                     return GetFallbackTexture();
                 }
 
-                var localFile = ToLocalFilePath(BuildPath(effectDataPath, fileName));
                 if (File.Exists(localFile))
                 {
                     try
@@ -2080,9 +2287,10 @@ namespace ArisStudio.ScreenEffect
                         {
                             ApplyTexturePrep(tex, prep);
                             textureCache[cacheKey] = tex;
+                            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(TextureRegistryScope, cacheKey, tex);
                             return tex;
                         }
-                        Destroy(tex);
+                        RuntimeAssetRegistry.DestroyUnityObject(tex);
                     }
                     catch (Exception e)
                     {
@@ -2201,17 +2409,24 @@ namespace ArisStudio.ScreenEffect
             tex.Apply(false, false);
         }
 
-        private IEnumerator LoadWebTextureCoroutine(string fileName, int expectedPathVersion)
+        private IEnumerator LoadWebTextureCoroutine(
+            string fileName,
+            string cacheKey,
+            string requestUri,
+            int expectedPathVersion,
+            int expectedScopeVersion)
         {
-            var url = BuildPath(effectDataPath, fileName);
-            using (var req = UnityWebRequestTexture.GetTexture(url))
+            using (var req = UnityWebRequestTexture.GetTexture(requestUri))
             {
                 yield return req.SendWebRequest();
 
-                loadingWebTextures.Remove(fileName);
+                loadingWebTextures.Remove(cacheKey);
 
-                if (expectedPathVersion != pathVersion)
+                if (expectedPathVersion != pathVersion ||
+                    !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(TextureRegistryScope, expectedScopeVersion))
                 {
+                    pendingTextureMaterials.Remove(cacheKey);
+                    pendingTexturePrep.Remove(cacheKey);
                     yield break;
                 }
 
@@ -2224,13 +2439,15 @@ namespace ArisStudio.ScreenEffect
                         tex.wrapMode = TextureWrapMode.Clamp;
                         tex.filterMode = FilterMode.Bilinear;
                         tex.hideFlags = HideFlags.HideAndDontSave;
-                        if (pendingTexturePrep.TryGetValue(fileName, out var webPrep))
+                        if (pendingTexturePrep.TryGetValue(cacheKey, out var webPrep))
                         {
                             ApplyTexturePrep(tex, webPrep);
+                            pendingTexturePrep.Remove(cacheKey);
                         }
-                        textureCache[fileName] = tex;
+                        textureCache[cacheKey] = tex;
+                        RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(TextureRegistryScope, cacheKey, tex);
 
-                        if (pendingTextureMaterials.TryGetValue(fileName, out var mats))
+                        if (pendingTextureMaterials.TryGetValue(cacheKey, out var mats))
                         {
                             foreach (var mat in mats)
                             {
@@ -2239,13 +2456,14 @@ namespace ArisStudio.ScreenEffect
                                     mat.mainTexture = tex;
                                 }
                             }
-                            pendingTextureMaterials.Remove(fileName);
+                            pendingTextureMaterials.Remove(cacheKey);
                         }
                         yield break;
                     }
                 }
 
-                pendingTextureMaterials.Remove(fileName);
+                pendingTextureMaterials.Remove(cacheKey);
+                pendingTexturePrep.Remove(cacheKey);
             }
         }
 
@@ -2286,6 +2504,7 @@ namespace ArisStudio.ScreenEffect
         private void DestroyEntry(string preset)
         {
             if (!activeEntries.TryGetValue(preset, out var entry) || entry == null) return;
+            activeEntries.Remove(preset);
 
             if (entry.coroutine != null)
             {
@@ -2296,12 +2515,15 @@ namespace ArisStudio.ScreenEffect
             entry.onDestroyCleanup?.Invoke();
             entry.onDestroyCleanup = null;
 
+            if (!string.IsNullOrEmpty(entry.fxAudioKey))
+            {
+                ResolveSoundFactory()?.StopFxAudio(entry.fxAudioKey);
+                entry.fxAudioKey = null;
+            }
+
             // Official bundle instances: the renderer still points at the cloned materials, so
             // the root has to go first - destroying the material while a live renderer holds it
             // leaves the renderer reading a freed object for one frame.
-            // Remember whether a GameObject existed: only root-less official entries are
-            // filter-bridge markers (a hidden bundle prefab must not clear the filters).
-            var ownedGameObject = entry.root != null;
             if (entry.root != null)
             {
                 Destroy(entry.root);
@@ -2317,20 +2539,150 @@ namespace ArisStudio.ScreenEffect
             }
             entry.materials.Clear();
 
-            // Transition-bridge entries own no GameObject; hand the overlay back to the controller.
+            // Transition-bridge entries own no GameObject; hand the overlay back to the controller
+            // only if no other active transition-bridge FX remains.
             if (entry.transitionMode >= 0f)
             {
-                ResolveTransitionController()?.ClearBridge();
-            }
-            else if (entry.official && !ownedGameObject)
-            {
-                // Filter-bridge marker: the effect lives inside ScreenFilterEffect, so clearing
-                // the filter state is what `fx hide gray` has to mean.
-                screenFilterEffect?.FilterCommand("filter clear 0");
-                screenFilterEffect?.FilterCommand("filter bg clear 0");
+                var hasOtherTransition = false;
+                foreach (var remaining in activeEntries.Values)
+                {
+                    if (remaining != null && remaining.transitionMode >= 0f)
+                    {
+                        hasOtherTransition = true;
+                        break;
+                    }
+                }
+                if (!hasOtherTransition)
+                {
+                    ResolveTransitionController()?.ClearBridge();
+                }
             }
 
-            activeEntries.Remove(preset);
+            if (entry.filterChannels != FilterChannels.None)
+            {
+                ReconcileFilterChannels(entry.filterChannels);
+            }
+        }
+
+        private void ReconcileFilterChannels(FilterChannels releasedChannels)
+        {
+            var filter = ResolveScreenFilterEffect();
+            if (filter == null) return;
+
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.Gray);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.Sepia);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.Vignette);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.Tint);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.Wave);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.TvNoise);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.BgGray);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.BgSepia);
+            ReconcileSingleFilterChannel(filter, releasedChannels, FilterChannels.BgTint);
+        }
+
+        private void ReconcileSingleFilterChannel(ScreenFilterEffect filter, FilterChannels releasedChannels, FilterChannels channel)
+        {
+            if ((releasedChannels & channel) == 0) return;
+
+            ActiveFxEntry remainingOwner = null;
+            foreach (var candidate in activeEntries.Values)
+            {
+                if (candidate != null && (candidate.filterChannels & channel) != 0)
+                {
+                    remainingOwner = candidate;
+                }
+            }
+
+            if (remainingOwner != null)
+            {
+                ApplyFilterChannelFromEntry(filter, channel, remainingOwner);
+            }
+            else
+            {
+                ResetFilterChannel(filter, channel);
+            }
+        }
+
+        private static void ApplyFilterChannelFromEntry(ScreenFilterEffect filter, FilterChannels channel, ActiveFxEntry owner)
+        {
+            switch (channel)
+            {
+                case FilterChannels.Gray:
+                    filter.FilterCommand($"filter gray {owner.filterBridgeAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case FilterChannels.Sepia:
+                    filter.FilterCommand($"filter sepia {owner.filterBridgeAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case FilterChannels.Vignette:
+                    filter.FilterCommand($"filter vignette {owner.filterBridgeVignette.ToString("0.##", CultureInfo.InvariantCulture)} 0");
+                    break;
+                case FilterChannels.Tint:
+                    if (string.Equals(owner.filterBridgeVerb, "red", StringComparison.OrdinalIgnoreCase))
+                    {
+                        filter.FilterCommand($"filter red {owner.filterBridgeAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    }
+                    else
+                    {
+                        filter.SetTint(owner.filterBridgeColor, owner.filterBridgeAmount, 0f);
+                    }
+                    break;
+                case FilterChannels.Wave:
+                    filter.SetWave(owner.filterBridgeAmount, 0f);
+                    break;
+                case FilterChannels.TvNoise:
+                    filter.SetTvNoise(owner.filterBridgeAmount, 0f);
+                    break;
+                case FilterChannels.BgGray:
+                    filter.SetBgGray(owner.filterBridgeAmount, 0f);
+                    break;
+                case FilterChannels.BgSepia:
+                    filter.SetBgSepia(owner.filterBridgeAmount, 0f);
+                    break;
+                case FilterChannels.BgTint:
+                    if (string.Equals(owner.filterBridgeVerb, "bg red", StringComparison.OrdinalIgnoreCase))
+                    {
+                        filter.FilterCommand($"filter bg red {owner.filterBridgeAmount.ToString("0.####", CultureInfo.InvariantCulture)} 0");
+                    }
+                    else
+                    {
+                        filter.SetBgTint(owner.filterBridgeColor, owner.filterBridgeAmount, 0f);
+                    }
+                    break;
+            }
+        }
+
+        private static void ResetFilterChannel(ScreenFilterEffect filter, FilterChannels channel)
+        {
+            switch (channel)
+            {
+                case FilterChannels.Gray:
+                    filter.FilterCommand("filter gray 0 0");
+                    break;
+                case FilterChannels.Sepia:
+                    filter.FilterCommand("filter sepia 0 0");
+                    break;
+                case FilterChannels.Vignette:
+                    filter.FilterCommand("filter vignette 0 0");
+                    break;
+                case FilterChannels.Tint:
+                    filter.SetTint(Color.red, 0f, 0f);
+                    break;
+                case FilterChannels.Wave:
+                    filter.SetWave(0f, 0f);
+                    break;
+                case FilterChannels.TvNoise:
+                    filter.SetTvNoise(0f, 0f);
+                    break;
+                case FilterChannels.BgGray:
+                    filter.SetBgGray(0f, 0f);
+                    break;
+                case FilterChannels.BgSepia:
+                    filter.SetBgSepia(0f, 0f);
+                    break;
+                case FilterChannels.BgTint:
+                    filter.SetBgTint(Color.red, 0f, 0f);
+                    break;
+            }
         }
 
         private static void DestroyOwnedMaterial(Material mat)
@@ -2355,15 +2707,66 @@ namespace ArisStudio.ScreenEffect
             return transitionControllerCache;
         }
 
+        private SoundFactory ResolveSoundFactory()
+        {
+            if (soundFactory == null)
+            {
+                soundFactory = FindObjectOfType<SoundFactory>(true);
+            }
+            return soundFactory;
+        }
+
+        private void HandleAudioCommand(string[] tokens)
+        {
+            if (tokens.Length < 3) return;
+            var mode = tokens[2].Trim().ToLowerInvariant();
+            if (mode == "off" || mode == "false" || mode == "0" || mode == "mute")
+            {
+                fxAudioEnabled = false;
+                ResolveSoundFactory()?.StopBgFxAudio();
+                debugConsole?.PrintLog("FX Audio: <color=yellow>off</color>");
+            }
+            else if (mode == "on" || mode == "true" || mode == "1" || mode == "unmute")
+            {
+                fxAudioEnabled = true;
+                debugConsole?.PrintLog("FX Audio: <color=lime>on</color>");
+            }
+        }
+
+        private void StartCompanionAudio(ActiveFxEntry entry, string officialName, string audioKey)
+        {
+            if (!fxAudioEnabled || entry == null || string.IsNullOrEmpty(officialName)) return;
+            if (!BundleLoader.TryGetFxAudio(officialName, out var clipName, out var loop, out var volume)) return;
+
+            var sound = ResolveSoundFactory();
+            if (sound == null) return;
+
+            var key = string.IsNullOrEmpty(audioKey) ? KeyFor(officialName) : audioKey;
+            entry.fxAudioKey = key;
+            // Resolve before PlayFxAudio so a cached legacy clip cannot mask a primary on disk.
+            if (LegacyFxAudioNames.Contains(officialName) && IsMissingFxClip(clipName))
+                clipName = officialName.Equals("UI_FX_BG_Fire", StringComparison.OrdinalIgnoreCase)
+                    ? officialName + "_L" : officialName;
+            sound.PlayFxAudio(key, clipName, loop, volume);
+        }
+
+        private bool IsMissingFxClip(string clipName)
+        {
+            if (string.IsNullOrEmpty(soundEffectDataPath) || SafePathResolver.IsHttpRoot(soundEffectDataPath))
+                return false;
+
+            // Match SoundFactory's local SoundEffect candidates across Extra and Data.
+            foreach (var extension in new[] { "", ".wav", ".ogg", ".mp3" })
+            {
+                if (!SafePathResolver.TryResolveMedia(soundEffectDataPath, clipName + extension,
+                        out _, out var path, out _) || File.Exists(path)) return false;
+            }
+            return true;
+        }
+
         private void ClearTextureCache()
         {
-            foreach (var kv in textureCache)
-            {
-                if (kv.Value != null)
-                {
-                    Destroy(kv.Value);
-                }
-            }
+            RuntimeAssetRegistry.Shared.ClearScope(TextureRegistryScope);
             textureCache.Clear();
         }
 
@@ -2509,23 +2912,6 @@ namespace ArisStudio.ScreenEffect
                 default:
                     return null;
             }
-        }
-
-        private static bool IsHttpUrl(string path)
-        {
-            return !string.IsNullOrEmpty(path) &&
-                   (path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                    path.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-        }
-
-        private static string ToLocalFilePath(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return path;
-            if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                return Uri.TryCreate(path, UriKind.Absolute, out var uri) ? uri.LocalPath : path.Substring(7);
-            }
-            return path;
         }
 
         private static string BuildPath(string basePath, string relPath)

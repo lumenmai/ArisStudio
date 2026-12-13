@@ -1,17 +1,19 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Globalization;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
+using ArisStudio.Core;
 using ArisStudio.Sound;
+using ArisStudio.ScreenEffect;
 using RichText;
 using UnityEngine;
+using UiAsset = ArisStudio.ScreenEffect.EffectPng.Asset;
 using UnityEngine.UI;
 
 namespace ArisStudio
 {
-    public class TextArea : MonoBehaviour
+    public class TextArea : MonoBehaviour, ISnappableStageModule
     {
         public DebugConsole debugConsole;
         public MainControl mainControl;
@@ -25,13 +27,12 @@ namespace ArisStudio
         [Header("SelectButtonText")] public Text s1;
         public Text s21, s22, s31, s32, s33;
 
-        private string tmpContent;
+        private string tmpContent = string.Empty;
         private string rawContent;
-        private int tmpContentVisibleLength;
+        private PreparsedRichText currentPreparsed = PreparsedRichText.Empty;
+        private readonly StringBuilder revealBuilder = new StringBuilder(256);
         private bool hasCurrentSpeaker;
         private bool hasCurrentGroup;
-        private Dictionary<int, float> currentPauseMap = new Dictionary<int, float>();
-        private List<RubySpan> currentRubySpans = new List<RubySpan>();
 
         private int currentPos;
         private float timer;
@@ -39,42 +40,50 @@ namespace ArisStudio
         private bool typing;
         private float typingInterval = DefaultTypingInterval;
 
-        private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
-        private const string OfficialGradientResourceName = "Common_Gradient";
-        private const string OfficialNextArrowResourceName = "Common_Graph_Tail";
-        private const string OfficialAutoDecoResourceName = "Common_Btn_Normal_Y_S_Pt";
-        private const string OfficialAutoDecoObjectName = "OfficialAutoDeco";
+        private const string ScopeTextFont = "Text.Font";
+        private const string ScopeTextVisual = "Text.Visual";
+        internal const string JapaneseReferenceFontCommand = "jp-reference";
         private const string OfficialDialogueGradientObjectName = "OfficialDialogueGradientBg";
         private const string RubyContainerObjectName = "RubyOverlayContainer";
         private const string TypingIntervalPrefKey = "ArisStudio.TypingInterval";
         private const string FontNamePrefKey = "ArisStudio.FontName";
         private const string AutoSecondsPrefKey = "ArisStudio.AutoSeconds";
         private const float DefaultTypingInterval = 0.04f;
-        private const float LineIntervalTime = 0.20f;
+        private const float NewlineExtraDelay = 0.20f;
         private const float DefaultAutoSeconds = 1.5f;
         private const float MinAutoSeconds = 0.375f;
         private const float MaxAutoSeconds = 5.0f;
-        private const float BrBounceHalfPeriod = 0.60f;
-        private const float BrBounceOffsetY = -18.75f; // Official NextArrow -25px @ 1440p -> -18.75px @ 1080p
-        private const float OfficialLineWidth1080p = 1793f;
         private const float OfficialMinSideMargin1080p = 64f;
         private const float OfficialTextAreaHeight1080p = 271f;
         private const float OfficialTextTopHeight1080p = 181f;
-        private const float OfficialDialogueTotalHeight1080p = OfficialTextAreaHeight1080p + OfficialTextTopHeight1080p;
-        private const float OfficialNextArrowY1080p = 90f;
-        private const float OfficialTextLineAlpha = 0.412f;
+        // Official UIScenarioNew TextBg overflow crop: total height 497.25f with -44.625f bottom offset => 452.625f visible top.
+        private const float OfficialDialogueGradientHeight1080p = 497.25f;
+        private const float OfficialDialogueGradientOffsetY1080p = -44.625f;
+        private const float OfficialTextLineAlpha = 0.4118f;
+        private const float OfficialOutlineDistance = 2.25f; // Official 3px @ 1440p -> 2.25px @ 1080p
+        // Same-glyph baselines measured in the official 1920x1080 client, 11010/589–590.
+        private const float OfficialBodyLineStep1080p = 59.7f;
+        private const float BodyLineStepTolerance = 0.1f;
+        private const float BoxContentHeight = 224f;
+        private const int DefaultBoxFontSize = 44;
+        private static readonly Color OfficialTextLineColor = new Color(1f, 1f, 1f, OfficialTextLineAlpha);
         private static readonly Color OfficialDialogueBgColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.98f);
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
-        private static readonly Color OfficialNextArrowColor = new Color(90f / 255f, 239f / 255f, 1f, 1f);
-        private static readonly Vector2 OfficialNextArrowSize = new Vector2(34f, 21f);
-        private static readonly Color OfficialAutoDecoColor = new Color(1f, 1f, 1f, 0.35f);
+        // LOCKED: UIScenarioNew.prefab, FrontUI/Script/NextArrow/NextArrowIcon.
+        // Confirm geometry changes with the user and update LOCKED.md.
+        private const float LockedNextArrowContainerWidthNgui = 2960f; // Script/UIWidget.mWidth
+        private static readonly Vector2 LockedNextArrowOffsetNgui = new Vector2(1254f, 120f); // NextArrowIcon.m_LocalPosition, Script/UIWidget.mPivot=Bottom
+        private static readonly Vector2 LockedNextArrowSizeNgui = new Vector2(45f, 28f); // NextArrowIcon/UISprite.mWidth and mHeight
+        private const float LockedNextArrowBounceNgui = -25f; // NextArrow/TweenPosition.to.y, from.y=0
+        private const float LockedNextArrowHalfPeriod = 0.6f; // NextArrow/TweenPosition.duration, style=PingPong
+        private static readonly Color LockedNextArrowColor = new Color(90f / 255f, 239f / 255f, 1f, 1f); // NextArrowIcon/UISprite.mColor rounded to RGB #5AEFFF
 
         private Font activeFont;
-        private Font builtinRoundedFont;
-        private Font defaultDataFont;
-        private string loadedDataFontPath;
+        private Font fontBeforeJapaneseReference;
+        internal bool IsSettingScriptLanguage { get; private set; }
+        private readonly Dictionary<string, Font> osFontCache = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
         private bool isRestoring;
-        private bool hasSavedUserFont;
+        private Font userSelectedFont;
         private Slider autoSecondsSlider;
         private Text autoSecondsValueText;
         private Button resetTextDefaultsButton;
@@ -82,16 +91,19 @@ namespace ArisStudio
         private Banner cachedBanner;
         private Label cachedLabel;
         private End cachedEnd;
+        private SoundFactory cachedSoundFactory;
+        private RectTransform cachedParentCanvasRect;
+        private bool parentCanvasRectSearched;
         private bool isFramelessMode;
-        private int boxBaseFontSize = 44;
+        private int boxBaseFontSize = DefaultBoxFontSize;
+        private readonly TextGenerator bodyLineStepGenerator = new TextGenerator();
         private UnityEngine.UI.Image textAreaBgImage;
         private UnityEngine.UI.Image textTopBgImage;
         private UnityEngine.UI.Image dialogueGradientBgImage;
         private UnityEngine.UI.Image textLineImage;
         private Texture2D officialGradientTexture;
         private Sprite officialGradientSprite;
-        private Sprite officialNextArrowSprite;
-        private Sprite officialAutoDecoSprite;
+        private EffectPng gradient;
         private Outline8Effect tContentOutline8;
         private Outline8Effect tNameOutline8;
         private Outline8Effect tGroupOutline8;
@@ -100,7 +112,7 @@ namespace ArisStudio
         private readonly List<Text> rubyPool = new List<Text>();
         private RectTransform brRectTransform;
         private Vector2 brBaseAnchoredPos;
-        private bool hasBrBasePos;
+        private float brBounceOffsetY;
         private float brBounceElapsed;
         private int lastLayoutScreenWidth;
         private int lastLayoutScreenHeight;
@@ -108,22 +120,58 @@ namespace ArisStudio
         private Rect lastLayoutSafeArea;
 
         public Font ActiveFont => activeFont;
+        internal Font ActiveJapaneseBoldFace => IsJapaneseReferenceFontActive ? RuntimeFontResolver.JapaneseBold : null;
+        internal Font UiFont => userSelectedFont != null ? userSelectedFont
+            : RuntimeFontResolver.Default != null ? RuntimeFontResolver.Default : defaultFont;
         public float TypingInterval => typingInterval;
         public float AutoSeconds { get; private set; } = DefaultAutoSeconds;
+        public float CurrentAutoSeconds => AutoSeconds;
+        public bool HasActiveTransition => typing;
+
+        public void SnapActiveTransitionsToEnd()
+        {
+            if (typing)
+            {
+                PlayAllText();
+            }
+        }
+
+        public void SetAutoSecondsFromScript(float seconds)
+        {
+            var clamped = Mathf.Clamp(seconds, 0.05f, 15f);
+            AutoSeconds = clamped;
+
+            if (autoSecondsSlider != null)
+            {
+                autoSecondsSlider.SetValueWithoutNotify(Mathf.Clamp(clamped, autoSecondsSlider.minValue, autoSecondsSlider.maxValue));
+            }
+
+            if (autoSecondsValueText != null)
+            {
+                autoSecondsValueText.text = FormatAutoSeconds(clamped);
+            }
+        }
+
+        public void SetTypingIntervalForExport(float seconds)
+        {
+            var clamped = Mathf.Clamp(seconds, 0f, 0.1f);
+            typingInterval = clamped;
+
+            if (sSlider != null)
+            {
+                sSlider.SetValueWithoutNotify(Mathf.Round(clamped * 100f));
+            }
+
+            if (tSlider != null)
+            {
+                tSlider.text = $"{clamped:F2} s";
+            }
+        }
 
         public event Action<float> OnAutoSecondsChanged;
         public event Action<string, string, string> OnDialogueDisplayed;
         public event Action<Font> OnFontChanged;
-
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-        private const uint FR_PRIVATE = 0x10;
-
-        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern int AddFontResourceExW(string lpszFilename, uint fl, IntPtr pdv);
-
-        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool RemoveFontResourceExW(string lpFileName, uint fl, IntPtr pdv);
-#endif
+        internal event Action<Font> OnUiFontChanged;
 
         private void Awake()
         {
@@ -140,16 +188,19 @@ namespace ArisStudio
                     AutoSeconds = Mathf.Clamp(PlayerPrefs.GetFloat(AutoSecondsPrefKey), MinAutoSeconds, MaxAutoSeconds);
                 }
 
-                EnsureBuiltinRoundedFont();
-                if (builtinRoundedFont != null)
+                RuntimeFontResolver.Reload();
+                var initialFont = ApplyChineseReferenceToScene();
+                if (initialFont != null)
                 {
-                    defaultFont = builtinRoundedFont;
-                    SetFont(builtinRoundedFont);
+                    defaultFont = initialFont;
+                    SetFont(initialFont);
                 }
                 else
                 {
                     activeFont = defaultFont;
                 }
+                gradient = new EffectPng(UiAsset.Common_Gradient);
+                SetGradientDataPath(mainControl.EffectDataRoot);
                 ApplyBlueArchiveDialogueStyle();
             }
             finally
@@ -158,47 +209,146 @@ namespace ArisStudio
             }
         }
 
-        private void EnsureBuiltinRoundedFont()
+        // A logical bold style uses the real Chinese bold face. Preserve that style
+        // when a font is later switched back to an OS or Japanese font.
+        internal static FontStyle GetSemanticFontStyle(Text label)
         {
-            if (builtinRoundedFont == null)
+            if (RuntimeFontResolver.ChineseBold != null && label.font == RuntimeFontResolver.ChineseBold)
             {
-                builtinRoundedFont = Resources.Load<Font>(BuiltinRoundedFontResourceName);
+                return label.fontStyle == FontStyle.Italic || label.fontStyle == FontStyle.BoldAndItalic
+                    ? FontStyle.BoldAndItalic : FontStyle.Bold;
             }
+            return label.fontStyle;
         }
 
-        private Font GetDefaultFallbackFont()
+        internal static void ApplyFont(Text label, Font font, FontStyle? style = null)
         {
-            EnsureBuiltinRoundedFont();
-            return builtinRoundedFont != null ? builtinRoundedFont : defaultFont;
+            if (label == null) return;
+            var semanticStyle = style ?? GetSemanticFontStyle(label);
+            if (font == null)
+            {
+                label.fontStyle = semanticStyle;
+                return;
+            }
+            if (RuntimeFontResolver.ChineseRegular != null &&
+                (font == RuntimeFontResolver.ChineseRegular || font == RuntimeFontResolver.ChineseBold))
+            {
+                var bold = semanticStyle == FontStyle.Bold || semanticStyle == FontStyle.BoldAndItalic;
+                label.font = bold ? RuntimeFontResolver.ChineseBold : RuntimeFontResolver.ChineseRegular;
+                label.fontStyle = semanticStyle == FontStyle.Italic || semanticStyle == FontStyle.BoldAndItalic
+                    ? FontStyle.Italic : FontStyle.Normal;
+                return;
+            }
+            label.font = font;
+            label.fontStyle = semanticStyle;
+        }
+
+        internal static float ResolveRubyY(Text rubyText, Text bodyText, TextGenerator bodyGenerator,
+            UICharInfo start, UICharInfo end, int bodySize, float existingY)
+        {
+            if (RuntimeFontResolver.ChineseRegular == null ||
+                (bodyText.font != RuntimeFontResolver.ChineseRegular && bodyText.font != RuntimeFontResolver.ChineseBold))
+            {
+                return existingY;
+            }
+
+            var bodyPpu = bodyText.pixelsPerUnit;
+            var rubyPpu = rubyText.pixelsPerUnit;
+            if (bodyPpu <= 0f || rubyPpu <= 0f) return existingY;
+
+            var bodySizePixels = bodySize * bodyPpu;
+            var left = start.cursorPos.x;
+            var rowY = start.cursorPos.y;
+            // A wrapped annotation stays with the first glyph, just as its horizontal anchor does.
+            var last = Mathf.Abs(rowY - end.cursorPos.y) > bodySizePixels * 0.5f ? start : end;
+            var right = last.cursorPos.x + last.charWidth;
+            var top = float.NegativeInfinity;
+            var bodyVertices = bodyGenerator.verts;
+            for (var i = 0; i + 3 < bodyVertices.Count; i += 4)
+            {
+                var first = bodyVertices[i].position;
+                var opposite = bodyVertices[i + 2].position;
+                if (first.x == opposite.x || first.y == opposite.y) continue;
+                var center = (first.x + opposite.x) * 0.5f;
+                var glyphTop = Mathf.Max(first.y, opposite.y);
+                // The generator indexes cursor positions by raw character but emits quads only
+                // for rendered glyphs. Match their geometry so rich text and spaces do not shift indices.
+                if (center >= left && center <= right &&
+                    glyphTop >= rowY - bodySizePixels && glyphTop <= rowY + bodySizePixels * 0.5f)
+                {
+                    top = Mathf.Max(top, glyphTop);
+                }
+            }
+
+            var rubyGenerator = rubyText.cachedTextGenerator;
+            var rubySettings = rubyText.GetGenerationSettings(rubyText.rectTransform.rect.size);
+            if (!rubyGenerator.Populate(rubyText.text, rubySettings)) return existingY;
+            var bottom = float.PositiveInfinity;
+            var rubyVertices = rubyGenerator.verts;
+            for (var i = 0; i + 3 < rubyVertices.Count; i += 4)
+            {
+                var first = rubyVertices[i].position;
+                var opposite = rubyVertices[i + 2].position;
+                if (first.x == opposite.x || first.y == opposite.y) continue;
+                bottom = Mathf.Min(bottom, Mathf.Min(first.y, opposite.y));
+            }
+            if (float.IsPositiveInfinity(bottom)) return existingY;
+
+            var inkTop = float.IsNegativeInfinity(top) ? rowY : top;
+            var gap = Mathf.Max(4f, bodySize * 0.075f);
+            return inkTop / bodyPpu + gap - bottom / rubyPpu;
+        }
+
+        internal static string ApplyFontForContent(Text label, Font font, string text, FontStyle style)
+        {
+            // UGUI can use the real face when one bold span covers the whole label.
+            // Leave mixed spans in the markup so their relative emphasis still renders.
+            if (font == RuntimeFontResolver.ChineseRegular && RuntimeFontResolver.ChineseRegular != null && !string.IsNullOrEmpty(text))
+            {
+                var start = 0;
+                while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
+                var end = text.Length;
+                while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+                if (end - start > 7 &&
+                    string.Compare(text, start, "<b>", 0, 3, StringComparison.OrdinalIgnoreCase) == 0 &&
+                    text.IndexOf("</b>", start + 3, StringComparison.OrdinalIgnoreCase) == end - 4 &&
+                    text.IndexOf("<b>", start + 3, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    var boldStyle = style == FontStyle.Italic || style == FontStyle.BoldAndItalic
+                        ? FontStyle.BoldAndItalic : FontStyle.Bold;
+                    ApplyFont(label, font, boldStyle);
+                    return text.Remove(end - 4, 4).Remove(start, 3);
+                }
+            }
+            ApplyFont(label, font, style);
+            return text;
+        }
+
+        internal static PreparsedRichText ApplyFontForContent(Text label, Font font, PreparsedRichText text)
+        {
+            var renderedText = ApplyFontForContent(label, font, text.ProcessedText, FontStyle.Normal);
+            return renderedText == text.ProcessedText
+                ? text
+                : PreparsedRichText.FromProcessed(renderedText, text.PauseMap, text.RubySpans);
         }
 
         private void OnDestroy()
         {
-            if (officialGradientSprite != null)
-            {
-                Destroy(officialGradientSprite);
-                officialGradientSprite = null;
-            }
+            ((IDisposable)bodyLineStepGenerator).Dispose();
+            officialGradientSprite = null;
+            officialGradientTexture = null;
+            gradient?.Dispose();
+            osFontCache.Clear();
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeTextVisual);
+            RuntimeAssetRegistry.Shared.ClearScope(ScopeTextFont);
 
-            if (officialGradientTexture != null)
-            {
-                Destroy(officialGradientTexture);
-                officialGradientTexture = null;
-            }
+            RuntimeFontResolver.Release();
+        }
 
-            if (officialNextArrowSprite != null)
-            {
-                Destroy(officialNextArrowSprite);
-                officialNextArrowSprite = null;
-            }
-
-            if (officialAutoDecoSprite != null)
-            {
-                Destroy(officialAutoDecoSprite);
-                officialAutoDecoSprite = null;
-            }
-
-            UnloadDataFont(false);
+        private void OnTransformParentChanged()
+        {
+            cachedParentCanvasRect = null;
+            parentCanvasRectSearched = false;
         }
 
         private void ApplyBlueArchiveDialogueStyle()
@@ -214,51 +364,57 @@ namespace ArisStudio
 
             if (tName != null)
             {
-                tName.fontSize = 64;
-                tName.fontStyle = FontStyle.Bold;
+                tName.fontSize = 65; // Official 86 x 0.75, rounded to the nearest UGUI size.
+                ApplyFont(tName, tName.font, FontStyle.Bold);
+                TextTrackingEffect.Apply(tName, 0.75f);
+                tName.alignment = TextAnchor.MiddleLeft;
                 tName.verticalOverflow = VerticalWrapMode.Overflow;
                 var nameRect = tName.rectTransform;
                 if (nameRect != null)
                 {
-                    nameRect.anchoredPosition = new Vector2(4f, 6f);
-                    nameRect.sizeDelta = new Vector2(nameRect.sizeDelta.x, 108f);
+                    nameRect.anchorMin = new Vector2(0f, 1f);
+                    nameRect.anchorMax = new Vector2(0f, 1f);
+                    nameRect.pivot = new Vector2(0f, 0.5f);
+                    nameRect.sizeDelta = new Vector2(nameRect.sizeDelta.x, 96f);
                 }
 
                 DisableLegacyOutlines(tName.gameObject);
-                tNameOutline8 = EnsureOutline8(tName.gameObject, OfficialStrokeColor, 2.25f);
+                tNameOutline8 = EnsureOutline8(tName.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
             }
             if (tGroup != null)
             {
-                tGroup.fontSize = 45;
-                tGroup.fontStyle = FontStyle.Bold;
+                tGroup.fontSize = 47; // Official 62 x 0.75.
+                ApplyFont(tGroup, tGroup.font, FontStyle.Bold);
+                tGroup.alignment = TextAnchor.MiddleLeft;
                 tGroup.verticalOverflow = VerticalWrapMode.Overflow;
-                tGroup.color = new Color(124f / 255f, 209f / 255f, 1f, 1f);
+                tGroup.color = new Color(124f / 255f, 208f / 255f, 1f, 1f);
                 var groupRect = tGroup.rectTransform;
                 if (groupRect != null)
                 {
-                    groupRect.anchoredPosition = new Vector2(20f, 4f);
+                    groupRect.anchorMin = new Vector2(1f, 0.5f);
+                    groupRect.anchorMax = new Vector2(1f, 0.5f);
+                    groupRect.pivot = new Vector2(0f, 0.5f);
                     groupRect.sizeDelta = new Vector2(groupRect.sizeDelta.x, 86f);
                 }
 
                 DisableLegacyOutlines(tGroup.gameObject);
-                tGroupOutline8 = EnsureOutline8(tGroup.gameObject, OfficialStrokeColor, 2.0f);
+                tGroupOutline8 = EnsureOutline8(tGroup.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
             }
             if (tContent != null)
             {
                 tContent.fontSize = boxBaseFontSize;
-                tContent.resizeTextForBestFit = true;
+                tContent.resizeTextForBestFit = false;
                 tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
                 tContent.resizeTextMaxSize = boxBaseFontSize;
-                tContent.lineSpacing = 1.24f;
                 var contentRect = tContent.rectTransform;
                 if (contentRect != null)
                 {
                     contentRect.anchoredPosition = new Vector2(8f, -28f);
-                    contentRect.sizeDelta = new Vector2(-12f, 224f);
+                    contentRect.sizeDelta = new Vector2(-12f, BoxContentHeight);
                 }
 
                 DisableLegacyOutlines(tContent.gameObject);
-                tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, 2.0f);
+                tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
 
                 tContentShadow = FindNonOutlineShadow(tContent.gameObject) ?? tContent.gameObject.AddComponent<Shadow>();
                 tContentShadow.enabled = false;
@@ -267,7 +423,6 @@ namespace ArisStudio
 
             if (br != null)
             {
-                br.transform.localScale = Vector3.one;
                 var brAnimator = br.GetComponent<Animator>();
                 if (brAnimator != null)
                 {
@@ -275,22 +430,13 @@ namespace ArisStudio
                 }
 
                 brRectTransform = br.GetComponent<RectTransform>();
-                if (brRectTransform != null)
-                {
-                    brRectTransform.sizeDelta = OfficialNextArrowSize;
-                }
 
                 var brImage = br.GetComponent<UnityEngine.UI.Image>();
                 if (brImage != null)
                 {
-                    EnsureOfficialNextArrowSprite();
-                    if (officialNextArrowSprite != null)
-                    {
-                        brImage.sprite = officialNextArrowSprite;
-                        brImage.type = UnityEngine.UI.Image.Type.Simple;
-                    }
-
-                    brImage.color = OfficialNextArrowColor;
+                    mainControl.UiImages.Bind(brImage, UiAsset.Common_Graph_Tail);
+                    brImage.type = UnityEngine.UI.Image.Type.Simple;
+                    brImage.color = LockedNextArrowColor;
                 }
             }
 
@@ -314,12 +460,9 @@ namespace ArisStudio
             textLineImage = dividerImage;
             if (textLineImage != null)
             {
-                var dividerColor = textLineImage.color;
-                dividerColor.a = OfficialTextLineAlpha;
-                textLineImage.color = dividerColor;
+                textLineImage.color = OfficialTextLineColor;
             }
 
-            ApplyOfficialAutoSelectDeco();
             ApplyOfficialLayoutForViewport(true);
 
             if (sSlider != null)
@@ -354,8 +497,8 @@ namespace ArisStudio
             rt.anchorMin = new Vector2(0f, 0f);
             rt.anchorMax = new Vector2(1f, 0f);
             rt.pivot = new Vector2(0.5f, 0f);
-            rt.anchoredPosition = Vector2.zero;
-            rt.sizeDelta = new Vector2(0f, OfficialDialogueTotalHeight1080p);
+            rt.anchoredPosition = new Vector2(0f, OfficialDialogueGradientOffsetY1080p);
+            rt.sizeDelta = new Vector2(0f, OfficialDialogueGradientHeight1080p);
             rt.localScale = Vector3.one;
 
             dialogueGradientBgImage = bgGo.GetComponent<UnityEngine.UI.Image>();
@@ -376,6 +519,116 @@ namespace ArisStudio
             if (textTopBgImage != null)
             {
                 textTopBgImage.enabled = false;
+            }
+        }
+
+        private void ApplyBoxLineSpacing()
+        {
+            if (tContent == null || tContent.font == null || isFramelessMode) return;
+
+            var targetStep = OfficialBodyLineStep1080p + (tContent.fontSize - DefaultBoxFontSize);
+            var scaleY = CalibrateLineStep(tContent, bodyLineStepGenerator, targetStep, out var calibratedSteps);
+            // Scale the boxed text and its ruby children around their top pivot. Compensate the
+            // rect height so the scale correction does not change the visible bounds.
+            var rect = tContent.rectTransform;
+            var scale = rect.localScale;
+            scale.y = scaleY;
+            rect.localScale = scale;
+            rect.sizeDelta = new Vector2(rect.sizeDelta.x, BoxContentHeight / scaleY);
+
+            if (MaxBodyLineStepError(calibratedSteps, targetStep) > BodyLineStepTolerance)
+            {
+                Debug.LogWarning(FormattableString.Invariant(
+                    $"Body line step calibration did not converge: target {targetStep:0.0}, closest steps {calibratedSteps.x:0.00}/{calibratedSteps.y:0.00} (size {tContent.fontSize}, font {tContent.font.name})."), this);
+            }
+        }
+
+        internal static float CalibrateLineStep(Text text, TextGenerator generator, float targetStep, out Vector2 calibratedSteps)
+        {
+            var bestSpacing = text.lineSpacing;
+            var bestStep = Vector2.zero;
+            var bestError = float.PositiveInfinity;
+            var lower = 0f;
+            var upper = 8f;
+            var spacing = 1f;
+
+            const int maxCalibrationIterations = 16;
+            for (var iteration = 0; iteration < maxCalibrationIterations; iteration++)
+            {
+                text.lineSpacing = spacing;
+                if (!TryMeasureLineSteps(text, generator, out var steps)) break;
+
+                var error = MaxBodyLineStepError(steps, targetStep);
+                if (error < bestError)
+                {
+                    bestSpacing = spacing;
+                    bestStep = steps;
+                    bestError = error;
+                }
+
+                if (error <= BodyLineStepTolerance) break;
+
+                if (steps.x + steps.y < 2f * targetStep) lower = spacing;
+                else upper = spacing;
+                spacing = (lower + upper) * 0.5f;
+            }
+
+            text.lineSpacing = bestSpacing;
+            // UGUI can quantize glyph positions to whole pixels. Return the correction for the caller's rect.
+            var meanStep = (bestStep.x + bestStep.y) * 0.5f;
+            var scaleY = bestError > BodyLineStepTolerance && meanStep > 0f ? targetStep / meanStep : 1f;
+            calibratedSteps = bestStep * scaleY;
+            return scaleY;
+        }
+
+        private static bool TryMeasureLineSteps(Text text, TextGenerator generator, out Vector2 steps)
+        {
+            steps = Vector2.zero;
+            var settings = text.GetGenerationSettings(text.rectTransform.rect.size);
+            // The probe needs three glyphs even if the displayed text is short or too tall for the box.
+            settings.horizontalOverflow = HorizontalWrapMode.Overflow;
+            settings.verticalOverflow = VerticalWrapMode.Overflow;
+            if (settings.scaleFactor <= 0f || !generator.Populate("H\nH\nH", settings)) return false;
+
+            var vertices = generator.verts;
+            var glyphCount = 0;
+            var previousY = 0f;
+            for (var i = 0; i + 3 < vertices.Count; i += 4)
+            {
+                var first = vertices[i].position;
+                var opposite = vertices[i + 2].position;
+                if (first.x == opposite.x || first.y == opposite.y) continue;
+
+                // Identical glyphs have the same distance from the bottom of the quad to the baseline.
+                var y = Mathf.Min(first.y, opposite.y) / settings.scaleFactor;
+                if (glyphCount > 0) steps[glyphCount - 1] = previousY - y;
+                previousY = y;
+                if (++glyphCount == 3) return true;
+            }
+
+            return false;
+        }
+
+        private static float MaxBodyLineStepError(Vector2 steps, float expected)
+        {
+            return Mathf.Max(Mathf.Abs(steps.x - expected), Mathf.Abs(steps.y - expected));
+        }
+
+        private void ValidateLockedBodyLineStep()
+        {
+            if (tContent == null || tContent.font == null || isFramelessMode) return;
+
+            // Independent live-client reference, with a one-pixel delta per size override.
+            var expectedStep = 59.7f + (tContent.fontSize - 44);
+            var measured = TryMeasureLineSteps(tContent, bodyLineStepGenerator, out var steps);
+            var rect = tContent.rectTransform;
+            var scaleY = transform.InverseTransformVector(rect.TransformVector(Vector3.up)).y;
+            var actualSteps = steps * scaleY;
+            if (!measured || MaxBodyLineStepError(actualSteps, expectedStep) > BodyLineStepTolerance)
+            {
+                var actual = measured ? FormattableString.Invariant($"{actualSteps.x:0.00}/{actualSteps.y:0.00}") : "unavailable";
+                Debug.LogError(FormattableString.Invariant(
+                    $"Body line step deviates from locked official value: expected {expectedStep:0.0}, actual {actual} (size {tContent.fontSize}, font {tContent.font.name})."), this);
             }
         }
 
@@ -424,14 +677,19 @@ namespace ArisStudio
 
         private float GetParentCanvasWidth()
         {
-            var parentCanvas = GetComponentInParent<Canvas>();
-            if (parentCanvas != null)
+            if (cachedParentCanvasRect == null && !parentCanvasRectSearched)
             {
-                var canvasRect = parentCanvas.GetComponent<RectTransform>();
-                if (canvasRect != null && canvasRect.rect.width > 1f)
+                parentCanvasRectSearched = true;
+                var parentCanvas = GetComponentInParent<Canvas>();
+                if (parentCanvas != null)
                 {
-                    return canvasRect.rect.width;
+                    cachedParentCanvasRect = parentCanvas.GetComponent<RectTransform>();
                 }
+            }
+
+            if (cachedParentCanvasRect != null && cachedParentCanvasRect.rect.width > 1f)
+            {
+                return cachedParentCanvasRect.rect.width;
             }
 
             var parentRect = transform.parent as RectTransform;
@@ -463,7 +721,6 @@ namespace ArisStudio
             lastLayoutScreenHeight = screenH;
             lastLayoutCanvasWidth = canvasWidth;
             lastLayoutSafeArea = safeArea;
-
             GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
             var availableWidth = Mathf.Max(320f, canvasWidth - safeLeftInset - safeRightInset);
             var centerOffsetX = (safeLeftInset - safeRightInset) * 0.5f;
@@ -484,8 +741,8 @@ namespace ArisStudio
                 gradRect.anchorMin = new Vector2(0f, 0f);
                 gradRect.anchorMax = new Vector2(1f, 0f);
                 gradRect.pivot = new Vector2(0.5f, 0f);
-                gradRect.anchoredPosition = Vector2.zero;
-                gradRect.sizeDelta = new Vector2(0f, OfficialDialogueTotalHeight1080p);
+                gradRect.anchoredPosition = new Vector2(0f, OfficialDialogueGradientOffsetY1080p);
+                gradRect.sizeDelta = new Vector2(0f, OfficialDialogueGradientHeight1080p);
             }
 
             var textTopTransform = transform.Find("TextTop");
@@ -499,8 +756,10 @@ namespace ArisStudio
                 textTopRect.sizeDelta = new Vector2(0f, OfficialTextTopHeight1080p);
             }
 
+            var canvasHeight = cachedParentCanvasRect != null ? cachedParentCanvasRect.rect.height : screenH;
+            float fit = Mathf.Min(availableWidth / 2960f, canvasHeight / 1440f);
             var lineWidth = Mathf.Clamp(
-                OfficialLineWidth1080p,
+                2391f * fit,
                 320f,
                 Mathf.Max(320f, availableWidth - OfficialMinSideMargin1080p * 2f));
 
@@ -512,51 +771,99 @@ namespace ArisStudio
                 textLineRect.anchorMin = new Vector2(0.5f, 0f);
                 textLineRect.anchorMax = new Vector2(0.5f, 0f);
                 textLineRect.pivot = new Vector2(0.5f, 0f);
-                textLineRect.anchoredPosition = new Vector2(centerOffsetX, 0f);
-                textLineRect.sizeDelta = new Vector2(lineWidth, 3f);
-            }
-
-            // Apply horizontal safe area inset to top-right Menu as well (0 offset on desktop displays).
-            if (transform.parent != null)
-            {
-                var menuTr = transform.parent.Find("Menu");
-                var menuRect = menuTr != null ? menuTr.GetComponent<RectTransform>() : null;
-                if (menuRect != null)
+                // Both label anchors in the prefab share this bottom-centered Script coordinate system.
+                float lineBottom = (361f - 2f) * fit;
+                textLineRect.anchoredPosition = new Vector2(centerOffsetX, lineBottom - OfficialTextAreaHeight1080p);
+                textLineRect.sizeDelta = new Vector2(lineWidth, 4f * fit);
+                if (tName != null && tGroup != null)
                 {
-                    menuRect.anchorMin = new Vector2(1f, 1f);
-                    menuRect.anchorMax = new Vector2(1f, 1f);
-                    menuRect.pivot = new Vector2(1f, 1f);
-                    menuRect.anchoredPosition = new Vector2(-27f - safeRightInset, -15f);
+                    bool jp = IsJapaneseReferenceFontActive;
+                    float nameScale = SetLabelEm(tName, jp ? 86f * .95f * fit : 65f);
+                    TextTrackingEffect.Apply(tName, jp ? .95f * fit / nameScale : .75f);
+                    // MiddleLeft in UGUI puts the JP baseline about 0.06 em below NGUI.
+                    // Move the text inside its rect while keeping the prefab anchor as its pivot.
+                    var nameRect = tName.rectTransform;
+                    nameRect.pivot = new Vector2(0, .5f - (jp ? .05f * tName.fontSize / Mathf.Max(1, nameRect.rect.height) : 0));
+                    nameRect.anchoredPosition = new Vector2(lineWidth * .5f - 1190f * fit,
+                        (425.9f - 363f) * fit);
+                    SetLabelEm(tGroup, jp ? 62f * .95f * fit * 1.00080013f : 47f, nameScale);
+                    var groupRect = tGroup.rectTransform;
+                    groupRect.anchorMin = groupRect.anchorMax = new Vector2(1, nameRect.pivot.y);
+                    groupRect.pivot = new Vector2(0, .5f - (jp ? .06f * tGroup.fontSize / Mathf.Max(1, groupRect.rect.height) : 0));
+                    groupRect.anchoredPosition = new Vector2(25, -8) * (fit / nameScale);
                 }
             }
 
-            if (br != null)
-            {
-                if (brRectTransform == null)
-                {
-                    brRectTransform = br.GetComponent<RectTransform>();
-                }
-                if (brRectTransform != null)
-                {
-                    brRectTransform.anchorMin = new Vector2(0.5f, 0f);
-                    brRectTransform.anchorMax = new Vector2(0.5f, 0f);
-                    brRectTransform.pivot = new Vector2(0.5f, 0.5f);
-                    brRectTransform.sizeDelta = OfficialNextArrowSize;
-                    brRectTransform.localScale = Vector3.one;
-                    brBaseAnchoredPos = new Vector2(
-                        Mathf.Min(centerOffsetX + lineWidth * 0.5f + 44f, canvasWidth * 0.5f - safeRightInset - 20f),
-                        OfficialNextArrowY1080p);
-                    hasBrBasePos = true;
-                    if (!br.activeInHierarchy)
-                    {
-                        brRectTransform.anchoredPosition = brBaseAnchoredPos;
-                    }
-                }
-            }
+            ApplyLockedNextArrowPlacement(rootRect);
+            ApplyBoxLineSpacing();
 
-            if (currentRubySpans.Count > 0 && gameObject.activeInHierarchy)
+            if (currentPreparsed.RubySpans.Count > 0 && gameObject.activeInHierarchy)
             {
                 UpdateRubyOverlays(typing ? currentPos : int.MaxValue);
+            }
+
+            ValidateLockedNextArrowPlacement(rootRect);
+            ValidateLockedBodyLineStep();
+        }
+
+        // Legacy Text rasterizes at integer sizes. Preserve the fractional em in the transform.
+        internal static float SetLabelEm(Text label, float em, float parentScale = 1f)
+        {
+            label.fontSize = Mathf.Max(1, Mathf.RoundToInt(em));
+            float scale = em / label.fontSize;
+            label.rectTransform.localScale = Vector3.one * (scale / parentScale);
+            return scale;
+        }
+
+        private void ApplyLockedNextArrowPlacement(RectTransform dialogueRect)
+        {
+            if (brRectTransform == null || dialogueRect == null || dialogueRect.rect.width <= 1f) return;
+
+            var scale = dialogueRect.rect.width / LockedNextArrowContainerWidthNgui;
+            var bottomCenter = new Vector2(0.5f, 0f);
+            brRectTransform.anchorMin = bottomCenter;
+            brRectTransform.anchorMax = bottomCenter;
+            brRectTransform.pivot = new Vector2(0.5f, 0.5f);
+            brRectTransform.localScale = Vector3.one;
+            brRectTransform.sizeDelta = LockedNextArrowSizeNgui * scale;
+            brBaseAnchoredPos = LockedNextArrowOffsetNgui * scale;
+            brBounceOffsetY = LockedNextArrowBounceNgui * scale;
+            brRectTransform.anchoredPosition = brBaseAnchoredPos;
+        }
+
+        private void ValidateLockedNextArrowPlacement(RectTransform dialogueRect)
+        {
+            if (brRectTransform == null || dialogueRect == null || dialogueRect.rect.width <= 1f) return;
+
+            // LOCKED: independent 1920×1080 measurements from ui_geometry/NEXT_ARROW.md.
+            // Keep these independent of the placement constants so a change to those constants can fail this check.
+            var expectedOffset = new Vector2(813.4054f, 77.8378f);
+            var expectedSize = new Vector2(29.1892f, 18.1622f);
+            const float expectedBounce = -16.2162f;
+            const float positionAndSizeTolerance = 0.5f;
+            const float bounceTolerance = 0.1f;
+
+            var container = dialogueRect.rect;
+            var referenceScale = 1920f / container.width;
+            var arrow = brRectTransform.rect;
+            var center = (Vector2)dialogueRect.InverseTransformPoint(brRectTransform.TransformPoint(arrow.center));
+            var bottomCenter = new Vector2(container.center.x, container.yMin);
+            var actualOffset = (center - bottomCenter) * referenceScale;
+            var localWidth = dialogueRect.InverseTransformVector(brRectTransform.TransformVector(Vector3.right * arrow.width));
+            var localHeight = dialogueRect.InverseTransformVector(brRectTransform.TransformVector(Vector3.up * arrow.height));
+            var actualSize = new Vector2(localWidth.magnitude, localHeight.magnitude) * referenceScale;
+            var actualBounce = brBounceOffsetY * referenceScale;
+
+            if (Mathf.Abs(actualOffset.x - expectedOffset.x) > positionAndSizeTolerance ||
+                Mathf.Abs(actualOffset.y - expectedOffset.y) > positionAndSizeTolerance ||
+                Mathf.Abs(actualSize.x - expectedSize.x) > positionAndSizeTolerance ||
+                Mathf.Abs(actualSize.y - expectedSize.y) > positionAndSizeTolerance ||
+                Mathf.Abs(actualBounce - expectedBounce) > bounceTolerance)
+            {
+                Debug.LogError(
+                    $"NextArrow placement deviates from locked official value: expected offset {expectedOffset:F2}, " +
+                    $"size {expectedSize:F2}, bounce {expectedBounce:F2}; actual offset {actualOffset:F2}, " +
+                    $"size {actualSize:F2}, bounce {actualBounce:F2} (1920×1080 reference px).", this);
             }
         }
 
@@ -564,23 +871,37 @@ namespace ArisStudio
         {
             if (officialGradientSprite != null) return;
 
-            var src = Resources.Load<Texture2D>(OfficialGradientResourceName);
-            if (src == null) return;
+            const int gradientHeight = 256;
+            var verticalPixels = new Color[gradientHeight];
 
-            var row = ReadHorizontalGradientRow(src);
-            if (row == null || row.Length == 0) return;
-
-            var height = row.Length;
-            var solidAtLeft = row[0].a >= row[height - 1].a;
-            var verticalPixels = new Color[height];
-            for (var y = 0; y < height; y++)
+            var src = gradient?.Texture;
+            if (src != null && src.isReadable && src.width > 1 && src.height > 0)
             {
-                // Unity Texture2D y=0 is bottom (adjacent to TextArea), y=height-1 is top (fades to transparent).
-                var srcIndex = solidAtLeft ? y : (height - 1 - y);
-                verticalPixels[y] = new Color(1f, 1f, 1f, row[srcIndex].a);
+                var row = src.GetPixels(0, src.height / 2, src.width, 1);
+                var solidAtLeft = row[0].a >= row[row.Length - 1].a;
+                for (var y = 0; y < gradientHeight; y++)
+                {
+                    var t = (float)y / (gradientHeight - 1);
+                    var fIdx = (solidAtLeft ? t : 1f - t) * (row.Length - 1);
+                    var idx0 = Mathf.Clamp(Mathf.FloorToInt(fIdx), 0, row.Length - 1);
+                    var idx1 = Mathf.Clamp(idx0 + 1, 0, row.Length - 1);
+                    var frac = fIdx - idx0;
+                    var alpha = Mathf.Lerp(row[idx0].a, row[idx1].a, frac);
+                    verticalPixels[y] = new Color(1f, 1f, 1f, alpha);
+                }
+            }
+            else
+            {
+                // Keep the text area dark and ease into full transparency at the top.
+                for (var y = 0; y < gradientHeight; y++)
+                {
+                    var t = (float)y / (gradientHeight - 1);
+                    var alpha = Mathf.SmoothStep(1f, 0f, t * t);
+                    verticalPixels[y] = new Color(1f, 1f, 1f, alpha);
+                }
             }
 
-            officialGradientTexture = new Texture2D(1, height, TextureFormat.RGBA32, false)
+            officialGradientTexture = new Texture2D(1, gradientHeight, TextureFormat.RGBA32, false)
             {
                 name = "OfficialTextTopVerticalGradient",
                 wrapMode = TextureWrapMode.Clamp,
@@ -591,113 +912,29 @@ namespace ArisStudio
 
             officialGradientSprite = Sprite.Create(
                 officialGradientTexture,
-                new Rect(0f, 0f, 1f, height),
+                new Rect(0f, 0f, 1f, gradientHeight),
                 new Vector2(0.5f, 0.5f),
                 100f,
                 0u,
                 SpriteMeshType.FullRect);
+
+            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeTextVisual, "GradientTexture", officialGradientTexture);
+            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeTextVisual, "GradientSprite", officialGradientSprite);
         }
 
-        private static Color[] ReadHorizontalGradientRow(Texture2D src)
+        internal void SetGradientDataPath(string root)
         {
-            if (src == null || src.width <= 0 || src.height <= 0) return null;
-
-            var midY = src.height / 2;
-            if (src.isReadable)
-            {
-                return src.GetPixels(0, midY, src.width, 1);
-            }
-
-            // Default-imported Resources textures are non-readable; blit once through a temporary RenderTexture.
-            var previousRt = RenderTexture.active;
-            var tempRt = RenderTexture.GetTemporary(
-                src.width,
-                src.height,
-                0,
-                RenderTextureFormat.ARGB32,
-                RenderTextureReadWrite.Default);
-            Texture2D readableCopy = null;
-            try
-            {
-                Graphics.Blit(src, tempRt);
-                RenderTexture.active = tempRt;
-                readableCopy = new Texture2D(src.width, src.height, TextureFormat.RGBA32, false);
-                readableCopy.ReadPixels(new Rect(0f, 0f, src.width, src.height), 0, 0);
-                readableCopy.Apply(false, false);
-                return readableCopy.GetPixels(0, midY, src.width, 1);
-            }
-            finally
-            {
-                RenderTexture.active = previousRt;
-                RenderTexture.ReleaseTemporary(tempRt);
-                if (readableCopy != null)
-                {
-                    Destroy(readableCopy);
-                }
-            }
+            // If the panel has never been active, Awake will pick up the current root.
+            gradient?.Load(root, RefreshGradient);
         }
 
-        private void EnsureOfficialNextArrowSprite()
+        private void RefreshGradient()
         {
-            if (officialNextArrowSprite != null) return;
-
-            var tex = Resources.Load<Texture2D>(OfficialNextArrowResourceName);
-            if (tex == null) return;
-
-            officialNextArrowSprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f,
-                0u,
-                SpriteMeshType.FullRect);
-        }
-
-        private void ApplyOfficialAutoSelectDeco()
-        {
-            if (transform.parent == null) return;
-
-            var autoSelectTransform = transform.parent.Find("Menu/Auto/Select");
-            if (autoSelectTransform == null) return;
-
-            if (officialAutoDecoSprite == null)
-            {
-                var tex = Resources.Load<Texture2D>(OfficialAutoDecoResourceName);
-                if (tex == null) return;
-
-                officialAutoDecoSprite = Sprite.Create(
-                    tex,
-                    new Rect(0f, 0f, tex.width, tex.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f,
-                    0u,
-                    SpriteMeshType.FullRect);
-            }
-
-            var existing = autoSelectTransform.Find(OfficialAutoDecoObjectName);
-            var decoGo = existing != null
-                ? existing.gameObject
-                : new GameObject(OfficialAutoDecoObjectName, typeof(RectTransform), typeof(UnityEngine.UI.Image));
-            if (existing == null)
-            {
-                decoGo.transform.SetParent(autoSelectTransform, false);
-            }
-
-            decoGo.transform.SetSiblingIndex(0);
-
-            var rt = decoGo.GetComponent<RectTransform>();
-            rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = new Vector2(10f, 8f);
-            rt.offsetMax = new Vector2(-10f, -8f);
-            rt.localScale = Vector3.one;
-
-            var img = decoGo.GetComponent<UnityEngine.UI.Image>();
-            img.sprite = officialAutoDecoSprite;
-            img.type = UnityEngine.UI.Image.Type.Simple;
-            img.preserveAspect = false;
-            img.color = OfficialAutoDecoColor;
-            img.raycastTarget = false;
+            // Keep the frameless flag and layout intact while replacing the registered pair.
+            officialGradientSprite = null;
+            if (dialogueGradientBgImage == null) return;
+            EnsureOfficialGradientSprite();
+            dialogueGradientBgImage.sprite = officialGradientSprite;
         }
 
         private void OnEnable()
@@ -707,7 +944,13 @@ namespace ArisStudio
 
         private void OnDisable()
         {
+            FinishTypingIfActive();
             HideAllRubyOverlays();
+        }
+
+        internal void FinishTypingIfActive()
+        {
+            if (typing) PlayAllText();
         }
 
         private static Shadow FindNonOutlineShadow(GameObject target)
@@ -748,6 +991,10 @@ namespace ArisStudio
             {
                 var dividerTransform = transform.Find("TextTop/TextLine");
                 textLineImage = dividerTransform != null ? dividerTransform.GetComponent<UnityEngine.UI.Image>() : null;
+                if (textLineImage != null)
+                {
+                    textLineImage.color = OfficialTextLineColor;
+                }
             }
 
             if (tContent != null)
@@ -755,7 +1002,7 @@ namespace ArisStudio
                 if (tContentOutline8 == null)
                 {
                     DisableLegacyOutlines(tContent.gameObject);
-                    tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, 2.0f);
+                    tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
                 }
 
                 if (tContentShadow == null)
@@ -795,6 +1042,9 @@ namespace ArisStudio
                 {
                     contentRect.anchoredPosition = new Vector2(8f, -72f);
                     contentRect.sizeDelta = new Vector2(-12f, 185f);
+                    var scale = contentRect.localScale;
+                    scale.y = 1f;
+                    contentRect.localScale = scale;
                 }
 
                 tContent.fontSize = 42;
@@ -824,19 +1074,22 @@ namespace ArisStudio
                 if (contentRect != null)
                 {
                     contentRect.anchoredPosition = new Vector2(8f, -28f);
-                    contentRect.sizeDelta = new Vector2(-12f, 224f);
                 }
 
                 tContent.fontSize = boxBaseFontSize;
-                tContent.resizeTextForBestFit = true;
+                tContent.resizeTextForBestFit = false;
                 tContent.resizeTextMaxSize = boxBaseFontSize;
                 tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
-                tContent.lineSpacing = 1.24f;
+                if (modeChanged)
+                {
+                    ApplyBoxLineSpacing();
+                    ValidateLockedBodyLineStep();
+                }
 
                 if (tContentOutline8 != null)
                 {
                     tContentOutline8.effectColor = OfficialStrokeColor;
-                    tContentOutline8.effectDistance = new Vector2(2.0f, 2.0f);
+                    tContentOutline8.effectDistance = new Vector2(OfficialOutlineDistance, OfficialOutlineDistance);
                     tContentOutline8.useGraphicAlpha = true;
                 }
 
@@ -848,50 +1101,32 @@ namespace ArisStudio
 
             if (modeChanged && rawContent != null)
             {
-                var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker, out currentPauseMap, out currentRubySpans);
-                tmpContent = displayContent == string.Empty ? " " : displayContent;
-                tmpContentVisibleLength = tmpContent.RichTextLength();
-                if (typing)
+                RefreshDisplayedText();
+                if (!typing && br != null && gameObject.activeSelf)
                 {
-                    if (currentPos >= tmpContentVisibleLength)
-                    {
-                        PlayAllText();
-                    }
-                    else
-                    {
-                        tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
-                        UpdateRubyOverlays(currentPos);
-                    }
-                }
-                else
-                {
-                    tContent.text = tmpContent;
-                    UpdateRubyOverlays(int.MaxValue);
-                    if (br != null && gameObject.activeSelf)
-                    {
-                        ResetBrBounce();
-                        br.SetActive(!frameless);
-                    }
+                    ResetBrBounce();
+                    br.SetActive(!frameless);
                 }
             }
         }
 
         private void Start()
         {
-            if (defaultDataFont == null && activeFont == null)
-            {
-                var fallbackFont = GetDefaultFallbackFont();
-                if (fallbackFont != null)
-                {
-                    SetFont(fallbackFont);
-                }
-            }
+            RefreshFontOptions();
+            SetupAutoSecondsSlider();
+            SetupResetTextDefaultsButton();
+            ApplyOfficialLayoutForViewport(true);
+        }
 
-            var l = Font.GetOSInstalledFontNames() ?? Array.Empty<string>();
-            if (dDropdown != null)
-            {
-                dDropdown.AddOptions(l.ToList());
-            }
+        private void RefreshFontOptions()
+        {
+            if (dDropdown == null) return;
+            // Keep the scene's placeholder at index zero across repeated reloads.
+            var options = dDropdown.options;
+            if (options.Count > 1) options.RemoveRange(1, options.Count - 1);
+            dDropdown.SetValueWithoutNotify(0);
+            dDropdown.AddOptions(RuntimeFontResolver.CustomNames
+                .Concat(Font.GetOSInstalledFontNames() ?? Array.Empty<string>()).ToList());
 
             if (PlayerPrefs.HasKey(FontNamePrefKey))
             {
@@ -906,11 +1141,11 @@ namespace ArisStudio
                         {
                             dDropdown.SetValueWithoutNotify(matchedIndex);
                             var targetFontName = dDropdown.options[matchedIndex].text;
-                            var savedFont = Font.CreateDynamicFontFromOSFont(targetFontName, 20);
+                            var savedFont = GetNamedFont(targetFontName);
                             if (savedFont != null)
                             {
-                                SetFont(savedFont);
-                                hasSavedUserFont = true;
+                                userSelectedFont = savedFont;
+                                SetPreferredFont();
                             }
                         }
                     }
@@ -920,10 +1155,6 @@ namespace ArisStudio
                     }
                 }
             }
-
-            SetupAutoSecondsSlider();
-            SetupResetTextDefaultsButton();
-            ApplyOfficialLayoutForViewport(true);
         }
 
         private void SetupAutoSecondsSlider()
@@ -1113,7 +1344,11 @@ namespace ArisStudio
                 dDropdown.SetValueWithoutNotify(0);
             }
 
-            FindObjectOfType<SoundFactory>(true)?.PlayUiClickSfx();
+            if (cachedSoundFactory == null)
+            {
+                cachedSoundFactory = FindObjectOfType<SoundFactory>(true);
+            }
+            cachedSoundFactory?.PlayUiClickSfx();
         }
 
         private static int FindDropdownOptionIndex(Dropdown dropdown, string fontName)
@@ -1136,20 +1371,23 @@ namespace ArisStudio
 
         private void Update()
         {
+            gradient?.Retry();
             ApplyOfficialLayoutForViewport(false);
             UpdateBrBounce();
 
             if (!typing) return;
 
-            if (typingInterval <= 0f && !HasPauseAtOrAfter(currentPos))
+            var visibleLength = currentPreparsed.VisibleLength;
+            if (typingInterval <= 0f && !currentPreparsed.HasPauseAtOrAfter(currentPos))
             {
                 PlayAllText();
                 return;
             }
 
-            timer += Time.deltaTime;
+            timer += VideoExportController.ScenarioRenderDelta;
+            var prevPos = currentPos;
             var revealedAny = false;
-            while (typing && currentPos < tmpContentVisibleLength)
+            while (typing)
             {
                 var requiredDelay = nextCharDelay;
                 if (requiredDelay > 0f && timer < requiredDelay)
@@ -1157,130 +1395,113 @@ namespace ArisStudio
                     break;
                 }
 
+                if (currentPos >= visibleLength)
+                {
+                    PlayAllText();
+                    return;
+                }
+
                 if (requiredDelay > 0f)
                 {
                     timer -= requiredDelay;
                 }
 
-                var revealedChar = tmpContent.RichTextCharAt(currentPos);
+                var revealedChar = currentPreparsed.GetVisibleChar(currentPos);
                 currentPos++;
                 revealedAny = true;
 
-                if (currentPos >= tmpContentVisibleLength)
-                {
-                    nextCharDelay = typingInterval;
-                    PlayAllText();
-                    return;
-                }
-
-                var baseDelay = revealedChar == '\n'
-                    ? Mathf.Max(typingInterval, LineIntervalTime)
-                    : typingInterval;
-                nextCharDelay = baseDelay + GetInlinePauseAt(currentPos);
+                nextCharDelay = GetDelayAfterCharacter(revealedChar);
             }
 
             if (revealedAny && typing)
             {
-                tContent.text = tmpContent.RichTextRevealWithHiddenTail(currentPos);
-                UpdateRubyOverlays(currentPos);
-            }
-        }
-
-        private float GetInlinePauseAt(int visibleIndex)
-        {
-            if (currentPauseMap != null &&
-                currentPauseMap.TryGetValue(visibleIndex, out var pauseSec) &&
-                pauseSec > 0f)
-            {
-                return pauseSec;
-            }
-
-            return 0f;
-        }
-
-        private bool HasPauseAtOrAfter(int visibleIndex)
-        {
-            if (currentPauseMap == null || currentPauseMap.Count == 0)
-            {
-                return false;
-            }
-
-            foreach (var kv in currentPauseMap)
-            {
-                if (kv.Key >= visibleIndex && kv.Value > 0f)
+                tContent.text = currentPreparsed.RevealWithHiddenTail(currentPos, revealBuilder);
+                if (currentPreparsed.HasRubyEndInRange(prevPos, currentPos))
                 {
-                    return true;
+                    UpdateRubyOverlays(currentPos);
                 }
             }
+        }
 
-            return false;
+        private float GetDelayAfterCharacter(char revealedChar)
+        {
+            var inlinePause = currentPreparsed.GetInlinePauseAt(currentPos);
+            if (currentPos >= currentPreparsed.VisibleLength) return inlinePause;
+
+            return typingInterval + (revealedChar == '\n' ? NewlineExtraDelay : 0f) + inlinePause;
         }
 
         private void UpdateBrBounce()
         {
-            if (br == null || !br.activeInHierarchy) return;
+            if (brRectTransform == null || !br.activeInHierarchy) return;
 
-            if (brRectTransform == null)
-            {
-                brRectTransform = br.GetComponent<RectTransform>();
-                if (brRectTransform == null) return;
-            }
-
-            if (!hasBrBasePos)
-            {
-                brBaseAnchoredPos = brRectTransform.anchoredPosition;
-                hasBrBasePos = true;
-            }
-
-            brBounceElapsed += VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
-            var u = Mathf.PingPong(brBounceElapsed / BrBounceHalfPeriod, 1f);
-            var eased = u * u;
+            brBounceElapsed += VideoExportController.ScenarioRenderDelta;
+            var u = Mathf.PingPong(brBounceElapsed / LockedNextArrowHalfPeriod, 1f);
+            var eased = u * u; // LOCKED: NextArrow/TweenPosition.animationCurve, see ui_geometry/NEXT_ARROW.md.
             brRectTransform.anchoredPosition = new Vector2(
                 brBaseAnchoredPos.x,
-                brBaseAnchoredPos.y + BrBounceOffsetY * eased);
+                brBaseAnchoredPos.y + brBounceOffsetY * eased);
         }
 
         private void ResetBrBounce()
         {
             brBounceElapsed = 0f;
-            if (brRectTransform == null && br != null)
-            {
-                brRectTransform = br.GetComponent<RectTransform>();
-            }
-
             if (brRectTransform != null)
             {
-                if (!hasBrBasePos)
-                {
-                    brBaseAnchoredPos = brRectTransform.anchoredPosition;
-                    hasBrBasePos = true;
-                }
-                else
-                {
-                    brRectTransform.anchoredPosition = brBaseAnchoredPos;
-                }
+                brRectTransform.anchoredPosition = brBaseAnchoredPos;
             }
         }
 
-        public void SetFont(Font f)
+        public void SetFont(Font f) => SetFont(f, false);
+
+        private void SetFont(Font f, bool japanese)
         {
             if (f == null) return;
 
+            japanese |= f == RuntimeFontResolver.JapaneseRegular;
+            if (japanese)
+            {
+                if (!IsJapaneseReferenceFontActive) fontBeforeJapaneseReference = activeFont;
+            }
+            else
+            {
+                fontBeforeJapaneseReference = null;
+            }
+            IsJapaneseReferenceFontActive = japanese;
             activeFont = f;
 
-            if (tName != null) tName.font = f;
-            if (tGroup != null) tGroup.font = f;
-            if (tContent != null) tContent.font = f;
+            var boldFace = ActiveJapaneseBoldFace;
+            if (tName != null)
+            {
+                ApplyFont(tName, boldFace != null ? boldFace : f, boldFace != null ? FontStyle.Normal : FontStyle.Bold);
+            }
+            if (tGroup != null)
+            {
+                ApplyFont(tGroup, boldFace != null ? boldFace : f, boldFace != null ? FontStyle.Normal : FontStyle.Bold);
+            }
+            if (tContent != null)
+            {
+                if (rawContent == null || !gameObject.activeSelf)
+                {
+                    ApplyFont(tContent, f, FontStyle.Normal);
+                }
+                else
+                {
+                    RefreshDisplayedText();
+                }
+                ApplyBoxLineSpacing();
+                ValidateLockedBodyLineStep();
+            }
             for (var i = 0; i < rubyPool.Count; i++)
             {
-                if (rubyPool[i] != null) rubyPool[i].font = f;
+                ApplyFont(rubyPool[i], f, FontStyle.Normal);
             }
-            if (s1 != null) s1.font = f;
-            if (s21 != null) s21.font = f;
-            if (s22 != null) s22.font = f;
-            if (s31 != null) s31.font = f;
-            if (s32 != null) s32.font = f;
-            if (s33 != null) s33.font = f;
+            ApplyFont(s1, f, FontStyle.Normal);
+            ApplyFont(s21, f, FontStyle.Normal);
+            ApplyFont(s22, f, FontStyle.Normal);
+            ApplyFont(s31, f, FontStyle.Normal);
+            ApplyFont(s32, f, FontStyle.Normal);
+            ApplyFont(s33, f, FontStyle.Normal);
 
             EnsureStoryUiReferences();
 
@@ -1291,27 +1512,72 @@ namespace ArisStudio
 
             if (cachedBanner != null)
             {
-                if (cachedBanner.t1 != null) cachedBanner.t1.font = f;
-                if (cachedBanner.t21 != null) cachedBanner.t21.font = f;
-                if (cachedBanner.t22 != null) cachedBanner.t22.font = f;
+                ApplyFont(cachedBanner.t1, f, FontStyle.Bold);
+                ApplyFont(cachedBanner.t21, f, FontStyle.Bold);
+                ApplyFont(cachedBanner.t22, f, FontStyle.Bold);
             }
 
             if (cachedLabel != null && cachedLabel.labelText != null)
             {
-                cachedLabel.labelText.font = f;
+                cachedLabel.SetScenarioFont(boldFace != null ? boldFace : f, boldFace != null);
             }
 
-            if (cachedEnd != null)
-            {
-                if (cachedEnd.endText != null) cachedEnd.endText.font = f;
-                if (cachedEnd.endContinue != null)
-                {
-                    var continueText = cachedEnd.endContinue.GetComponentInChildren<Text>(true);
-                    if (continueText != null) continueText.font = f;
-                }
-            }
+            ApplyOfficialLayoutForViewport(true);
+            cachedEnd?.SetScenarioFont(f);
 
             OnFontChanged?.Invoke(f);
+        }
+
+        internal bool IsJapaneseReferenceFontActive { get; private set; }
+
+        internal void RestoreFontAfterJapaneseReference()
+        {
+            if (!IsJapaneseReferenceFontActive) return;
+
+            var previous = fontBeforeJapaneseReference;
+            SetFont(previous != null ? previous : UiFont);
+        }
+
+        internal void ResetScriptLanguage()
+        {
+            if (IsJapaneseReferenceFontActive || activeFont != UiFont)
+            {
+                SetFont(UiFont);
+            }
+        }
+
+        private void SetScriptLanguage(string language)
+        {
+            if (language != "zh" && language != "ja")
+            {
+                debugConsole?.PrintLog($"<color=yellow>Unknown text language: {language}</color>");
+                return;
+            }
+
+            IsSettingScriptLanguage = true;
+            try
+            {
+                if (language == "zh")
+                {
+                    RestoreFontAfterJapaneseReference();
+                }
+                else
+                {
+                    var font = GetJapaneseReferenceFont();
+                    if (font != null)
+                    {
+                        SetFont(font, true);
+                    }
+                    else
+                    {
+                        debugConsole?.PrintLog("<color=yellow>Japanese font unavailable. The current font will be used.</color>");
+                    }
+                }
+            }
+            finally
+            {
+                IsSettingScriptLanguage = false;
+            }
         }
 
         private void EnsureStoryUiReferences()
@@ -1345,352 +1611,81 @@ namespace ArisStudio
             }
         }
 
-        public void LoadDataFont(string localDataPath)
+        internal void ReloadFonts()
         {
-            UnloadDataFont(true);
-
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            if (string.IsNullOrEmpty(localDataPath)) return;
-
-            var fontDir = Path.Combine(localDataPath, "Font");
-            if (!Directory.Exists(fontDir)) return;
-
-            string[] allFiles;
-            try
-            {
-                allFiles = Directory.GetFiles(fontDir);
-            }
-            catch
-            {
-                return;
-            }
-
-            var fontFiles = allFiles
-                .Where(p => p.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
-                            p.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(GetFontFilePriority)
-                .ThenBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (fontFiles.Count == 0) return;
-
-            foreach (var fontPath in fontFiles)
-            {
-                if (TryLoadPrivateFont(fontPath, out var loadedFont, out var matchedName))
-                {
-                    loadedDataFontPath = fontPath;
-                    defaultDataFont = loadedFont;
-                    if (!hasSavedUserFont)
-                    {
-                        SetFont(defaultDataFont);
-                    }
-
-                    var fileName = Path.GetFileName(fontPath);
-                    if (debugConsole != null)
-                    {
-                        debugConsole.PrintLog($"Load Data Font: <color=lime>{fileName} ({matchedName})</color>");
-                    }
-                    return;
-                }
-            }
-#endif
+            var japanese = IsJapaneseReferenceFontActive;
+            // A real bold face uses Normal in UGUI. Preserve its logical weight before unloading it.
+            foreach (var label in FindObjectsOfType<Text>(true))
+                label.fontStyle = GetSemanticFontStyle(label);
+            userSelectedFont = null;
+            fontBeforeJapaneseReference = null;
+            RuntimeFontResolver.Reload();
+            defaultFont = ApplyChineseReferenceToScene();
+            SetPreferredFont();
+            RefreshFontOptions();
+            if (japanese) SetScriptLanguage("ja");
         }
-
-        private void UnloadDataFont(bool restoreFallback)
-        {
-            var wasUsingDataFont = defaultDataFont != null && activeFont == defaultDataFont;
-
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            if (!string.IsNullOrEmpty(loadedDataFontPath))
-            {
-                RemoveFontResourceExW(loadedDataFontPath, FR_PRIVATE, IntPtr.Zero);
-                loadedDataFontPath = null;
-            }
-#endif
-
-            if (defaultDataFont != null)
-            {
-                Destroy(defaultDataFont);
-                defaultDataFont = null;
-            }
-
-            if (restoreFallback && wasUsingDataFont)
-            {
-                var fallbackFont = GetDefaultFallbackFont();
-                if (fallbackFont != null)
-                {
-                    SetFont(fallbackFont);
-                }
-            }
-        }
-
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-        private static int GetFontFilePriority(string filePath)
-        {
-            var fileName = Path.GetFileName(filePath);
-            if (fileName.IndexOf("ResourceHanRounded", StringComparison.OrdinalIgnoreCase) >= 0) return 0;
-            if (fileName.IndexOf("Default", StringComparison.OrdinalIgnoreCase) >= 0) return 1;
-            return 2;
-        }
-
-        private static bool TryLoadPrivateFont(string fontPath, out Font loadedFont, out string matchedName)
-        {
-            loadedFont = null;
-            matchedName = null;
-
-            var candidates = ReadFontNameCandidates(fontPath);
-            if (candidates.Count == 0) return false;
-
-            if (AddFontResourceExW(fontPath, FR_PRIVATE, IntPtr.Zero) <= 0)
-            {
-                return false;
-            }
-
-            var osInstalledFonts = Font.GetOSInstalledFontNames() ?? Array.Empty<string>();
-            var osMatched = MatchOsInstalledFontNames(candidates, osInstalledFonts);
-            var queryNames = osMatched.Count > 0 ? osMatched.ToArray() : candidates.ToArray();
-
-            var createdFont = Font.CreateDynamicFontFromOSFont(queryNames, 40);
-            if (createdFont == null || !VerifyDynamicFontGlyphs(createdFont))
-            {
-                if (createdFont != null)
-                {
-                    Destroy(createdFont);
-                }
-                RemoveFontResourceExW(fontPath, FR_PRIVATE, IntPtr.Zero);
-                return false;
-            }
-
-            loadedFont = createdFont;
-            matchedName = osMatched.Count > 0
-                ? osMatched[0]
-                : (createdFont.fontNames != null && createdFont.fontNames.Length > 0 && !string.IsNullOrEmpty(createdFont.fontNames[0])
-                    ? createdFont.fontNames[0]
-                    : queryNames[0]);
-            return true;
-        }
-
-        private static bool VerifyDynamicFontGlyphs(Font font)
-        {
-            if (font == null) return false;
-            font.RequestCharactersInTexture("阿露便利屋68", 40);
-            return font.GetCharacterInfo('露', out _);
-        }
-
-        private static List<string> MatchOsInstalledFontNames(List<string> candidates, string[] osInstalledFonts)
-        {
-            var matched = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            for (var i = 0; i < candidates.Count; i++)
-            {
-                var candidate = candidates[i];
-                for (var j = 0; j < osInstalledFonts.Length; j++)
-                {
-                    var osFont = osInstalledFonts[j];
-                    if (string.IsNullOrEmpty(osFont)) continue;
-
-                    var isExact = string.Equals(osFont, candidate, StringComparison.OrdinalIgnoreCase);
-                    var isGdiTruncated = !isExact &&
-                                         candidate.Length > 31 &&
-                                         osFont.Length == 31 &&
-                                         candidate.StartsWith(osFont, StringComparison.OrdinalIgnoreCase);
-
-                    if ((isExact || isGdiTruncated) && seen.Add(osFont))
-                    {
-                        matched.Add(osFont);
-                    }
-                }
-            }
-
-            return matched;
-        }
-
-        private struct ParsedNameEntry
-        {
-            public int PlatformRank;
-            public int NameIdRank;
-            public int LanguageRank;
-            public string Value;
-        }
-
-        private static List<string> ReadFontNameCandidates(string fontPath)
-        {
-            var results = new List<string>();
-            try
-            {
-                using (var fs = new FileStream(fontPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    if (fs.Length < 12) return results;
-
-                    var header = new byte[12];
-                    if (!ReadExact(fs, header, 0, 12)) return results;
-
-                    var sfntVersion = ReadUInt32BE(header, 0);
-                    if (sfntVersion != 0x00010000u &&
-                        sfntVersion != 0x4F54544Fu &&
-                        sfntVersion != 0x74727565u &&
-                        sfntVersion != 0x74797031u)
-                    {
-                        return results;
-                    }
-
-                    var numTables = ReadUInt16BE(header, 4);
-                    if (numTables == 0 || fs.Length < 12 + numTables * 16L) return results;
-
-                    var tableDir = new byte[numTables * 16];
-                    if (!ReadExact(fs, tableDir, 0, tableDir.Length)) return results;
-
-                    uint nameOffset = 0;
-                    uint nameLength = 0;
-                    var foundNameTable = false;
-                    for (var i = 0; i < numTables; i++)
-                    {
-                        var entryOffset = i * 16;
-                        if (tableDir[entryOffset] == (byte)'n' &&
-                            tableDir[entryOffset + 1] == (byte)'a' &&
-                            tableDir[entryOffset + 2] == (byte)'m' &&
-                            tableDir[entryOffset + 3] == (byte)'e')
-                        {
-                            nameOffset = ReadUInt32BE(tableDir, entryOffset + 8);
-                            nameLength = ReadUInt32BE(tableDir, entryOffset + 12);
-                            foundNameTable = true;
-                            break;
-                        }
-                    }
-
-                    if (!foundNameTable || nameLength < 6 || nameLength > 4 * 1024 * 1024) return results;
-                    if ((long)nameOffset + nameLength > fs.Length) return results;
-
-                    fs.Seek(nameOffset, SeekOrigin.Begin);
-                    var nameData = new byte[nameLength];
-                    if (!ReadExact(fs, nameData, 0, (int)nameLength)) return results;
-
-                    ParseNameTable(nameData, results);
-                }
-            }
-            catch
-            {
-                results.Clear();
-            }
-
-            return results;
-        }
-
-        private static void ParseNameTable(byte[] nameData, List<string> results)
-        {
-            if (nameData.Length < 6) return;
-
-            var count = ReadUInt16BE(nameData, 2);
-            var storageOffset = ReadUInt16BE(nameData, 4);
-            if (storageOffset >= nameData.Length) return;
-
-            var entries = new List<ParsedNameEntry>();
-            for (var i = 0; i < count; i++)
-            {
-                var rec = 6 + i * 12;
-                if (rec + 12 > nameData.Length) break;
-
-                var platformId = ReadUInt16BE(nameData, rec);
-                var languageId = ReadUInt16BE(nameData, rec + 4);
-                var nameId = ReadUInt16BE(nameData, rec + 6);
-                var length = ReadUInt16BE(nameData, rec + 8);
-                var stringOffset = ReadUInt16BE(nameData, rec + 10);
-
-                if (nameId != 1 && nameId != 4 && nameId != 16) continue;
-
-                var absOffset = storageOffset + stringOffset;
-                if (length == 0 || absOffset + length > nameData.Length) continue;
-
-                string decoded;
-                int platformRank;
-                if (platformId == 3 || platformId == 0)
-                {
-                    decoded = Encoding.BigEndianUnicode.GetString(nameData, absOffset, length);
-                    platformRank = platformId == 3 ? 0 : 1;
-                }
-                else if (platformId == 1)
-                {
-                    decoded = Encoding.ASCII.GetString(nameData, absOffset, length);
-                    platformRank = 2;
-                }
-                else
-                {
-                    continue;
-                }
-
-                decoded = decoded?.Trim('\0', ' ', '\t', '\r', '\n');
-                if (string.IsNullOrEmpty(decoded)) continue;
-
-                var nameIdRank = nameId == 4 ? 0 : (nameId == 1 ? 1 : 2);
-                var languageRank = (platformId == 3 && languageId == 0x0409) || (platformId == 1 && languageId == 0) ? 0 : 1;
-
-                entries.Add(new ParsedNameEntry
-                {
-                    PlatformRank = platformRank,
-                    NameIdRank = nameIdRank,
-                    LanguageRank = languageRank,
-                    Value = decoded
-                });
-            }
-
-            entries.Sort((a, b) =>
-            {
-                var c = a.PlatformRank.CompareTo(b.PlatformRank);
-                if (c != 0) return c;
-                c = a.NameIdRank.CompareTo(b.NameIdRank);
-                if (c != 0) return c;
-                return a.LanguageRank.CompareTo(b.LanguageRank);
-            });
-
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (var i = 0; i < entries.Count; i++)
-            {
-                if (seen.Add(entries[i].Value))
-                {
-                    results.Add(entries[i].Value);
-                }
-            }
-        }
-
-        private static bool ReadExact(Stream stream, byte[] buffer, int offset, int count)
-        {
-            var totalRead = 0;
-            while (totalRead < count)
-            {
-                var read = stream.Read(buffer, offset + totalRead, count - totalRead);
-                if (read <= 0) return false;
-                totalRead += read;
-            }
-            return true;
-        }
-
-        private static ushort ReadUInt16BE(byte[] data, int offset)
-        {
-            return (ushort)((data[offset] << 8) | data[offset + 1]);
-        }
-
-        private static uint ReadUInt32BE(byte[] data, int offset)
-        {
-            return ((uint)data[offset] << 24) |
-                   ((uint)data[offset + 1] << 16) |
-                   ((uint)data[offset + 2] << 8) |
-                   data[offset + 3];
-        }
-#endif
 
         public void SetDefaultFont()
         {
-            hasSavedUserFont = false;
+            userSelectedFont = null;
             PlayerPrefs.DeleteKey(FontNamePrefKey);
             PlayerPrefs.Save();
 
-            var targetFont = defaultDataFont != null ? defaultDataFont : GetDefaultFallbackFont();
-            SetFont(targetFont);
+            SetPreferredFont();
             if (debugConsole != null)
             {
                 debugConsole.PrintLog("Set default font");
             }
+        }
+
+        private void SetPreferredFont()
+        {
+            var font = UiFont;
+            if (font == null) return;
+            SetFont(font);
+            OnUiFontChanged?.Invoke(font);
+        }
+
+        private Font GetJapaneseReferenceFont() =>
+            RuntimeFontResolver.JapaneseRegular ?? RuntimeFontResolver.Rounded;
+
+        internal static Font ApplyChineseReferenceToScene()
+        {
+            var font = RuntimeFontResolver.Default;
+            if (font == null) return null;
+            // Replace the legacy, scene-serialized faces at runtime, including inactive labels.
+            foreach (var label in FindObjectsOfType<Text>(true))
+            {
+                ApplyFont(label, font);
+            }
+            return font;
+        }
+
+        private Font GetNamedFont(string fontName, bool allowStem = false)
+        {
+            if (string.IsNullOrWhiteSpace(fontName))
+            {
+                return null;
+            }
+
+            var trimmed = fontName.Trim();
+            var external = RuntimeFontResolver.CustomFont(trimmed, allowStem);
+            if (external != null) return external;
+            if (osFontCache.TryGetValue(trimmed, out var cached) && cached != null)
+            {
+                RuntimeAssetRegistry.Shared.TouchKey(ScopeTextFont, trimmed);
+                return cached;
+            }
+
+            var created = Font.CreateDynamicFontFromOSFont(trimmed, 20);
+            if (created != null)
+            {
+                osFontCache[trimmed] = created;
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeTextFont, trimmed, created);
+            }
+
+            return created;
         }
 
         public void ChangeFont()
@@ -1701,13 +1696,17 @@ namespace ArisStudio
             }
 
             var fontName = dDropdown.options[dDropdown.value].text;
-            var f = Font.CreateDynamicFontFromOSFont(fontName, 20);
+            var f = GetNamedFont(fontName);
             if (f == null) return;
 
-            SetFont(f);
-            if (!isRestoring)
+            if (isRestoring)
             {
-                hasSavedUserFont = true;
+                SetFont(f);
+            }
+            else
+            {
+                userSelectedFont = f;
+                SetPreferredFont();
                 PlayerPrefs.SetString(FontNamePrefKey, fontName);
                 PlayerPrefs.Save();
             }
@@ -1736,6 +1735,7 @@ namespace ArisStudio
 
         public void SetText(string sName, string sGroup, string sContent)
         {
+            FinishTypingIfActive();
             mainControl.SetTyping(true);
 
             if (!gameObject.activeSelf)
@@ -1765,16 +1765,33 @@ namespace ArisStudio
             }
 
             tContent.text = string.Empty;
-            rawContent = string.IsNullOrEmpty(sContent) ? string.Empty : sContent.Replace("<br>", "\n");
+            rawContent = sContent ?? string.Empty;
 
             var targetFont = activeFont != null ? activeFont : (tContent != null ? tContent.font : null);
-            var logReadyRaw = NormalizeConnectedDashes(StringExt.SubstitutePlaceholders(rawContent), targetFont);
-            var logCleanContent = StringExt.PreprocessScenarioText(logReadyRaw, out _, out _);
+            var substitutedRaw = StringExt.SubstitutePlaceholders(rawContent);
+            var dashedRaw = NormalizeConnectedDashes(substitutedRaw, targetFont);
 
-            var displayContent = BuildDisplayContent(rawContent, isFramelessMode, hasCurrentSpeaker, out currentPauseMap, out currentRubySpans);
-            tmpContent = displayContent == string.Empty ? " " : displayContent;
-            tmpContentVisibleLength = tmpContent.RichTextLength();
-            nextCharDelay = typingInterval + GetInlinePauseAt(0);
+            string logCleanContent;
+            if (isFramelessMode && hasCurrentSpeaker)
+            {
+                logCleanContent = StringExt.PreprocessScenarioText(dashedRaw, out _, out _, skipPlaceholderSubstitution: true);
+                var framelessRaw = FormatFramelessDialogueLines(dashedRaw);
+                currentPreparsed = PreparsedRichText.Parse(framelessRaw, skipPlaceholderSubstitution: true);
+            }
+            else
+            {
+                currentPreparsed = PreparsedRichText.Parse(dashedRaw, skipPlaceholderSubstitution: true);
+                logCleanContent = currentPreparsed.ProcessedText;
+            }
+
+            if (string.IsNullOrEmpty(currentPreparsed.ProcessedText))
+            {
+                currentPreparsed = PreparsedRichText.FromProcessed(" ", currentPreparsed.PauseMap, currentPreparsed.RubySpans);
+            }
+
+            currentPreparsed = ApplyDialogueContentFont(currentPreparsed);
+            tmpContent = currentPreparsed.ProcessedText;
+            var visibleLen = currentPreparsed.VisibleLength;
             typing = true;
             if (br != null)
             {
@@ -1784,13 +1801,36 @@ namespace ArisStudio
 
             OnDialogueDisplayed?.Invoke(resolvedName, resolvedGroup, logCleanContent);
 
-            if (typingInterval <= 0f && !HasPauseAtOrAfter(0))
+            if (visibleLen <= 0 || (typingInterval <= 0f && !currentPreparsed.HasPauseAtOrAfter(0)))
             {
                 PlayAllText();
+                return;
             }
-            else if (tmpContentVisibleLength > 0)
+
+            var initialPause = currentPreparsed.GetInlinePauseAt(0);
+            if (initialPause <= 0f)
             {
-                tContent.text = tmpContent.RichTextRevealWithHiddenTail(0);
+                // Official TypeWriterEffect parity: reveal the first character immediately on frame 0.
+                currentPos = 1;
+                if (currentPos >= visibleLen && currentPreparsed.GetInlinePauseAt(currentPos) <= 0f)
+                {
+                    PlayAllText();
+                    return;
+                }
+
+                tContent.text = currentPreparsed.RevealWithHiddenTail(currentPos, revealBuilder);
+                if (currentPreparsed.HasRubyEndInRange(0, currentPos))
+                {
+                    UpdateRubyOverlays(currentPos);
+                }
+
+                nextCharDelay = GetDelayAfterCharacter(currentPreparsed.GetVisibleChar(0));
+            }
+            else
+            {
+                currentPos = 0;
+                nextCharDelay = initialPause;
+                tContent.text = currentPreparsed.RevealWithHiddenTail(0, revealBuilder);
             }
         }
 
@@ -1815,18 +1855,51 @@ namespace ArisStudio
             return result;
         }
 
-        private string BuildDisplayContent(
-            string raw,
-            bool frameless,
-            bool hasSpeaker,
-            out Dictionary<int, float> pauseMap,
-            out List<RubySpan> rubySpans)
+        private PreparsedRichText BuildDisplayPreparsed(string raw, bool frameless, bool hasSpeaker)
         {
-            var substituted = StringExt.SubstitutePlaceholders(raw);
+            var substituted = StringExt.SubstitutePlaceholders(raw ?? string.Empty);
             var targetFont = activeFont != null ? activeFont : (tContent != null ? tContent.font : null);
             var dashed = NormalizeConnectedDashes(substituted, targetFont);
             var formatted = frameless && hasSpeaker ? FormatFramelessDialogueLines(dashed) : dashed;
-            return StringExt.PreprocessScenarioText(formatted, out pauseMap, out rubySpans);
+            var parsed = PreparsedRichText.Parse(formatted, skipPlaceholderSubstitution: true);
+            if (string.IsNullOrEmpty(parsed.ProcessedText))
+            {
+                parsed = PreparsedRichText.FromProcessed(" ", parsed.PauseMap, parsed.RubySpans);
+            }
+
+            return parsed;
+        }
+
+        private PreparsedRichText ApplyDialogueContentFont(PreparsedRichText parsed)
+        {
+            var previousFont = tContent.font;
+            var rendered = ApplyFontForContent(tContent, activeFont, parsed);
+            if (tContent.font != previousFont)
+            {
+                ApplyBoxLineSpacing();
+                ValidateLockedBodyLineStep();
+            }
+            return rendered;
+        }
+
+        private void RefreshDisplayedText()
+        {
+            currentPreparsed = ApplyDialogueContentFont(BuildDisplayPreparsed(rawContent, isFramelessMode, hasCurrentSpeaker));
+            tmpContent = currentPreparsed.ProcessedText;
+            if (!typing)
+            {
+                tContent.text = tmpContent;
+                UpdateRubyOverlays(int.MaxValue);
+            }
+            else if (currentPos >= currentPreparsed.VisibleLength)
+            {
+                PlayAllText();
+            }
+            else
+            {
+                tContent.text = currentPreparsed.RevealWithHiddenTail(currentPos, revealBuilder);
+                UpdateRubyOverlays(currentPos);
+            }
         }
 
         private static string FormatFramelessDialogueLines(string rawContent)
@@ -1836,7 +1909,7 @@ namespace ArisStudio
                 return rawContent;
             }
 
-            var normalized = rawContent.Replace("\r\n", "\n");
+            var normalized = rawContent.Replace("\r\n", "\n").Replace("<br>", "\n").Replace("#n", "\n");
             var lines = normalized.Split('\n');
             for (var i = 0; i < lines.Length; i++)
             {
@@ -1854,14 +1927,12 @@ namespace ArisStudio
                         visibleIdx++;
                     }
 
-                    if (visibleIdx < line.Length && line[visibleIdx] == '<')
+                    if (visibleIdx < line.Length &&
+                        line[visibleIdx] == '<' &&
+                        StringExt.IsSupportedRichTextTag(line, visibleIdx, out var closeIdx))
                     {
-                        var closeIdx = line.IndexOf('>', visibleIdx + 1);
-                        if (closeIdx > visibleIdx)
-                        {
-                            visibleIdx = closeIdx + 1;
-                            continue;
-                        }
+                        visibleIdx = closeIdx + 1;
+                        continue;
                     }
 
                     if (visibleIdx < line.Length &&
@@ -1911,9 +1982,19 @@ namespace ArisStudio
 
         private void SetTextSize(string size)
         {
-            tContent.text = string.Empty;
+            if (string.IsNullOrWhiteSpace(size))
+            {
+                return;
+            }
+
+            if (tContent != null)
+            {
+                tContent.text = string.Empty;
+            }
+
+            var trimmed = size.Trim().ToLowerInvariant();
             var targetSize = boxBaseFontSize;
-            switch (size)
+            switch (trimmed)
             {
                 case "big":
                     targetSize = 60;
@@ -1924,14 +2005,23 @@ namespace ArisStudio
                 case "medium":
                     targetSize = 44;
                     break;
+                default:
+                    if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericSize) && numericSize > 0)
+                    {
+                        targetSize = Mathf.Clamp(numericSize, 12, 160);
+                    }
+                    break;
             }
 
             boxBaseFontSize = targetSize;
             if (!isFramelessMode && tContent != null)
             {
                 tContent.fontSize = boxBaseFontSize;
+                tContent.resizeTextForBestFit = false;
                 tContent.resizeTextMaxSize = boxBaseFontSize;
                 tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
+                ApplyBoxLineSpacing();
+                ValidateLockedBodyLineStep();
             }
         }
 
@@ -1993,8 +2083,7 @@ namespace ArisStudio
                 rt.localScale = Vector3.one;
 
                 var txt = go.GetComponent<Text>();
-                txt.font = activeFont != null ? activeFont : tContent.font;
-                txt.fontStyle = FontStyle.Normal;
+                ApplyFont(txt, activeFont != null ? activeFont : tContent.font, FontStyle.Normal);
                 txt.alignment = TextAnchor.LowerCenter;
                 txt.horizontalOverflow = HorizontalWrapMode.Overflow;
                 txt.verticalOverflow = VerticalWrapMode.Overflow;
@@ -2023,7 +2112,8 @@ namespace ArisStudio
 
         private void UpdateRubyOverlays(int revealedVisibleCount)
         {
-            if (currentRubySpans == null || currentRubySpans.Count == 0 || tContent == null)
+            var rubySpans = currentPreparsed.RubySpans;
+            if (rubySpans == null || rubySpans.Count == 0 || tContent == null)
             {
                 HideAllRubyOverlays();
                 return;
@@ -2062,16 +2152,18 @@ namespace ArisStudio
             var lineCount = gen.lineCount;
 
             var activeIdx = 0;
-            for (var i = 0; i < currentRubySpans.Count; i++)
+            for (var i = 0; i < rubySpans.Count; i++)
             {
-                var span = currentRubySpans[i];
+                var span = rubySpans[i];
                 if (revealedVisibleCount < span.EndVisibleIndex)
                 {
                     continue;
                 }
 
-                var startRaw = StringExt.MapVisibleIndexToRawIndex(currentText, span.StartVisibleIndex);
-                var endRaw = StringExt.MapVisibleIndexToRawIndex(currentText, span.EndVisibleIndex - 1);
+                // Prefix indices in RevealWithHiddenTail(revealedVisibleCount) match ProcessedText indices identically
+                // for every visible character strictly before revealedVisibleCount.
+                var startRaw = currentPreparsed.GetRawIndex(span.StartVisibleIndex);
+                var endRaw = currentPreparsed.GetRawIndex(span.EndVisibleIndex - 1);
                 if (startRaw < 0 || endRaw < 0 || startRaw >= charCount || endRaw >= charCount)
                 {
                     continue;
@@ -2101,7 +2193,7 @@ namespace ArisStudio
 
                 var rubyText = GetOrCreateRubyText(activeIdx++);
                 rubyText.text = span.RubyText;
-                rubyText.font = activeFont != null ? activeFont : tContent.font;
+                ApplyFont(rubyText, activeFont != null ? activeFont : tContent.font, FontStyle.Normal);
                 rubyText.fontSize = rubyFontSize;
                 rubyText.color = tContent.color;
 
@@ -2111,7 +2203,8 @@ namespace ArisStudio
                     outline8.effectColor = isFramelessMode ? new Color(0f, 0f, 0f, 0.92f) : OfficialStrokeColor;
                 }
 
-                rubyText.rectTransform.localPosition = new Vector3(centerX, topY + 1f, 0f);
+                var rubyY = ResolveRubyY(rubyText, tContent, gen, startInfo, endInfo, effectiveBodySize, topY + 1f);
+                rubyText.rectTransform.localPosition = new Vector3(centerX, rubyY, 0f);
                 if (!rubyText.gameObject.activeSelf)
                 {
                     rubyText.gameObject.SetActive(true);
@@ -2129,30 +2222,100 @@ namespace ArisStudio
 
         public void TextCommand(string textCommand)
         {
-            var l = textCommand.Split(' ');
-            switch (l[1])
+            if (string.IsNullOrWhiteSpace(textCommand))
             {
+                return;
+            }
+
+            var l = textCommand.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (l.Length < 2)
+            {
+                return;
+            }
+
+            var subCmd = l[1].ToLowerInvariant();
+            switch (subCmd)
+            {
+                case "lang":
+                    if (l.Length >= 3) SetScriptLanguage(l[2].ToLowerInvariant());
+                    break;
+
                 case "size":
-                    SetTextSize(l[2]);
+                    if (l.Length >= 3)
+                    {
+                        SetTextSize(l[2]);
+                    }
                     break;
 
                 case "interval":
-                    typingInterval = float.Parse(l[2]);
-                    sSlider.value = typingInterval * 100;
-                    tSlider.text = $"{typingInterval:F2} s";
-                    debugConsole.PrintLog($"Set typing interval to {typingInterval} s");
+                    if (l.Length >= 3 &&
+                        float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedInterval) &&
+                        !float.IsNaN(parsedInterval) && !float.IsInfinity(parsedInterval))
+                    {
+                        typingInterval = Mathf.Max(0f, parsedInterval);
+                        if (sSlider != null)
+                        {
+                            sSlider.SetValueWithoutNotify(Mathf.Clamp(typingInterval * 100f, sSlider.minValue, sSlider.maxValue));
+                        }
+                        if (tSlider != null)
+                        {
+                            tSlider.text = $"{typingInterval:F2} s";
+                        }
+                        debugConsole?.PrintLog($"Set typing interval to {typingInterval.ToString(CultureInfo.InvariantCulture)} s");
+                    }
                     break;
 
                 case "font":
-                    var f = Font.CreateDynamicFontFromOSFont(l[2], 20);
-                    SetFont(f);
-                    debugConsole.PrintLog($"Font(Command) changed to <color=lime>{f.name}</color>");
+                    var fontName = ExtractCommandRemainderAfterSecondToken(textCommand);
+                    if (!string.IsNullOrWhiteSpace(fontName))
+                    {
+                        var japanese = string.Equals(fontName, JapaneseReferenceFontCommand, StringComparison.OrdinalIgnoreCase);
+                        var f = japanese ? GetJapaneseReferenceFont() : GetNamedFont(fontName, true);
+                        if (f != null)
+                        {
+                            SetFont(f, japanese);
+                            debugConsole?.PrintLog($"Font(Command) changed to <color=lime>{f.name}</color>");
+                        }
+                    }
                     break;
 
                 case "hide":
                     gameObject.SetActive(false);
                     break;
             }
+        }
+
+        private static string ExtractCommandRemainderAfterSecondToken(string command)
+        {
+            if (string.IsNullOrWhiteSpace(command))
+            {
+                return string.Empty;
+            }
+
+            var i = 0;
+            var len = command.Length;
+            // Skip leading whitespace + first token ("text")
+            while (i < len && char.IsWhiteSpace(command[i])) i++;
+            while (i < len && !char.IsWhiteSpace(command[i])) i++;
+            // Skip whitespace + second token ("font")
+            while (i < len && char.IsWhiteSpace(command[i])) i++;
+            while (i < len && !char.IsWhiteSpace(command[i])) i++;
+            // Skip whitespace before argument
+            while (i < len && char.IsWhiteSpace(command[i])) i++;
+            if (i >= len)
+            {
+                return string.Empty;
+            }
+
+            var remainder = command.Substring(i).Trim();
+            if (remainder.Length >= 2 &&
+                ((remainder[0] == '"' && remainder[remainder.Length - 1] == '"') ||
+                 (remainder[0] == '\'' && remainder[remainder.Length - 1] == '\'')))
+            {
+                remainder = remainder.Substring(1, remainder.Length - 2).Trim();
+            }
+
+            return remainder;
         }
     }
 }

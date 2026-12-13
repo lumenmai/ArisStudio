@@ -48,7 +48,9 @@ namespace ArisStudio.Core
             if (parent == null) return null;
             var folder = directory.Name;
             if (parent.Name.Equals("Image", StringComparison.OrdinalIgnoreCase) ||
-                parent.Name.Equals("L2D", StringComparison.OrdinalIgnoreCase))
+                parent.Name.Equals("L2D", StringComparison.OrdinalIgnoreCase) ||
+                (parent.Name.Equals("Effect", StringComparison.OrdinalIgnoreCase) &&
+                 folder.Equals("Emoticon", StringComparison.OrdinalIgnoreCase)))
             {
                 folder = Path.Combine(parent.Name, folder);
                 parent = parent.Parent;
@@ -68,6 +70,7 @@ namespace ArisStudio.Core
                 var category = Path.GetFileName(extra);
                 if (category == "Background" || category == "Cover") category = "Image/" + category;
                 else if (category == "SpineBG") category = "L2D/SpineBG";
+                else if (category == "Emoticon") category = "Effect/Emoticon";
                 var relative = AssetPaths.Relative(name, category);
                 if (IsSafeRelativeSubpath(relative)) yield return (extra, relative);
             }
@@ -78,7 +81,12 @@ namespace ArisStudio.Core
 
         public static bool TryResolveMedia(string dataDirectory, string request,
             out string uri, out string localPath, out string error)
+            => TryResolveMedia(dataDirectory, request, out uri, out localPath, out error, out _);
+
+        internal static bool TryResolveMedia(string dataDirectory, string request,
+            out string uri, out string localPath, out string error, out bool fromPublic)
         {
+            fromPublic = false;
             uri = localPath = null;
             error = "Invalid media path or unavailable media root.";
             foreach (var location in MediaLocations(request, dataDirectory))
@@ -86,8 +94,58 @@ namespace ArisStudio.Core
                 if (!TryResolveUnderRoot(location.root, location.name, out uri, out localPath, out error)) return false;
                 if (localPath == null || File.Exists(localPath)) return true;
             }
-            // Return the validated missing path for the existing factory error handlers.
+            // An explicit Extra request stays in Extra. Preserve the original missing
+            // path for factory error handlers when there is no matching public PNG.
+            if (localPath != null && TryPublicEffect(dataDirectory, request.Trim().Trim('"'), out var fallback))
+            {
+                localPath = fallback;
+                uri = new Uri(fallback).AbsoluteUri;
+                fromPublic = true;
+            }
             return uri != null;
+        }
+
+        // In both the editor and the player the local Data root is a sibling of
+        // Public. Only flat effect PNGs and the Emoticon category have a third layer.
+        internal static bool TryPublicEffect(string dataDirectory, string name, out string path)
+        {
+            path = null;
+            if (string.IsNullOrEmpty(dataDirectory) || IsHttpRoot(dataDirectory) ||
+                !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                !IsSafeRelativeSubpath(name)) return false;
+
+            var category = new DirectoryInfo(StripFileUriPrefix(dataDirectory));
+            name = name.Replace('\\', '/');
+            if (name.StartsWith("Emoticon/", StringComparison.OrdinalIgnoreCase))
+            {
+                category = new DirectoryInfo(Path.Combine(category.FullName, "Emoticon"));
+                name = name.Substring("Emoticon/".Length);
+            }
+            if (name.Contains('/')) return false;
+            bool emoticon = category.Name.Equals("Emoticon", StringComparison.OrdinalIgnoreCase);
+            var effect = emoticon ? category.Parent : category;
+            var data = effect?.Parent;
+            if (data?.Parent == null || !data.Name.Equals("Data", StringComparison.OrdinalIgnoreCase) ||
+                !effect.Name.Equals("Effect", StringComparison.OrdinalIgnoreCase)) return false;
+
+            var root = Path.Combine(data.Parent.FullName, "Public");
+            var folder = Path.Combine(root, "Effect");
+            if (!PhysicalDirectory(root) || !PhysicalDirectory(folder)) return false;
+            if (emoticon)
+            {
+                folder = Path.Combine(folder, "Emoticon");
+                if (!PhysicalDirectory(folder)) return false;
+            }
+            var file = new FileInfo(Path.Combine(folder, name));
+            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            path = file.FullName;
+            return true;
+
+            static bool PhysicalDirectory(string directory)
+            {
+                var info = new DirectoryInfo(directory);
+                return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0;
+            }
         }
 
         /// <summary>
