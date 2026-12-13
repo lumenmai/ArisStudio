@@ -61,6 +61,8 @@ internal sealed class MediaDirectory
                dir.Parent.Parent is { } home ? Path.Combine(home.FullName, "AssetIndex") : null;
     }
 
+    internal static string? IndexExtraRoot(string indexDir) => AssetPaths.ExtraRoot(BaseIndex(indexDir) ?? indexDir, "AssetIndex");
+
     public string[] MergeIndex(string? root, ConfigurationReader reader, bool local)
     {
         if (root == null) return local ? ["No asset index configured. Using installed files."] : [];
@@ -145,7 +147,7 @@ internal sealed class MediaDirectory
         var result = new MediaDirectory();
         if (root is null)
         {
-            if (indexDir != null) result.ScanFolder(AssetPaths.ExtraRoot(BaseIndex(indexDir) ?? indexDir, "AssetIndex"), true);
+            if (indexDir != null) result.ScanFolder(IndexExtraRoot(indexDir), true);
             return result.Freeze();
         }
         if (Uri.TryCreate(root, UriKind.Absolute, out var uri))

@@ -58,7 +58,7 @@ internal static class Program
                 }
             }
             if (!server && script == null) throw new ArgumentException(Usage);
-            var generation = Generation.Load(config);
+            var generation = Generation.Load(config, script);
             var service = new CompilerService(generation);
             if (server)
             {

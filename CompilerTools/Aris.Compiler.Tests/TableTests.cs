@@ -1,0 +1,139 @@
+using System.Text.Json;
+using Aris.Compiler.Cli;
+
+namespace Aris.Compiler.Tests;
+
+internal static class TableTests
+{
+    private const string Music = "bgm_official_table.json";
+    private const string Transitions = "scenario_transition_table.json";
+    private static readonly TransitionRow Fade = new(42, "fade", "fade", 500, 1000, "", "");
+    private static readonly BgmRow Song = new(21, "Audio/BGM/song", 1, 0, 0, .2f, 0);
+
+    public static void Reference(string transitions, string bgms)
+    {
+        Test.Require(File.Exists(transitions) && File.Exists(bgms), $"Missing reference tables: {transitions}, {bgms}");
+        var g = Generation.Load(new(null, null, transitions, bgms));
+        Test.Equal(76, g.Capabilities.Rows.Count, "reference transitions");
+        Test.Equal(427, g.Catalog.Rows.Count, "reference BGM");
+        Test.Equal(CatalogTests.Profile, g.Ids.ProfileId, "reference profile");
+        Test.Equal(CatalogTests.Empty, g.Ids.SnapshotId, "reference snapshot without media");
+        Console.WriteLine($"Reference tables passed (76/427). Profile {g.Ids.ProfileId}, snapshot {g.Ids.SnapshotId}");
+    }
+
+    public static void Run()
+    {
+        var temp = Directory.CreateTempSubdirectory("aris-tables-");
+        try
+        {
+            string Dir(string path) => Directory.CreateDirectory(Path.Combine(temp.FullName, path)).FullName;
+            var config = Configuration.Default with { ExecutableDirectory = Dir("bin"), DataRoot = Dir("Data") };
+            var data = Dir("Data/Tables");
+            var extra = Dir("Extra/Tables");
+            var script = Path.Combine(Dir("0Txt/sub"), "scene.txt");
+            File.WriteAllBytes(Path.Combine(Dir("Data/Bgm"), "song.ogg"), []);
+            var service = new CompilerService(Generation.Load(config));
+            JsonElement Call(string method, object args) =>
+                service.Call(method, JsonSerializer.SerializeToElement(args))!.Value;
+
+            var init = Call("initialize", new {});
+            Test.Equal(0, init.GetProperty("transitionCount").GetInt32(), "no transitions");
+            Test.Equal(0, init.GetProperty("bgmCount").GetInt32(), "no music");
+            var tables = Call("listTables", new {});
+            foreach (var key in new[] { "transitions", "bgms" })
+                Test.Equal(0, tables.GetProperty(key).GetArrayLength(), key);
+            Test.Equal("TableUnavailable", Call("lookupBgm", new { id = 21 }).GetProperty("status").GetString(), "BGM lookup");
+            Test.Equal("TableUnavailable", Call("lookupTransition", new { idToken = "42" }).GetProperty("status").GetString(), "transition lookup");
+            var story = new { text = "bgm song\nbeat:\ntransition fade 1 1\nend beat\nstm \"hello\"", docVersion = 1 };
+            var numeric = new { text = "bgm play +00021\nbeat:\ntransition 42\nend beat", docVersion = 2 };
+            foreach (string method in new[] { "diagnostics", "compile" })
+            {
+                var ok = Call(method, story);
+                Test.Equal(0, ok.GetProperty("diagnostics").GetArrayLength(), method);
+                if (method == "compile") Test.Require(ok.TryGetProperty("artifactBase64", out _), "missing ASB");
+                var failed = Call(method, numeric);
+                Test.Require(!failed.TryGetProperty("artifactBase64", out _), "invalid ASB emitted");
+                var errors = failed.GetProperty("diagnostics");
+                Test.Equal(2, errors.GetArrayLength(), method);
+                foreach (var (line, token) in new[] { (1, "+00021"), (3, "42") })
+                {
+                    var error = errors.EnumerateArray().Single(d => d.GetProperty("sourceLine").GetInt32() == line);
+                    Test.Equal("TableUnavailable", error.GetProperty("code").GetString(), method);
+                    Test.Equal("error", error.GetProperty("severity").GetString(), method);
+                    Test.Require(error.GetProperty("message").GetString()!.Contains(token), token);
+                }
+            }
+            var alias = service.Diagnostics(new("load bgm 21 song.ogg\nbgm 21", 3));
+            Test.Require(alias.Diagnostics.All(d => d.Code == null), "numeric alias mistaken for official ID");
+
+            string Write(string dir, string name, object table)
+            {
+                var path = Path.Combine(dir, name);
+                File.WriteAllText(path, JsonSerializer.Serialize(table));
+                return path;
+            }
+            var legacy = Write(config.ExecutableDirectory, Music, new BgmTable(1, [Song with { Id = 1 }]));
+            var musicOnly = Generation.Load(config);
+            Test.Equal(1, musicOnly.Catalog.Rows.Single().Id, "legacy executable directory");
+            Test.Equal(0, musicOnly.Capabilities.Rows.Count, "independent transition absence");
+            File.Delete(legacy);
+            var tr = Write(data, Transitions, new TransitionTable([Fade]));
+            var transitionOnly = Generation.Load(config);
+            Test.Equal(0, transitionOnly.Catalog.Rows.Count, "independent music absence");
+            Test.Equal(TransitionStatus.Found, transitionOnly.Capabilities.LookupOfficialTransition("42").Status, "small transition table");
+            var music = Write(data, Music, new BgmTable(1, [Song]));
+            var both = Generation.Load(config);
+            var viaScript = Generation.Load(config with { DataRoot = null }, script);
+            Test.Equal(both.Ids.ProfileId, viaScript.Ids.ProfileId, "script transition discovery");
+            Test.Equal(both.Catalog.TableDigest, viaScript.Catalog.TableDigest, "script BGM discovery");
+            Test.Equal(both.Ids, Generation.Load(config with { DataRoot = new Uri(config.DataRoot!).AbsoluteUri }).Ids, "file URI");
+            Write(extra, Music, new BgmTable(1, [Song with { Id = 2 }]));
+            Test.Equal(2, Generation.Load(config).Catalog.Rows.Single().Id, "Extra overrides Data");
+            Test.Equal(both.Ids, Generation.Load(config with { BgmTablePath = music }).Ids, "explicit overrides Extra");
+            var reload = Call("reload", new { bgmTablePath = music });
+            Test.Equal(both.Ids, service.TakeChange(), "reload discovers tables");
+            Test.Equal(both.Ids.SnapshotId, reload.GetProperty("newSnapshotId").GetString(), "reload overrides Extra");
+            Test.Equal("UnknownId", Call("lookupBgm", new { id = 999 }).GetProperty("status").GetString(), "unknown BGM");
+            Test.Equal("UnknownId", Call("lookupTransition", new { idToken = "999" }).GetProperty("status").GetString(), "unknown transition");
+            var unknown = service.Diagnostics(new("bgm 999\ntransition 999", 4));
+            Test.Equal(2, unknown.Diagnostics.Count(d => d.Code == null && d.Message.StartsWith("Unknown official ", StringComparison.Ordinal)),
+                "available tables retain unknown-ID diagnostics");
+
+            void Reject(object request)
+            {
+                try { Call("reload", request); throw new Exception("Bad reload succeeded."); }
+                catch (RpcFault fault) { Test.Equal(-32003, fault.Error.Code, "reload fault"); }
+                Test.Require(service.TakeChange() == null, "failed reload notified clients");
+                var retained = Call("lookupBgm", new { id = 21 });
+                Test.Equal(both.Ids.ProfileId, retained.GetProperty("profileId").GetString(), "retained profile");
+                Test.Equal(both.Ids.SnapshotId, retained.GetProperty("snapshotId").GetString(), "retained snapshot");
+                Test.Require(retained.GetProperty("found").GetBoolean(), "retained music");
+            }
+            Reject(new { bgmTablePath = Path.Combine(data, "missing.json") });
+            Write(data, Transitions, new TransitionTable([Fade with { Name = 43 }]));
+            File.Delete(music);
+            Reject(new {});
+            File.WriteAllText(music, "{");
+            Reject(new {});
+            foreach (var bad in new BgmTable[] { new(1, []), new(2, [Song]), new(1, [Song, Song]),
+                         new(1, [Song with { Id = 0 }]), new(1, [Song with { LoopStartTime = -1 }]) })
+            {
+                Write(data, Music, bad);
+                Reject(new {});
+            }
+            Write(data, Music, new BgmTable(1, [Song]));
+            File.Delete(tr);
+            Reject(new {});
+            foreach (var bad in new TransitionTable[] { new([]), new([Fade, Fade]), new([Fade with { Name = 0 }]),
+                         new([Fade with { TransitionInDuration = -1 }]) })
+            {
+                Write(data, Transitions, bad);
+                Reject(new {});
+            }
+            Write(data, Transitions, new TransitionTable([Fade]));
+            Test.Require(!Call("reload", new {}).GetProperty("changed").GetBoolean(), "recovery changed IDs");
+            Console.WriteLine("Optional tables, diagnostics, compilation, path precedence, validation and reload rollback passed.");
+        }
+        finally { temp.Delete(true); }
+    }
+}

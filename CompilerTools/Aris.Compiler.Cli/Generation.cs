@@ -4,11 +4,48 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace Aris.Compiler.Cli;
 
-internal sealed record Configuration(string? DataRoot, string? AssetIndexDir, string TransitionTablePath, string BgmTablePath)
+internal sealed record Configuration(string? DataRoot, string? AssetIndexDir, string? TransitionTablePath, string? BgmTablePath)
 {
-    internal static Configuration Default => new(null, null,
-        Path.Combine(AppContext.BaseDirectory, "scenario_transition_table.json"),
-        Path.Combine(AppContext.BaseDirectory, "bgm_official_table.json"));
+    internal static Configuration Default => new(null, null, null, null);
+    internal string ExecutableDirectory { get; init; } = AppContext.BaseDirectory;
+
+    private IEnumerable<(string Extra, string Data)> TableRoots(string? scriptPath)
+    {
+        if (DataRoot is { } data && (!Uri.TryCreate(data, UriKind.Absolute, out var uri) || uri.IsFile))
+        {
+            data = uri?.LocalPath ?? data;
+            if (AssetPaths.ExtraRoot(data) is { } sibling)
+                yield return (sibling, data);
+            else
+                yield return (Path.Combine(data, "Extra"), Directory.Exists(Path.Combine(data, "Data")) ? Path.Combine(data, "Data") : data);
+        }
+        else if (AssetIndexDir != null && MediaDirectory.IndexExtraRoot(AssetIndexDir) is { } extra)
+            yield return (extra, Path.Combine(Path.GetDirectoryName(extra)!, "Data"));
+
+        if (scriptPath != null)
+        {
+            var script = new FileInfo(scriptPath).Directory!;
+            for (var dir = script; dir != null; dir = dir.Parent)
+                if (dir.Name.Equals("0Txt", StringComparison.OrdinalIgnoreCase) && dir.Parent != null)
+                {
+                    script = dir.Parent;
+                    break;
+                }
+            yield return (Path.Combine(script.FullName, "Extra"), Path.Combine(script.FullName, "Data"));
+        }
+        if (DataRoot == null && AssetIndexDir == null && scriptPath == null)
+            yield return (Path.Combine(ExecutableDirectory, "Extra"), Path.Combine(ExecutableDirectory, "Data"));
+    }
+
+    internal (string? Transition, string? Bgm) ResolveTables(string? scriptPath)
+    {
+        var roots = TableRoots(scriptPath).ToArray();
+        var directories = roots.Select(r => Path.Combine(r.Extra, "Tables"))
+            .Concat(roots.Select(r => Path.Combine(r.Data, "Tables"))).Append(ExecutableDirectory);
+        string? Find(string? path, string name) => File.Exists(path) ? path :
+            directories.Select(dir => Path.Combine(dir, name)).FirstOrDefault(File.Exists);
+        return (Find(TransitionTablePath, "scenario_transition_table.json"), Find(BgmTablePath, "bgm_official_table.json"));
+    }
 }
 
 // Record raw fingerprints as each input is consumed. Recheck them after the directory scan,
@@ -52,11 +89,12 @@ internal sealed class Generation(Configuration configuration, CliEngineCapabilit
     public AssetResolver Resolver { get; } = new(catalog);
     public GenerationIds Ids => new(Capabilities.ProfileId, Catalog.SnapshotId);
 
-    public static Generation Load(Configuration configuration)
+    public static Generation Load(Configuration configuration, string? scriptPath = null)
     {
         var reader = new ConfigurationReader();
-        var caps = new CliEngineCapabilities(reader.Read(configuration.TransitionTablePath, HostJson.Default.TransitionTable));
-        var music = reader.Read(configuration.BgmTablePath, HostJson.Default.BgmTable);
+        var paths = configuration.ResolveTables(scriptPath);
+        var caps = new CliEngineCapabilities(paths.Transition == null ? null : reader.Read(paths.Transition, HostJson.Default.TransitionTable));
+        var music = paths.Bgm == null ? null : reader.Read(paths.Bgm, HostJson.Default.BgmTable);
         var files = new MediaDirectory();
         var disk = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         foreach (var (folder, names) in disk)
@@ -68,6 +106,8 @@ internal sealed class Generation(Configuration configuration, CliEngineCapabilit
         var verify = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         if (disk.Any(entry => !entry.Value.SequenceEqual(verify[entry.Key], StringComparer.Ordinal)))
             throw new InvalidDataException("Media directory changed during load.");
+        if (paths != configuration.ResolveTables(scriptPath))
+            throw new InvalidDataException("Official table paths changed during load.");
         reader.Verify();
         return new(configuration, caps, catalog, warnings);
     }

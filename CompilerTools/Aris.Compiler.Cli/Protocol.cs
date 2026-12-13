@@ -6,14 +6,15 @@ namespace Aris.Compiler.Cli;
 internal sealed record GenerationIds(string ProfileId, string SnapshotId);
 internal sealed record InitializeResult(int ProtocolVersion, string CompilerVersion, string Phase, string[] Capabilities,
     string ProfileId, string SnapshotId, int TransitionCount, int BgmCount, string[] Warnings);
-internal sealed record Diagnostic(string Severity, int? SourceLine, string Message);
+internal sealed record Diagnostic(string Severity, int? SourceLine, string Message,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Code = null);
 internal sealed record DiagnosticsResult(string? DocId, long Revision, long DocVersion, string SourceSha256,
     string ProfileId, string SnapshotId, Diagnostic[] Diagnostics, List<string> ImplicitPreloads,
     int ExpandedLineCount, int BeatCount);
 internal sealed record TransitionResult(string ProfileId, string SnapshotId, string IdToken, string Status,
     string FailedPhase, string? FailedType, string? CoverType, string? RevealType, float CoverSeconds, float RevealSeconds);
 internal sealed record TypeSupport(string ProfileId, string SnapshotId, string Type, bool Supported);
-internal sealed record BgmResult(string ProfileId, string SnapshotId, bool Found,
+internal sealed record BgmResult(string ProfileId, string SnapshotId, bool Found, string Status,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? Row);
 internal sealed record TablesResult(string ProfileId, string SnapshotId, JsonElement Transitions, JsonElement Bgms);
 internal sealed record ReloadResult(GenerationIds Old, GenerationIds New, string OldProfileId, string NewProfileId,

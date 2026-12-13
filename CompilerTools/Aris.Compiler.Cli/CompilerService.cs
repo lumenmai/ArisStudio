@@ -19,13 +19,22 @@ internal sealed class CompilerService(Generation generation)
 
     // Some legacy warnings are emitted as formatted strings only. Preserve their position
     // relative to the structured diagnostics, just as the player's Process entry point does.
-    internal static Diagnostic ParseDiagnostic(string formatted)
+    internal static Diagnostic ParseDiagnostic(string formatted, Generation g)
     {
         int prefixEnd = formatted.IndexOf("] ", StringComparison.Ordinal);
         int separator = formatted.IndexOf(": ", prefixEnd + 2, StringComparison.Ordinal);
         int? line = formatted.StartsWith("[Script L", StringComparison.Ordinal)
             ? int.Parse(formatted.AsSpan(9, prefixEnd - 9), CultureInfo.InvariantCulture) : null;
-        return new(formatted[(prefixEnd + 2)..separator].ToLowerInvariant(), line, formatted[(separator + 2)..]);
+        var severity = formatted[(prefixEnd + 2)..separator].ToLowerInvariant();
+        var message = formatted[(separator + 2)..];
+        // The shared BGM lookup returns only a bool. Translate its diagnostic here so
+        // numeric aliases resolved by the preprocessor never trigger a missing-table error.
+        const string unknownBgm = "Unknown official BGM ID ";
+        if (g.Catalog.Rows.Count == 0 && message.StartsWith(unknownBgm, StringComparison.Ordinal))
+            return new(severity, line, $"Official BGM table unavailable for ID {message[unknownBgm.Length..]}", "TableUnavailable");
+        if (message.StartsWith("Official transition table unavailable (ID ", StringComparison.Ordinal))
+            return new(severity, line, message, "TableUnavailable");
+        return new(severity, line, message);
     }
 
     private static void ValidateVersion(long version)
@@ -50,7 +59,7 @@ internal sealed class CompilerService(Generation generation)
         var sourceHash = SourceHash(text);
         var result = ScriptPreprocessorCore.ProcessDetailed(Split(text, p.EntryMode), g.Capabilities, g.Catalog, g.Resolver);
         return new(p.Document?.DocId ?? p.DocId, version, version, sourceHash, g.Ids.ProfileId, g.Ids.SnapshotId,
-            result.Diagnostics.Select(ParseDiagnostic).ToArray(), result.ImplicitPreloadCommands, result.ExpandedLines.Count,
+            result.Diagnostics.Select(d => ParseDiagnostic(d, g)).ToArray(), result.ImplicitPreloadCommands, result.ExpandedLines.Count,
             result.ScenarioLines.Where((line, pc) => line.Start == pc).Count());
     }
 
@@ -139,6 +148,7 @@ internal sealed class CompilerService(Generation generation)
             case "lookupBgm":
                 var row = g.Catalog.Find(Read(p, wire.BgmParams).Id);
                 return JsonSerializer.SerializeToElement(new BgmResult(ids.ProfileId, ids.SnapshotId, row != null,
+                    row != null ? "Found" : g.Catalog.Rows.Count == 0 ? "TableUnavailable" : "UnknownId",
                     row == null ? null : JsonSerializer.SerializeToElement(row, HostJson.Default.BgmRow)), wire.BgmResult);
             case "listTables":
                 return JsonSerializer.SerializeToElement(new TablesResult(ids.ProfileId, ids.SnapshotId,
@@ -171,10 +181,28 @@ internal sealed class CompilerService(Generation generation)
             return value.GetString();
         }
         var c = generation.Configuration;
-        var config = new Configuration(PathOption("dataRoot", c.DataRoot, true), PathOption("assetIndexDir", c.AssetIndexDir, true),
-            PathOption("transitionTablePath", c.TransitionTablePath)!, PathOption("bgmTablePath", c.BgmTablePath)!);
+        var config = c with
+        {
+            DataRoot = PathOption("dataRoot", c.DataRoot, true),
+            AssetIndexDir = PathOption("assetIndexDir", c.AssetIndexDir, true),
+            TransitionTablePath = PathOption("transitionTablePath", c.TransitionTablePath),
+            BgmTablePath = PathOption("bgmTablePath", c.BgmTablePath)
+        };
         Generation candidate;
-        try { candidate = Generation.Load(config); }
+        try
+        {
+            // A missing explicit reload input must not silently select a lower-priority file.
+            if (config.TransitionTablePath is { } transition && !File.Exists(transition) &&
+                (generation.Capabilities.Rows.Count != 0 || p.TryGetProperty("transitionTablePath", out _)))
+                throw new InvalidDataException("Explicit transition table missing during reload.");
+            if (config.BgmTablePath is { } music && !File.Exists(music) &&
+                (generation.Catalog.Rows.Count != 0 || p.TryGetProperty("bgmTablePath", out _)))
+                throw new InvalidDataException("Explicit BGM table missing during reload.");
+            candidate = Generation.Load(config);
+            if ((generation.Capabilities.Rows.Count != 0 && candidate.Capabilities.Rows.Count == 0) ||
+                (generation.Catalog.Rows.Count != 0 && candidate.Catalog.Rows.Count == 0))
+                throw new InvalidDataException("Official table missing during reload.");
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
             throw new RpcFault(-32003, ex.Message, old);

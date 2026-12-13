@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using Aris.Compiler;
+using ArisStudio.Core;
 using UnityEngine;
 
 namespace ArisStudio
@@ -12,13 +13,13 @@ namespace ArisStudio
     {
         internal static readonly UnityEngineCapabilities Instance = new UnityEngineCapabilities();
 
-        private static readonly Lazy<string> Profile = new Lazy<string>(ComputeProfileId);
+        private Dictionary<string, OfficialTransitionRow> profileRows;
+        private string profileId;
 
-        private static string ComputeProfileId()
+        private static string ComputeProfileId(Dictionary<string, OfficialTransitionRow> rows)
         {
             var tableDigest = CompilerFingerprint.Hash(writer =>
             {
-                var rows = OfficialTransitions.Value;
                 writer.Write(rows?.Count ?? 0);
                 if (rows == null) return;
                 foreach (var row in rows.Values.OrderBy(row => row.Name))
@@ -41,7 +42,19 @@ namespace ArisStudio
             }));
         }
 
-        public string ProfileId => Profile.Value;
+        public string ProfileId
+        {
+            get
+            {
+                var rows = OfficialTransitions.Value;
+                if (profileId == null || !ReferenceEquals(rows, profileRows))
+                {
+                    profileId = ComputeProfileId(rows);
+                    profileRows = rows;
+                }
+                return profileId;
+            }
+        }
 
         public bool SupportsStagedTransition(string type) =>
             ScreenEffect.TransitionController.SupportsStagedTransition(type);
@@ -73,36 +86,25 @@ namespace ArisStudio
             public OfficialTransitionRow[] Entries;
         }
 
-        private static readonly Lazy<Dictionary<string, OfficialTransitionRow>> OfficialTransitions =
-            new Lazy<Dictionary<string, OfficialTransitionRow>>(LoadOfficialTransitionTable);
+        private static readonly OfficialTableLoader.Cache<Dictionary<string, OfficialTransitionRow>> OfficialTransitions =
+            new OfficialTableLoader.Cache<Dictionary<string, OfficialTransitionRow>>(
+                "scenario_transition_table.json", LoadOfficialTransitionTable);
 
-        private static Dictionary<string, OfficialTransitionRow> LoadOfficialTransitionTable()
+        private static Dictionary<string, OfficialTransitionRow> LoadOfficialTransitionTable(string text)
         {
-            const string resource = "scenario_transition_table";
-            try
+            var table = JsonUtility.FromJson<OfficialTransitionTable>(text);
+            if (table?.Entries == null || table.Entries.Length == 0)
+                throw new InvalidDataException("No transition rows.");
+            var rows = new Dictionary<string, OfficialTransitionRow>(table.Entries.Length, StringComparer.Ordinal);
+            foreach (var row in table.Entries)
             {
-                var asset = Resources.Load<TextAsset>(resource);
-                if (asset == null)
-                    throw new InvalidDataException("Resource missing.");
-                var table = JsonUtility.FromJson<OfficialTransitionTable>(asset.text);
-                if (table?.Entries == null || table.Entries.Length == 0)
-                    throw new InvalidDataException("No transition rows.");
-                var rows = new Dictionary<string, OfficialTransitionRow>(table.Entries.Length, StringComparer.Ordinal);
-                foreach (var row in table.Entries)
-                {
-                    if (row == null || row.Name <= 0 || string.IsNullOrWhiteSpace(row.TransitionOut) ||
-                        string.IsNullOrWhiteSpace(row.TransitionIn) ||
-                        row.TransitionOutDuration <= 0 || row.TransitionInDuration <= 0)
-                        throw new InvalidDataException($"Invalid transition row (ID {row?.Name}).");
-                    rows.Add(row.Name.ToString(CultureInfo.InvariantCulture), row);
-                }
-                return rows;
+                if (row == null || row.Name <= 0 || string.IsNullOrWhiteSpace(row.TransitionOut) ||
+                    string.IsNullOrWhiteSpace(row.TransitionIn) ||
+                    row.TransitionOutDuration <= 0 || row.TransitionInDuration <= 0)
+                    throw new InvalidDataException($"Invalid transition row (ID {row?.Name}).");
+                rows.Add(row.Name.ToString(CultureInfo.InvariantCulture), row);
             }
-            catch (Exception ex)
-            {
-                Debug.LogWarning($"[ScriptPreprocessor] Could not load {resource}.json: {ex.Message}");
-                return null;
-            }
+            return rows;
         }
     }
 }

@@ -12,8 +12,23 @@ namespace ArisStudio
     {
         private readonly Dictionary<AssetFolder, IReadOnlyList<string>> folders =
             new Dictionary<AssetFolder, IReadOnlyList<string>>();
-        private readonly Lazy<string> snapshotId;
-        public string SnapshotId => snapshotId.Value;
+        private IReadOnlyDictionary<int, SoundFactory.OfficialBgmEntry> snapshotRows;
+        private string snapshotId;
+
+        public string SnapshotId
+        {
+            get
+            {
+                // Share the parsed external table with playback. Catalogs can outlive a reload.
+                var rows = SoundFactory.OfficialBgmRows;
+                if (!ReferenceEquals(rows, snapshotRows))
+                {
+                    snapshotId = ComputeSnapshotId(rows.Values);
+                    snapshotRows = rows;
+                }
+                return snapshotId;
+            }
+        }
 
         internal UnityAssetCatalog(string root)
         {
@@ -23,7 +38,6 @@ namespace ArisStudio
 
             foreach (AssetFolder folder in Enum.GetValues(typeof(AssetFolder)))
                 folders.Add(folder, ReadMedia(root, folder));
-            snapshotId = new Lazy<string>(ComputeSnapshotId);
         }
 
         public IReadOnlyList<string> GetRelativeFiles(AssetFolder folder) => folders[folder];
@@ -83,11 +97,11 @@ namespace ArisStudio
             }
         }
 
-        private string ComputeSnapshotId()
+        private string ComputeSnapshotId(IEnumerable<SoundFactory.OfficialBgmEntry> rows)
         {
             var bgmDigest = CompilerFingerprint.Hash(writer =>
             {
-                var entries = SoundFactory.OfficialBgmRows.OrderBy(row => row.Id).ToArray();
+                var entries = rows.OrderBy(row => row.Id).ToArray();
                 writer.Write(entries.Length);
                 foreach (var row in entries)
                 {

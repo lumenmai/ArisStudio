@@ -11,22 +11,6 @@ internal static class GoldenTests
 {
     internal const string RelativeDirectory = "tools/_official_dump/compiler/golden";
 
-    // Recreate the isolated missing-Resources host used by GoldenCollectorEditor.
-    // The production service must reject the same configuration at startup.
-    private sealed class MissingTransitions(CliEngineCapabilities validated) : IEngineCapabilities
-    {
-        public string ProfileId => "unavailable";
-        public bool SupportsStagedTransition(string type) => validated.SupportsStagedTransition(type);
-        public IOfficialTransitionResult LookupOfficialTransition(string token) =>
-            OfficialTransitionResult.Failure(TransitionStatus.TableUnavailable);
-    }
-    private sealed class MissingMusic(CliAssetCatalog media) : IAssetCatalog
-    {
-        public string SnapshotId => "unavailable";
-        public IReadOnlyList<string> GetRelativeFiles(AssetFolder folder) => media.GetRelativeFiles(folder);
-        public bool TryGetOfficialBgm(int id, out OfficialBgmRow row) { row = default; return false; }
-    }
-
     public static void Run(string workspace, Generation generation)
     {
         var dir = Path.Combine(workspace, RelativeDirectory);
@@ -41,8 +25,10 @@ internal static class GoldenTests
             string hash = manifest.GetProperty(missing ? "MissingTablesProbe" : "Determinism").GetProperty("Sha256").GetString()!;
             Test.Equal(hash, Convert.ToHexStringLower(SHA256.HashData(bytes)), filename);
             using var expected = JsonDocument.Parse(bytes);
-            IEngineCapabilities caps = missing ? new MissingTransitions(generation.Capabilities) : generation.Capabilities;
-            IAssetCatalog catalog = missing ? new MissingMusic(generation.Catalog) : generation.Catalog;
+            // Exercise the real tableless host with the same media, before CLI diagnostic formatting.
+            var caps = missing ? new CliEngineCapabilities(null) : generation.Capabilities;
+            var catalog = missing ? new CliAssetCatalog(null, Enum.GetValues<AssetFolder>()
+                .ToDictionary(folder => folder, generation.Catalog.GetRelativeFiles)) : generation.Catalog;
             var resolver = new AssetResolver(catalog);
             using var corpusHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var seen = new HashSet<string>();

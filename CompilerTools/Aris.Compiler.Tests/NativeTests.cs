@@ -24,7 +24,7 @@ internal static class NativeTests
         };
         foreach (var arg in new[] { "--server", config.DataRoot == null ? "--asset-index" : "--data-root",
                      config.DataRoot ?? config.AssetIndexDir!, "--transition-table",
-                     config.TransitionTablePath, "--bgm-table", config.BgmTablePath }) info.ArgumentList.Add(arg);
+                     config.TransitionTablePath!, "--bgm-table", config.BgmTablePath! }) info.ArgumentList.Add(arg);
         var temp = Directory.CreateTempSubdirectory("aris-rpc-");
         try
         {
@@ -262,7 +262,7 @@ internal static class NativeTests
         Test.Equal("scene", Str(doc, "docId"), "document identity");
         Test.Equal(8, Int(doc, "revision"), "document revision");
 
-        var bgm = JsonNode.Parse(File.ReadAllBytes(c.BgmTablePath))!;
+        var bgm = JsonNode.Parse(File.ReadAllBytes(c.BgmTablePath!))!;
         var rows = bgm["entries"]!.AsArray();
         var first = rows[0]!.DeepClone(); rows.RemoveAt(0); rows.Add(first);
         var bgmPath = Path.Combine(temp, "bgm.json");
@@ -276,7 +276,7 @@ internal static class NativeTests
         Test.Require(next != snapshot, "BGM edit did not change ID");
         Test.Equal(profile, Str(changed, "newProfileId"), "BGM-only profile");
         Change(profile, next);
-        var tr = JsonNode.Parse(File.ReadAllBytes(c.TransitionTablePath))!;
+        var tr = JsonNode.Parse(File.ReadAllBytes(c.TransitionTablePath!))!;
         tr["Entries"]![0]!["TransitionOutResource"] = "Effect/UI/BGFX/UI_FX_HorSwipe_M_Out";
         var trPath = Path.Combine(temp, "transitions.json");
         File.WriteAllText(trPath, tr.ToJsonString());

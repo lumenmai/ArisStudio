@@ -12,8 +12,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Aris.Compiler\Aris.Compiler.csproj" />
     <Compile Include="..\..\Assets\ArisStudio\CompilerFingerprint.cs" Link="CompilerFingerprint.cs" />
-    <Content Include="..\..\Assets\ArisStudio\ScreenEffect\Resources\scenario_transition_table.json;..\..\Assets\ArisStudio\Sound\Resources\bgm_official_table.json"
-             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Aris.Compiler.Tests" />
   </ItemGroup>
 </Project>

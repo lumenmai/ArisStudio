@@ -26,11 +26,11 @@ internal sealed class CliEngineCapabilities : IEngineCapabilities
     public string ProfileId { get; }
     public string TableDigest { get; }
 
-    internal CliEngineCapabilities(TransitionTable table)
+    internal CliEngineCapabilities(TransitionTable? table)
     {
-        if (table.Entries.Length != 76) throw new InvalidDataException("Expected 76 transition rows.");
+        if (table is { Entries.Length: 0 }) throw new InvalidDataException("Empty transition table.");
         byId = new(StringComparer.Ordinal);
-        foreach (var row in table.Entries)
+        foreach (var row in table?.Entries ?? [])
         {
             if (row is null || row.Name == 0 || string.IsNullOrWhiteSpace(row.TransitionOut) ||
                 string.IsNullOrWhiteSpace(row.TransitionIn) || row.TransitionOutDuration <= 0 ||
@@ -65,7 +65,7 @@ internal sealed class CliEngineCapabilities : IEngineCapabilities
         byId.TryGetValue(idToken, out var row)
             ? OfficialTransitionResult.Resolve(this, row.TransitionOut, row.TransitionOutResource,
                 row.TransitionOutDuration, row.TransitionIn, row.TransitionInResource, row.TransitionInDuration)
-            : OfficialTransitionResult.Failure(TransitionStatus.UnknownId);
+            : OfficialTransitionResult.Failure(byId.Count == 0 ? TransitionStatus.TableUnavailable : TransitionStatus.UnknownId);
 
     public bool SupportsStagedTransition(string type)
     {
@@ -90,16 +90,17 @@ internal sealed class CliAssetCatalog : IAssetCatalog
     public string SnapshotId { get; }
     public string TableDigest { get; }
 
-    internal CliAssetCatalog(BgmTable table, IReadOnlyDictionary<AssetFolder, IReadOnlyList<string>> folders)
+    internal CliAssetCatalog(BgmTable? table, IReadOnlyDictionary<AssetFolder, IReadOnlyList<string>> folders)
     {
-        if (table.Version != 1 || table.Entries.Length != 427)
-            throw new InvalidDataException("Expected BGM table version 1 with 427 rows.");
-        foreach (var row in table.Entries)
+        if (table != null && (table.Version != 1 || table.Entries.Length == 0))
+            throw new InvalidDataException("Expected a nonempty BGM table with version 1.");
+        static bool ValidTime(float value) => float.IsFinite(value) && value >= 0;
+        foreach (var row in table?.Entries ?? [])
         {
             if (row is null || row.Id <= 0 || !MediaDirectory.IsRelativeKey(row.Path) ||
-                !float.IsFinite(row.Volume) || !float.IsFinite(row.LoopStartTime) ||
-                !float.IsFinite(row.LoopEndTime) || !float.IsFinite(row.LoopTranstionTime) ||
-                !float.IsFinite(row.LoopOffsetTime) || !byId.TryAdd(row.Id, row))
+                !float.IsFinite(row.Volume) || !ValidTime(row.LoopStartTime) ||
+                !ValidTime(row.LoopEndTime) || !ValidTime(row.LoopTranstionTime) ||
+                !ValidTime(row.LoopOffsetTime) || !byId.TryAdd(row.Id, row))
                 throw new InvalidDataException($"Invalid or duplicate BGM ID {row?.Id}.");
         }
         this.folders = folders;

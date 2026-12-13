@@ -122,10 +122,13 @@ namespace ArisStudio.Sound
         }
 #pragma warning restore 0649
 
-        private static bool officialBgmLoopTableLoaded;
-        private static Dictionary<string, OfficialBgmLoopEntry> officialBgmLoopTable;
-        private static readonly Lazy<Dictionary<int, OfficialBgmEntry>> OfficialBgmById =
-            new Lazy<Dictionary<int, OfficialBgmEntry>>(LoadOfficialBgmTable);
+        private static readonly OfficialTableLoader.Cache<Dictionary<string, OfficialBgmLoopEntry>> OfficialBgmLoops =
+            new OfficialTableLoader.Cache<Dictionary<string, OfficialBgmLoopEntry>>(
+                "bgm_loop_table.json", LoadOfficialBgmLoops,
+                new Dictionary<string, OfficialBgmLoopEntry>(StringComparer.OrdinalIgnoreCase));
+        private static readonly OfficialTableLoader.Cache<Dictionary<int, OfficialBgmEntry>> OfficialBgmById =
+            new OfficialTableLoader.Cache<Dictionary<int, OfficialBgmEntry>>(
+                "bgm_official_table.json", LoadOfficialBgmTable, new Dictionary<int, OfficialBgmEntry>());
 
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
         private readonly CustomBgmMetadata customMetadata = new CustomBgmMetadata();
@@ -1010,31 +1013,22 @@ namespace ArisStudio.Sound
             return AudioType.UNKNOWN;
         }
 
-        private static Dictionary<int, OfficialBgmEntry> LoadOfficialBgmTable()
+        private static Dictionary<int, OfficialBgmEntry> LoadOfficialBgmTable(string text)
         {
-            const string resource = "bgm_official_table";
-            try
-            {
-                var asset = Resources.Load<TextAsset>(resource);
-                if (asset == null) throw new InvalidDataException("Resource missing.");
-                var table = JsonUtility.FromJson<OfficialBgmTableData>(asset.text);
-                if (table?.entries == null || table.entries.Length == 0)
-                    throw new InvalidDataException("No BGM rows.");
+            var table = JsonUtility.FromJson<OfficialBgmTableData>(text);
+            if (table?.entries == null || table.entries.Length == 0)
+                throw new InvalidDataException("No BGM rows.");
 
-                var rows = new Dictionary<int, OfficialBgmEntry>(table.entries.Length);
-                foreach (var row in table.entries)
-                {
-                    if (row == null || row.Id <= 0 || string.IsNullOrEmpty(System.IO.Path.GetFileName(row.Path)))
-                        throw new InvalidDataException($"Invalid BGM row (ID {row?.Id}).");
-                    rows.Add(row.Id, row);
-                }
-                return rows;
-            }
-            catch (Exception ex)
+            var rows = new Dictionary<int, OfficialBgmEntry>(table.entries.Length);
+            foreach (var row in table.entries)
             {
-                Debug.LogWarning($"[SoundFactory] Could not load {resource}.json: {ex.Message}");
-                return new Dictionary<int, OfficialBgmEntry>();
+                if (row == null || row.Id <= 0 || string.IsNullOrWhiteSpace(Path.GetFileName(row.Path)) ||
+                    !float.IsFinite(row.Volume) || !float.IsFinite(row.LoopStartTime) || !float.IsFinite(row.LoopEndTime) ||
+                    !float.IsFinite(row.LoopTranstionTime) || !float.IsFinite(row.LoopOffsetTime))
+                    throw new InvalidDataException($"Invalid BGM row (ID {row?.Id}).");
+                rows.Add(row.Id, row);
             }
+            return rows;
         }
 
         internal static bool TryGetOfficialBgm(int id, out OfficialBgmEntry entry)
@@ -1042,7 +1036,7 @@ namespace ArisStudio.Sound
             return OfficialBgmById.Value.TryGetValue(id, out entry);
         }
 
-        internal static IEnumerable<OfficialBgmEntry> OfficialBgmRows => OfficialBgmById.Value.Values;
+        internal static IReadOnlyDictionary<int, OfficialBgmEntry> OfficialBgmRows => OfficialBgmById.Value;
 
         private static bool TryGetOfficialBgmForKey(string key, out OfficialBgmEntry entry)
         {
@@ -1073,58 +1067,33 @@ namespace ArisStudio.Sound
             return true;
         }
 
-        private static void EnsureOfficialBgmLoopTableLoaded()
+        private static Dictionary<string, OfficialBgmLoopEntry> LoadOfficialBgmLoops(string text)
         {
-            if (officialBgmLoopTableLoaded) return;
-            officialBgmLoopTableLoaded = true;
-            officialBgmLoopTable = new Dictionary<string, OfficialBgmLoopEntry>(StringComparer.OrdinalIgnoreCase);
+            var table = JsonUtility.FromJson<OfficialBgmLoopTableData>(text);
+            if (table?.entries == null || table.entries.Length == 0)
+                throw new InvalidDataException("No BGM loop rows.");
 
-            var asset = Resources.Load<TextAsset>("bgm_loop_table");
-            if (asset == null || string.IsNullOrWhiteSpace(asset.text)) return;
-
-            try
+            var rows = new Dictionary<string, OfficialBgmLoopEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in table.entries)
             {
-                var table = JsonUtility.FromJson<OfficialBgmLoopTableData>(asset.text);
-                if (table?.entries == null) return;
+                var stem = Path.GetFileNameWithoutExtension(entry?.stem?.Trim());
+                if (string.IsNullOrEmpty(stem) || !float.IsFinite(entry.loopStart) || !float.IsFinite(entry.loopEnd) ||
+                    !float.IsFinite(entry.loopTransition) || !float.IsFinite(entry.loopOffset))
+                    throw new InvalidDataException("Invalid BGM loop row.");
 
-                for (var i = 0; i < table.entries.Length; i++)
-                {
-                    var entry = table.entries[i];
-                    if (entry == null || string.IsNullOrWhiteSpace(entry.stem)) continue;
-
-                    var stem = Path.GetFileNameWithoutExtension(entry.stem.Trim());
-                    if (string.IsNullOrEmpty(stem)) continue;
-
-                    officialBgmLoopTable[stem] = entry;
-                    if (stem.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) && stem.Length > 4)
-                    {
-                        var withoutPrefix = stem.Substring(4);
-                        if (!officialBgmLoopTable.ContainsKey(withoutPrefix))
-                        {
-                            officialBgmLoopTable[withoutPrefix] = entry;
-                        }
-                    }
-                    else
-                    {
-                        var withPrefix = "bgm_" + stem;
-                        if (!officialBgmLoopTable.ContainsKey(withPrefix))
-                        {
-                            officialBgmLoopTable[withPrefix] = entry;
-                        }
-                    }
-                }
+                rows[stem] = entry;
+                var alias = stem.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) && stem.Length > 4
+                    ? stem.Substring(4) : "bgm_" + stem;
+                if (!rows.ContainsKey(alias)) rows[alias] = entry;
             }
-            catch (Exception ex)
-            {
-                Debug.LogWarning($"[SoundFactory] Failed to parse bgm_loop_table.json: {ex.Message}");
-            }
+            return rows;
         }
 
         private static bool TryLookupOfficialBgmLoop(string fileNameOrId, out OfficialBgmLoopEntry entry)
         {
-            EnsureOfficialBgmLoopTableLoaded();
+            var officialBgmLoopTable = OfficialBgmLoops.Value;
             entry = null;
-            if (string.IsNullOrWhiteSpace(fileNameOrId) || officialBgmLoopTable == null || officialBgmLoopTable.Count == 0)
+            if (string.IsNullOrWhiteSpace(fileNameOrId) || officialBgmLoopTable.Count == 0)
             {
                 return false;
             }

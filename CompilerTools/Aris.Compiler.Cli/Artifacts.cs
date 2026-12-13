@@ -45,7 +45,7 @@ internal static class Artifacts
         string body = text.StartsWith('\uFEFF') ? text[1..] : text;
         var script = ScriptPreprocessorCore.ProcessDetailed(CompilerService.Split(body, "normal"),
             g.Capabilities, g.Catalog, g.Resolver);
-        var diagnostics = script.Diagnostics.Select(CompilerService.ParseDiagnostic).ToList();
+        var diagnostics = script.Diagnostics.Select(d => CompilerService.ParseDiagnostic(d, g)).ToList();
         byte[]? artifact = null;
         string? hash = null;
         int strings = 0;
@@ -132,7 +132,7 @@ internal static class Artifacts
             AtomicWrite(output, AsstStringTableCodec.Write(table));
             return 0;
         }
-        var generation = Generation.Load(config);
+        var generation = Generation.Load(config, args[1]);
         foreach (var warning in generation.Warnings) Console.Error.WriteLine($"warning: {warning}");
         var report = Compile(generation, CompilerService.Utf8.GetString(bytes), null, 0, output, map);
         foreach (var d in report.Diagnostics) Console.Error.WriteLine(d);
