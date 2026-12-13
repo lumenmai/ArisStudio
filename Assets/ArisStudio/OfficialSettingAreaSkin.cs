@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UiAsset = ArisStudio.ScreenEffect.EffectPng.Asset;
 using UnityEngine.UI;
 using UiImage = UnityEngine.UI.Image;
 
@@ -20,14 +21,6 @@ namespace ArisStudio
     [DisallowMultipleComponent]
     public class OfficialSettingAreaSkin : MonoBehaviour
     {
-        // Official slice resources, same set used by the top bar popup and the dialogue log.
-        private const string OfficialPopupBgResourceName = "Common_Popup_Bg";
-        private const string OfficialPopupBg20ResourceName = "Common_Bg_Raius20px";
-        private const string OfficialPopupBg10ResourceName = "Common_Bg_Raius10px";
-        private const string OfficialBtnBgResourceName = "Common_Btn_BG";
-        private const string OfficialListInboxResourceName = "Common_List_Inbox";
-        private const string OfficialCloseIconResourceName = "Common_Icon_Close";
-        private const string OfficialCircleBtnResourceName = "Common_Btn_Circle_W";
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
 
         private const float OfficialSkewDegrees = 10f;
@@ -46,12 +39,6 @@ namespace ArisStudio
         private const float RailRowGap = 10f;
         private const float RailGroupGap = 26f;
         private const float CloseButtonSize = 72f;
-
-        private static readonly Vector4 PopupBgBorder = new Vector4(48f, 65f, 48f, 145f);
-        private static readonly Vector4 PopupBg20Border = new Vector4(22f, 22f, 22f, 22f);
-        private static readonly Vector4 PopupBg10Border = new Vector4(11f, 11f, 11f, 11f);
-        private static readonly Vector4 BtnBgBorder = new Vector4(30f, 35f, 30f, 30f);
-        private static readonly Vector4 ListInboxBorder = new Vector4(35f, 30f, 35f, 8f);
 
         private static readonly Color BackdropColor = new Color(0f, 0f, 0f, 0.871f);
         private static readonly Color HeaderTitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664
@@ -80,7 +67,6 @@ namespace ArisStudio
         }
 
         private readonly List<RailButtonBinding> railButtons = new List<RailButtonBinding>();
-        private readonly List<Sprite> ownedRuntimeSprites = new List<Sprite>();
 
         private MainControl mainControl;
         private SettingMenu settingMenu;
@@ -106,13 +92,7 @@ namespace ArisStudio
         private Button closeButton;
         private UiImage closeIconImage;
 
-        private Sprite popupBgSprite;
-        private Sprite radius20Sprite;
-        private Sprite radius10Sprite;
-        private Sprite buttonBgSprite;
-        private Sprite listInboxSprite;
-        private Sprite closeIconSprite;
-        private Sprite circleSprite;
+        private UiEffectImages uiImages => mainControl.UiImages;
 
         private InputField[] cachedInputFields;
         private int lastScreenWidth;
@@ -132,7 +112,6 @@ namespace ArisStudio
                 currentFont = font;
             }
 
-            EnsureSpritesLoaded();
             EnsureBuilt();
         }
 
@@ -201,62 +180,6 @@ namespace ArisStudio
             {
                 ApplyFontsToHierarchy();
             }
-        }
-
-        private void EnsureSpritesLoaded()
-        {
-            if (popupBgSprite == null) popupBgSprite = LoadOwnedSprite(OfficialPopupBgResourceName, PopupBgBorder);
-            if (radius20Sprite == null) radius20Sprite = LoadOwnedSprite(OfficialPopupBg20ResourceName, PopupBg20Border);
-            if (radius10Sprite == null) radius10Sprite = LoadOwnedSprite(OfficialPopupBg10ResourceName, PopupBg10Border);
-            if (buttonBgSprite == null) buttonBgSprite = LoadOwnedSprite(OfficialBtnBgResourceName, BtnBgBorder);
-            if (listInboxSprite == null) listInboxSprite = LoadOwnedSprite(OfficialListInboxResourceName, ListInboxBorder);
-            if (closeIconSprite == null) closeIconSprite = LoadOwnedSprite(OfficialCloseIconResourceName, Vector4.zero);
-            if (circleSprite == null) circleSprite = LoadOwnedSprite(OfficialCircleBtnResourceName, Vector4.zero);
-        }
-
-        private Sprite LoadOwnedSprite(string resourceName, Vector4 border)
-        {
-            var texture = Resources.Load<Texture2D>(resourceName);
-            if (texture == null)
-            {
-                return null;
-            }
-
-            var clamped = border;
-            if (clamped.x + clamped.z >= texture.width)
-            {
-                clamped.x = 0f;
-                clamped.z = 0f;
-            }
-            if (clamped.y + clamped.w >= texture.height)
-            {
-                clamped.y = 0f;
-                clamped.w = 0f;
-            }
-
-            var sprite = Sprite.Create(
-                texture,
-                new Rect(0f, 0f, texture.width, texture.height),
-                new Vector2(0.5f, 0.5f),
-                100f,
-                0u,
-                SpriteMeshType.FullRect,
-                clamped);
-
-            ownedRuntimeSprites.Add(sprite);
-            return sprite;
-        }
-
-        private void OnDestroy()
-        {
-            for (var i = 0; i < ownedRuntimeSprites.Count; i++)
-            {
-                if (ownedRuntimeSprites[i] != null)
-                {
-                    Destroy(ownedRuntimeSprites[i]);
-                }
-            }
-            ownedRuntimeSprites.Clear();
         }
 
         private void EnsureBuilt()
@@ -333,14 +256,10 @@ namespace ArisStudio
             cardRect.anchoredPosition = Vector2.zero;
 
             var cardImage = cardGo.AddComponent<UiImage>();
-            var frameSprite = popupBgSprite != null ? popupBgSprite : (radius20Sprite != null ? radius20Sprite : radius10Sprite);
-            if (frameSprite != null)
-            {
-                cardImage.sprite = frameSprite;
-                cardImage.type = UiImage.Type.Sliced;
-                cardImage.fillCenter = true;
-                cardImage.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(cardImage, UiAsset.Common_Popup_Bg);
+            cardImage.type = UiImage.Type.Sliced;
+            cardImage.fillCenter = true;
+            cardImage.pixelsPerUnitMultiplier = SliceScale1440To1080;
             cardImage.color = Color.white;
             cardImage.raycastTarget = true;
         }
@@ -409,37 +328,28 @@ namespace ArisStudio
             closeButton.navigation = new Navigation { mode = Navigation.Mode.None };
             closeButton.onClick.AddListener(RequestClose);
 
-            if (closeIconSprite != null)
-            {
-                var iconGo = CreateUiObject("Icon", closeRect, uiLayer, out var iconRect);
-                iconRect.anchorMin = new Vector2(0.5f, 0.5f);
-                iconRect.anchorMax = new Vector2(0.5f, 0.5f);
-                iconRect.pivot = new Vector2(0.5f, 0.5f);
-                iconRect.sizeDelta = new Vector2(48f, 49.5f);
-                iconRect.anchoredPosition = Vector2.zero;
+            var iconGo = CreateUiObject("Icon", closeRect, uiLayer, out var iconRect);
+            iconRect.anchorMin = new Vector2(0.5f, 0.5f);
+            iconRect.anchorMax = new Vector2(0.5f, 0.5f);
+            iconRect.pivot = new Vector2(0.5f, 0.5f);
+            iconRect.sizeDelta = new Vector2(48f, 49.5f);
+            iconRect.anchoredPosition = Vector2.zero;
 
-                closeIconImage = iconGo.AddComponent<UiImage>();
-                closeIconImage.sprite = closeIconSprite;
-                closeIconImage.color = Color.white;
-                closeIconImage.preserveAspect = true;
-                closeIconImage.raycastTarget = false;
+            closeIconImage = iconGo.AddComponent<UiImage>();
+            uiImages.Bind(closeIconImage, UiAsset.Common_Icon_Close);
+            closeIconImage.color = Color.white;
+            closeIconImage.preserveAspect = true;
+            closeIconImage.raycastTarget = false;
 
-                closeButton.targetGraphic = closeIconImage;
-                closeButton.transition = Selectable.Transition.ColorTint;
-                var colors = closeButton.colors;
-                colors.normalColor = DeepNavyColor;
-                colors.highlightedColor = new Color(44f / 255f, 88f / 255f, 132f / 255f, 1f);
-                colors.pressedColor = new Color(14f / 255f, 38f / 255f, 62f / 255f, 1f);
-                colors.selectedColor = DeepNavyColor;
-                colors.fadeDuration = 0.06f;
-                closeButton.colors = colors;
-            }
-            else
-            {
-                closeButton.transition = Selectable.Transition.None;
-                CreateCloseCrossBar(closeRect, uiLayer, "CrossBarA", 45f);
-                CreateCloseCrossBar(closeRect, uiLayer, "CrossBarB", -45f);
-            }
+            closeButton.targetGraphic = closeIconImage;
+            closeButton.transition = Selectable.Transition.ColorTint;
+            var colors = closeButton.colors;
+            colors.normalColor = DeepNavyColor;
+            colors.highlightedColor = new Color(44f / 255f, 88f / 255f, 132f / 255f, 1f);
+            colors.pressedColor = new Color(14f / 255f, 38f / 255f, 62f / 255f, 1f);
+            colors.selectedColor = DeepNavyColor;
+            colors.fadeDuration = 0.06f;
+            closeButton.colors = colors;
         }
 
         private void BuildBody(int uiLayer)
@@ -458,12 +368,9 @@ namespace ArisStudio
             railRect.sizeDelta = new Vector2(RailWidth, 0f);
             railRect.anchoredPosition = Vector2.zero;
             var railImage = rail.AddComponent<UiImage>();
-            if (radius10Sprite != null)
-            {
-                railImage.sprite = radius10Sprite;
-                railImage.type = UiImage.Type.Sliced;
-                railImage.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(railImage, UiAsset.Common_Bg_Raius10px);
+            railImage.type = UiImage.Type.Sliced;
+            railImage.pixelsPerUnitMultiplier = SliceScale1440To1080;
             railImage.color = RailFillColor;
             railImage.raycastTarget = true;
 
@@ -474,18 +381,11 @@ namespace ArisStudio
             contentWellRect.offsetMin = new Vector2(RailWidth + RailGap, 0f);
             contentWellRect.offsetMax = Vector2.zero;
             var wellImage = well.AddComponent<UiImage>();
-            if (listInboxSprite != null)
-            {
-                wellImage.sprite = listInboxSprite;
-                wellImage.type = UiImage.Type.Sliced;
-                wellImage.fillCenter = true;
-                wellImage.pixelsPerUnitMultiplier = SliceScale1440To1080;
-                wellImage.color = Color.white;
-            }
-            else
-            {
-                wellImage.color = new Color(0.93f, 0.95f, 0.97f, 1f);
-            }
+            uiImages.Bind(wellImage, UiAsset.Common_List_Inbox);
+            wellImage.type = UiImage.Type.Sliced;
+            wellImage.fillCenter = true;
+            wellImage.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            wellImage.color = Color.white;
             wellImage.raycastTarget = true;
         }
 
@@ -575,13 +475,10 @@ namespace ArisStudio
                 background = child.gameObject.AddComponent<UiImage>();
             }
 
-            if (buttonBgSprite != null)
-            {
-                background.sprite = buttonBgSprite;
-                background.type = UiImage.Type.Sliced;
-                background.pixelsPerUnitMultiplier = SliceScale1440To1080;
-                background.fillCenter = true;
-            }
+            uiImages.Bind(background, UiAsset.Common_Btn_BG);
+            background.type = UiImage.Type.Sliced;
+            background.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            background.fillCenter = true;
             background.color = ButtonIdleColor;
             background.raycastTarget = true;
 
@@ -785,18 +682,10 @@ namespace ArisStudio
                 return;
             }
 
-            if (radius10Sprite != null)
-            {
-                image.sprite = radius10Sprite;
-                image.type = UiImage.Type.Sliced;
-                image.pixelsPerUnitMultiplier = SliceScale1440To1080;
-                image.fillCenter = true;
-            }
-            else
-            {
-                image.sprite = null;
-                image.type = UiImage.Type.Simple;
-            }
+            uiImages.Bind(image, UiAsset.Common_Bg_Raius10px);
+            image.type = UiImage.Type.Sliced;
+            image.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            image.fillCenter = true;
             image.color = InputFieldFillColor;
         }
 
@@ -813,8 +702,8 @@ namespace ArisStudio
                 case "Background":
                     if (image.transform.parent != null && image.transform.parent.GetComponent<Slider>() != null)
                     {
-                        image.sprite = radius10Sprite;
-                        image.type = radius10Sprite != null ? UiImage.Type.Sliced : UiImage.Type.Simple;
+                        uiImages.Bind(image, UiAsset.Common_Bg_Raius10px);
+                        image.type = UiImage.Type.Sliced;
                         image.pixelsPerUnitMultiplier = SliceScale1440To1080;
                         image.color = TrackColor;
                     }
@@ -827,12 +716,9 @@ namespace ArisStudio
                     break;
 
                 case "Handle":
-                    if (circleSprite != null)
-                    {
-                        image.sprite = circleSprite;
-                        image.type = UiImage.Type.Simple;
-                        image.preserveAspect = false;
-                    }
+                    uiImages.Bind(image, UiAsset.Common_Btn_Circle_W);
+                    image.type = UiImage.Type.Simple;
+                    image.preserveAspect = false;
                     image.color = HandleColor;
                     break;
 
@@ -870,11 +756,8 @@ namespace ArisStudio
                 var handleImage = handle.GetComponent<UiImage>();
                 if (handleImage != null)
                 {
-                    if (circleSprite != null)
-                    {
-                        handleImage.sprite = circleSprite;
-                        handleImage.type = UiImage.Type.Simple;
-                    }
+                    uiImages.Bind(handleImage, UiAsset.Common_Btn_Circle_W);
+                    handleImage.type = UiImage.Type.Simple;
                     handleImage.color = HandleColor;
                 }
             }
@@ -907,13 +790,10 @@ namespace ArisStudio
 
             var isPrimary = IsPrimaryButtonName(button.gameObject.name);
 
-            if (buttonBgSprite != null)
-            {
-                image.sprite = buttonBgSprite;
-                image.type = UiImage.Type.Sliced;
-                image.pixelsPerUnitMultiplier = SliceScale1440To1080;
-                image.fillCenter = true;
-            }
+            uiImages.Bind(image, UiAsset.Common_Btn_BG);
+            image.type = UiImage.Type.Sliced;
+            image.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            image.fillCenter = true;
             image.color = isPrimary
                 ? PrimaryBlueColor
                 : new Color(228f / 255f, 238f / 255f, 248f / 255f, 1f);
@@ -1194,21 +1074,6 @@ namespace ArisStudio
             image.color = color;
             image.raycastTarget = false;
             EnsureSkewComponent(go, OfficialSkewDegrees);
-        }
-
-        private static void CreateCloseCrossBar(Transform parent, int layer, string name, float angleDeg)
-        {
-            var go = CreateUiObject(name, parent, layer, out var rect);
-            rect.anchorMin = new Vector2(0.5f, 0.5f);
-            rect.anchorMax = new Vector2(0.5f, 0.5f);
-            rect.pivot = new Vector2(0.5f, 0.5f);
-            rect.anchoredPosition = Vector2.zero;
-            rect.sizeDelta = new Vector2(28f, 4f);
-            rect.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
-
-            var image = go.AddComponent<UiImage>();
-            image.color = DeepNavyColor;
-            image.raycastTarget = false;
         }
 
         private static void StretchFull(RectTransform rect)

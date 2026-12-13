@@ -568,6 +568,7 @@ namespace ArisStudio
         private void OnDestroy()
         {
             CancelScenarioLine();
+            UiImages.Dispose();
         }
     }
 }

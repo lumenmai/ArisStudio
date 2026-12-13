@@ -5,6 +5,7 @@ using System.IO;
 using ArisStudio.Core;
 using ArisStudio.Sound;
 using UnityEngine;
+using UiAsset = ArisStudio.ScreenEffect.EffectPng.Asset;
 using UnityEngine.Networking;
 using UnityEngine.UI;
 using UiImage = UnityEngine.UI.Image;
@@ -81,22 +82,7 @@ namespace ArisStudio
         private const float OfficialSkewDegrees = 10f;
         private const float SliceScale1440To1080 = 4f / 3f;
 
-        private const string OfficialPopupBgResourceName = "Common_Popup_Bg";
-        private const string OfficialPopupBg20ResourceName = "Common_Bg_Raius20px";
-        private const string OfficialPopupBg10ResourceName = "Common_Bg_Raius10px";
-        private const string OfficialListInboxResourceName = "Common_List_Inbox";
-        private const string OfficialCloseIconResourceName = "Common_Icon_Close";
-        private const string OfficialFrameBgResourceName = "Common_FrameBg";
-        private const string OfficialLineDotResourceName = "Common_Line_Dot";
-        private const string OfficialCircleBtnResourceName = "Common_Btn_Circle_W";
-        private const string OfficialSoundIconResourceName = "Common_Option_Sound_Full";
         private const string BuiltinRoundedFontResourceName = "ResourceHanRoundedCN-Medium";
-
-        private static readonly Vector4 PopupBgBorder = new Vector4(48f, 65f, 48f, 145f);
-        private static readonly Vector4 PopupBg20Border = new Vector4(22f, 22f, 22f, 22f);
-        private static readonly Vector4 PopupBg10Border = new Vector4(11f, 11f, 11f, 11f);
-        private static readonly Vector4 ListInboxBorder = new Vector4(35f, 30f, 35f, 8f);
-        private static readonly Vector4 LineDotBorder = new Vector4(2f, 2f, 2f, 2f);
 
         private static readonly Color BackdropColor = new Color(0f, 0f, 0f, 0.871f);
         private static readonly Color HeaderTitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664
@@ -192,18 +178,9 @@ namespace ArisStudio
         private int syncedCount;
         private bool needsCardResync;
 
-        private Sprite popupBgSprite;
-        private Sprite bgRadius20Sprite;
-        private Sprite bgRadius10Sprite;
-        private Sprite listInboxSprite;
-        private Sprite closeIconSprite;
-        private Sprite frameBgSprite;
-        private Sprite lineDotSprite;
-        private Sprite circleBtnSprite;
-        private Sprite soundIconSprite;
+        private UiEffectImages uiImages;
         private Sprite pillSprite;
         private Texture2D pillTexture;
-        private readonly List<Sprite> ownedRuntimeSprites = new List<Sprite>();
 
         public bool IsOpen => overlayRoot != null && overlayRoot.activeSelf;
 
@@ -240,25 +217,6 @@ namespace ArisStudio
             }
 
             ClearAvatarCache();
-
-            for (var i = 0; i < ownedRuntimeSprites.Count; i++)
-            {
-                if (ownedRuntimeSprites[i] != null)
-                {
-                    Destroy(ownedRuntimeSprites[i]);
-                }
-            }
-            ownedRuntimeSprites.Clear();
-
-            popupBgSprite = null;
-            bgRadius20Sprite = null;
-            bgRadius10Sprite = null;
-            listInboxSprite = null;
-            closeIconSprite = null;
-            frameBgSprite = null;
-            lineDotSprite = null;
-            circleBtnSprite = null;
-            soundIconSprite = null;
 
             DestroyGeneratedSprite(ref pillSprite, ref pillTexture);
         }
@@ -806,7 +764,8 @@ namespace ArisStudio
 
         private void BuildUi(Transform frontSideRoot)
         {
-            EnsureSpritesLoaded();
+            uiImages = GetComponent<MainControl>().UiImages;
+            if (pillSprite == null) CreateRoundedSprite(32, 14, false, out pillSprite, out pillTexture);
 
             var uiLayer = frontSideRoot.gameObject.layer;
 
@@ -836,14 +795,10 @@ namespace ArisStudio
             modalPanelRect.anchoredPosition = Vector2.zero;
 
             var modalPanelImg = modalPanelGo.AddComponent<UiImage>();
-            var frameSprite = popupBgSprite ?? bgRadius20Sprite ?? bgRadius10Sprite;
-            if (frameSprite != null)
-            {
-                modalPanelImg.sprite = frameSprite;
-                modalPanelImg.type = UiImage.Type.Sliced;
-                modalPanelImg.fillCenter = true;
-                modalPanelImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
+            uiImages.Bind(modalPanelImg, UiAsset.Common_Popup_Bg);
+            modalPanelImg.type = UiImage.Type.Sliced;
+            modalPanelImg.fillCenter = true;
+            modalPanelImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
             modalPanelImg.color = Color.white;
             modalPanelImg.raycastTarget = true;
 
@@ -899,51 +854,38 @@ namespace ArisStudio
             closeBtn.navigation = new Navigation { mode = Navigation.Mode.None };
             closeBtn.onClick.AddListener(Close);
 
-            if (closeIconSprite != null)
-            {
-                var closeIconGo = CreateUiObject("Icon", closeBtnRt, uiLayer, out var closeIconRt);
-                closeIconRt.anchorMin = new Vector2(0.5f, 0.5f);
-                closeIconRt.anchorMax = new Vector2(0.5f, 0.5f);
-                closeIconRt.pivot = new Vector2(0.5f, 0.5f);
-                closeIconRt.sizeDelta = new Vector2(48f, 49.5f);
-                closeIconRt.anchoredPosition = Vector2.zero;
+            var closeIconGo = CreateUiObject("Icon", closeBtnRt, uiLayer, out var closeIconRt);
+            closeIconRt.anchorMin = new Vector2(0.5f, 0.5f);
+            closeIconRt.anchorMax = new Vector2(0.5f, 0.5f);
+            closeIconRt.pivot = new Vector2(0.5f, 0.5f);
+            closeIconRt.sizeDelta = new Vector2(48f, 49.5f);
+            closeIconRt.anchoredPosition = Vector2.zero;
 
-                var closeIconImg = closeIconGo.AddComponent<UiImage>();
-                closeIconImg.sprite = closeIconSprite;
-                closeIconImg.color = Color.white;
-                closeIconImg.preserveAspect = true;
-                closeIconImg.raycastTarget = false;
+            var closeIconImg = closeIconGo.AddComponent<UiImage>();
+            uiImages.Bind(closeIconImg, UiAsset.Common_Icon_Close);
+            closeIconImg.color = Color.white;
+            closeIconImg.preserveAspect = true;
+            closeIconImg.raycastTarget = false;
 
-                closeBtn.targetGraphic = closeIconImg;
-                closeBtn.transition = Selectable.Transition.ColorTint;
-                var closeColors = closeBtn.colors;
-                closeColors.normalColor = CloseIconNormalColor;
-                closeColors.highlightedColor = CloseIconHoverColor;
-                closeColors.pressedColor = CloseIconPressedColor;
-                closeColors.selectedColor = CloseIconNormalColor;
-                closeColors.fadeDuration = 0.06f;
-                closeBtn.colors = closeColors;
-            }
-            else
-            {
-                closeBtn.transition = Selectable.Transition.None;
-                CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarA", 45f);
-                CreateCloseCrossBar(closeBtnRt, uiLayer, "CrossBarB", -45f);
-            }
+            closeBtn.targetGraphic = closeIconImg;
+            closeBtn.transition = Selectable.Transition.ColorTint;
+            var closeColors = closeBtn.colors;
+            closeColors.normalColor = CloseIconNormalColor;
+            closeColors.highlightedColor = CloseIconHoverColor;
+            closeColors.pressedColor = CloseIconPressedColor;
+            closeColors.selectedColor = CloseIconNormalColor;
+            closeColors.fadeDuration = 0.06f;
+            closeBtn.colors = closeColors;
 
             // Inner recessed scroll box using Common_List_Inbox (9-slice 35,30,35,8).
             var listWellGo = CreateUiObject("ListWell", modalPanelRect, uiLayer, out var listWellRt);
             StretchWithPadding(listWellRt, 42f, 42f, HeaderHeight + 12f, 46f);
             var listWellImg = listWellGo.AddComponent<UiImage>();
-            var inboxSprite = listInboxSprite ?? bgRadius10Sprite;
-            if (inboxSprite != null)
-            {
-                listWellImg.sprite = inboxSprite;
-                listWellImg.type = UiImage.Type.Sliced;
-                listWellImg.fillCenter = true;
-                listWellImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
-            }
-            listWellImg.color = listInboxSprite != null ? Color.white : new Color(0.91f, 0.93f, 0.95f, 1f);
+            uiImages.Bind(listWellImg, UiAsset.Common_List_Inbox);
+            listWellImg.type = UiImage.Type.Sliced;
+            listWellImg.fillCenter = true;
+            listWellImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            listWellImg.color = Color.white;
             listWellImg.raycastTarget = true;
 
             // ScrollRect inside Common_List_Inbox.
@@ -1100,8 +1042,8 @@ namespace ArisStudio
             frameLe.flexibleHeight = 0f;
 
             var frameImg = frameGo.AddComponent<UiImage>();
-            frameImg.sprite = frameBgSprite ?? bgRadius10Sprite;
-            frameImg.type = frameBgSprite != null ? UiImage.Type.Simple : UiImage.Type.Sliced;
+            uiImages.Bind(frameImg, UiAsset.Common_FrameBg);
+            frameImg.type = UiImage.Type.Simple;
             frameImg.color = Color.white;
             frameImg.raycastTarget = false;
             EnsureSkewComponent(frameGo, OfficialSkewDegrees);
@@ -1110,7 +1052,7 @@ namespace ArisStudio
             var maskGo = CreateUiObject("PortraitMask", frameRt, uiLayer, out var maskRt);
             StretchWithPadding(maskRt, 8f, 8f, 8f, 8f);
             var maskImg = maskGo.AddComponent<UiImage>();
-            maskImg.sprite = bgRadius10Sprite;
+            uiImages.Bind(maskImg, UiAsset.Common_Bg_Raius10px);
             maskImg.type = UiImage.Type.Sliced;
             maskImg.color = Color.white;
             maskImg.raycastTarget = false;
@@ -1162,7 +1104,7 @@ namespace ArisStudio
             underRt.offsetMin = new Vector2(0f, -6f);
             underRt.offsetMax = new Vector2(0f, -2f);
             var underImg = underGo.AddComponent<UiImage>();
-            underImg.sprite = bgRadius10Sprite;
+            uiImages.Bind(underImg, UiAsset.Common_Bg_Raius10px);
             underImg.type = UiImage.Type.Sliced;
             underImg.color = StudentBubbleUnderColor;
             underImg.raycastTarget = false;
@@ -1179,8 +1121,8 @@ namespace ArisStudio
             arrowRt.anchoredPosition = new Vector2(5f, -52f);
             arrowRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
             var arrowImg = arrowGo.AddComponent<UiImage>();
-            arrowImg.sprite = lineDotSprite;
-            arrowImg.type = lineDotSprite != null ? UiImage.Type.Sliced : UiImage.Type.Simple;
+            uiImages.Bind(arrowImg, UiAsset.Common_Line_Dot);
+            arrowImg.type = UiImage.Type.Sliced;
             arrowImg.color = StudentBubbleArrowColor;
             arrowImg.raycastTarget = false;
             var arrowLe = arrowGo.AddComponent<LayoutElement>();
@@ -1190,7 +1132,7 @@ namespace ArisStudio
             var topGo = CreateUiObject("BubbleTopLayer", bubbleRt, uiLayer, out var topRt);
             StretchFull(topRt);
             var topImg = topGo.AddComponent<UiImage>();
-            topImg.sprite = bgRadius10Sprite;
+            uiImages.Bind(topImg, UiAsset.Common_Bg_Raius10px);
             topImg.type = UiImage.Type.Sliced;
             topImg.color = StudentBubbleTopColor;
             topImg.raycastTarget = false;
@@ -1282,8 +1224,8 @@ namespace ArisStudio
             arrowRt.anchoredPosition = new Vector2(6f, -48f);
             arrowRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
             var arrowImg = arrowGo.AddComponent<UiImage>();
-            arrowImg.sprite = lineDotSprite;
-            arrowImg.type = lineDotSprite != null ? UiImage.Type.Sliced : UiImage.Type.Simple;
+            uiImages.Bind(arrowImg, UiAsset.Common_Line_Dot);
+            arrowImg.type = UiImage.Type.Sliced;
             arrowImg.color = SenseiCardBgColor;
             arrowImg.raycastTarget = false;
             var arrowLe = arrowGo.AddComponent<LayoutElement>();
@@ -1293,7 +1235,7 @@ namespace ArisStudio
             var cardVisualGo = CreateUiObject("SenseiCardVisual", bubbleRt, uiLayer, out var cardVisualRt);
             StretchFull(cardVisualRt);
             var cardVisualImg = cardVisualGo.AddComponent<UiImage>();
-            cardVisualImg.sprite = bgRadius10Sprite;
+            uiImages.Bind(cardVisualImg, UiAsset.Common_Bg_Raius10px);
             cardVisualImg.type = UiImage.Type.Sliced;
             cardVisualImg.color = SenseiCardBgColor;
             cardVisualImg.raycastTarget = false;
@@ -1380,7 +1322,7 @@ namespace ArisStudio
             var bgGo = CreateUiObject("SystemBarBg", cardRt, uiLayer, out var bgRt);
             StretchFull(bgRt);
             var bgImg = bgGo.AddComponent<UiImage>();
-            bgImg.sprite = bgRadius10Sprite;
+            uiImages.Bind(bgImg, UiAsset.Common_Bg_Raius10px);
             bgImg.type = UiImage.Type.Sliced;
             bgImg.color = SystemBarBgColor;
             bgImg.raycastTarget = false;
@@ -1437,9 +1379,9 @@ namespace ArisStudio
             btnLe.flexibleHeight = 0f;
 
             var circleImg = btnGo.AddComponent<UiImage>();
-            circleImg.sprite = circleBtnSprite ?? pillSprite;
-            circleImg.type = circleBtnSprite != null ? UiImage.Type.Simple : UiImage.Type.Sliced;
-            circleImg.preserveAspect = circleBtnSprite != null;
+            uiImages.Bind(circleImg, UiAsset.Common_Btn_Circle_W);
+            circleImg.type = UiImage.Type.Simple;
+            circleImg.preserveAspect = true;
             circleImg.color = Color.white;
             circleImg.raycastTarget = true;
 
@@ -1464,7 +1406,7 @@ namespace ArisStudio
             iconRt.anchoredPosition = Vector2.zero;
 
             var iconImg = iconGo.AddComponent<UiImage>();
-            iconImg.sprite = soundIconSprite;
+            uiImages.Bind(iconImg, UiAsset.Common_Option_Sound_Full);
             iconImg.color = VoiceIconIdleColor;
             iconImg.preserveAspect = true;
             iconImg.raycastTarget = false;
@@ -2049,54 +1991,6 @@ namespace ArisStudio
             }
         }
 
-        private void EnsureSpritesLoaded()
-        {
-            if (popupBgSprite == null) popupBgSprite = LoadOwnedSprite(OfficialPopupBgResourceName, PopupBgBorder);
-            if (bgRadius20Sprite == null) bgRadius20Sprite = LoadOwnedSprite(OfficialPopupBg20ResourceName, PopupBg20Border);
-            if (bgRadius10Sprite == null) bgRadius10Sprite = LoadOwnedSprite(OfficialPopupBg10ResourceName, PopupBg10Border);
-            if (listInboxSprite == null) listInboxSprite = LoadOwnedSprite(OfficialListInboxResourceName, ListInboxBorder);
-            if (closeIconSprite == null) closeIconSprite = LoadOwnedSprite(OfficialCloseIconResourceName, Vector4.zero);
-            if (frameBgSprite == null) frameBgSprite = LoadOwnedSprite(OfficialFrameBgResourceName, Vector4.zero);
-            if (lineDotSprite == null) lineDotSprite = LoadOwnedSprite(OfficialLineDotResourceName, LineDotBorder);
-            if (circleBtnSprite == null) circleBtnSprite = LoadOwnedSprite(OfficialCircleBtnResourceName, Vector4.zero);
-            if (soundIconSprite == null) soundIconSprite = LoadOwnedSprite(OfficialSoundIconResourceName, Vector4.zero);
-
-            if (pillSprite == null)
-            {
-                CreateRoundedSprite(32, 14, false, out pillSprite, out pillTexture);
-            }
-        }
-
-        private Sprite LoadOwnedSprite(string resourceName, Vector4 border)
-        {
-            var tex = Resources.Load<Texture2D>(resourceName);
-            if (tex == null) return null;
-
-            var clamped = border;
-            if (clamped.x + clamped.z >= tex.width)
-            {
-                clamped.x = 0f;
-                clamped.z = 0f;
-            }
-            if (clamped.y + clamped.w >= tex.height)
-            {
-                clamped.y = 0f;
-                clamped.w = 0f;
-            }
-
-            var sprite = Sprite.Create(
-                tex,
-                new Rect(0f, 0f, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f),
-                100f,
-                0u,
-                SpriteMeshType.FullRect,
-                clamped);
-
-            ownedRuntimeSprites.Add(sprite);
-            return sprite;
-        }
-
         private static void CreateRoundedSprite(int size, int radius, bool topOnly, out Sprite sprite, out Texture2D texture)
         {
             texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
@@ -2232,21 +2126,6 @@ namespace ArisStudio
                    string.Equals(a.SpeakerName, b.SpeakerName, StringComparison.Ordinal) &&
                    string.Equals(a.SpeakerGroup, b.SpeakerGroup, StringComparison.Ordinal) &&
                    string.Equals(a.Content, b.Content, StringComparison.Ordinal);
-        }
-
-        private static void CreateCloseCrossBar(Transform parent, int uiLayer, string name, float angleDeg)
-        {
-            var barGo = CreateUiObject(name, parent, uiLayer, out var barRt);
-            barRt.anchorMin = new Vector2(0.5f, 0.5f);
-            barRt.anchorMax = new Vector2(0.5f, 0.5f);
-            barRt.pivot = new Vector2(0.5f, 0.5f);
-            barRt.anchoredPosition = Vector2.zero;
-            barRt.sizeDelta = new Vector2(28f, 4f);
-            barRt.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
-
-            var barImg = barGo.AddComponent<UiImage>();
-            barImg.color = CloseIconNormalColor;
-            barImg.raycastTarget = false;
         }
 
         private static Font ResolveFallbackFont()

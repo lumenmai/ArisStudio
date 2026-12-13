@@ -80,7 +80,27 @@ namespace ArisStudio
         private Sprite frameBlackSprite;
         private RectTransform activeFrameRoot;
 
-        internal void SetDataPath(string root) => frameBlack.Load(root, RefreshFrameBlack);
+        private readonly EffectPng finishStamp = new EffectPng(EffectPng.Asset.Scenario_Complete);
+        private Sprite finishSprite;
+        private UnityEngine.UI.Image stampAfterimage;
+
+        internal void SetDataPath(string root)
+        {
+            frameBlack.Load(root, RefreshFrameBlack);
+            finishStamp.Load(root, RefreshStamp);
+        }
+
+        private void RefreshStamp()
+        {
+            if (finishSprite != null) Destroy(finishSprite);
+            finishSprite = null;
+            if (finishStamp.Texture != null) finishStamp.GetOrCreateSprite(ref finishSprite);
+            // Clear the override on root change to reveal the original fallback artwork.
+            var stamp = endFinish != null ? endFinish.transform.Find("FinishImage") : null;
+            if (stamp != null && stamp.TryGetComponent<UnityEngine.UI.Image>(out var image))
+                image.overrideSprite = finishSprite;
+            if (stampAfterimage != null) stampAfterimage.overrideSprite = finishSprite;
+        }
 
         private void RefreshFrameBlack()
         {
@@ -93,6 +113,7 @@ namespace ArisStudio
         private void Update()
         {
             if (activeFrameRoot != null && IsPlayingSequence) frameBlack.Retry();
+            if (endFinish != null && endFinish.activeInHierarchy && IsPlayingSequence) finishStamp.Retry();
         }
 
         private void Awake()
@@ -253,6 +274,8 @@ namespace ArisStudio
 
             if (activeFrameRoot != null) activeFrameRoot.gameObject.SetActive(false);
             frameBlack.Dispose();
+            finishStamp.Dispose();
+            if (finishSprite != null) Destroy(finishSprite);
             if (frameBlackSprite != null)
             {
                 Destroy(frameBlackSprite);
@@ -1296,6 +1319,8 @@ namespace ArisStudio
 
             var img = cloneGo.GetComponent<UnityEngine.UI.Image>();
             img.sprite = sourceStamp.sprite;
+            img.overrideSprite = finishSprite;
+            stampAfterimage = img;
             img.type = sourceStamp.type;
             img.preserveAspect = sourceStamp.preserveAspect;
             img.material = sourceStamp.material;

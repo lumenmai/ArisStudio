@@ -195,10 +195,13 @@ namespace ArisStudio
 
         private string localDataRootPath;
         internal string EffectDataRoot => localDataRootPath;
+        internal readonly UiEffectImages UiImages = new UiEffectImages();
 
         private void SetEffectDataRoot(string root)
         {
             localDataRootPath = root;
+            UiImages.SetDataPath(root);
+            if (textArea != null) textArea.SetGradientDataPath(root);
             if (transitionController != null) transitionController.SetDataPath(root);
             if (banner != null) banner.SetDataPath(root);
             if (end != null) end.SetDataPath(root);
@@ -451,6 +454,7 @@ namespace ArisStudio
 
         private void Update()
         {
+            UiImages.Tick();
             if (IsScenarioStartupPending) return;
 
             var remaining = MaxCommandsPerFrame;
