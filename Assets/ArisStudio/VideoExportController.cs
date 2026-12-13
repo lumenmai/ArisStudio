@@ -7,12 +7,14 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using ArisStudio.Core;
 using ArisStudio.Image;
 using ArisStudio.ScreenEffect;
 using ArisStudio.Sound;
 using ArisStudio.Spr;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 using Debug = UnityEngine.Debug;
 
@@ -90,11 +92,18 @@ namespace ArisStudio
         private MainControl mainControl;
         private VideoExportConfig config;
         private RenderTexture captureRT;
-        private RenderTexture resolveRT;
+        private const int ReadbackCapacity = 3;
+        private RenderTexture[] resolveTargets;
+        private AsyncGPUReadbackRequest[] readbacks;
+        private int pendingReadbacks;
+        private int queuedFrames;
         private Texture2D readbackTex;
+
         private ImageFactory cachedImageFactory;
-        private Canvas[] cachedExportCanvases;
-        private CanvasScaler[] cachedExportScalers;
+        private readonly List<(Camera camera, RenderTexture target, float ortho)> exportCameras =
+            new List<(Camera, RenderTexture, float)>();
+        private readonly List<(Canvas canvas, CanvasScaler scaler, float scale, bool enabled)> exportCanvases =
+            new List<(Canvas, CanvasScaler, float, bool)>();
 
         private Process ffmpegVideoProc;
         private Stream ffmpegVideoStdin;
@@ -319,17 +328,34 @@ namespace ArisStudio
             effectiveTailSeconds = config.tailSeconds;
             enteringTail = false;
 
+            try
+            {
+                // Keep the stage and overlay cameras at export resolution for the whole playback.
+                UiCameraSeparation.EnsureInitialized();
+                BindExportCamera(mainCam);
+                BindExportCamera(UiCameraSeparation.UiOverlayCamera);
+                BindExportCamera(UiCameraSeparation.AboveAllFxCamera);
+                UiCameraSeparation.SyncOverlayCameras();
+                cachedImageFactory = mainControl.GetComponent<ImageFactory>();
+                UpdateExportCanvases();
+            }
+            catch (Exception ex)
+            {
+                FailAndQuit($"初始化导出画面失败：{ex.Message}");
+                yield break;
+            }
+
             // Start playback cleanly from line 0 (or configured startLine).
             mainControl.BeginVideoExportPlayback(config.startLine, config.hideUiMenu);
             WriteStatus("rendering", 0.06, "开始离屏定帧渲染...");
 
             var endOfFrame = new WaitForEndOfFrame();
-            var frameBytes = config.width * config.height * 4;
             var maxFrames = config.maxDurationSeconds * config.fps;
 
             while (!finished)
             {
                 yield return endOfFrame;
+                if (frameClock != this) yield break; // LateUpdate may have aborted this export.
 
                 if (!string.IsNullOrEmpty(writerError))
                 {
@@ -343,21 +369,18 @@ namespace ArisStudio
                     yield break;
                 }
 
-                // Text, asset and video preparation run in real time between captured frames.
-                if (mainControl.IsScenarioStartupPending || mainControl.IsPreparingScenarioVideo) continue;
-
-                // Re-enforce clean export frame (never allow Log / DebugConsole / Menu overlay to leak in).
-                mainControl.EnsureExportCleanOverlays();
-                if (config.hideUiMenu)
+                try
                 {
-                    mainControl.EnsureExportMenuHidden();
+                    // Completed requests are only valid for one player frame, even while playback waits.
+                    DrainReadbacks();
+                    if (mainControl.IsScenarioStartupPending || mainControl.IsPreparingScenarioVideo) continue;
+                    CaptureCurrentFrame();
                 }
-
-                // Handle automatic choice selection in virtual time.
-                HandleAutomaticBranchChoice();
-
-                // Render MainCamera + ScreenSpaceCamera Canvases into offscreen RT.
-                CaptureCurrentFrame(mainCam, frameBytes);
+                catch (Exception ex)
+                {
+                    FailAndQuit($"导出第 {frameCount} 帧失败：{ex.Message}");
+                    yield break;
+                }
 
                 // Mix exact audio slice for this rendered virtual frame.
                 OfflineAudioMixer.MixFrame(frameCount);
@@ -424,8 +447,6 @@ namespace ArisStudio
             StopScenarioCapture();
 
             WriteStatus("mixing_audio", 0.92, "正在完成视频流编码与离线音频写入...");
-            yield return null;
-
             var videoOk = FinishVideoPipe(out var videoErr);
             OfflineAudioMixer.Finish();
 
@@ -515,23 +536,34 @@ namespace ArisStudio
                     Directory.CreateDirectory(outDir);
                 }
 
-                var msaaSamples = Mathf.Min(4, SystemInfo.maxTextureSize > 0 ? 4 : 1);
+                var msaaSamples = SystemInfo.maxTextureSize > 0 ? 4 : 1;
                 captureRT = new RenderTexture(config.width, config.height, 24, RenderTextureFormat.ARGB32)
                 {
                     antiAliasing = msaaSamples,
                     filterMode = FilterMode.Bilinear
                 };
-                captureRT.Create();
-                if (captureRT.antiAliasing > 1)
+                if (!captureRT.Create())
                 {
-                    resolveRT = new RenderTexture(config.width, config.height, 0, RenderTextureFormat.ARGB32)
+                    if (msaaSamples <= 1) throw new InvalidOperationException("无法创建导出纹理。");
+                    Debug.LogWarning($"[VideoExportController] {msaaSamples}× MSAA 导出纹理创建失败，关闭抗锯齿后重试。");
+                    captureRT.Release();
+                    captureRT.antiAliasing = 1;
+                    if (!captureRT.Create()) throw new InvalidOperationException("无法创建导出纹理。");
+                }
+                var useAsync = SystemInfo.supportsAsyncGPUReadback;
+                resolveTargets = new RenderTexture[useAsync ? ReadbackCapacity : 1];
+                for (var i = 0; i < resolveTargets.Length; i++)
+                {
+                    resolveTargets[i] = new RenderTexture(config.width, config.height, 0, RenderTextureFormat.ARGB32)
                     {
                         antiAliasing = 1,
                         filterMode = FilterMode.Bilinear
                     };
-                    resolveRT.Create();
+                    if (!resolveTargets[i].Create()) throw new InvalidOperationException("无法创建回读纹理。");
                 }
-                readbackTex = new Texture2D(config.width, config.height, TextureFormat.RGBA32, false);
+                if (useAsync) readbacks = new AsyncGPUReadbackRequest[ReadbackCapacity];
+                queuedFrames = pendingReadbacks = 0;
+                Debug.Log($"[VideoExportController] asyncReadback={useAsync} slots={resolveTargets.Length} MSAA={captureRT.antiAliasing}");
 
                 frameQueue = new BlockingCollection<byte[]>(8);
                 bufferPool = new ConcurrentBag<byte[]>();
@@ -545,7 +577,7 @@ namespace ArisStudio
                     : $"-c:v libx264 -preset {safePreset} -tune animation -crf {config.crf} -g {gopFrames}";
                 var args =
                     $"-y -loglevel warning -f rawvideo -pix_fmt rgba -s {config.width}x{config.height} -r {config.fps} -i pipe:0 " +
-                    $"-vf vflip {codecArgs} -pix_fmt yuv420p -an {SafePathResolver.QuoteCommandArgument(tempVideoPath)}";
+                    $"{codecArgs} -pix_fmt yuv420p -an {SafePathResolver.QuoteCommandArgument(tempVideoPath)}";
 
                 var psi = new ProcessStartInfo
                 {
@@ -597,42 +629,96 @@ namespace ArisStudio
             }
         }
 
-        private void EnsureExportCanvasCache()
+        private void BindExportCamera(Camera camera)
         {
-            if (cachedImageFactory == null)
+            if (camera == null) return;
+            exportCameras.Add((camera, camera.targetTexture, camera.orthographicSize));
+            var previousFit = OfficialScenarioSpace.ComputeFitOrthoSize(camera.aspect);
+            camera.targetTexture = captureRT;
+            // Preserve the current zoom until CameraController takes over with the new aspect.
+            camera.orthographicSize *= OfficialScenarioSpace.ComputeFitOrthoSize((float)config.width / config.height) / previousFit;
+        }
+
+        private void LateUpdate()
+        {
+            if (frameClock != this) return;
+            try
             {
-                cachedImageFactory = mainControl != null
-                    ? mainControl.GetComponent<ImageFactory>()
-                    : FindObjectOfType<ImageFactory>(true);
+                // Apply UI changes before the cameras render, including the frame a choice is made.
+                mainControl.EnsureExportCleanOverlays();
+                if (config.hideUiMenu) mainControl.EnsureExportMenuHidden();
+                if (!mainControl.IsScenarioStartupPending && !mainControl.IsPreparingScenarioVideo)
+                    HandleAutomaticBranchChoice();
+                UpdateExportCanvases();
+            }
+            catch (Exception ex)
+            {
+                FailAndQuit($"更新导出画面失败：{ex.Message}");
+            }
+        }
+
+        private void UpdateExportCanvases()
+        {
+            var dirty = false;
+            for (var i = exportCanvases.Count - 1; i >= 0; i--)
+            {
+                var state = exportCanvases[i];
+                if (state.canvas != null && state.canvas.isRootCanvas &&
+                    state.canvas.renderMode == RenderMode.ScreenSpaceCamera) continue;
+                RestoreCanvas(i);
+                dirty = true;
             }
 
-            if (cachedExportCanvases != null && cachedExportCanvases.Length > 0)
+            // Discover new root canvases even when another was destroyed in the same frame.
+            // Dynamic children of existing roots use the normal UGUI layout pass.
+            foreach (var canvas in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
-                var allValid = true;
-                for (var i = 0; i < cachedExportCanvases.Length; i++)
+                if (!canvas.isRootCanvas || canvas.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                canvas.TryGetComponent<CanvasScaler>(out var scaler);
+                var index = 0;
+                while (index < exportCanvases.Count && exportCanvases[index].canvas != canvas) index++;
+                if (index == exportCanvases.Count || exportCanvases[index].scaler != scaler)
                 {
-                    if (cachedExportCanvases[i] == null)
-                    {
-                        allValid = false;
-                        break;
-                    }
+                    if (index < exportCanvases.Count) RestoreCanvas(index);
+                    exportCanvases.Add((canvas, scaler, canvas.scaleFactor, scaler != null && scaler.enabled));
+                    dirty = true;
                 }
-                if (allValid) return;
+                if (scaler == null) continue;
+                var scale = ComputeCanvasScaleFactor(scaler, config.width, config.height);
+                if (!scaler.enabled && Mathf.Approximately(canvas.scaleFactor, scale)) continue;
+                scaler.enabled = false;
+                canvas.scaleFactor = scale;
+                dirty = true;
             }
+            if (dirty) RefreshExportLayout();
+        }
 
-            var allCanvases = FindObjectsOfType<Canvas>(true);
-            var list = new List<Canvas>(allCanvases.Length);
-            var scalers = new List<CanvasScaler>(allCanvases.Length);
-            for (var i = 0; i < allCanvases.Length; i++)
+        private void RestoreCanvas(int index)
+        {
+            var state = exportCanvases[index];
+            exportCanvases.RemoveAt(index);
+            if (state.scaler != null) state.scaler.enabled = state.enabled;
+            if (state.canvas != null) state.canvas.scaleFactor = state.scale;
+        }
+
+        private void RefreshExportLayout()
+        {
+            Canvas.ForceUpdateCanvases();
+            if (cachedImageFactory != null) cachedImageFactory.RefreshBackSideLayout();
+        }
+
+        private void RestoreExportLayout()
+        {
+            if (exportCameras.Count == 0 && exportCanvases.Count == 0) return;
+            foreach (var state in exportCameras)
             {
-                var c = allCanvases[i];
-                if (c == null || !c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
-                list.Add(c);
-                scalers.Add(c.GetComponent<CanvasScaler>());
+                if (state.camera == null) continue;
+                state.camera.targetTexture = state.target;
+                state.camera.orthographicSize = state.ortho;
             }
-
-            cachedExportCanvases = list.ToArray();
-            cachedExportScalers = scalers.ToArray();
+            exportCameras.Clear();
+            while (exportCanvases.Count > 0) RestoreCanvas(exportCanvases.Count - 1);
+            RefreshExportLayout();
         }
 
         private static float ComputeCanvasScaleFactor(CanvasScaler scaler, int targetWidth, int targetHeight)
@@ -664,128 +750,97 @@ namespace ArisStudio
             }
         }
 
-        private void CaptureCurrentFrame(Camera mainCam, int expectedBytes)
+        private void CaptureCurrentFrame()
         {
-            UiCameraSeparation.EnsureInitialized();
-            UiCameraSeparation.SyncOverlayCameras();
-            EnsureExportCanvasCache();
-
-            var uiCam = UiCameraSeparation.UiOverlayCamera;
-            var aboveAllCam = UiCameraSeparation.AboveAllFxCamera;
-
-            var prevTarget = mainCam.targetTexture;
-            var prevUiTarget = uiCam != null ? uiCam.targetTexture : null;
-            var prevAboveTarget = aboveAllCam != null ? aboveAllCam.targetTexture : null;
-            var prevActive = RenderTexture.active;
-
-            var prevMainOrtho = mainCam.orthographicSize;
-            var prevUiOrtho = uiCam != null ? uiCam.orthographicSize : prevMainOrtho;
-            var prevAboveOrtho = aboveAllCam != null ? aboveAllCam.orthographicSize : prevMainOrtho;
-
-            var canvasCount = cachedExportCanvases != null ? cachedExportCanvases.Length : 0;
-            var prevCanvasScales = canvasCount > 0 ? new float[canvasCount] : null;
-            var prevScalerEnabled = canvasCount > 0 ? new bool[canvasCount] : null;
-
+            var previous = RenderTexture.active;
             try
             {
-                mainCam.targetTexture = captureRT;
-                if (uiCam != null) uiCam.targetTexture = captureRT;
-                if (aboveAllCam != null) aboveAllCam.targetTexture = captureRT;
-
-                // Keep official FitWidth/FitHeight camera framing consistent when export aspect differs from window aspect.
-                var windowAspect = Screen.height > 0 ? (float)Screen.width / Screen.height : (16f / 9f);
-                var exportAspect = config.height > 0 ? (float)config.width / config.height : (16f / 9f);
-                var windowBaseOrtho = OfficialScenarioSpace.ComputeFitOrthoSize(windowAspect);
-                var exportBaseOrtho = OfficialScenarioSpace.ComputeFitOrthoSize(exportAspect);
-                if (windowBaseOrtho > 1e-4f && Mathf.Abs(exportBaseOrtho - windowBaseOrtho) > 1e-4f)
+                // Unity can skip automatic camera rendering when its window is hidden.
+                foreach (var state in exportCameras)
                 {
-                    mainCam.orthographicSize = prevMainOrtho * (exportBaseOrtho / windowBaseOrtho);
-                    if (uiCam != null) uiCam.orthographicSize = exportBaseOrtho;
-                    if (aboveAllCam != null) aboveAllCam.orthographicSize = exportBaseOrtho;
+                    if (state.camera != null && state.camera.enabled) state.camera.Render();
                 }
-
-                // Unity CanvasScaler reads Screen.width/height (small export window, e.g. 960x540) rather than
-                // camera.targetTexture dimensions. Temporarily override root ScreenSpaceCamera Canvas scaleFactors
-                // to the exact offscreen captureRT dimensions so BackSide backgrounds fill the frame and FrontSide UI
-                // stays at true 1:1 scale for any export resolution (720p/1080p/2K/4K/ultrawide).
-                for (var i = 0; i < canvasCount; i++)
+                var index = frameCount % resolveTargets.Length;
+                var target = resolveTargets[index];
+                // A camera rendering directly to a texture has Unity's bottom-up row order
+                // even on D3D11. Flip once during the MSAA resolve for both readback paths.
+                Graphics.Blit(captureRT, target, new Vector2(1f, -1f), new Vector2(0f, 1f));
+                if (readbacks != null)
                 {
-                    var canvas = cachedExportCanvases[i];
-                    var scaler = cachedExportScalers[i];
-                    if (canvas == null) continue;
-
-                    prevCanvasScales[i] = canvas.scaleFactor;
-                    if (scaler != null)
-                    {
-                        prevScalerEnabled[i] = scaler.enabled;
-                        scaler.enabled = false;
-                        canvas.scaleFactor = ComputeCanvasScaleFactor(scaler, config.width, config.height);
-                    }
+                    readbacks[index] = AsyncGPUReadback.Request(target, 0, TextureFormat.RGBA32);
+                    pendingReadbacks++;
                 }
-
-                Canvas.ForceUpdateCanvases();
-                if (cachedImageFactory != null)
+                else
                 {
-                    cachedImageFactory.RefreshBackSideLayout();
-                    Canvas.ForceUpdateCanvases();
+                    QueueFrameSynchronously(target);
                 }
-
-                mainCam.Render();
-                if (uiCam != null && uiCam.enabled)
-                {
-                    uiCam.Render();
-                }
-                if (aboveAllCam != null && aboveAllCam.enabled)
-                {
-                    aboveAllCam.Render();
-                }
-
-                var readbackSource = captureRT;
-                if (captureRT.antiAliasing > 1 && resolveRT != null)
-                {
-                    Graphics.Blit(captureRT, resolveRT);
-                    readbackSource = resolveRT;
-                }
-
-                RenderTexture.active = readbackSource;
-                readbackTex.ReadPixels(new Rect(0, 0, config.width, config.height), 0, 0, false);
-
-                var nativeData = readbackTex.GetRawTextureData<byte>();
-                if (!bufferPool.TryTake(out var buf) || buf.Length != expectedBytes)
-                {
-                    buf = new byte[expectedBytes];
-                }
-                nativeData.CopyTo(buf);
-                frameQueue.Add(buf);
             }
             finally
             {
-                RenderTexture.active = prevActive;
-                mainCam.targetTexture = prevTarget;
-                if (uiCam != null) uiCam.targetTexture = prevUiTarget;
-                if (aboveAllCam != null) aboveAllCam.targetTexture = prevAboveTarget;
-
-                mainCam.orthographicSize = prevMainOrtho;
-                if (uiCam != null) uiCam.orthographicSize = prevUiOrtho;
-                if (aboveAllCam != null) aboveAllCam.orthographicSize = prevAboveOrtho;
-
-                for (var i = 0; i < canvasCount; i++)
-                {
-                    var canvas = cachedExportCanvases[i];
-                    var scaler = cachedExportScalers[i];
-                    if (canvas != null)
-                    {
-                        canvas.scaleFactor = prevCanvasScales[i];
-                    }
-                    if (scaler != null)
-                    {
-                        scaler.enabled = prevScalerEnabled[i];
-                    }
-                }
-
-                Canvas.ForceUpdateCanvases();
-                cachedImageFactory?.RefreshBackSideLayout();
+                RenderTexture.active = previous;
             }
+        }
+
+        private void QueueFrameSynchronously(RenderTexture target)
+        {
+            if (readbackTex == null)
+                readbackTex = new Texture2D(config.width, config.height, TextureFormat.RGBA32, false);
+
+            var previous = RenderTexture.active;
+            try
+            {
+                RenderTexture.active = target;
+                readbackTex.ReadPixels(new Rect(0, 0, config.width, config.height), 0, 0, false);
+                QueueFrame(readbackTex.GetRawTextureData<byte>());
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+            }
+        }
+
+        private void DrainReadbacks(bool flush = false)
+        {
+            // queuedFrames is the oldest outstanding frame. Never reuse its slot before copying.
+            while (pendingReadbacks > 0)
+            {
+                var request = readbacks[queuedFrames % readbacks.Length];
+                if (!request.done && !request.hasError)
+                {
+                    if (!flush && pendingReadbacks < readbacks.Length) break;
+                    request.WaitForCompletion();
+                }
+                if (request.hasError || !request.done)
+                {
+                    Debug.LogWarning($"[VideoExportController] 第 {queuedFrames} 帧异步回读失败，改用同步 ReadPixels 继续导出。");
+                    // Each pending frame still owns its resolved target. Finish GPU access
+                    // before reading those targets in FIFO order and reusing their slots.
+                    AsyncGPUReadback.WaitAllRequests();
+                    while (pendingReadbacks > 0)
+                    {
+                        QueueFrameSynchronously(resolveTargets[queuedFrames % resolveTargets.Length]);
+                        pendingReadbacks--;
+                    }
+                    readbacks = null;
+                    return;
+                }
+                QueueFrame(request.GetData<byte>());
+                pendingReadbacks--;
+            }
+        }
+
+        private void QueueFrame(Unity.Collections.NativeArray<byte> pixels)
+        {
+            if (pixels.Length != config.width * config.height * 4)
+                throw new InvalidOperationException($"回读帧大小错误：{pixels.Length}");
+            if (!bufferPool.TryTake(out var buffer)) buffer = new byte[pixels.Length];
+            pixels.CopyTo(buffer);
+            // A failed encoder no longer consumes the bounded queue.
+            while (!frameQueue.TryAdd(buffer, 100))
+            {
+                if (!string.IsNullOrEmpty(writerError)) throw new IOException(writerError);
+            }
+            queuedFrames++;
         }
 
         private void VideoWriterLoop()
@@ -814,10 +869,14 @@ namespace ArisStudio
             error = string.Empty;
             try
             {
+                DrainReadbacks(flush: true);
+                if (queuedFrames != frameCount)
+                    throw new InvalidOperationException($"视频帧数 {queuedFrames} 与混音帧数 {frameCount} 不符。");
                 frameQueue?.CompleteAdding();
-                if (writerThread != null && writerThread.IsAlive)
+                if (writerThread != null && writerThread.IsAlive && !writerThread.Join(30000))
                 {
-                    writerThread.Join(30000);
+                    error = "等待 FFmpeg 写入剩余视频帧超时。";
+                    return false;
                 }
                 if (ffmpegVideoProc != null)
                 {
@@ -861,12 +920,16 @@ namespace ArisStudio
         private bool RunMuxProcess(out string error)
         {
             error = string.Empty;
+            string staged = null;
             try
             {
+                var target = Path.GetFullPath(config.outputPath);
+                staged = Path.Combine(Path.GetDirectoryName(target),
+                    $".__as_tmp_{Guid.NewGuid():N}{Path.GetExtension(target)}");
                 var videoCopyTag = config.videoCodec == "h265" ? " -tag:v hvc1" : string.Empty;
                 var args =
                     $"-y -loglevel warning -i {SafePathResolver.QuoteCommandArgument(tempVideoPath)} -i {SafePathResolver.QuoteCommandArgument(tempWavPath)} " +
-                    $"-c:v copy{videoCopyTag} -c:a aac -b:a {config.audioBitrateKbps}k -movflags +faststart -shortest {SafePathResolver.QuoteCommandArgument(config.outputPath)}";
+                    $"-c:v copy{videoCopyTag} -c:a aac -b:a {config.audioBitrateKbps}k -movflags +faststart -shortest {SafePathResolver.QuoteCommandArgument(staged)}";
 
                 var psi = new ProcessStartInfo
                 {
@@ -875,7 +938,7 @@ namespace ArisStudio
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardError = true,
-                    RedirectStandardOutput = false
+                    RedirectStandardOutput = true
                 };
 
                 using (var proc = Process.Start(psi))
@@ -885,28 +948,67 @@ namespace ArisStudio
                         error = "无法启动 FFmpeg 封装进程。";
                         return false;
                     }
-                    var stderr = proc.StandardError.ReadToEnd();
-                    proc.WaitForExit(120000);
-                    if (!proc.HasExited)
+                    // Drain both pipes while waiting. A stalled encoder may never close either pipe.
+                    var stderr = proc.StandardError.ReadToEndAsync();
+                    var stdout = proc.StandardOutput.ReadToEndAsync();
+                    if (!proc.WaitForExit(120_000))
                     {
-                        proc.Kill();
+                        try { proc.Kill(); }
+                        catch (InvalidOperationException) when (proc.HasExited) { }
+                        proc.WaitForExit(5_000);
                         error = "FFmpeg 封装超时。";
+                        return false;
+                    }
+                    if (!Task.WaitAll(new Task[] { stderr, stdout }, 5_000))
+                    {
+                        error = "FFmpeg 封装进程已退出，但输出流未关闭。";
                         return false;
                     }
                     if (proc.ExitCode != 0)
                     {
-                        error = $"exit code {proc.ExitCode}: {stderr}";
+                        error = $"exit code {proc.ExitCode}: {stderr.Result}";
                         return false;
                     }
                 }
 
-                return File.Exists(config.outputPath);
+                if (!File.Exists(staged) || new FileInfo(staged).Length == 0)
+                {
+                    error = "FFmpeg 未生成有效的封装文件。";
+                    return false;
+                }
+                if (File.Exists(target))
+                {
+                    var backup = staged + ".bak";
+                    try
+                    {
+                        File.Replace(staged, target, backup);
+                    }
+                    catch
+                    {
+                        // A partial replacement can leave the original under the backup name.
+                        if (!File.Exists(target) && File.Exists(backup)) File.Move(backup, target);
+                        throw;
+                    }
+                    DeleteMuxTemp(backup);
+                }
+                else File.Move(staged, target);
+                return true;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
                 return false;
             }
+            finally
+            {
+                if (staged != null) DeleteMuxTemp(staged);
+            }
+        }
+
+        private static void DeleteMuxTemp(string path)
+        {
+            try { File.Delete(path); }
+            catch (Exception ex) { Debug.LogWarning($"[VideoExportController] 临时文件清理失败：{ex.Message}"); }
         }
 
         private void WriteStatus(string phase, double progress, string message, string error = "")
@@ -947,6 +1049,7 @@ namespace ArisStudio
         private void StopScenarioCapture()
         {
             if (frameClock == this) frameClock = null;
+            RestoreExportLayout();
             if (mainControl != null) mainControl.CancelVideoExportPlayback();
             Time.captureFramerate = 0;
         }
@@ -965,8 +1068,14 @@ namespace ArisStudio
 
         private void DisposeVideoEncoder()
         {
-            try { frameQueue?.Dispose(); } catch { }
-            frameQueue = null;
+            if (pendingReadbacks > 0)
+            {
+                // Abort discards unfinished frames, but the GPU still owns their render targets.
+                AsyncGPUReadback.WaitAllRequests();
+                pendingReadbacks = 0;
+            }
+            readbacks = null;
+            if (frameQueue != null && !frameQueue.IsAddingCompleted) frameQueue.CompleteAdding();
 
             try
             {
@@ -977,6 +1086,10 @@ namespace ArisStudio
             }
             catch { }
 
+            if (writerThread != null && writerThread.IsAlive) writerThread.Join(5000);
+            writerThread = null;
+            frameQueue?.Dispose();
+            frameQueue = null;
             try { ffmpegVideoProc?.Dispose(); } catch { }
             ffmpegVideoProc = null;
             ffmpegVideoStdin = null;
@@ -987,11 +1100,15 @@ namespace ArisStudio
                 Destroy(captureRT);
                 captureRT = null;
             }
-            if (resolveRT != null)
+            if (resolveTargets != null)
             {
-                resolveRT.Release();
-                Destroy(resolveRT);
-                resolveRT = null;
+                foreach (var target in resolveTargets)
+                {
+                    if (target == null) continue;
+                    target.Release();
+                    Destroy(target);
+                }
+                resolveTargets = null;
             }
             if (readbackTex != null)
             {
