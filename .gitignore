@@ -22,3 +22,6 @@ Spine/
 CompilerTools/**/bin/
 CompilerTools/**/obj/
 CompilerTools/.vs/
+/*.csproj
+/*.sln
+/*.sln.DotSettings.user
