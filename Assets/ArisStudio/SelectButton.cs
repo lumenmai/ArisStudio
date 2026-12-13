@@ -1201,6 +1201,37 @@ namespace ArisStudio
             }
         }
 
+        internal void ShowExportAutoCountdown(int optionIndex, float remainingRatio, bool showAutoLabel = true)
+        {
+            if (!isSelecting || optionIndex < 1 || optionIndex > activeButtons.Count)
+            {
+                HideAutoTimer();
+                return;
+            }
+
+            var targetButton = activeButtons[optionIndex - 1];
+            if (targetButton == null)
+            {
+                HideAutoTimer();
+                return;
+            }
+
+            if (autoTimerRoot == null || !autoTimerRoot.activeSelf || autoTimerRoot.transform.parent != targetButton.transform)
+            {
+                ShowAutoTimerOnButton(targetButton, showAutoLabel);
+            }
+
+            if (autoTimerFillImage != null)
+            {
+                autoTimerFillImage.fillAmount = Mathf.Clamp01(remainingRatio);
+            }
+        }
+
+        internal void HideExportAutoCountdown()
+        {
+            HideAutoTimer();
+        }
+
         private void HideAutoTimer()
         {
             if (autoTimerRoot == null) return;

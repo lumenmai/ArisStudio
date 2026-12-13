@@ -42,6 +42,7 @@ namespace ArisStudio
         public float tailSeconds = 4.3f;
         public int startLine;
         public bool hideUiMenu = false;
+        public bool showChoiceCountdown = false;
         public int maxDurationSeconds = 1800;
     }
 
@@ -123,6 +124,7 @@ namespace ArisStudio
         private MainControl.ScenarioLineToken timedChoice;
         private readonly Dictionary<int, int> choiceBySourceLine = new Dictionary<int, int>();
         private int choiceReadyFrame;
+        private int resolvedTimedChoiceOption = 1;
         private int tailStartFrame;
         private float effectiveTailSeconds;
         private bool enteringTail;
@@ -476,24 +478,8 @@ namespace ArisStudio
             Application.Quit(0);
         }
 
-        private void HandleAutomaticBranchChoice()
+        private int ResolveAutomaticBranchChoiceOption(MainControl.ScenarioLineToken line)
         {
-            if (mainControl == null || !mainControl.TryGetReadyScenarioChoice(out var line) ||
-                mainControl.selectButton == null || !mainControl.selectButton.IsSelecting)
-            {
-                return;
-            }
-
-            if (!timedChoice.Equals(line))
-            {
-                timedChoice = line;
-                choiceReadyFrame = frameCount;
-            }
-            if ((float)(frameCount - choiceReadyFrame) / config.fps < config.choiceDelaySeconds)
-            {
-                return;
-            }
-
             var optionCount = Math.Max(1, mainControl.selectButton.OptionCount);
             var desired = 1;
             if (optionCount > 1 && line.ScriptVersion == rootScriptVersion)
@@ -511,7 +497,38 @@ namespace ArisStudio
                     choiceEncounterIndex++;
                 }
             }
-            desired = Mathf.Clamp(desired, 1, optionCount);
+            return Mathf.Clamp(desired, 1, optionCount);
+        }
+
+        private void HandleAutomaticBranchChoice()
+        {
+            if (mainControl == null || !mainControl.TryGetReadyScenarioChoice(out var line) ||
+                mainControl.selectButton == null || !mainControl.selectButton.IsSelecting)
+            {
+                return;
+            }
+
+            if (!timedChoice.Equals(line))
+            {
+                timedChoice = line;
+                choiceReadyFrame = frameCount;
+                resolvedTimedChoiceOption = ResolveAutomaticBranchChoiceOption(line);
+            }
+
+            var elapsedSeconds = (float)(frameCount - choiceReadyFrame) / config.fps;
+            if (elapsedSeconds < config.choiceDelaySeconds)
+            {
+                if (config.showChoiceCountdown && config.choiceDelaySeconds > 0f)
+                {
+                    var remainingRatio = Mathf.Clamp01(1f - elapsedSeconds / config.choiceDelaySeconds);
+                    mainControl.selectButton.ShowExportAutoCountdown(resolvedTimedChoiceOption, remainingRatio, showAutoLabel: true);
+                }
+                return;
+            }
+
+            mainControl.selectButton.HideExportAutoCountdown();
+            var optionCount = Math.Max(1, mainControl.selectButton.OptionCount);
+            var desired = Mathf.Clamp(resolvedTimedChoiceOption, 1, optionCount);
             Debug.Log($"[VideoExportController] Auto-selecting option {desired}/{optionCount} at L{line.SourceLine} " +
                       $"script={line.ScriptVersion} session={line.Session} entry={line.Sequence} frame={frameCount}");
             mainControl.selectButton.Select(desired);
