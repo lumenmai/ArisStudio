@@ -1395,10 +1395,24 @@ namespace ArisStudio.Spr
 
         public void TextWithHl(string nameId)
         {
+            var isAll = string.Equals(nameId, "all", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(nameId, "#all", StringComparison.OrdinalIgnoreCase);
+            HashSet<string> multiSpeakers = null;
+            if (!isAll && !string.IsNullOrEmpty(nameId) && nameId.IndexOf('+') >= 0)
+            {
+                multiSpeakers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var part in nameId.Split('+'))
+                {
+                    var trimmed = part.Trim();
+                    if (trimmed.Length > 0) multiSpeakers.Add(trimmed);
+                }
+            }
+
             foreach (var s in showList)
             {
                 if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
-                var isSpeaker = s == nameId;
+                var isSpeaker = isAll
+                    || (multiSpeakers != null ? multiSpeakers.Contains(s) : s == nameId);
 
                 var sprState = sprGo.GetComponent<SprState>();
                 if (sprState == null || sprState.IsComm) continue;
@@ -1830,7 +1844,7 @@ namespace ArisStudio.Spr
         {
             if (l.Length < 2) return false;
 
-            if (l[1] == "layout")
+            if (l[1].Equals("layout", StringComparison.OrdinalIgnoreCase))
             {
                 var speed = 0f;
                 if (l.Length >= 3 && !TryParseFloat(l[2], out speed))
@@ -1842,7 +1856,7 @@ namespace ArisStudio.Spr
                 return true;
             }
 
-            if (l[1] == "autolayout")
+            if (l[1].Equals("autolayout", StringComparison.OrdinalIgnoreCase))
             {
                 if (l.Length < 3 || !TryParseAutoLayoutToggle(l[2], out var enabled))
                 {
@@ -1870,7 +1884,8 @@ namespace ArisStudio.Spr
 
         internal bool IsLayoutCommand(string[] tokens, bool legacy) =>
             (legacy || tokens.Length == 2 || !ssList.ContainsKey(tokens[1])) &&
-            (tokens[1] == "layout" || tokens[1] == "autolayout");
+            (tokens[1].Equals("layout", StringComparison.OrdinalIgnoreCase) ||
+             tokens[1].Equals("autolayout", StringComparison.OrdinalIgnoreCase));
 
         internal void ReadSpriteOperands(string[] tokens, bool legacy, out string id, out string verb)
         {

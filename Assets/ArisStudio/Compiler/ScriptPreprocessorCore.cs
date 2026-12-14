@@ -1225,6 +1225,107 @@ namespace Aris.Compiler
                 }
             }
 
+            var isAllChorus = (charId.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                               charId.Equals("#all", StringComparison.OrdinalIgnoreCase)) &&
+                              !ctx.KnownSprIds.ContainsKey(charId) &&
+                              !ctx.CharProfiles.ContainsKey(charId);
+            var isMultiChorus = !isAllChorus && !string.IsNullOrEmpty(charId) && charId.IndexOf('+') >= 0;
+
+            if (isAllChorus || isMultiChorus)
+            {
+                var speakerSprIds = new List<string>();
+                var names = new List<string>();
+                var clubs = new List<string>();
+
+                if (isMultiChorus)
+                {
+                    foreach (var rawPart in charId.Split('+'))
+                    {
+                        var part = rawPart.Trim();
+                        if (part.Length == 0) continue;
+                        var partHasSpr = ctx.KnownSprIds.TryGetValue(part, out var partResolved);
+                        var partCanonical = partHasSpr ? partResolved : part;
+                        if (partHasSpr && ctx.CharProfiles.TryGetValue(partCanonical, out var partSprProf) && !partSprProf.HasSprite)
+                        {
+                            partHasSpr = false;
+                        }
+                        if (partHasSpr && !speakerSprIds.Contains(partCanonical))
+                        {
+                            speakerSprIds.Add(partCanonical);
+                        }
+                        if (ctx.CharProfiles.TryGetValue(partCanonical, out var partProf))
+                        {
+                            names.Add(partProf.DisplayName ?? partCanonical);
+                            if (!string.IsNullOrEmpty(partProf.Club)) clubs.Add(partProf.Club);
+                        }
+                        else
+                        {
+                            names.Add(partCanonical);
+                        }
+                    }
+                }
+
+                var chorusName = isAllChorus ? string.Empty : string.Join("&", names);
+                var chorusClub = string.Empty;
+                if (clubs.Count > 0)
+                {
+                    var allSame = true;
+                    for (var ci = 1; ci < clubs.Count; ci++)
+                    {
+                        if (!string.Equals(clubs[ci], clubs[0], StringComparison.Ordinal))
+                        {
+                            allSame = false;
+                            break;
+                        }
+                    }
+                    chorusClub = allSame ? clubs[0] : clubs[0];
+                }
+                if (mods.HasNameOverride) chorusName = mods.NameOverride;
+                if (mods.HasClubOverride) chorusClub = mods.ClubOverride;
+
+                for (var si = 0; si < speakerSprIds.Count; si++)
+                {
+                    var sid = speakerSprIds[si];
+                    if (!string.IsNullOrEmpty(mods.State)) outLines.Add("spr state " + sid + " " + mods.State);
+                    for (var ei = 0; ei < mods.Emotions.Count; ei++) outLines.Add("spr emo " + sid + " " + mods.Emotions[ei]);
+                    for (var ai = 0; ai < mods.Actions.Count; ai++) EmitSpriteActionCommand(ctx, sid, mods.Actions[ai], outLines);
+                }
+
+                if (!string.IsNullOrEmpty(mods.Talk))
+                {
+                    if (!string.IsNullOrEmpty(mods.Voice))
+                    {
+                        var inlineVoiceSpec = FormatInlineL2dVoiceSpec(mods.Voice);
+                        outLines.Add(string.IsNullOrEmpty(inlineVoiceSpec)
+                            ? "l2d talk " + mods.Talk
+                            : "l2d talk " + mods.Talk + " voice=" + inlineVoiceSpec);
+                    }
+                    else
+                    {
+                        outLines.Add("l2d talk " + mods.Talk);
+                    }
+                }
+                else if (!string.IsNullOrEmpty(mods.Voice))
+                {
+                    var voiceId = RegisterImplicitVoice(ctx, mods.Voice);
+                    outLines.Add("voice play " + voiceId);
+                }
+
+                var chorusSafeName = SanitizeBackticks(chorusName);
+                var chorusSafeClub = SanitizeBackticks(chorusClub);
+                var chorusSafeText = SanitizeBackticks(dialogueText);
+                var hlTarget = isAllChorus ? "all" : string.Join("+", speakerSprIds);
+                if (!string.IsNullOrEmpty(hlTarget))
+                {
+                    outLines.Add("th " + hlTarget + " `" + chorusSafeName + "` `" + chorusSafeClub + "` `" + chorusSafeText + "`");
+                }
+                else
+                {
+                    outLines.Add("t `" + chorusSafeName + "` `" + chorusSafeClub + "` `" + chorusSafeText + "`");
+                }
+                return;
+            }
+
             var isExplicitNarrator = string.IsNullOrEmpty(charId) || charId == "_" || charId == "-";
             var isNamedNarrator = !isExplicitNarrator &&
                                   charId.Equals("narrator", StringComparison.OrdinalIgnoreCase) &&
