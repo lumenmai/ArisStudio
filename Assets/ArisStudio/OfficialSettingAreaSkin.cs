@@ -419,11 +419,13 @@ namespace ArisStudio
                 var child = sidebar.GetChild(i);
                 if (child.name == "OpenPreViewButton")
                 {
-                    // Separate the tab group from the action group.
-                    if (rowTop > 0f)
-                    {
-                        rowTop += RailGroupGap - RailRowGap;
-                    }
+                    child.gameObject.SetActive(false);
+                    continue;
+                }
+
+                if (child.name == "OpenDebugButton" && rowTop > 0f)
+                {
+                    rowTop += RailGroupGap - RailRowGap;
                 }
 
                 var binding = StyleRailButton(child, uiLayer, ref rowTop);
@@ -586,7 +588,78 @@ namespace ArisStudio
             StretchPanel(textPanel);
             StretchPanel(dataPanel);
 
+            if (textPanel != null) BuildPlayerNameSettings(uiLayer);
             StylePanels(uiLayer);
+        }
+
+        private void BuildPlayerNameSettings(int uiLayer)
+        {
+            // The text defaults button ends at y = -293. Keep the name row below it.
+            CreateUiObject("PlayerNames", textPanel, uiLayer, out var row);
+            row.sizeDelta = new Vector2(1240f, 64f);
+            row.anchoredPosition = new Vector2(0f, -354f);
+
+            RectTransform Place(string name, float left, float width)
+            {
+                CreateUiObject(name, row, uiLayer, out var rect);
+                rect.anchorMin = new Vector2(0f, 0f);
+                rect.anchorMax = new Vector2(0f, 1f);
+                rect.pivot = new Vector2(0f, 0.5f);
+                rect.sizeDelta = new Vector2(width, 0f);
+                rect.anchoredPosition = new Vector2(left, 0f);
+                return rect;
+            }
+
+            Text AddText(RectTransform parent, string value, TextAnchor alignment)
+            {
+                var label = CreateUiObject("Text", parent, uiLayer, out var rect).AddComponent<Text>();
+                StretchWithPadding(rect, 10f, 10f, 0f, 0f);
+                TextArea.ApplyFont(label, ResolveFont());
+                label.fontSize = 28;
+                label.color = HeaderTitleColor;
+                label.alignment = alignment;
+                label.supportRichText = false;
+                label.raycastTarget = false;
+                label.text = value;
+                return label;
+            }
+
+            InputField AddField(string name, float left, string caption, Func<string> read, Action<string> save)
+            {
+                var label = AddText(Place(name + "Label", left, 300f), caption, TextAnchor.MiddleRight);
+                label.resizeTextForBestFit = true;
+                label.resizeTextMinSize = 18;
+                label.resizeTextMaxSize = 28;
+                var rect = Place(name, left + 300f, 210f);
+                var background = rect.gameObject.AddComponent<UiImage>();
+                var field = rect.gameObject.AddComponent<InputField>();
+                field.targetGraphic = background;
+                field.textComponent = AddText(rect, string.Empty, TextAnchor.MiddleLeft);
+                field.SetTextWithoutNotify(read());
+                field.onEndEdit.AddListener(value =>
+                {
+                    if (!field.wasCanceled && value != read()) save(value);
+                    field.SetTextWithoutNotify(read());
+                });
+                return field;
+            }
+
+            var userName = AddField("PlayerUserName", 0f, "玩家姓名 [USERNAME]",
+                () => MainControl.SavedPlayerUserName, value => MainControl.SavedPlayerUserName = value);
+            var callName = AddField("PlayerCallName", 530f, "学生称呼 [CALLNAME]",
+                () => MainControl.SavedPlayerCallName, value => MainControl.SavedPlayerCallName = value);
+
+            var reset = Place("ResetPlayerNames", 1060f, 180f);
+            reset.gameObject.AddComponent<UiImage>();
+            var button = reset.gameObject.AddComponent<Button>();
+            AddText(reset, "恢复默认", TextAnchor.MiddleCenter);
+            button.onClick.AddListener(() =>
+            {
+                MainControl.SavedPlayerUserName = MainControl.DefaultPlayerUserName;
+                MainControl.SavedPlayerCallName = MainControl.DefaultPlayerCallName;
+                userName.SetTextWithoutNotify(MainControl.SavedPlayerUserName);
+                callName.SetTextWithoutNotify(MainControl.SavedPlayerCallName);
+            });
         }
 
         private static void StretchPanel(Transform panel)

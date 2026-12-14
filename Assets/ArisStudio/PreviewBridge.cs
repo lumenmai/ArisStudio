@@ -15,6 +15,8 @@ namespace ArisStudio
         public string scriptName;
         public string content;
         public int targetLine;
+        public string userName;
+        public string userCallName;
     }
 
     public class PreviewBridge : MonoBehaviour
@@ -104,7 +106,9 @@ namespace ArisStudio
                     mainControl.ApplyHotPreview(
                         parsed.scriptName ?? string.Empty,
                         parsed.content ?? string.Empty,
-                        parsed.targetLine);
+                        parsed.targetLine,
+                        parsed.userName,
+                        parsed.userCallName);
                 }
             }
             catch (Exception ex)

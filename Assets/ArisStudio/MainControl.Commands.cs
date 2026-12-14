@@ -1102,12 +1102,12 @@ namespace ArisStudio
 
             if (key == "name" || key == "username")
             {
-                PlayerUserName = value;
+                scriptUserName = value;
                 debugConsole?.PrintLog($"User Name: <color=lime>{PlayerUserName}</color>");
             }
             else if (key == "callname" || key == "call")
             {
-                PlayerCallName = value;
+                scriptCallName = value;
                 debugConsole?.PrintLog($"User CallName: <color=lime>{PlayerCallName}</color>");
             }
         }

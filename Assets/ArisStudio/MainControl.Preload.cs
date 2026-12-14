@@ -407,7 +407,6 @@ namespace ArisStudio
 
             if (texts != null)
             {
-                var seenLoadEnd = false;
                 for (var lineIndex = 0; lineIndex < texts.Length; lineIndex++)
                 {
                     var text = texts[lineIndex].Trim();
@@ -460,17 +459,10 @@ namespace ArisStudio
                     {
                         HandleSkipMetadataCommand(text, logToConsole: false);
                     }
-                    else if (!seenLoadEnd &&
-                             (text.StartsWith("user ", StringComparison.OrdinalIgnoreCase) ||
-                              text.StartsWith("user\t", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        HandleUserCommand(text);
-                    }
                     else if (text.Equals("load end", StringComparison.OrdinalIgnoreCase) ||
                              text.StartsWith("load end ", StringComparison.OrdinalIgnoreCase) ||
                              text.StartsWith("load end\t", StringComparison.OrdinalIgnoreCase))
                     {
-                        seenLoadEnd = true;
                         if (handleLoadEnd)
                         {
                             runLineNumber = lineIndex;

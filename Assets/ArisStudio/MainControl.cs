@@ -86,56 +86,51 @@ namespace ArisStudio
         private const string PlayerCallNamePrefKey = "ArisStudio.PlayerCallName";
         public const string DefaultPlayerUserName = "Sensei";
         public const string DefaultPlayerCallName = "老师";
-        private static bool playerNamesLoaded;
-        private static string playerUserName = DefaultPlayerUserName;
-        private static string playerCallName = DefaultPlayerCallName;
+        private static string savedUserName, savedCallName;
+        private string cliUserName, cliCallName;
+        private static string sessionUserName, sessionCallName;
+        private static string scriptUserName, scriptCallName;
 
-        private static void EnsurePlayerNamesLoaded()
-        {
-            if (playerNamesLoaded) return;
-            playerNamesLoaded = true;
-            if (PlayerPrefs.HasKey(PlayerUserNamePrefKey))
-            {
-                var saved = PlayerPrefs.GetString(PlayerUserNamePrefKey, DefaultPlayerUserName);
-                playerUserName = string.IsNullOrWhiteSpace(saved) ? DefaultPlayerUserName : saved.Trim();
-            }
-            if (PlayerPrefs.HasKey(PlayerCallNamePrefKey))
-            {
-                var saved = PlayerPrefs.GetString(PlayerCallNamePrefKey, DefaultPlayerCallName);
-                playerCallName = string.IsNullOrWhiteSpace(saved) ? DefaultPlayerCallName : saved.Trim();
-            }
-        }
+        private static string OptionalName(string value) =>
+            string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-        public static string PlayerUserName
+        // Settings edit only the saved defaults, even while a preview or script overrides them.
+        internal static string SavedPlayerUserName
         {
-            get
-            {
-                EnsurePlayerNamesLoaded();
-                return string.IsNullOrEmpty(playerUserName) ? DefaultPlayerUserName : playerUserName;
-            }
+            get => savedUserName ??= OptionalName(PlayerPrefs.GetString(PlayerUserNamePrefKey)) ?? DefaultPlayerUserName;
             set
             {
-                EnsurePlayerNamesLoaded();
-                playerUserName = string.IsNullOrWhiteSpace(value) ? DefaultPlayerUserName : value.Trim();
-                PlayerPrefs.SetString(PlayerUserNamePrefKey, playerUserName);
+                savedUserName = OptionalName(value) ?? DefaultPlayerUserName;
+                PlayerPrefs.SetString(PlayerUserNamePrefKey, savedUserName);
                 PlayerPrefs.Save();
             }
         }
 
-        public static string PlayerCallName
+        internal static string SavedPlayerCallName
         {
-            get
-            {
-                EnsurePlayerNamesLoaded();
-                return string.IsNullOrEmpty(playerCallName) ? DefaultPlayerCallName : playerCallName;
-            }
+            get => savedCallName ??= OptionalName(PlayerPrefs.GetString(PlayerCallNamePrefKey)) ?? DefaultPlayerCallName;
             set
             {
-                EnsurePlayerNamesLoaded();
-                playerCallName = string.IsNullOrWhiteSpace(value) ? DefaultPlayerCallName : value.Trim();
-                PlayerPrefs.SetString(PlayerCallNamePrefKey, playerCallName);
+                savedCallName = OptionalName(value) ?? DefaultPlayerCallName;
+                PlayerPrefs.SetString(PlayerCallNamePrefKey, savedCallName);
                 PlayerPrefs.Save();
             }
+        }
+
+        public static string PlayerUserName => scriptUserName ?? sessionUserName ?? SavedPlayerUserName;
+        public static string PlayerCallName => scriptCallName ?? sessionCallName ?? SavedPlayerCallName;
+
+        internal void SetSessionPlayerNames(string userName, string userCallName)
+        {
+            // Each request falls back to the launch arguments, never to the previous request.
+            sessionUserName = OptionalName(userName) ?? cliUserName;
+            sessionCallName = OptionalName(userCallName) ?? cliCallName;
+            ResetScriptPlayerNames();
+        }
+
+        private static void ResetScriptPlayerNames()
+        {
+            scriptUserName = scriptCallName = null;
         }
 
         private bool isWaitingL2dTimeline;
@@ -925,7 +920,6 @@ namespace ArisStudio
         private bool ApplyCommandLineArguments()
         {
             var args = Environment.GetCommandLineArgs();
-            if (args == null || args.Length <= 1) return false;
 
             var enableAuto = false;
             string scriptArg = null;
@@ -986,6 +980,14 @@ namespace ArisStudio
                 {
                     targetArg = arg.Substring("--target=".Length);
                 }
+                else if (arg.Equals("--user-name", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    cliUserName = OptionalName(args[++i]);
+                }
+                else if (arg.Equals("--user-callname", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    cliCallName = OptionalName(args[++i]);
+                }
                 else if ((arg.Equals("-preview-port", StringComparison.OrdinalIgnoreCase) ||
                           arg.Equals("--preview-port", StringComparison.OrdinalIgnoreCase)) &&
                          i + 1 < args.Length)
@@ -1016,6 +1018,7 @@ namespace ArisStudio
                 }
             }
 
+            SetSessionPlayerNames(null, null);
             if (!string.IsNullOrWhiteSpace(exportConfigArg))
             {
                 CloseTransientPanels();
@@ -1314,6 +1317,18 @@ namespace ArisStudio
                     scenarioStartupCoroutine = StartCoroutine(
                         StartLoadedScenario(scheduleSessionVersion, runLineNumber, playback));
                 }
+                else
+                {
+                    // Without a stage replay, only the header before "load end" is skipped.
+                    // Scanning the entire file would apply user commands from later scenes.
+                    for (var i = 0; i < runLineNumber; i++)
+                    {
+                        var text = textsData[i].Trim();
+                        if (text.StartsWith("user ", StringComparison.OrdinalIgnoreCase) ||
+                            text.StartsWith("user\t", StringComparison.OrdinalIgnoreCase))
+                            HandleUserCommand(text);
+                    }
+                }
             }
         }
 
@@ -1452,6 +1467,7 @@ namespace ArisStudio
             dialogueLog?.Clear();
             subtitleOverlay?.Clear();
             textArea?.ResetScriptLanguage();
+            ResetScriptPlayerNames();
             sprFactory.Initialize();
             imageFactory.Initialize();
             soundFactory.Initialize();

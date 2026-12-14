@@ -13,7 +13,8 @@ namespace ArisStudio
 {
     public partial class MainControl : MonoBehaviour
     {
-        public void ApplyHotPreview(string scriptName, string rawContent, int targetLine)
+        public void ApplyHotPreview(string scriptName, string rawContent, int targetLine,
+            string userName = null, string userCallName = null)
         {
             ClearPendingDelayedCues();
             CancelScenarioLine();
@@ -50,6 +51,7 @@ namespace ArisStudio
             end?.Clear();
             subtitleOverlay?.Clear();
             textArea?.ResetScriptLanguage();
+            SetSessionPlayerNames(userName, userCallName);
             dialogueLog?.Clear();
             if (IsDialogueLogOpen)
             {
@@ -163,6 +165,8 @@ namespace ArisStudio
             {
                 return;
             }
+
+            ResetScriptPlayerNames();
 
             // Persistent FX/filter commands are collected and replayed in source order after the main pass,
             // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
@@ -329,12 +333,15 @@ namespace ArisStudio
                     pendingL2dTalk = null;
                     break;
 
+                case "user":
+                    HandleUserCommand(trimmed);
+                    break;
+
                 case "load":
                 case "char":
                 case "target":
                 case "bookmark":
                 case "loop":
-                case "user":
                 case "label":
                 case "screen":
                 case "curtain":

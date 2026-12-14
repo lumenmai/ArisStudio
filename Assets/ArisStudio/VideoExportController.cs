@@ -24,6 +24,8 @@ namespace ArisStudio
     public class VideoExportConfig
     {
         public string scriptPath;
+        public string userName;
+        public string userCallName;
         public string outputPath;
         public string statusPath;
         public string ffmpegPath;
@@ -216,6 +218,7 @@ namespace ArisStudio
                 yield break;
             }
 
+            mainControl.SetSessionPlayerNames(config.userName, config.userCallName);
             mainControl.BeginVideoExportLoad(config.scriptPath, config.autoSeconds, config.hideUiMenu);
 
             // Wait for script text load (real-time, before locking captureFramerate).

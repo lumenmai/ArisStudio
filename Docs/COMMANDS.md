@@ -558,7 +558,7 @@ target after
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
 | `auto waitvoice on\|off` | 旧指令，无效果。Auto 等待当前剧情语音源停止播放后用实时计时。L2D 待播队列不参与等待，离线导出使用逐帧时钟 |
 | `auto select on\|off` | Auto 模式下按 `2.0s × 选项数` 倒计时后选择普通分支的首项（默认 `on`） |
-| `user name "<名称>"` / `user callname "<称呼>"` | 设定玩家名称与称呼（持久化保存，替换 `[USERNAME]` / `[CALLNAME]` 占位符） |
+| `user name "<名称>"` / `user callname "<称呼>"` | 仅在当前剧本内替换 `[USERNAME]` / `[CALLNAME]`，重新加载时清除，不写入本地设置 |
 | `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
 | `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |
 | `video play <id> [full]` / `video stop` | 播放预加载剧情视频前停止 BGM、剧情音效和语音。视频结束、跳过或失败后继续执行。`full` 覆盖对话框。离线导出会录入视频画面，视频内嵌音轨只在实时播放中输出 |
@@ -733,16 +733,21 @@ l2d hide aris_home restorebgm
 | `--line <N>` | 配合 `--script` 从指定 1-based 源码行开始回放前置舞台状态并播放 |
 | `--target <label>` | 配合 `--script` 跳转至指定 `target <label>` 开始播放 |
 | `--auto` | 启动后自动开启 Auto 播放模式 |
+| `--user-name <value>` | 本次启动使用的玩家姓名（`[USERNAME]`） |
+| `--user-callname <value>` | 本次启动使用的学生称呼（`[CALLNAME]`） |
 | `--preview-port <port>` | 开启本地 HTTP 热预览桥（`GET /health`、`POST /preview`，内置 `127.0.0.1` / `Origin` 防护与 4MB 请求上限），启动首帧自动隐藏 `Run` 管理面板 |
 | `--preview-token <token>` | 可选本地预览桥鉴权令牌（亦支持环境变量 `ARIS_PREVIEW_TOKEN`），开启后请求需携带 `X-Preview-Token` 或 `Authorization: Bearer <token>` |
 | `--export-config <json_path>` | 启动离线视频导出流程（锁定输入与浮层，结合外部 FFmpeg 定帧渲染并混音封装 MP4），配置结构见下表 |
 | `-screen-width <W> -screen-height <H> -screen-fullscreen <0\|1>` | Unity 标准窗口分辨率与全屏控制参数 |
+
+`POST /preview` 可选传入字符串 `userName` 和 `userCallName`。每项按剧本 `user` 指令、当前预览请求或导出配置、命令行、本地设置、内置默认值（`Sensei` / `老师`）的顺序取值。请求或配置字段留空或缺省时跳过该项覆盖。只有在播放器的文本设置页编辑称呼才会保存到本地，留空提交或点击「恢复默认」会恢复内置默认值。
 
 ### 10.1 `--export-config` JSON 配置字段
 
 | 字段 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `scriptPath` | `string` | 必填 | 待导出的剧本文本路径（UTF-8） |
+| `userName` / `userCallName` | `string` | 未设置 | 仅本次导出使用的玩家姓名和学生称呼，可分别指定 |
 | `outputPath` | `string` | 必填 | 最终 MP4 输出路径 |
 | `statusPath` | `string` | 必填 | 实时写入导出进度 JSON 的状态文件路径 |
 | `ffmpegPath` | `string` | 必填 | 外部 `ffmpeg.exe` 可执行文件路径 |
