@@ -63,10 +63,10 @@ internal sealed class MediaDirectory
 
     internal static string? IndexExtraRoot(string indexDir) => AssetPaths.ExtraRoot(BaseIndex(indexDir) ?? indexDir, "AssetIndex");
 
-    public string[] MergeIndex(string? root, ConfigurationReader reader, bool local)
+    public Diagnostic[] MergeIndex(string? root, ConfigurationReader reader, bool local)
     {
-        if (root == null) return local ? ["No asset index configured. Using installed files."] : [];
-        var warnings = new List<string>();
+        if (root == null) return local ? [new("warning", null, "No asset index configured. Using installed files.", "AssetIndexNotConfigured")] : [];
+        var warnings = new List<Diagnostic>();
         string fallback = local ? "Using installed files." : "No local Data. Skipping category.";
         var secondary = BaseIndex(root);
         foreach (var name in new[] { "characters_and_spr", "bg_image", "bgm", "sfx", "voice", "l2d" })
@@ -84,7 +84,7 @@ internal sealed class MediaDirectory
                     var candidate = new MediaDirectory();
                     candidate.ReadCategory(name, reader.Read(path, HostJson.Default.AssetIndex));
                     category = candidate;
-                    if (dir != root) warnings.Add($"{file}: {problem} in AI/AssetIndex. Using AssetIndex.");
+                    if (dir != root) warnings.Add(new("warning", null, $"{file}: {problem} in AI/AssetIndex. Using AssetIndex.", "AssetIndexFallback", file));
                     break;
                 }
                 catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
@@ -94,7 +94,7 @@ internal sealed class MediaDirectory
             }
             if (category == null)
             {
-                warnings.Add($"{file}: {problem}. {fallback}");
+                warnings.Add(new("warning", null, $"{file}: {problem}. {fallback}", "AssetIndexUnavailable", file));
                 continue;
             }
 
@@ -104,7 +104,7 @@ internal sealed class MediaDirectory
                 foreach (var key in entries.Keys)
                     if (local && !names[folder].ContainsKey(key)) absent++;
                     else Add(folder, key); // Reject ambiguous case even on case-insensitive volumes.
-            if (absent > 0) warnings.Add($"{file}: ignored {absent} uninstalled paths. Using installed files.");
+            if (absent > 0) warnings.Add(new("warning", null, $"{file}: ignored {absent} uninstalled paths. Using installed files.", "AssetIndexUninstalledPaths", file));
         }
         return warnings.ToArray();
     }

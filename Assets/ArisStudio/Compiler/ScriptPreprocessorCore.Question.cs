@@ -83,7 +83,7 @@ namespace Aris.Compiler
             TryTokenizeRespectingQuotes(opener.Text.Substring(0, opener.Text.Length - 1), out var header, out bool unclosed);
             bool valid = !unclosed && (header.Count == 2 || (header.Count == 3 && !header[1].IsFullyQuoted)) &&
                 header[header.Count - 1].IsFullyQuoted;
-            if (!valid) ctx.AddDiagnostic(opener.SourceLine, "Error", "Expected question [character] \"title\":.");
+            if (!valid) ctx.AddDiagnostic(opener.SourceLine, "Error", "InvalidQuestionHeader", "Expected question [character] \"title\":.");
             var options = new List<QuestionOption>();
             var groups = new HashSet<long>();
             QuestionOption option = null;
@@ -101,7 +101,7 @@ namespace Aris.Compiler
                         option = ReadQuestionOption(line, entry.SourceLine, ++ordinal);
                         if (option == null || !groups.Add(option.Group))
                         {
-                            ctx.AddDiagnostic(entry.SourceLine, "Error", "Expected a unique Int64 group, quoted option and optional -> target.");
+                            ctx.AddDiagnostic(entry.SourceLine, "Error", "InvalidQuestionOption", "Expected a unique Int64 group, quoted option and optional -> target.");
                             option = null;
                         }
                         else options.Add(option);
@@ -113,9 +113,9 @@ namespace Aris.Compiler
                 else if (depth > 0 && (IsEndChoiceLine(line) || IsEndQuestion(line) || IsEndBeat(line))) depth--;
                 if (option != null && option.Target == null) option.Body.Add(entry);
                 else if (line.Length > 0 && !line.StartsWith("//", StringComparison.Ordinal))
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", "A question branch body requires an inline option.");
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "QuestionBranchWithoutOption", "A question branch body requires an inline option.");
             }
-            if (!closed) ctx.AddDiagnostic(opener.SourceLine, "Error", "Missing 'end question'.");
+            if (!closed) ctx.AddDiagnostic(opener.SourceLine, "Error", "UnclosedQuestion", "Missing 'end question'.");
             if (!valid) return null;
             string id = opener.SourceLine.ToString(CultureInfo.InvariantCulture);
             string prefix = "__question_" + id;

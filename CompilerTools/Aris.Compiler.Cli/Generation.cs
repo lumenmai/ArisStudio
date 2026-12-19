@@ -80,9 +80,10 @@ internal sealed class ConfigurationReader
     }
 }
 
-internal sealed class Generation(Configuration configuration, CliEngineCapabilities capabilities, CliAssetCatalog catalog, string[] warnings)
+internal sealed class Generation(Configuration configuration, CliEngineCapabilities capabilities, CliAssetCatalog catalog, Diagnostic[] warnings)
 {
-    public string[] Warnings { get; } = warnings;
+    public Diagnostic[] IndexDiagnostics { get; } = warnings;
+    public string[] Warnings { get; } = warnings.Select(w => w.Message).ToArray();
     public Configuration Configuration { get; } = configuration;
     public CliEngineCapabilities Capabilities { get; } = capabilities;
     public CliAssetCatalog Catalog { get; } = catalog;

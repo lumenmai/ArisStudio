@@ -44,8 +44,8 @@ internal static class Artifacts
         byte[] source = CompilerService.Utf8.GetBytes(text);
         string body = text.StartsWith('\uFEFF') ? text[1..] : text;
         var script = ScriptPreprocessorCore.ProcessDetailed(CompilerService.Split(body, "normal"),
-            g.Capabilities, g.Catalog, g.Resolver);
-        var diagnostics = script.Diagnostics.Select(d => CompilerService.ParseDiagnostic(d, g)).ToList();
+            g.Capabilities, g.Catalog, g.Resolver, validateReferences: true);
+        var diagnostics = CompilerService.DiagnosticsFor(script, g).ToList();
         byte[]? artifact = null;
         string? hash = null;
         int strings = 0;
@@ -64,7 +64,7 @@ internal static class Artifacts
             }
             catch (InvalidDataException ex)
             {
-                diagnostics.Add(new Diagnostic("error", null, ex.Message));
+                diagnostics.Add(new Diagnostic("error", null, ex.Message, "InvalidArtifact"));
                 artifact = null; hash = null;
             }
         }

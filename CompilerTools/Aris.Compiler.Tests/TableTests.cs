@@ -59,12 +59,14 @@ internal static class TableTests
                 {
                     var error = errors.EnumerateArray().Single(d => d.GetProperty("sourceLine").GetInt32() == line);
                     Test.Equal("TableUnavailable", error.GetProperty("code").GetString(), method);
+                    Test.Equal(line == 1 ? "Bgm" : "Transition", error.GetProperty("category").GetString(), method);
+                    Test.Equal(token, error.GetProperty("key").GetString(), method);
                     Test.Equal("error", error.GetProperty("severity").GetString(), method);
                     Test.Require(error.GetProperty("message").GetString()!.Contains(token), token);
                 }
             }
             var alias = service.Diagnostics(new("load bgm 21 song.ogg\nbgm 21", 3));
-            Test.Require(alias.Diagnostics.All(d => d.Code == null), "numeric alias mistaken for official ID");
+            Test.Equal(0, alias.Diagnostics.Length, "numeric alias mistaken for official ID");
 
             string Write(string dir, string name, object table)
             {
@@ -96,8 +98,31 @@ internal static class TableTests
             Test.Equal("UnknownId", Call("lookupBgm", new { id = 999 }).GetProperty("status").GetString(), "unknown BGM");
             Test.Equal("UnknownId", Call("lookupTransition", new { idToken = "999" }).GetProperty("status").GetString(), "unknown transition");
             var unknown = service.Diagnostics(new("bgm 999\ntransition 999", 4));
-            Test.Equal(2, unknown.Diagnostics.Count(d => d.Code == null && d.Message.StartsWith("Unknown official ", StringComparison.Ordinal)),
-                "available tables retain unknown-ID diagnostics");
+            Test.Require(unknown.Diagnostics.Select(d => d.Code).SequenceEqual(["UnknownBgmId", "UnknownTransitionId"]) &&
+                unknown.Diagnostics.All(d => d.Key == "999" && d.Category == null &&
+                    d.Message.StartsWith("Unknown official ", StringComparison.Ordinal)), "unknown official IDs");
+
+            var mixed = new
+            {
+                text = "target anchor\ntarget anchor\nbutton \"A\" \"a'b\" \"B\" \"另一个\"\n" +
+                       "label \"unclosed\nwait -1\nshow ghost@f2\nbadcommand 1\nend beat",
+                docVersion = 5
+            };
+            var details = Call("diagnostics", mixed).GetProperty("diagnostics");
+            Test.Require(JsonElement.DeepEquals(details, Call("compile", mixed).GetProperty("diagnostics")), "diagnostic parity");
+            (int Line, string Code, string? Key)[] expected = [
+                (4, "UnclosedQuote", "label"), (5, "InvalidWaitDuration", null), (8, "UnexpectedEndBeat", null),
+                (2, "DuplicateTarget", "anchor"), (3, "MissingTarget", "a'b"), (3, "MissingTarget", "另一个"),
+                (6, "UnknownCharacter", "ghost"), (7, "UnknownCommand", "badcommand")
+            ];
+            Test.Require(details.EnumerateArray().Select(d => (
+                d.GetProperty("sourceLine").GetInt32(), d.GetProperty("code").GetString()!,
+                d.TryGetProperty("key", out var key) ? key.GetString() : null)).SequenceEqual(expected),
+                "structured warning order, keys and locations: " + details);
+            Test.Require(details.EnumerateArray().All(d => !d.TryGetProperty("category", out _)), "unexpected category");
+            var valid = service.Diagnostics(new("\uFEFF// comment\n#zmc;move;0,0;1;1\ns all hl 1\ns back hide\n" +
+                "spr hide all_front\nhide all\nload spr hero hero_spr\nhero jump\nGuest: \"ok\"", 6));
+            Test.Equal(0, valid.Diagnostics.Length, string.Join(", ", valid.Diagnostics.Select(d => d.Message)));
 
             void Reject(object request)
             {

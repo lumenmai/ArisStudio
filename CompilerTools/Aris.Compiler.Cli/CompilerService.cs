@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -17,24 +16,20 @@ internal sealed class CompilerService(Generation generation)
         _ => throw RpcFault.Invalid("entryMode must be normal or hotPreview.")
     };
 
-    // Some legacy warnings are emitted as formatted strings only. Preserve their position
-    // relative to the structured diagnostics, just as the player's Process entry point does.
-    internal static Diagnostic ParseDiagnostic(string formatted, Generation g)
+    internal static IEnumerable<Diagnostic> DiagnosticsFor(ArisStudio.ScriptPreprocessResult script, Generation g)
     {
-        int prefixEnd = formatted.IndexOf("] ", StringComparison.Ordinal);
-        int separator = formatted.IndexOf(": ", prefixEnd + 2, StringComparison.Ordinal);
-        int? line = formatted.StartsWith("[Script L", StringComparison.Ordinal)
-            ? int.Parse(formatted.AsSpan(9, prefixEnd - 9), CultureInfo.InvariantCulture) : null;
-        var severity = formatted[(prefixEnd + 2)..separator].ToLowerInvariant();
-        var message = formatted[(separator + 2)..];
-        // The shared BGM lookup returns only a bool. Translate its diagnostic here so
-        // numeric aliases resolved by the preprocessor never trigger a missing-table error.
-        const string unknownBgm = "Unknown official BGM ID ";
-        if (g.Catalog.Rows.Count == 0 && message.StartsWith(unknownBgm, StringComparison.Ordinal))
-            return new(severity, line, $"Official BGM table unavailable for ID {message[unknownBgm.Length..]}", "TableUnavailable");
-        if (message.StartsWith("Official transition table unavailable (ID ", StringComparison.Ordinal))
-            return new(severity, line, message, "TableUnavailable");
-        return new(severity, line, message);
+        foreach (var d in script.DiagnosticDetails)
+        {
+            int? line = d.SourceLine > 0 ? d.SourceLine : null;
+            var severity = d.Severity.ToLowerInvariant();
+            // The shared catalog returns only a bool. At this point numeric aliases
+            // have already been resolved and cannot be mistaken for official IDs.
+            if (d.Code == "UnknownBgmId" && g.Catalog.Rows.Count == 0)
+                yield return new(severity, line, $"Official BGM table unavailable for ID '{d.Key}'.",
+                    "TableUnavailable", d.Key, "Bgm");
+            else
+                yield return new(severity, line, d.Message, d.Code, d.Key, d.Code == "TableUnavailable" ? "Transition" : null);
+        }
     }
 
     private static void ValidateVersion(long version)
@@ -57,9 +52,9 @@ internal sealed class CompilerService(Generation generation)
         var (text, version) = ReadDocument(p);
         var g = generation;
         var sourceHash = SourceHash(text);
-        var result = ScriptPreprocessorCore.ProcessDetailed(Split(text, p.EntryMode), g.Capabilities, g.Catalog, g.Resolver);
+        var result = ScriptPreprocessorCore.ProcessDetailed(Split(text, p.EntryMode), g.Capabilities, g.Catalog, g.Resolver, validateReferences: true);
         return new(p.Document?.DocId ?? p.DocId, version, version, sourceHash, g.Ids.ProfileId, g.Ids.SnapshotId,
-            result.Diagnostics.Select(d => ParseDiagnostic(d, g)).ToArray(), result.ImplicitPreloadCommands, result.ExpandedLines.Count,
+            DiagnosticsFor(result, g).ToArray(), result.ImplicitPreloadCommands, result.ExpandedLines.Count,
             result.ScenarioLines.Where((line, pc) => line.Start == pc).Count());
     }
 

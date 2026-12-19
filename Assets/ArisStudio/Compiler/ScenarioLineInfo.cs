@@ -77,12 +77,16 @@ namespace ArisStudio
         public readonly int SourceLine;
         public readonly string Severity;
         public readonly string Message;
+        public readonly string Code;
+        public readonly string Key;
 
-        internal ScriptPreprocessDiagnostic(int sourceLine, string severity, string message)
+        internal ScriptPreprocessDiagnostic(int sourceLine, string severity, string code, string message, string key)
         {
             SourceLine = sourceLine;
             Severity = severity;
             Message = message;
+            Code = code;
+            Key = key;
         }
 
         public override string ToString()

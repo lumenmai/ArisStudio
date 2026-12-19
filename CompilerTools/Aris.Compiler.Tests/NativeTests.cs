@@ -221,6 +221,8 @@ internal static class NativeTests
         Test.Equal(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source))), Str(diagnostics, "sourceSha256"), "source hash");
         var diagnostic = diagnostics.GetProperty("diagnostics")[0];
         Test.Equal(2, Int(diagnostic, "sourceLine"), "diagnostic location");
+        Test.Equal("UnknownBgmId", Str(diagnostic, "code"), "native diagnostic code");
+        Test.Equal("999999", Str(diagnostic, "key"), "native diagnostic key");
         Test.Equal("error", Str(diagnostic, "severity"), "diagnostic severity");
         Test.Equal(snapshot, Str(diagnostics, "snapshotId"), "diagnostic snapshot");
         var tables = Reply("table");

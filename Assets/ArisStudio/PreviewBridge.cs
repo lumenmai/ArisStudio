@@ -17,6 +17,8 @@ namespace ArisStudio
         public int targetLine;
         public string userName;
         public string userCallName;
+        public string workspaceRoot;
+        public string sessionId;
     }
 
     public class PreviewBridge : MonoBehaviour
@@ -35,6 +37,8 @@ namespace ArisStudio
         private volatile string cachedScriptName = string.Empty;
         private volatile int cachedSourceLine;
         private volatile string authToken;
+        private string workspaceRoot;
+        private string sessionId;
         private int listenPort;
 
         public void StartListening(MainControl control, int port)
@@ -55,6 +59,13 @@ namespace ArisStudio
 
             try
             {
+                // Match MainControl.InitializeLocalDataPath. Unity APIs are main-thread only.
+#if UNITY_ANDROID
+                workspaceRoot = NormalizeRoot(Application.persistentDataPath);
+#else
+                workspaceRoot = NormalizeRoot(Directory.GetParent(Application.dataPath).FullName);
+#endif
+                sessionId = Guid.NewGuid().ToString("N");
                 listener = new HttpListener();
                 listener.Prefixes.Add($"http://127.0.0.1:{listenPort}/");
                 listener.Start();
@@ -259,7 +270,8 @@ namespace ArisStudio
                 {
                     var script = cachedScriptName ?? string.Empty;
                     var line = cachedSourceLine;
-                    var json = $"{{\"status\":\"ok\",\"version\":\"{BridgeVersion}\",\"script\":\"{EscapeJsonString(script)}\",\"line\":{line}}}";
+                    var json = $"{{\"status\":\"ok\",\"version\":\"{BridgeVersion}\",\"script\":\"{EscapeJsonString(script)}\",\"line\":{line}," +
+                               $"\"workspaceRoot\":\"{EscapeJsonString(workspaceRoot)}\",\"sessionId\":\"{sessionId}\"}}";
                     WriteJsonResponse(resp, 200, json);
                     return;
                 }
@@ -284,15 +296,26 @@ namespace ArisStudio
                         return;
                     }
 
-                    if (!TryValidateAndExtractPreviewMeta(body, out var scriptName, out var targetLine))
+                    if (!TryValidateAndExtractPreviewMeta(body, out var meta))
                     {
                         WriteJsonResponse(resp, 400, "{\"ok\":false,\"error\":\"Invalid JSON\"}");
                         return;
                     }
 
+                    if (meta.workspaceRoot != null && !MatchesWorkspace(meta.workspaceRoot))
+                    {
+                        WriteJsonResponse(resp, 409, $"{{\"ok\":false,\"code\":\"WORKSPACE_MISMATCH\",\"workspaceRoot\":\"{EscapeJsonString(workspaceRoot)}\"}}");
+                        return;
+                    }
+                    if (meta.sessionId != null && !string.Equals(meta.sessionId, sessionId, StringComparison.Ordinal))
+                    {
+                        WriteJsonResponse(resp, 409, "{\"ok\":false,\"code\":\"SESSION_MISMATCH\"}");
+                        return;
+                    }
+
                     pendingRequests.Enqueue(body);
 
-                    var okJson = $"{{\"ok\":true,\"script\":\"{EscapeJsonString(scriptName)}\",\"targetLine\":{targetLine}}}";
+                    var okJson = $"{{\"ok\":true,\"script\":\"{EscapeJsonString(meta.scriptName)}\",\"targetLine\":{meta.targetLine}}}";
                     WriteJsonResponse(resp, 200, okJson);
                     return;
                 }
@@ -320,6 +343,35 @@ namespace ArisStudio
                 catch (HttpListenerException)
                 {
                 }
+            }
+        }
+
+        private static string NormalizeRoot(string path)
+        {
+            // Rust's canonicalize can return verbatim Windows drive and UNC paths.
+            if (Path.DirectorySeparatorChar == '\\')
+            {
+                if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                    path = @"\\" + path.Substring(8);
+                else if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+                    path = path.Substring(4);
+            }
+            var full = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(full);
+            return full.Length == root.Length ? root : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        private bool MatchesWorkspace(string path)
+        {
+            try
+            {
+                if (!Path.IsPathFullyQualified(path)) return false;
+                return string.Equals(workspaceRoot, NormalizeRoot(path),
+                    Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is IOException || ex is NotSupportedException)
+            {
+                return false;
             }
         }
 
@@ -604,10 +656,9 @@ namespace ArisStudio
         /// Pure-managed JSON object validator and top-level metadata extractor for PreviewRequest
         /// so background listener threads never invoke UnityEngine.JsonUtility.
         /// </summary>
-        private static bool TryValidateAndExtractPreviewMeta(string json, out string scriptName, out int targetLine)
+        private static bool TryValidateAndExtractPreviewMeta(string json, out PreviewRequest meta)
         {
-            scriptName = string.Empty;
-            targetLine = 0;
+            meta = new PreviewRequest();
 
             if (string.IsNullOrWhiteSpace(json))
             {
@@ -655,15 +706,29 @@ namespace ArisStudio
                         {
                             return false;
                         }
-                        scriptName = parsedName ?? string.Empty;
+                        meta.scriptName = parsedName;
                     }
                     else if (TryConsumeLiteral(json, ref index, "null"))
                     {
-                        scriptName = string.Empty;
+                        meta.scriptName = string.Empty;
                     }
                     else
                     {
                         return false;
+                    }
+                }
+                else if (key == "workspaceRoot" || key == "sessionId")
+                {
+                    if (!TryParseJsonString(json, ref index, out var identity)) return false;
+                    if (key == "workspaceRoot")
+                    {
+                        if (meta.workspaceRoot != null) return false;
+                        meta.workspaceRoot = identity;
+                    }
+                    else
+                    {
+                        if (meta.sessionId != null) return false;
+                        meta.sessionId = identity;
                     }
                 }
                 else if (string.Equals(key, "targetLine", StringComparison.Ordinal))
@@ -675,7 +740,7 @@ namespace ArisStudio
 
                     if (int.TryParse(numberToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal))
                     {
-                        targetLine = intVal;
+                        meta.targetLine = intVal;
                     }
                     else if (double.TryParse(numberToken, NumberStyles.Float, CultureInfo.InvariantCulture, out var dblVal) &&
                              !double.IsNaN(dblVal) &&
@@ -683,7 +748,7 @@ namespace ArisStudio
                              dblVal >= int.MinValue &&
                              dblVal <= int.MaxValue)
                     {
-                        targetLine = (int)dblVal;
+                        meta.targetLine = (int)dblVal;
                     }
                 }
                 else

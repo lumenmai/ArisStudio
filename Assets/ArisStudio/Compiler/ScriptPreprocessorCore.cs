@@ -144,9 +144,9 @@ namespace Aris.Compiler
                     ScenarioAdvanceRules.ReleasesVideo(line) ? index : -1));
             }
 
-            public void AddDiagnostic(int sourceLine, string severity, string message)
+            public void AddDiagnostic(int sourceLine, string severity, string code, string message, string key = null)
             {
-                Result.AddDiagnostic(new ScriptPreprocessDiagnostic(sourceLine, severity, message));
+                Result.AddDiagnostic(new ScriptPreprocessDiagnostic(sourceLine, severity, code, message, key));
             }
         }
 
@@ -171,7 +171,11 @@ namespace Aris.Compiler
         /// Preprocesses a raw script and returns the detailed <see cref="ScriptPreprocessResult"/> with line mapping and diagnostics.
         /// </summary>
         public static ScriptPreprocessResult ProcessDetailed(string[] rawLines,
-            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver)
+            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver) =>
+            ProcessDetailed(rawLines, capabilities, catalog, resolver, validateReferences: false);
+
+        public static ScriptPreprocessResult ProcessDetailed(string[] rawLines,
+            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver, bool validateReferences)
         {
             var ctx = new PreprocessContext(capabilities, catalog, resolver);
             if (rawLines == null || rawLines.Length == 0)
@@ -192,7 +196,7 @@ namespace Aris.Compiler
             }
 
             ProcessLineSequence(ctx, entries);
-            RunStaticDiagnostics(ctx);
+            RunStaticDiagnostics(ctx, validateReferences);
 
             return ctx.Result;
         }
@@ -281,14 +285,14 @@ namespace Aris.Compiler
                         }
                         else
                         {
-                            ctx.AddDiagnostic(sourceLine, "Warning", "Nested 'choice' block appeared before any option in outer 'choice'.");
+                            ctx.AddDiagnostic(sourceLine, "Warning", "NestedChoiceBeforeOption", "Nested 'choice' block appeared before any option in outer 'choice'.");
                         }
                         continue;
                     }
 
                     if (IsChoiceOptionHeader(line))
                     {
-                        var label = ParseChoiceOptionLabel(line, sourceLine, ctx.Result.Diagnostics);
+                        var label = ParseChoiceOptionLabel(line, sourceLine, ctx);
                         activeChoice.Options.Add(new ChoiceOptionState
                         {
                             Label = label,
@@ -303,7 +307,7 @@ namespace Aris.Compiler
                     }
                     else if (line.Length > 0 && !line.StartsWith("//", StringComparison.Ordinal))
                     {
-                        ctx.AddDiagnostic(sourceLine, "Warning", "Unexpected content inside 'choice' block before first option.");
+                        ctx.AddDiagnostic(sourceLine, "Warning", "ChoiceContentBeforeOption", "Unexpected content inside 'choice' block before first option.");
                     }
                     continue;
                 }
@@ -316,7 +320,7 @@ namespace Aris.Compiler
                 }
                 if (IsEndQuestion(line))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "Unexpected 'end question'.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "UnexpectedEndQuestion", "Unexpected 'end question'.");
                     continue;
                 }
 
@@ -333,7 +337,7 @@ namespace Aris.Compiler
 
                 if (IsEndChoiceLine(line))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Warning", "Unexpected 'end choice' without matching 'choice'.");
+                    ctx.AddDiagnostic(sourceLine, "Warning", "UnexpectedEndChoice", "Unexpected 'end choice' without matching 'choice'.");
                     continue;
                 }
 
@@ -344,30 +348,30 @@ namespace Aris.Compiler
                 }
                 if (IsEndBeat(line))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "Unexpected 'end beat' without matching 'beat:'.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "UnexpectedEndBeat", "Unexpected 'end beat' without matching 'beat:'.");
                     continue;
                 }
 
                 var start = ctx.Result.ExpandedLines.Count;
                 if (IsStagedTransition(line))
                 {
-                    ReadStagedTransition(ctx.Capabilities, line, out var error);
-                    ctx.AddDiagnostic(sourceLine, "Error", error ?? "A two-duration transition requires a beat block.");
+                    if (ReadStagedTransition(ctx, line, sourceLine).HasValue)
+                        ctx.AddDiagnostic(sourceLine, "Error", "TransitionRequiresBeat", "A two-duration transition requires a beat block.");
                     ctx.EmitLine(string.Empty, sourceLine);
                     continue;
                 }
                 ExpandAndEmitLine(ctx, line, sourceLine);
                 if (StartsWithKeyword(line, "wait") && !TryReadWait(line, out _))
-                    ctx.AddDiagnostic(sourceLine, "Error", "Expected a finite, non-negative wait duration.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidWaitDuration", "Expected a finite, non-negative wait duration.");
                 if (StartsWithKeyword(line, "next") && !line.Equals("next", StringComparison.OrdinalIgnoreCase))
-                    ctx.AddDiagnostic(sourceLine, "Error", "'next' takes no arguments.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "UnexpectedNextArguments", "'next' takes no arguments.");
                 if (ctx.Result.ExpandedLines.Count - start > 1)
                     SetScenarioLineRange(ctx, start, sourceLine, sourceLine, 0f);
             }
 
             if (activeChoice != null)
             {
-                ctx.AddDiagnostic(activeChoice.OpenSourceLine, "Error", "Unclosed 'choice' block (missing 'end choice').");
+                ctx.AddDiagnostic(activeChoice.OpenSourceLine, "Error", "UnclosedChoice", "Unclosed 'choice' block (missing 'end choice').");
                 CompileChoiceBlock(ctx, activeChoice);
             }
         }
@@ -436,10 +440,8 @@ namespace Aris.Compiler
             if (transitionIndex >= 0)
             {
                 var entry = entries[transitionIndex];
-                transition = ReadStagedTransition(ctx.Capabilities, entry.Text, out var error);
-                if (error != null)
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", error);
-                else
+                transition = ReadStagedTransition(ctx, entry.Text, entry.SourceLine);
+                if (transition.HasValue)
                     ctx.EmitLine("transition __cover", entry.SourceLine);
             }
             var depth = 0;
@@ -451,7 +453,7 @@ namespace Aris.Compiler
                 if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase))
                 {
                     depth++;
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", "Nested 'beat:' blocks are not supported.");
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "NestedBeat", "Nested 'beat:' blocks are not supported.");
                     continue;
                 }
                 if (IsEndBeat(line))
@@ -467,25 +469,25 @@ namespace Aris.Compiler
                     if (StartsWithKeyword(line, "wait") || ScenarioAdvanceRules.IsDelayed(line) ||
                         StartsWithKeyword(line, "transition") || StartsWithKeyword(line, "trans"))
                     {
-                        ctx.AddDiagnostic(entry.SourceLine, "Error", "A transition beat accepts one transition and immediate stage commands only.");
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "InvalidTransitionBeatCommand", "A transition beat accepts one transition and immediate stage commands only.");
                         continue;
                     }
                 }
                 if (StartsWithKeyword(line, "wait"))
                 {
                     if (hasWait)
-                        ctx.AddDiagnostic(entry.SourceLine, "Error", "A beat can declare wait only once.");
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "DuplicateBeatWait", "A beat can declare wait only once.");
                     else if (TryReadWait(line, out var parsed))
                         seconds = parsed;
                     else
-                        ctx.AddDiagnostic(entry.SourceLine, "Error", "Expected a finite, non-negative wait duration.");
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "InvalidWaitDuration", "Expected a finite, non-negative wait duration.");
                     hasWait = true;
                     continue;
                 }
 
                 if (StartsWithKeyword(line, "next") && !line.Equals("next", StringComparison.OrdinalIgnoreCase))
                 {
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", "'next' takes no arguments.");
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "UnexpectedNextArguments", "'next' takes no arguments.");
                     continue;
                 }
 
@@ -502,7 +504,7 @@ namespace Aris.Compiler
                     case "load":
                     case "char":
                     case "end":
-                        ctx.AddDiagnostic(entry.SourceLine, "Error", "Command is reserved for a separate scenario line.");
+                        ctx.AddDiagnostic(entry.SourceLine, "Error", "ReservedBeatCommand", "Command is reserved for a separate scenario line.");
                         continue;
                 }
 
@@ -567,7 +569,7 @@ namespace Aris.Compiler
                 valid &= !(nextManual && nextInteraction);
                 if (!valid)
                 {
-                    ctx.AddDiagnostic(entry.SourceLine, "Error", "Command conflicts with another owner or is reserved for a separate scenario line.");
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "ConflictingBeatCommand", "Command conflicts with another owner or is reserved for a separate scenario line.");
                     var count = ctx.Result.ExpandedLines.Count - first;
                     ctx.Result.ExpandedLines.RemoveRange(first, count);
                     ctx.Result.ExpandedToSourceLine.RemoveRange(first, count);
@@ -583,7 +585,7 @@ namespace Aris.Compiler
             }
 
             if (i == entries.Count)
-                ctx.AddDiagnostic(sourceStart, "Error", "Unclosed 'beat:' block (missing 'end beat').");
+                ctx.AddDiagnostic(sourceStart, "Error", "UnclosedBeat", "Unclosed 'beat:' block (missing 'end beat').");
             if (transition.HasValue) ctx.EmitLine("transition __reveal", entries[transitionIndex].SourceLine);
             if (ctx.Result.ExpandedLines.Count == start) ctx.EmitLine(string.Empty, sourceStart);
             SetScenarioLineRange(ctx, start, sourceStart, entries[Math.Min(i, entries.Count - 1)].SourceLine, seconds, transition);
@@ -614,15 +616,17 @@ namespace Aris.Compiler
             return value.Length != 0;
         }
 
-        private static ScenarioTransitionTiming? ReadStagedTransition(IEngineCapabilities capabilities, string line, out string error)
+        private static ScenarioTransitionTiming? ReadStagedTransition(PreprocessContext ctx, string line, int sourceLine)
         {
             var args = SplitTransition(line);
             var typeOrId = args[1];
-            error = null;
+            var capabilities = ctx.Capabilities;
+            void Error(string code, string message) => ctx.AddDiagnostic(sourceLine, "Error", code, message, typeOrId);
+
             if (IsOfficialTransitionId(typeOrId))
             {
                 if (args.Length != 2)
-                    error = "An official transition ID takes no additional arguments.";
+                    Error("UnexpectedTransitionArguments", "An official transition ID takes no additional arguments.");
                 else
                 {
                     var result = capabilities.LookupOfficialTransition(typeOrId);
@@ -634,19 +638,19 @@ namespace Aris.Compiler
                             return new ScenarioTransitionTiming(result.CoverType, result.RevealType,
                                 result.CoverSeconds, result.RevealSeconds);
                         case TransitionStatus.TableUnavailable:
-                            error = $"Official transition table unavailable (ID {typeOrId}).";
+                            Error("TableUnavailable", $"Official transition table unavailable (ID {typeOrId}).");
                             break;
                         case TransitionStatus.UnknownId:
-                            error = $"Unknown official transition ID '{typeOrId}'.";
+                            Error("UnknownTransitionId", $"Unknown official transition ID '{typeOrId}'.");
                             break;
                         case TransitionStatus.MissingPhaseResource:
-                            error = $"Official transition ID '{typeOrId}' has numeric {phase} type '{type}' but is missing table field Transition{phase}Resource.";
+                            Error("MissingTransitionResource", $"Official transition ID '{typeOrId}' has numeric {phase} type '{type}' but is missing table field Transition{phase}Resource.");
                             break;
                         case TransitionStatus.BackgroundOverlap:
-                            error = $"Official transition ID '{typeOrId}' {phase} phase '{type}' requires background overlap rendering, which is unsupported in staged transitions.";
+                            Error("TransitionBackgroundOverlap", $"Official transition ID '{typeOrId}' {phase} phase '{type}' requires background overlap rendering, which is unsupported in staged transitions.");
                             break;
                         case TransitionStatus.UnsupportedType:
-                            error = $"Official transition ID '{typeOrId}' {phase} phase '{type}' does not support two-stage transitions yet.";
+                            Error("UnsupportedTransitionType", $"Official transition ID '{typeOrId}' {phase} phase '{type}' does not support two-stage transitions yet.");
                             break;
                         default:
                             throw new ArgumentOutOfRangeException(nameof(result.Status));
@@ -654,10 +658,10 @@ namespace Aris.Compiler
                 }
             }
             else if (!capabilities.SupportsStagedTransition(typeOrId))
-                error = $"Unsupported two-duration transition: '{typeOrId}'.";
+                Error("UnsupportedStagedTransition", $"Unsupported two-duration transition: '{typeOrId}'.");
             else if (args.Length != 4 || !TryReadTransitionSeconds(args[2], out var cover) ||
                      !TryReadTransitionSeconds(args[3], out var reveal))
-                error = "Expected two finite, non-negative transition durations.";
+                Error("InvalidTransitionDurations", "Expected two finite, non-negative transition durations.");
             else
                 return new ScenarioTransitionTiming(typeOrId, typeOrId, cover, reveal);
 
@@ -715,12 +719,12 @@ namespace Aris.Compiler
             if (StartsWithKeyword(line, "touch"))
             {
                 if (TryReadTouch(line, out _, out _, out _, out _)) ctx.EmitLine(line, sourceLine);
-                else ctx.AddDiagnostic(sourceLine, "Error", "Expected touch <x> <y> <w> <h> with four finite numbers.");
+                else ctx.AddDiagnostic(sourceLine, "Error", "InvalidTouch", "Expected touch <x> <y> <w> <h> with four finite numbers.");
                 return;
             }
             if (StartsWithKeyword(line, "question"))
             {
-                ctx.AddDiagnostic(sourceLine, "Error", "Expected a quoted question title and a trailing colon.");
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidQuestionSyntax", "Expected a quoted question title and a trailing colon.");
                 return;
             }
             var outLines = new List<string>(4);
@@ -753,7 +757,7 @@ namespace Aris.Compiler
             {
                 if (!ScenarioAdvanceRules.TryGetDelayedLeaf(line, out var inner))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "Expected a finite duration and a command in at/delay.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidDelay", "Expected a finite duration and a command in at/delay.");
                     return;
                 }
 
@@ -762,7 +766,7 @@ namespace Aris.Compiler
                     inner.StartsWith("\"", StringComparison.Ordinal) ||
                     TryParseColonDialogue(inner, out _, out _))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "Delayed commands cannot hold scenario line advance.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "ForbiddenDelayedCommand", "Delayed commands cannot hold scenario line advance.");
                     return;
                 }
 
@@ -770,7 +774,7 @@ namespace Aris.Compiler
                 ExpandSingleLine(ctx, inner, sourceLine, innerOut);
                 if (innerOut.Exists(ScenarioAdvanceRules.IsForbiddenDelayedCommand))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "Delayed commands cannot hold scenario line advance.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "ForbiddenDelayedCommand", "Delayed commands cannot hold scenario line advance.");
                     return;
                 }
                 var delayPrefix = line.Substring(0, line.Length - inner.Length);
@@ -1095,7 +1099,7 @@ namespace Aris.Compiler
 
             if (hasUnclosedQuote)
             {
-                ctx.AddDiagnostic(sourceLine, "Warning", "Unclosed quote in 'say' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'say' command.", "say");
             }
 
             if (tokens.Count < 2)
@@ -1158,7 +1162,7 @@ namespace Aris.Compiler
                 TryTokenizeRespectingQuotes(rest, out trailingTokens, out var hasUnclosedQuote);
                 if (hasUnclosedQuote)
                 {
-                    ctx.AddDiagnostic(sourceLine, "Warning", "Unclosed quote in colon dialogue.");
+                    ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in colon dialogue.", "dialogue");
                 }
 
                 dialogueText = trailingTokens.Count > 0 ? trailingTokens[0].Value : string.Empty;
@@ -1187,7 +1191,7 @@ namespace Aris.Compiler
 
             if (hasUnclosedQuote)
             {
-                ctx.AddDiagnostic(sourceLine, "Warning", "Unclosed quote in narrator dialogue line.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in narrator dialogue line.", "narrator");
             }
 
             var safeText = SanitizeBackticks(tokens[0].Value);
@@ -1571,7 +1575,7 @@ namespace Aris.Compiler
                 }
             }
 
-            var options = ParseSenseiOptions(rest, sourceLine, ctx.Result.Diagnostics);
+            var options = ParseSenseiOptions(rest, sourceLine, ctx);
             if (options.Count == 0)
             {
                 outLines.Add(rawLine);
@@ -1596,7 +1600,7 @@ namespace Aris.Compiler
             outLines.Add("target " + targetName);
         }
 
-        private static List<string> ParseSenseiOptions(string rest, int sourceLine, List<string> diagnostics)
+        private static List<string> ParseSenseiOptions(string rest, int sourceLine, PreprocessContext ctx)
         {
             var options = new List<string>();
             var pipeParts = SplitUnquoted(rest, '|');
@@ -1611,7 +1615,7 @@ namespace Aris.Compiler
                     var text = UnquoteSingleSegment(seg, out var unclosed);
                     if (unclosed)
                     {
-                        diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'sensei' command.");
+                        ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'sensei' command.", "sensei");
                     }
                     options.Add(text);
                 }
@@ -1621,7 +1625,7 @@ namespace Aris.Compiler
             TryTokenizeRespectingQuotes(rest, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'sensei' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'sensei' command.", "sensei");
             }
 
             if (tokens.Count == 0)
@@ -1827,7 +1831,7 @@ namespace Aris.Compiler
             return line[0] == '-' && char.IsWhiteSpace(line[1]);
         }
 
-        private static string ParseChoiceOptionLabel(string line, int sourceLine, List<string> diagnostics)
+        private static string ParseChoiceOptionLabel(string line, int sourceLine, PreprocessContext ctx)
         {
             var afterDash = line.Substring(1).Trim();
             if (afterDash.Length == 0) return string.Empty;
@@ -1837,7 +1841,7 @@ namespace Aris.Compiler
                 TryTokenizeRespectingQuotes(afterDash, out var tokens, out var hasUnclosedQuote);
                 if (hasUnclosedQuote)
                 {
-                    diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'choice' option.");
+                    ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'choice' option.", "choice");
                 }
                 return tokens.Count > 0 ? tokens[0].Value : string.Empty;
             }
@@ -1854,7 +1858,7 @@ namespace Aris.Compiler
         {
             if (block.Options.Count == 0)
             {
-                ctx.AddDiagnostic(block.OpenSourceLine, "Warning", "Empty 'choice' block has no options.");
+                ctx.AddDiagnostic(block.OpenSourceLine, "Warning", "EmptyChoice", "Empty 'choice' block has no options.");
                 return;
             }
 
@@ -1863,6 +1867,7 @@ namespace Aris.Compiler
                 ctx.AddDiagnostic(
                     block.OpenSourceLine,
                     "Warning",
+                    "TooManyChoiceOptions",
                     "'choice' has " + block.Options.Count + " options (UI supports up to 3 buttons).");
             }
 
@@ -2077,23 +2082,23 @@ namespace Aris.Compiler
             switch (cmd)
             {
                 case "label":
-                    return NormalizeSingleArgBacktickCommand(line, "label", sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeSingleArgBacktickCommand(line, "label", sourceLine, ctx);
                 case "banner":
-                    return NormalizeSingleArgBacktickCommand(line, "banner", sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeSingleArgBacktickCommand(line, "banner", sourceLine, ctx);
                 case "banner2":
-                    return NormalizeBanner2Command(line, sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeBanner2Command(line, sourceLine, ctx);
                 case "nextepisode":
                     return NormalizeNextEpisodeCommand(ctx, line, sourceLine);
                 case "end":
-                    return NormalizeEndCommand(line, sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeEndCommand(line, sourceLine, ctx);
                 case "button":
-                    return NormalizeButtonCommand(line, false, sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeButtonCommand(line, false, sourceLine, ctx);
                 case "buttons":
-                    return NormalizeButtonCommand(line, true, sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeButtonCommand(line, true, sourceLine, ctx);
                 case "st":
                 case "stm":
                 case "str":
-                    return NormalizeSubtitleCommandLine(line, sourceLine, ctx.Result.Diagnostics);
+                    return NormalizeSubtitleCommandLine(line, sourceLine, ctx);
                 case "spr":
                     return tokens.Length >= 2 ? ProcessSprCommand(ctx, line, tokens) : line;
                 case "s":
@@ -2134,12 +2139,12 @@ namespace Aris.Compiler
             }
         }
 
-        private static string NormalizeSingleArgBacktickCommand(string line, string keyword, int sourceLine, List<string> diagnostics)
+        private static string NormalizeSingleArgBacktickCommand(string line, string keyword, int sourceLine, PreprocessContext ctx)
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in '" + keyword + "' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in '" + keyword + "' command.", keyword);
             }
 
             if (tokens.Count < 2) return line;
@@ -2162,12 +2167,12 @@ namespace Aris.Compiler
             return keyword + " `" + SanitizeBackticks(text) + "`";
         }
 
-        private static string NormalizeBanner2Command(string line, int sourceLine, List<string> diagnostics)
+        private static string NormalizeBanner2Command(string line, int sourceLine, PreprocessContext ctx)
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'banner2' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'banner2' command.", "banner2");
             }
 
             if (tokens.Count < 2) return line;
@@ -2184,7 +2189,7 @@ namespace Aris.Compiler
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                ctx.Result.Diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'nextepisode' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'nextepisode' command.", "nextepisode");
             }
 
             if (tokens.Count < 2) return line;
@@ -2237,12 +2242,12 @@ namespace Aris.Compiler
                    token.Equals("slow", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static string NormalizeEndCommand(string line, int sourceLine, List<string> diagnostics)
+        private static string NormalizeEndCommand(string line, int sourceLine, PreprocessContext ctx)
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in 'end' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in 'end' command.", "end");
             }
 
             if (tokens.Count < 3 || !tokens[1].Value.Equals("finish", StringComparison.OrdinalIgnoreCase))
@@ -2281,13 +2286,13 @@ namespace Aris.Compiler
             return sb.ToString();
         }
 
-        private static string NormalizeButtonCommand(string line, bool isTimedButtonS, int sourceLine, List<string> diagnostics)
+        private static string NormalizeButtonCommand(string line, bool isTimedButtonS, int sourceLine, PreprocessContext ctx)
         {
             var cmdName = isTimedButtonS ? "buttonS" : "button";
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in '" + cmdName + "' command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in '" + cmdName + "' command.", cmdName);
             }
 
             var pairStart = isTimedButtonS ? 2 : 1;
@@ -2295,7 +2300,7 @@ namespace Aris.Compiler
             {
                 if (tokens.Count < 2 || !int.TryParse(tokens[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
                 {
-                    diagnostics.Add("[Script L" + sourceLine + "] Warning: Malformed 'buttonS' command (expected auto-select index).");
+                    ctx.AddDiagnostic(sourceLine, "Warning", "MissingButtonAutoIndex", "Malformed 'buttonS' command (expected auto-select index).", cmdName);
                     return line;
                 }
             }
@@ -2303,7 +2308,7 @@ namespace Aris.Compiler
             var argCount = tokens.Count - pairStart;
             if (argCount <= 0 || argCount % 2 != 0)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Malformed '" + cmdName + "' command (expected pairs of option and target).");
+                ctx.AddDiagnostic(sourceLine, "Warning", "InvalidButtonPairs", "Malformed '" + cmdName + "' command (expected pairs of option and target).", cmdName);
                 return line;
             }
 
@@ -2325,12 +2330,12 @@ namespace Aris.Compiler
             return sb.ToString();
         }
 
-        private static string NormalizeSubtitleCommandLine(string line, int sourceLine, List<string> diagnostics)
+        private static string NormalizeSubtitleCommandLine(string line, int sourceLine, PreprocessContext ctx)
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
             if (hasUnclosedQuote)
             {
-                diagnostics.Add("[Script L" + sourceLine + "] Warning: Unclosed quote in subtitle command.");
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in subtitle command.", "subtitle");
             }
 
             if (tokens.Count < 2) return line;
@@ -2625,7 +2630,7 @@ namespace Aris.Compiler
                 if (!int.TryParse(target, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) ||
                     !ctx.Catalog.TryGetOfficialBgm(id, out var entry))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "Unknown official BGM ID '" + target + "'.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "UnknownBgmId", "Unknown official BGM ID '" + target + "'.", target);
                     return string.Empty;
                 }
 
@@ -2925,7 +2930,46 @@ namespace Aris.Compiler
             return id;
         }
 
-        private static void RunStaticDiagnostics(PreprocessContext ctx)
+        // Editor-only lint runs after expansion, when even forward sprite declarations are known.
+        // Free-form dialogue speakers are valid without a sprite or a character profile.
+        private static void CheckCommandReference(PreprocessContext ctx, string line, int sourceLine)
+        {
+            if (sourceLine == 1) line = line?.TrimStart('﻿');
+            if (string.IsNullOrEmpty(line) || line[0] == '=' || line.StartsWith("//", StringComparison.Ordinal)) return;
+            var head = ScenarioAdvanceRules.Keyword(line);
+            var separator = head.IndexOf(';');
+            if (separator >= 0) head = head.Substring(0, separator); // e.g. #zmc;move;...
+            var sprite = head == "spr" || head == "s";
+            if (!sprite && BuiltInCommandKeywords.Contains(head)) return;
+            if (!TryTokenizeRespectingQuotes(line, out var tokens, out _) || tokens.Count == 0) return;
+            string id;
+            if (sprite)
+            {
+                if (tokens.Count < 3) return;
+                var verb = tokens[head == "spr" ? 1 : 2].Value;
+                if (!KnownSprVerbs.Contains(verb) || verb.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
+                    verb.Equals("autolayout", StringComparison.OrdinalIgnoreCase)) return;
+                id = tokens[head == "spr" ? 2 : 1].Value;
+            }
+            else
+            {
+                id = tokens[0].Value;
+                if (tokens.Count < 2 || !KnownSprVerbs.Contains(tokens[1].Value))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Warning", "UnknownCommand", $"Unknown command '{id}'.", id);
+                    return;
+                }
+            }
+            // These group operands are resolved by SprFactory.GroupMask at playback.
+            switch (id.ToLowerInvariant())
+            {
+                case "all": case "#all": case "front": case "all_front": case "back": case "all_back": return;
+            }
+            if (!ctx.KnownSprIds.ContainsKey(id) && !ctx.CharProfiles.ContainsKey(id))
+                ctx.AddDiagnostic(sourceLine, "Warning", "UnknownCharacter", $"Unknown character '{id}'.", id);
+        }
+
+        private static void RunStaticDiagnostics(PreprocessContext ctx, bool validateReferences)
         {
             var definedTargets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var lines = ctx.Result.ExpandedLines;
@@ -2942,7 +2986,7 @@ namespace Aris.Compiler
                 var srcLine = sourceMap[i];
                 if (definedTargets.ContainsKey(targetName))
                 {
-                    ctx.AddDiagnostic(srcLine, "Warning", "Duplicate target '" + targetName + "'.");
+                    ctx.AddDiagnostic(srcLine, "Warning", "DuplicateTarget", "Duplicate target '" + targetName + "'.", targetName);
                 }
                 else
                 {
@@ -2955,6 +2999,7 @@ namespace Aris.Compiler
                 var line = UnwrapDelayedCommand(lines[i]);
                 var srcLine = sourceMap[i];
 
+                if (validateReferences) CheckCommandReference(ctx, line, srcLine);
                 if (StartsWithKeyword(line, "jump"))
                 {
                     var rest = line.Length > 4 ? line.Substring(4).Trim() : string.Empty;
@@ -2964,7 +3009,7 @@ namespace Aris.Compiler
                     var targetName = spaceIdx >= 0 ? rest.Substring(0, spaceIdx) : rest;
                     if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
                     {
-                        ctx.AddDiagnostic(srcLine, "Warning", "Target '" + targetName + "' is not defined in this script.");
+                        ctx.AddDiagnostic(srcLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
                     }
                     continue;
                 }
@@ -2977,7 +3022,7 @@ namespace Aris.Compiler
                         var targetName = parts[p];
                         if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
                         {
-                            ctx.AddDiagnostic(srcLine, "Warning", "Target '" + targetName + "' is not defined in this script.");
+                            ctx.AddDiagnostic(srcLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
                         }
                     }
                 }
