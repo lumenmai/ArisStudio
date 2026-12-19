@@ -30,7 +30,16 @@ namespace Aris.Compiler
 
         internal static bool IsQuestionOptionHeader(string line)
         {
-            if (IsChoiceOptionHeader(line) || line.StartsWith("[", StringComparison.Ordinal)) return true;
+            if (IsChoiceOptionHeader(line)) return true;
+            if (line.StartsWith("[", StringComparison.Ordinal))
+            {
+                int close = line.IndexOf(']');
+                if (close <= 0) return false;
+                int next = close + 1;
+                while (next < line.Length && char.IsWhiteSpace(line[next])) next++;
+                // Distinguish `[group] "option"` (including invalid group IDs) from `[speaker]: "dialogue"`.
+                return next < line.Length && (line[next] == '"' || line[next] == '`');
+            }
             if (line.Length == 0 || (line[0] != '"' && line[0] != '`')) return false;
             TryTokenizeRespectingQuotes(line, out var tokens, out _);
             return tokens.Count > 1 && (tokens[1].Value == ":" || tokens[1].Value == "->");
@@ -147,16 +156,26 @@ namespace Aris.Compiler
             int endSource = entries[index].SourceLine;
             return () =>
             {
+                var entryShown = new HashSet<string>(ctx.ShownSprIds, StringComparer.OrdinalIgnoreCase);
+                // Revisit fallthrough bypasses inline branches via `jump endTarget`, preserving entryShown.
+                var mergedShown = new HashSet<string>(entryShown, StringComparer.OrdinalIgnoreCase);
                 ctx.EmitLine("jump " + endTarget, opener.SourceLine);
                 foreach (var branch in branches)
                 {
+                    ctx.ShownSprIds.Clear();
+                    ctx.ShownSprIds.UnionWith(entryShown);
                     ctx.EmitLine("target " + branch.Target, branch.Source);
                     int start = ctx.Result.ExpandedLines.Count;
                     ProcessLineSequence(ctx, branch.Body, nestingDepth + 1);
                     var last = FindLastNonEmptyCommand(ctx.Result.ExpandedLines, start);
                     if (!IsTerminalBranchCommand(last))
+                    {
                         ctx.EmitLine("jump " + endTarget, branch.Body[branch.Body.Count - 1].SourceLine);
+                        mergedShown.IntersectWith(ctx.ShownSprIds);
+                    }
                 }
+                ctx.ShownSprIds.Clear();
+                ctx.ShownSprIds.UnionWith(mergedShown);
                 ctx.EmitLine("target " + endTarget, endSource);
             };
         }

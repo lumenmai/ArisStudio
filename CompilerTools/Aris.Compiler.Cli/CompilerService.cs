@@ -11,8 +11,7 @@ internal sealed class CompilerService(Generation generation)
     internal const long MaxSafeInteger = 9007199254740991;
     internal static string[] Split(string text, string mode) => mode switch
     {
-        "normal" => text.Split('\n'),
-        "hotPreview" => text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'),
+        "normal" or "hotPreview" => text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'),
         _ => throw RpcFault.Invalid("entryMode must be normal or hotPreview.")
     };
 

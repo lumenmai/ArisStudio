@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Aris.Compiler;
 using UnityEngine;
 
 namespace ArisStudio.Core
@@ -30,8 +31,32 @@ namespace ArisStudio.Core
                         out _, out var path, out _) || !File.Exists(path)) return false;
                 var file = new FileInfo(path);
                 if ((file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+
+                var normalizedDataRoot = Path.GetFullPath(dataRoot)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var extraRootRaw = AssetPaths.ExtraRoot(dataRoot);
+                var normalizedExtraRoot = string.IsNullOrWhiteSpace(extraRootRaw)
+                    ? null
+                    : Path.GetFullPath(extraRootRaw)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var fullPath = Path.GetFullPath(path);
+                var comparison = Path.DirectorySeparatorChar == '\\'
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+                var logicalRoot = !string.IsNullOrEmpty(normalizedExtraRoot) &&
+                    (fullPath.StartsWith(normalizedExtraRoot + Path.DirectorySeparatorChar, comparison) ||
+                     string.Equals(fullPath, normalizedExtraRoot, comparison))
+                    ? normalizedExtraRoot
+                    : normalizedDataRoot;
+
+                // Stop at the logical Data/Extra root so workspaces under an outer OneDrive/Junction still load official tables.
                 for (var dir = file.Directory; dir != null; dir = dir.Parent)
-                    if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                {
+                    if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                    var dirFull = dir.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(dirFull, logicalRoot, comparison))
+                        break;
+                }
 
                 var content = File.ReadAllText(path);
                 if (string.IsNullOrWhiteSpace(content)) return false;

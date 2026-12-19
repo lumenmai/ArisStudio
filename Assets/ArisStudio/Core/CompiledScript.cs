@@ -237,10 +237,8 @@ namespace ArisStudio.Core
 
                 if (inst.Opcode == "target" && inst.Args.Length >= 1 && !string.IsNullOrEmpty(inst.Args[0]))
                 {
-                    if (!targetMap.ContainsKey(inst.Args[0]))
-                    {
-                        targetMap[inst.Args[0]] = i;
-                    }
+                    // Match MainControl.Preload runtime semantics: last duplicate target wins.
+                    targetMap[inst.Args[0]] = i;
                 }
                 else if (inst.Opcode == "bookmark" && inst.Args.Length >= 1 && !string.IsNullOrEmpty(inst.Args[0]))
                 {
@@ -337,6 +335,21 @@ namespace ArisStudio.Core
                     // Backward loop jump or jump past clampedTarget cannot reach clampedTarget cleanly via that jump;
                     // do not fall through across an unconditional jump into a sibling choice option!
                     continue;
+                }
+
+                if (inst.Opcode == "loop" && inst.Args.Length >= 1)
+                {
+                    var foundLoopDst = Bookmarks.TryGetValue(inst.Args[0], out var loopDst) ||
+                                       Targets.TryGetValue(inst.Args[0], out loopDst);
+                    if (foundLoopDst)
+                    {
+                        if (loopDst > u && loopDst <= clampedTarget)
+                        {
+                            TryVisit(loopDst, u, clampedTarget, parent, queue);
+                        }
+                        // Unconditional backward or out-of-range loop must not fall through into sibling branches.
+                        continue;
+                    }
                 }
 
                 if (inst.Opcode == "button" || inst.Opcode == "buttons")

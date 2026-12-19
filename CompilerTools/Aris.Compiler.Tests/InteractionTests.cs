@@ -183,6 +183,105 @@ internal static class InteractionTests
         var deepRes = Compile(deepSb.ToString());
         Test.Require(deepRes.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "NestingDepthExceeded"), "excessive choice nesting must fail gracefully");
 
+        // AS-P1-02: ShownSprIds must isolate across choice/question branches and reset on foreground L2D entry.
+        var choiceShown = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            choice:
+              - "A":
+                show aris@f3
+                aris: "A"
+              - "B":
+                aris(pos=f3): "B"
+              - "C":
+                "No aris here"
+            end choice
+            aris(pos=f3): "After"
+            """);
+        Test.Require(choiceShown.Diagnostics.Count == 0, "choice ShownSprIds diagnostics");
+        Test.Require(choiceShown.ExpandedLines.Count(s => s == "spr show aris f3") == 3 &&
+            !choiceShown.ExpandedLines.Contains("s aris pos f3"),
+            "sibling choice branch and partial-merge join must emit spr show: " + string.Join(" | ", choiceShown.ExpandedLines));
+
+        var l2dShown = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            show aris@f3
+            l2d show memory
+            l2d hide memory
+            aris(pos=f3): "Back"
+            """);
+        Test.Require(l2dShown.ExpandedLines.Contains("spr show aris f3") &&
+            !l2dShown.ExpandedLines.Contains("s aris pos f3"),
+            "foreground l2d show must reset ShownSprIds: " + string.Join(" | ", l2dShown.ExpandedLines));
+
+        var l2dBgShown = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            show aris@f3
+            l2d show memory bg
+            aris(pos=f2): "Still visible"
+            """);
+        Test.Require(l2dBgShown.ExpandedLines.Contains("s aris pos f2"),
+            "l2d bg preset must preserve ShownSprIds");
+
+        // AS-P2-01: beat wrapping question keeps outer beat SourceEnd tight to emitted beat lines.
+        var beatQRange = Compile("""
+            beat:
+              bg set club 0
+              question "Q":
+                - "A":
+                  "Answer A"
+              end question
+            end beat
+            """);
+        Test.Require(beatQRange.ScenarioLines[0].SourceEnd <= 3,
+            $"beat > question outer SourceEnd should not swallow branch lines (got {beatQRange.ScenarioLines[0].SourceEnd})");
+
+        // AS-P2-02: [speaker]: "..." inside question branch must not be misparsed as option header.
+        var qBracket = Compile("""
+            question "调查哪里？":
+              - "广播室":
+                [广播]: "请各位同学集合。"
+                "声音从走廊传来。"
+            end question
+            """);
+        Test.Require(qBracket.Diagnostics.Count == 0, "bracket speaker inside question branch: " + string.Join("; ", qBracket.Diagnostics));
+        Test.Require(qBracket.ExpandedLines.Any(s => s.Contains("[广播]")), "bracket speaker emitted inside question");
+
+        // AS-P2-03: loop at end of choice branch is terminal (no dead jump emitted).
+        var loopBranch = Compile("""
+            bookmark retry
+            choice:
+              - "Again":
+                loop retry
+              - "Next":
+                "Continue"
+            end choice
+            """);
+        int loopIdx = loopBranch.ExpandedLines.IndexOf("loop retry");
+        Test.Require(loopIdx >= 0 && !loopBranch.ExpandedLines[loopIdx + 1].StartsWith("jump __choice_"),
+            "terminal loop branch must not emit trailing jump");
+
+        // AS-P2-04: trailing key=value modifiers must not double-unquote escaped quotes or turn \\n into <br>.
+        var trailingQuote = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            aris: "尾随" name="\"勇者\" 爱丽丝"
+            aris: "换行" name="A\\nB"
+            """);
+        Test.Require(trailingQuote.ExpandedLines.Any(s => s.Contains("`\"勇者\" 爱丽丝`")),
+            "trailing name with escaped quotes must not truncate: " + string.Join(" | ", trailingQuote.ExpandedLines));
+        Test.Require(trailingQuote.ExpandedLines.Any(s => s.Contains("`A\\nB`")),
+            "trailing escaped backslash-n must stay literal");
+
+        // AS-P2-05: standalone CR line endings produce consistent lines across normal and hotPreview.
+        var crNormal = ScriptPreprocessorCore.ProcessDetailed(CompilerService.Split("// 注释\rwait 1\r", "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        var crHot = ScriptPreprocessorCore.ProcessDetailed(CompilerService.Split("// 注释\rwait 1\r", "hotPreview"), g.Capabilities, g.Catalog, g.Resolver);
+        Test.Equal(crHot.ExpandedLines.Count, crNormal.ExpandedLines.Count, "standalone CR normal vs hotPreview");
+        Test.Require(crNormal.ExpandedLines.Contains("wait 1"), "standalone CR must not swallow command after comment");
+
+        // AS-P3-01: nextepisode bg= with spaces preserves quoting.
+        var neSpace = Compile("nextepisode \"第2话\" \"标题\" bg=\"My Room.jpg\"");
+        Test.Require(neSpace.ExpandedLines.Any(s => s.Contains("bg=\"My Room.jpg\"")),
+            "nextepisode bg= with spaces must stay quoted");
+
         Console.WriteLine("Touch/question tests passed: finite geometry, arbitration, 2/3/1, Int64, revisit targets, nested branches, CST edits, ASB and translated fields.");
     }
 }

@@ -255,6 +255,31 @@ namespace ArisStudio.Core
                     return false;
                 }
 
+                // Reject symlinks/junctions inside the base root while allowing an outer OneDrive/junction hosting the workspace.
+                var checkPath = candidateFull;
+                while (!string.IsNullOrEmpty(checkPath))
+                {
+                    if ((File.Exists(checkPath) || Directory.Exists(checkPath)) &&
+                        (File.GetAttributes(checkPath) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        error = $"Resolved path traverses a symbolic link or junction: '{cleanedRel}'.";
+                        return false;
+                    }
+
+                    if (string.Equals(checkPath, fullBase, comparison))
+                    {
+                        break;
+                    }
+
+                    var parent = Path.GetDirectoryName(checkPath);
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, checkPath, comparison))
+                    {
+                        break;
+                    }
+
+                    checkPath = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                }
+
                 resolvedLocalPath = candidateFull;
                 resolvedRequestUri = new Uri(candidateFull).AbsoluteUri;
                 return true;

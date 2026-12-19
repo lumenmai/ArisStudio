@@ -664,7 +664,22 @@ namespace Aris.Compiler
                 ctx.AddDiagnostic(sourceStart, "Error", "UnclosedBeat", "Unclosed 'beat:' block (missing 'end beat').");
             if (transition.HasValue) ctx.EmitLine("transition __reveal", entries[transitionIndex].SourceLine);
             if (ctx.Result.ExpandedLines.Count == start) ctx.EmitLine(string.Empty, sourceStart);
-            SetScenarioLineRange(ctx, start, sourceStart, entries[Math.Min(i, entries.Count - 1)].SourceLine, seconds, transition);
+            var beatEndSource = entries[Math.Min(i, entries.Count - 1)].SourceLine;
+            if (questionBranches != null)
+            {
+                // Keep outer beat SourceEnd tight to lines actually emitted in [start, end)
+                // so deferred question branch lines remain directly addressable by targetLine.
+                var maxEmittedSource = sourceStart;
+                for (var emittedIdx = start; emittedIdx < ctx.Result.ExpandedToSourceLine.Count; emittedIdx++)
+                {
+                    if (ctx.Result.ExpandedToSourceLine[emittedIdx] > maxEmittedSource)
+                    {
+                        maxEmittedSource = ctx.Result.ExpandedToSourceLine[emittedIdx];
+                    }
+                }
+                beatEndSource = maxEmittedSource;
+            }
+            SetScenarioLineRange(ctx, start, sourceStart, beatEndSource, seconds, transition);
             questionBranches?.Invoke();
             return i;
         }
@@ -1298,7 +1313,7 @@ namespace Aris.Compiler
                 {
                     var tok = trailingTokens[i];
                     if (tok.IsFullyQuoted) continue;
-                    if (TryParseKeyValueParts(tok.Value, out var key, out var val))
+                    if (TryParseTokenizedKeyValueParts(tok.Value, out var key, out var val))
                     {
                         ApplyKeyValueModifier(key, val, mods);
                     }
@@ -2000,6 +2015,8 @@ namespace Aris.Compiler
 
             ctx.EmitLine(btnSb.ToString(), block.OpenSourceLine);
 
+            var entryShown = new HashSet<string>(ctx.ShownSprIds, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> mergedShown = null;
             var lastEmittedLine = block.OpenSourceLine;
             for (var i = 0; i < block.Options.Count; i++)
             {
@@ -2007,7 +2024,21 @@ namespace Aris.Compiler
                 var optHeaderLine = opt.HeaderSourceLine > 0 ? opt.HeaderSourceLine : lastEmittedLine;
                 if (optHeaderLine > lastEmittedLine) lastEmittedLine = optHeaderLine;
 
-                if (!optHasBody[i]) continue;
+                if (!optHasBody[i])
+                {
+                    if (mergedShown == null)
+                    {
+                        mergedShown = new HashSet<string>(entryShown, StringComparer.OrdinalIgnoreCase);
+                    }
+                    else
+                    {
+                        mergedShown.IntersectWith(entryShown);
+                    }
+                    continue;
+                }
+
+                ctx.ShownSprIds.Clear();
+                ctx.ShownSprIds.UnionWith(entryShown);
 
                 ctx.EmitLine("target " + optTargets[i], optHeaderLine);
                 var startIdx = ctx.Result.ExpandedLines.Count;
@@ -2028,7 +2059,21 @@ namespace Aris.Compiler
                 if (!IsTerminalBranchCommand(lastCmd))
                 {
                     ctx.EmitLine("jump " + endTarget, optEndLine);
+                    if (mergedShown == null)
+                    {
+                        mergedShown = new HashSet<string>(ctx.ShownSprIds, StringComparer.OrdinalIgnoreCase);
+                    }
+                    else
+                    {
+                        mergedShown.IntersectWith(ctx.ShownSprIds);
+                    }
                 }
+            }
+
+            ctx.ShownSprIds.Clear();
+            if (mergedShown != null)
+            {
+                ctx.ShownSprIds.UnionWith(mergedShown);
             }
 
             var endSourceLine = block.CloseSourceLine > 0 ? block.CloseSourceLine : lastEmittedLine;
@@ -2038,7 +2083,9 @@ namespace Aris.Compiler
         private static bool IsTerminalBranchCommand(string cmd)
         {
             if (string.IsNullOrEmpty(cmd)) return false;
-            if (StartsWithKeyword(cmd, "jump")) return true;
+            if (StartsWithKeyword(cmd, "jump") ||
+                StartsWithKeyword(cmd, "loop") ||
+                StartsWithKeyword(cmd, "changetxt")) return true;
             if (!StartsWithKeyword(cmd, "end")) return false;
             var rest = cmd.Length > 3 ? cmd.Substring(3).Trim() : string.Empty;
             return !StartsWithKeyword(rest, "clear");
@@ -2312,10 +2359,20 @@ namespace Aris.Compiler
 
             if (!string.IsNullOrEmpty(bgId))
             {
-                sb.Append(" bg=").Append(bgId);
+                sb.Append(" bg=").Append(FormatNextEpisodeBgArg(bgId));
             }
 
             return sb.ToString();
+        }
+
+        private static string FormatNextEpisodeBgArg(string bgId)
+        {
+            if (string.IsNullOrEmpty(bgId)) return string.Empty;
+            if (bgId.IndexOfAny(WhitespaceSeparators) < 0 && bgId.IndexOf('"') < 0)
+            {
+                return bgId;
+            }
+            return "\"" + bgId.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         }
 
         private static bool IsEndOptionFlag(string token)
@@ -2845,12 +2902,32 @@ namespace Aris.Compiler
             return line;
         }
 
+        private static bool HasL2dBgPresetArg(string[] tokens, int startIndex)
+        {
+            if (tokens == null) return false;
+            for (var i = startIndex; i < tokens.Length; i++)
+            {
+                var tok = UnwrapBackticks(tokens[i]);
+                if (tok.Equals("bg", StringComparison.OrdinalIgnoreCase) ||
+                    tok.Equals("preset=bg", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private static string ProcessL2dCommand(PreprocessContext ctx, string line, string[] tokens)
         {
             var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("show", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("start", StringComparison.OrdinalIgnoreCase))
             {
+                if (!HasL2dBgPresetArg(tokens, 3))
+                {
+                    // Runtime hides all standing sprites when entering foreground L2D.
+                    ctx.ShownSprIds.Clear();
+                }
                 if (tokens.Length >= 3)
                 {
                     var canonicalId = EnsureImplicitL2d(ctx, UnwrapBackticks(tokens[2]));
@@ -2861,6 +2938,10 @@ namespace Aris.Compiler
 
             if (!KnownL2dVerbs.Contains(action))
             {
+                if (!HasL2dBgPresetArg(tokens, 2))
+                {
+                    ctx.ShownSprIds.Clear();
+                }
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitL2d(ctx, action));
                 return "l2d show " + string.Join(" ", tokens, 1, tokens.Length - 1);
             }
@@ -3278,6 +3359,27 @@ namespace Aris.Compiler
             if (tokenValue[key.Length] != '=') return false;
 
             value = tokenValue.Substring(key.Length + 1);
+            return true;
+        }
+
+        private static bool TryParseTokenizedKeyValueParts(string tokenValue, out string key, out string value)
+        {
+            key = string.Empty;
+            value = string.Empty;
+            if (string.IsNullOrEmpty(tokenValue)) return false;
+
+            var eqIdx = tokenValue.IndexOf('=');
+            if (eqIdx <= 0) return false;
+
+            for (var i = 0; i < eqIdx; i++)
+            {
+                var c = tokenValue[i];
+                if (char.IsWhiteSpace(c) || c == '"' || c == '`') return false;
+            }
+
+            key = tokenValue.Substring(0, eqIdx).Trim();
+            // Token value was already unquoted/unescaped by TryTokenizeRespectingQuotes.
+            value = tokenValue.Substring(eqIdx + 1).Trim();
             return true;
         }
 

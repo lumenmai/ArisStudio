@@ -319,6 +319,7 @@ namespace Aris.Compiler
                 ScenarioTransitionTiming? timing = null;
                 if (transition == 1)
                 {
+                    AsbWire.Check(owner == (byte)ScenarioAdvanceOwner.Transition, "Transition row must have Transition owner.");
                     timing = new ScenarioTransitionTiming(AsbWire.Str(r), AsbWire.Str(r), AsbWire.Seconds(r), AsbWire.Seconds(r));
                     AsbWire.Check(doc.Script.ExpandedLines[start] == "transition __cover" &&
                         doc.Script.ExpandedLines[end-1] == "transition __reveal", "Invalid transition endpoints.");
