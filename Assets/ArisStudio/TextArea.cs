@@ -1240,7 +1240,7 @@ namespace ArisStudio
                     try
                     {
                         var matchedIndex = FindDropdownOptionIndex(dDropdown, savedFontName);
-                        if (matchedIndex >= 0)
+                        if (matchedIndex > 0)
                         {
                             dDropdown.SetValueWithoutNotify(matchedIndex);
                             var targetFontName = dDropdown.options[matchedIndex].text;
@@ -1384,6 +1384,12 @@ namespace ArisStudio
                 return;
             }
 
+            var defaultFontButton = defaultFontTransform.GetComponent<Button>();
+            if (defaultFontButton != null)
+            {
+                defaultFontButton.navigation = new Navigation { mode = Navigation.Mode.None };
+            }
+
             var cloneGo = Instantiate(defaultFontTransform.gameObject, sSlider.transform.parent);
             cloneGo.name = "ResetTextDefaultsButton";
 
@@ -1407,6 +1413,7 @@ namespace ArisStudio
             }
 
             // Clear persistent scene-serialized listeners copied from SetDefaultFont.
+            resetTextDefaultsButton.navigation = new Navigation { mode = Navigation.Mode.None };
             resetTextDefaultsButton.onClick = new Button.ButtonClickedEvent();
             resetTextDefaultsButton.onClick.AddListener(ResetTextDefaults);
         }
@@ -1798,6 +1805,12 @@ namespace ArisStudio
         {
             if (dDropdown == null || dDropdown.options == null || dDropdown.value < 0 || dDropdown.value >= dDropdown.options.Count)
             {
+                return;
+            }
+
+            if (dDropdown.value == 0)
+            {
+                if (!isRestoring) SetDefaultFont();
                 return;
             }
 

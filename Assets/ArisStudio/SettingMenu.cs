@@ -23,12 +23,28 @@ namespace ArisStudio
         {
             if (VideoExportController.IsActive) return;
             ResolveSoundFactory()?.PlayUiClickSfx();
+            var mc = FindObjectOfType<MainControl>(true);
             var popup = EnsureTopBarPopup();
 
             if (settingArea != null && settingArea.activeSelf)
             {
                 settingArea.SetActive(false);
                 popup?.CloseMenuPopup();
+                return;
+            }
+
+            // After an ending holds the black overlay without restoring AUTO/MENU,
+            // pressing M opens SettingArea directly above End so the user can load another script or exit.
+            if (settingArea != null && mc != null && mc.IsEndingOverlayActive)
+            {
+                popup?.CloseMenuPopup();
+                var endParent = mc.EndingOverlayContainer;
+                if (endParent != null && settingArea.transform.parent == endParent.parent &&
+                    settingArea.transform.GetSiblingIndex() < endParent.GetSiblingIndex())
+                {
+                    settingArea.transform.SetSiblingIndex(endParent.GetSiblingIndex());
+                }
+                settingArea.SetActive(true);
                 return;
             }
 

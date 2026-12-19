@@ -55,6 +55,12 @@ namespace ArisStudio
         public Text endText;
 
         public bool IsPlayingSequence => endingCoroutine != null;
+        public bool IsOverlayActive =>
+            (endFinish != null && endFinish.activeInHierarchy) ||
+            (endContinue != null && endContinue.activeInHierarchy);
+        internal Transform OverlayContainer =>
+            endFinish != null ? endFinish.transform.parent
+            : (endContinue != null ? endContinue.transform.parent : null);
         public bool HasActiveTransition => endingCoroutine != null;
         public float LastTriggeredTotalDurationSeconds { get; private set; }
 

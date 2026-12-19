@@ -784,6 +784,7 @@ namespace ArisStudio
             backdropImg.raycastTarget = true;
             var backdropBtn = backdropGo.AddComponent<Button>();
             backdropBtn.transition = Selectable.Transition.None;
+            backdropBtn.navigation = new Navigation { mode = Navigation.Mode.None };
             backdropBtn.onClick.AddListener(Close);
 
             // Official outer frame: 1812x1044 using Common_Popup_Bg (9-slice 48,65,48,145).

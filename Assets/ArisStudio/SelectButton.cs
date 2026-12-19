@@ -240,8 +240,15 @@ namespace ArisStudio
 
         public void Select(int i)
         {
+            if (!VideoExportController.IsActive && mainControl != null && mainControl.ShouldBlockChoiceHotkeys) return;
+            SelectInternal(i);
+        }
+
+        internal void SelectInternal(int i)
+        {
             if (!isSelecting || i < 1 || i > optionTargets.Count) return;
 
+            ClearChoiceEventSystemSelection();
             isSelecting = false;
             if (autoSelectCoroutine != null)
             {
@@ -329,7 +336,7 @@ namespace ArisStudio
             autoSelectCoroutine = null;
             if (isSelecting)
             {
-                Select(i);
+                SelectInternal(i);
             }
         }
 
@@ -1255,9 +1262,22 @@ namespace ArisStudio
             }
         }
 
+        private void ClearChoiceEventSystemSelection()
+        {
+            var es = EventSystem.current;
+            if (es == null) return;
+            var selected = es.currentSelectedGameObject;
+            if (selected != null && selected.transform.IsChildOf(transform))
+            {
+                es.SetSelectedGameObject(null);
+            }
+        }
+
         private static void ConfigureButtonInteraction(Button btn)
         {
             if (btn == null) return;
+
+            btn.navigation = new Navigation { mode = Navigation.Mode.None };
 
             var colors = btn.colors;
             colors.normalColor = Color.white;

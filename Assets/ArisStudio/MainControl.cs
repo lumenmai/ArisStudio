@@ -167,6 +167,8 @@ namespace ArisStudio
         public bool IsBanner => isBanner;
         public bool IsBannerActive => isBanner || isBannerClosing;
         public bool IsEndingSequenceActive => end != null && end.IsPlayingSequence;
+        public bool IsEndingOverlayActive => end != null && end.IsOverlayActive;
+        internal Transform EndingOverlayContainer => end != null ? end.OverlayContainer : null;
         public bool IsMenuAvailableForUser => menuGo == null || menuGo.activeSelf;
         public bool IsDebugConsoleOpen => debugConsole != null && debugConsole.gameObject.activeSelf;
         public bool IsFrontUiHidden => uiHotkeyHidden || (topBarPopup != null && topBarPopup.IsFrontUiHidden);
@@ -1241,15 +1243,26 @@ namespace ArisStudio
             VideoExportLoadError = null;
             var expectedSession = scheduleSessionVersion;
             var requestUri = textPath;
-            if (!string.IsNullOrEmpty(requestUri) &&
-                !requestUri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !requestUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-                !requestUri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
-                Path.IsPathRooted(requestUri))
+            UnityWebRequest www;
+            try
             {
-                requestUri = new Uri(Path.GetFullPath(requestUri)).AbsoluteUri;
+                if (!string.IsNullOrEmpty(requestUri) &&
+                    !requestUri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                    !requestUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                    !requestUri.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                    Path.IsPathRooted(requestUri))
+                {
+                    requestUri = new Uri(Path.GetFullPath(requestUri)).AbsoluteUri;
+                }
+                www = UnityWebRequest.Get(requestUri);
             }
-            using (var www = UnityWebRequest.Get(requestUri))
+            catch (Exception ex)
+            {
+                scenarioLoadInProgress = false;
+                ReportScenarioLoadError($"{changeSource}Load Text Data Failed: {scriptName ?? textPath} ({ex.Message})");
+                yield break;
+            }
+            using (www)
             {
                 www.timeout = 15;
                 yield return www.SendWebRequest();
@@ -1464,6 +1477,10 @@ namespace ArisStudio
                 {
                     runLineNumber = foundIndex;
                     ReplayStageStateBeforeLine(foundIndex);
+                }
+                else
+                {
+                    Debug.LogWarning($"[VideoExport] Requested startLine={startLine} was not found in script '{currentScriptName}'; exporting from start.");
                 }
             }
 
@@ -1717,8 +1734,7 @@ namespace ArisStudio
 
                         isPlaying = false;
                         autoAdvanceAt = null;
-                        var playback = VideoExportController.IsActive ? ScenarioPlaybackIntent.Play : ScenarioPlaybackIntent.WhenAuto;
-                        LoadTextData(l[1], playback, changeSource: $"{FormatCurrentSourceLinePrefix()}{currentScriptName}: ");
+                        LoadTextData(l[1], ScenarioPlaybackIntent.Play, changeSource: $"{FormatCurrentSourceLinePrefix()}{currentScriptName}: ");
                         break;
                     }
 
@@ -2198,9 +2214,11 @@ namespace ArisStudio
                         break;
 
                     case "touch":
+                        RestoreFrontUiForDialogueBeat();
                         ShowTouchZone(trimmed);
                         break;
                     case "question":
+                        RestoreFrontUiForDialogueBeat();
                         ShowQuestion(trimmed, fields);
                         break;
                     case "timeline":

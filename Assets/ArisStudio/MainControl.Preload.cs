@@ -489,24 +489,43 @@ namespace ArisStudio
 
         private void PruneStaleFailedPreloadSignatures()
         {
-            if (loadedAssetSignatures == null || loadedAssetSignatures.Count == 0) return;
-            List<string> staleKeys = null;
-            foreach (var sigKey in loadedAssetSignatures.Keys)
+            if (loadedAssetSignatures != null && loadedAssetSignatures.Count > 0)
             {
-                if (currentScriptPreloadKeys.Contains(sigKey)) continue;
-                var sep = sigKey.IndexOf(':');
-                if (sep <= 0 || sep >= sigKey.Length - 1) continue;
-                var typeKey = sigKey.Substring(0, sep);
-                var assetId = sigKey.Substring(sep + 1);
-                if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
+                List<string> staleLoaded = null;
+                foreach (var sigKey in loadedAssetSignatures.Keys)
                 {
-                    staleKeys ??= new List<string>(4);
-                    staleKeys.Add(sigKey);
+                    if (currentScriptPreloadKeys.Contains(sigKey)) continue;
+                    var sep = sigKey.IndexOf(':');
+                    if (sep <= 0 || sep >= sigKey.Length - 1) continue;
+                    var typeKey = sigKey.Substring(0, sep);
+                    var assetId = sigKey.Substring(sep + 1);
+                    if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
+                    {
+                        staleLoaded ??= new List<string>(4);
+                        staleLoaded.Add(sigKey);
+                    }
+                }
+                if (staleLoaded != null)
+                {
+                    for (var i = 0; i < staleLoaded.Count; i++) loadedAssetSignatures.Remove(staleLoaded[i]);
                 }
             }
-            if (staleKeys != null)
+
+            if (failedPreloadSignatures != null && failedPreloadSignatures.Count > 0)
             {
-                for (var i = 0; i < staleKeys.Count; i++) loadedAssetSignatures.Remove(staleKeys[i]);
+                List<string> staleFailed = null;
+                foreach (var sigKey in failedPreloadSignatures.Keys)
+                {
+                    if (!currentScriptPreloadKeys.Contains(sigKey))
+                    {
+                        staleFailed ??= new List<string>(4);
+                        staleFailed.Add(sigKey);
+                    }
+                }
+                if (staleFailed != null)
+                {
+                    for (var i = 0; i < staleFailed.Count; i++) failedPreloadSignatures.Remove(staleFailed[i]);
+                }
             }
         }
 

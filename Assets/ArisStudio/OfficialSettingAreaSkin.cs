@@ -164,6 +164,10 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.Escape) && !IsAnyInputFieldFocused())
             {
+                if (mainControl != null && mainControl.IsDebugConsoleOpen)
+                {
+                    return;
+                }
                 if (OtherShortcut.LastHotkeyConsumedFrame == Time.frameCount ||
                     OfficialTopBarPopup.LastHotkeyConsumedFrame == Time.frameCount)
                 {
@@ -662,6 +666,7 @@ namespace ArisStudio
             var reset = Place("ResetPlayerNames", 1060f, 180f);
             reset.gameObject.AddComponent<UiImage>();
             var button = reset.gameObject.AddComponent<Button>();
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
             AddText(reset, "恢复默认", TextAnchor.MiddleCenter);
             button.onClick.AddListener(() =>
             {

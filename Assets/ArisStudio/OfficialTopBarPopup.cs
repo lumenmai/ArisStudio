@@ -398,15 +398,31 @@ namespace ArisStudio
 
             if (menuTransform != null && menuPopupRoot.transform.parent == menuTransform.parent)
             {
-                // Keep MenuPopupBackdrop immediately behind Menu so MenuButton stays directly clickable.
+                // Keep MenuPopupBackdrop immediately behind Menu so MenuButton stays directly clickable,
+                // even when Menu has been moved above End or reordered dynamically.
                 var menuIdx = menuTransform.GetSiblingIndex();
                 var popupIdx = menuPopupRoot.transform.GetSiblingIndex();
                 if (popupIdx > menuIdx)
                 {
                     menuPopupRoot.transform.SetSiblingIndex(menuIdx);
                 }
+                else if (popupIdx < menuIdx - 1)
+                {
+                    menuPopupRoot.transform.SetSiblingIndex(menuIdx - 1);
+                }
+
+                if (mainControl != null && mainControl.IsEndingOverlayActive)
+                {
+                    var endContainer = mainControl.EndingOverlayContainer;
+                    if (endContainer != null && endContainer.parent == menuPopupRoot.transform.parent &&
+                        menuPopupRoot.transform.GetSiblingIndex() < endContainer.GetSiblingIndex())
+                    {
+                        menuPopupRoot.transform.SetSiblingIndex(endContainer.GetSiblingIndex());
+                    }
+                }
             }
 
+            ClearNonInputSelection();
             UpdateMenuPopupPosition(force: true);
             menuPopupRoot.SetActive(true);
             ApplyMenuButtonOpenState(true);
@@ -1113,6 +1129,7 @@ namespace ArisStudio
 
             var backdropBtn = backdropGo.GetComponent<Button>();
             backdropBtn.transition = Selectable.Transition.None;
+            backdropBtn.navigation = new Navigation { mode = Navigation.Mode.None };
             backdropBtn.onClick.AddListener(() =>
             {
                 PlayUiClick();
@@ -1283,9 +1300,21 @@ namespace ArisStudio
 
             var btn = showUiBtnRoot.GetComponent<Button>();
             btn.transition = Selectable.Transition.None;
+            btn.navigation = new Navigation { mode = Navigation.Mode.None };
             btn.onClick.AddListener(() => RestoreFrontUi(playSfx: true));
 
             showUiBtnRoot.SetActive(false);
+        }
+
+        private static void ClearNonInputSelection()
+        {
+            var es = EventSystem.current;
+            if (es == null) return;
+            var selected = es.currentSelectedGameObject;
+            if (selected != null && selected.GetComponent<InputField>() == null)
+            {
+                es.SetSelectedGameObject(null);
+            }
         }
 
         private void BuildSkipPopup()
@@ -1328,6 +1357,7 @@ namespace ArisStudio
 
             var backdropBtn = backdropGo.GetComponent<Button>();
             backdropBtn.transition = Selectable.Transition.None;
+            backdropBtn.navigation = new Navigation { mode = Navigation.Mode.None };
             backdropBtn.onClick.AddListener(() =>
             {
                 PlayUiClick();

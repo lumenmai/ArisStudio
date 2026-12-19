@@ -95,7 +95,8 @@ namespace ArisStudio
             {
                 var settingOpen = settingArea != null && settingArea.activeSelf;
                 if (!settingOpen && mainControl != null &&
-                    (mainControl.IsBannerActive || mainControl.IsEndingSequenceActive || !mainControl.IsMenuAvailableForUser))
+                    (mainControl.IsBannerActive || mainControl.IsEndingSequenceActive ||
+                     (!mainControl.IsMenuAvailableForUser && !mainControl.IsEndingOverlayActive)))
                 {
                     ctrlSkipTimer = 0f;
                     return;

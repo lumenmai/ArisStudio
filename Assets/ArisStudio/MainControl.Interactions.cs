@@ -70,6 +70,7 @@ namespace ArisStudio
             var hit = InteractionRect("Hotspot", root);
             hit.gameObject.AddComponent<UiImage>().color = Color.clear;
             var button = hit.gameObject.AddComponent<Button>();
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
             Vector2 lastSize = Vector2.zero;
             void Layout()
             {
@@ -265,6 +266,7 @@ namespace ArisStudio
                 var button = faceRect.gameObject.AddComponent<QuestionButton>();
                 button.targetGraphic = answer.Face;
                 button.transition = Selectable.Transition.None;
+                button.navigation = new Navigation { mode = Navigation.Mode.None };
                 button.onClick.AddListener(() => Select(answer, false));
                 answer.Label = InteractionText(faceRect, answer.Text, 61, AnswerTextColor);
                 answer.Label.rectTransform.offsetMin = new Vector2(135, 2);

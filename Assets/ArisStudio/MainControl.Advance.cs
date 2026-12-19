@@ -448,10 +448,6 @@ namespace ArisStudio
                 StopPreviousBeatVoice();
 
             runLineNumber = line.Owner == ScenarioAdvanceOwner.End ? textsLength : destination;
-            if (line.Owner == ScenarioAdvanceOwner.End && !VideoExportController.IsActive)
-            {
-                end?.RestoreMenuAfterEnding();
-            }
             var shouldContinueStandalone =
                 cause == ScenarioAdvanceCause.Input ||
                 cause == ScenarioAdvanceCause.FastForward ||

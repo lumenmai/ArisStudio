@@ -215,6 +215,8 @@ namespace ArisStudio
         private void RestoreTextAreaCanvasGroupForDialogue()
         {
             StopTextAreaFade();
+            uiTextHidden = false;
+            uiTextWasActiveBeforeHide = false;
             var cg = EnsureTextAreaCanvasGroup();
             if (cg != null)
             {
@@ -889,7 +891,11 @@ namespace ArisStudio
 
             subtitleOverlay?.ShowSubtitle(x, y, alignment, mode, fontSize, content, slotIndex, clearExisting,
                 isStm: isCenteredLayout);
-            dialogueLog?.AddDialogue(string.Empty, string.Empty, content);
+            if (!(isCenteredLayout && fontSize <= 0))
+            {
+                var cleanSubtitle = RichText.StringExt.PreprocessScenarioText(content, out _, out _);
+                dialogueLog?.AddDialogue(string.Empty, string.Empty, cleanSubtitle);
+            }
             isPlaying = false;
         }
 
@@ -1090,13 +1096,7 @@ namespace ArisStudio
             while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
             if (i >= trimmed.Length) return;
 
-            var value = trimmed.Substring(i).Trim();
-            if (value.Length >= 2 &&
-                ((value[0] == '`' && value[value.Length - 1] == '`') ||
-                 (value[0] == '"' && value[value.Length - 1] == '"')))
-            {
-                value = value.Substring(1, value.Length - 2).Trim();
-            }
+            var value = UnquoteSystemSettingValue(trimmed.Substring(i).Trim(), expandNewlineEscape: false);
 
             if (string.IsNullOrEmpty(value)) return;
 
@@ -1145,15 +1145,8 @@ namespace ArisStudio
             while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
             if (i >= trimmed.Length) return;
 
-            var value = trimmed.Substring(i).Trim();
-            if (value.Length >= 2 &&
-                ((value[0] == '`' && value[value.Length - 1] == '`') ||
-                 (value[0] == '"' && value[value.Length - 1] == '"')))
-            {
-                value = value.Substring(1, value.Length - 2).Trim();
-            }
-
-            value = value.Replace("<br>", "\n").Replace("\\n", "\n");
+            var value = UnquoteSystemSettingValue(trimmed.Substring(i).Trim(), expandNewlineEscape: true);
+            value = value.Replace("<br>", "\n");
             if (string.IsNullOrWhiteSpace(value)) return;
 
             if (key == "title")
@@ -1166,6 +1159,48 @@ namespace ArisStudio
                 skipPopupSummary = value;
                 if (logToConsole) debugConsole?.PrintLog("Skip Summary updated.");
             }
+        }
+
+        private static string UnquoteSystemSettingValue(string rawValue, bool expandNewlineEscape)
+        {
+            if (string.IsNullOrEmpty(rawValue)) return string.Empty;
+            if (rawValue.Length >= 2 && rawValue[0] == '`' && rawValue[rawValue.Length - 1] == '`')
+            {
+                var inner = rawValue.Substring(1, rawValue.Length - 2).Trim();
+                return expandNewlineEscape ? inner.Replace("\\n", "\n") : inner;
+            }
+
+            if (rawValue.Length >= 2 && rawValue[0] == '"' && rawValue[rawValue.Length - 1] == '"')
+            {
+                var inner = rawValue.Substring(1, rawValue.Length - 2);
+                var sb = new System.Text.StringBuilder(inner.Length);
+                for (var p = 0; p < inner.Length; p++)
+                {
+                    if (inner[p] == '\\' && p + 1 < inner.Length)
+                    {
+                        var next = inner[p + 1];
+                        if (next == '"' || next == '\\')
+                        {
+                            sb.Append(next);
+                            p++;
+                            continue;
+                        }
+
+                        if (expandNewlineEscape && next == 'n')
+                        {
+                            sb.Append('\n');
+                            p++;
+                            continue;
+                        }
+                    }
+
+                    sb.Append(inner[p]);
+                }
+
+                return sb.ToString().Trim();
+            }
+
+            return expandNewlineEscape ? rawValue.Replace("\\n", "\n") : rawValue;
         }
 
         public string GetSkipPopupTitle()

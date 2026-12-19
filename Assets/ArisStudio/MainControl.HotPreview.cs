@@ -341,23 +341,79 @@ namespace ArisStudio
                     HandleUserCommand(trimmed);
                     break;
 
+                case "curtain":
+                    screenEffectFactory?.ScreenEffectCommand(trimmed);
+                    screenEffectFactory?.curtain?.SnapActiveTransitionsToEnd();
+                    break;
+
+                case "smoke":
+                case "dust":
+                case "snow":
+                case "rain":
+                    if (tokens.Length >= 2 &&
+                        (tokens[1].Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                         tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        screenEffectFactory?.ScreenEffectCommand(trimmed);
+                    }
+                    break;
+
+                case "speedline":
+                    if (tokens.Length >= 2 &&
+                        (tokens[1].Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                         tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        screenEffectFactory?.ScreenEffectCommand(trimmed);
+                    }
+                    break;
+
+                case "screen":
+                    if (tokens.Length >= 2)
+                    {
+                        var sub = tokens[1].ToLowerInvariant();
+                        if (sub == "curtain")
+                        {
+                            screenEffectFactory?.ScreenEffectCommand(trimmed);
+                            screenEffectFactory?.curtain?.SnapActiveTransitionsToEnd();
+                        }
+                        else if (sub == "smoke" || sub == "dust" || sub == "snow" || sub == "rain")
+                        {
+                            if (tokens.Length >= 3 &&
+                                (tokens[2].Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                                 tokens[2].Equals("hide", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                screenEffectFactory?.ScreenEffectCommand(trimmed);
+                            }
+                        }
+                        else if (sub == "speedline")
+                        {
+                            if (tokens.Length >= 3 &&
+                                (tokens[2].Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                                 tokens[2].Equals("hide", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                screenEffectFactory?.ScreenEffectCommand(trimmed);
+                            }
+                        }
+                    }
+                    break;
+
+                case "cam":
+                case "camera":
+                    if (tokens.Length >= 2 && !tokens[1].Equals("shake", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cameraController?.CameraCommand(trimmed);
+                        cameraController?.SnapActiveTransitionsToEnd();
+                    }
+                    break;
+
                 case "load":
                 case "char":
                 case "target":
                 case "bookmark":
                 case "loop":
                 case "label":
-                case "screen":
-                case "curtain":
-                case "speedline":
-                case "smoke":
-                case "dust":
-                case "snow":
-                case "rain":
                 case "se":
                 case "voice":
-                case "cam":
-                case "camera":
                 case "transition":
                 case "trans":
                 case "ui":
