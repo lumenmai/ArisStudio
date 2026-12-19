@@ -318,7 +318,7 @@ namespace ArisStudio.Sound
                 if (ch.isPaused && ch.source.clip != null)
                 {
                     ch.isPaused = false;
-                    ch.source.Play();
+                    ch.source.UnPause();
                     resumedAny = true;
                 }
             }

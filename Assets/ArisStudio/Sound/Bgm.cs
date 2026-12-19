@@ -69,8 +69,11 @@ namespace ArisStudio.Sound
         private bool isRestoring;
 
         private Coroutine fadeCoroutine;
+        private bool isStartFadeIn;
 
         public bool IsFading => fadeCoroutine != null || down;
+        public bool IsFadingIn => fadeCoroutine != null && isStartFadeIn;
+        public bool IsVolumeFading => (fadeCoroutine != null && !isStartFadeIn) || down;
 
         private AudioSource ActiveSource
         {
@@ -420,6 +423,10 @@ namespace ArisStudio.Sound
                         ApplyRealtimeVolumesOnly();
                     }
                 }
+                else if (tailSrc.clip != null && tailSrc.clip.length - tailSrc.time < TailEndOfClipFadeSec)
+                {
+                    ApplyRealtimeVolumesOnly();
+                }
             }
 
             if (dspLoopActive && !isPaused && hasLoopInterval && currentClip != null)
@@ -577,6 +584,7 @@ namespace ArisStudio.Sound
         public void StartFadeIn(float duration)
         {
             StopFade();
+            isStartFadeIn = true;
             fadeCoroutine = StartCoroutine(FadeInRoutine(duration));
         }
 
@@ -593,6 +601,7 @@ namespace ArisStudio.Sound
 
             fadeScale = 1f;
             ApplyEffectiveVolume();
+            isStartFadeIn = false;
             fadeCoroutine = null;
         }
 
@@ -1013,6 +1022,7 @@ namespace ArisStudio.Sound
         {
             down = false;
             downTime = 0f;
+            isStartFadeIn = false;
             if (fadeCoroutine == null) return;
             StopCoroutine(fadeCoroutine);
             fadeCoroutine = null;

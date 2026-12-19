@@ -365,13 +365,16 @@ namespace ArisStudio.Image
             LoadBgmMap();
         }
 
+        private readonly Dictionary<int, int> activePreloadsBySession = new Dictionary<int, int>();
+        public bool HasPendingPreloads =>
+            activePreloadsBySession.TryGetValue(sessionVersion, out var count) && count > 0;
+
         public void Initialize()
         {
             sessionVersion++;
             autoBgmEnabled = true;
             autoVoiceEnabled = true;
             activeL2dId = null;
-            StopAllCoroutines();
 
             foreach (var kv in bgSprList)
             {
@@ -381,9 +384,9 @@ namespace ArisStudio.Image
                     kv.Value.allowSpineVoiceEvents = false;
                     kv.Value.activeVoicePartFilter = null;
                     kv.Value.timelinePlaying = false;
-                    kv.Value.moveCoroutine = null;
-                    kv.Value.scaleCoroutine = null;
-                    kv.Value.introCoroutine = null;
+                    // Stop only playback/transform coroutines so in-flight asset loaders can resume
+                    // and dispose temporary Texture2D/CompositeBgSprHandle cleanly on sessionVersion mismatch.
+                    StopEntryCoroutines(kv.Value);
                     UnbindEntrySpineEvents(kv.Value);
                     if (kv.Value.assetHandle == null)
                     {
@@ -504,16 +507,36 @@ namespace ArisStudio.Image
             bgSprTransformPivot.transform.localScale = new Vector3(bgTransformScaleMul, bgTransformScaleMul, 1f);
         }
 
+        private IEnumerator TrackPreloadSession(int loadSession, IEnumerator routine)
+        {
+            activePreloadsBySession.TryGetValue(loadSession, out var count);
+            activePreloadsBySession[loadSession] = count + 1;
+            try
+            {
+                while (routine.MoveNext()) yield return routine.Current;
+            }
+            finally
+            {
+                if (activePreloadsBySession.TryGetValue(loadSession, out var current))
+                {
+                    if (current <= 1) activePreloadsBySession.Remove(loadSession);
+                    else activePreloadsBySession[loadSession] = current - 1;
+                }
+            }
+        }
+
         public void LoadBgSpr(string id, string name, float scale = 0f, string anim = null, string boundBgm = null)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
-            StartCoroutine(LoadAndCreateBgSprCoroutine(id, name, scale, anim, boundBgm, sessionVersion));
+            var s = sessionVersion;
+            StartCoroutine(TrackPreloadSession(s, LoadAndCreateBgSprCoroutine(id, name, scale, anim, boundBgm, s)));
         }
 
         public void LoadSpineBg(string id, string name, float scale = 0f, string anim = null)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
-            StartCoroutine(LoadAndCreateSpineBgCoroutine(id, name, scale, anim, sessionVersion));
+            var s = sessionVersion;
+            StartCoroutine(TrackPreloadSession(s, LoadAndCreateSpineBgCoroutine(id, name, scale, anim, s)));
         }
 
         private static void GetLiveCameraViewSize(out float viewW, out float viewH)
@@ -2512,11 +2535,22 @@ namespace ArisStudio.Image
         /// </summary>
         public void HideActiveAllL2d()
         {
+            HideActiveAllL2d(null);
+        }
+
+        public void HideActiveAllL2d(string exceptSpineBgId)
+        {
             var hadActiveL2d = false;
             foreach (var kv in bgSprList)
             {
                 var entry = kv.Value;
                 if (entry == null) continue;
+                if (!string.IsNullOrEmpty(exceptSpineBgId) &&
+                    entry.isSpineBg &&
+                    string.Equals(kv.Key, exceptSpineBgId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
 
                 var wasActive = (entry.gameObject != null && entry.gameObject.activeSelf) ||
                                 (entry.bgLayer != null && entry.bgLayer.gameObject != null && entry.bgLayer.gameObject.activeSelf) ||
@@ -2605,7 +2639,7 @@ namespace ArisStudio.Image
                 }
             }
 
-            HideActiveAllL2d();
+            HideActiveAllL2d(exceptSpineBgId: id);
             HideActiveSpineBgsExcept(id);
 
             StopEntryCoroutines(entry);
@@ -2707,7 +2741,7 @@ namespace ArisStudio.Image
                 return;
             }
 
-            HideActiveAllL2d();
+            HideActiveAllL2d(exceptSpineBgId: id);
             HideActiveSpineBgsExcept(id);
 
             var wasActive = entry.gameObject.activeSelf;
@@ -5750,7 +5784,9 @@ namespace ArisStudio.Image
 
                 if (!string.IsNullOrEmpty(resolvedVoiceRelPath))
                 {
-                    var now = Time.unscaledTime;
+                    var now = VideoExportController.HasFrameClock
+                        ? (float)VideoExportController.FrameTime
+                        : Time.unscaledTime;
                     if (string.Equals(entry.lastSpineVoiceToken, token, StringComparison.OrdinalIgnoreCase) &&
                         now - entry.lastSpineVoiceTime < 0.08f)
                     {

@@ -76,10 +76,12 @@ namespace ArisStudio.Sound
         public void Play()
         {
             EnsureSource();
+            var wasPaused = isPaused;
             isPaused = false;
             if (voice.clip != null && !voice.isPlaying)
             {
-                voice.Play();
+                if (wasPaused) voice.UnPause();
+                else voice.Play();
             }
             OfflineAudioMixer.PlayVoice();
         }

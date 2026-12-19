@@ -315,6 +315,7 @@ namespace ArisStudio.Image
 
         public void Initialize()
         {
+            activePreloadCount = 0;
             backgroundLoads.Clear();
             ClearStagedOverlap();
             StopAllCoroutines();
@@ -510,6 +511,9 @@ namespace ArisStudio.Image
             RuntimeAssetRegistry.Shared.ReleaseKey(CoverAssetScope, id);
         }
 
+        private int activePreloadCount;
+        public bool HasPendingPreloads => activePreloadCount > 0 || backgroundLoads.Count > 0;
+
         public void LoadBackground(string nameId, string bgName)
         {
             if (string.IsNullOrEmpty(nameId)) return;
@@ -522,12 +526,15 @@ namespace ArisStudio.Image
 
         private IEnumerator LoadBackgroundRequest(string id, string name, object request)
         {
+            activePreloadCount++;
             try
             {
-                yield return LoadImage(id, name, "Background", request);
+                var routine = LoadImage(id, name, "Background", request);
+                while (routine.MoveNext()) yield return routine.Current;
             }
             finally
             {
+                activePreloadCount = Math.Max(0, activePreloadCount - 1);
                 if (backgroundLoads.TryGetValue(id, out var current) && current == request)
                     backgroundLoads.Remove(id);
             }
@@ -535,7 +542,21 @@ namespace ArisStudio.Image
 
         public void LoadCover(string nameId, string coverName)
         {
-            StartCoroutine(LoadImage(nameId, coverName, "Cover"));
+            StartCoroutine(LoadCoverRequest(nameId, coverName));
+        }
+
+        private IEnumerator LoadCoverRequest(string nameId, string coverName)
+        {
+            activePreloadCount++;
+            try
+            {
+                var routine = LoadImage(nameId, coverName, "Cover");
+                while (routine.MoveNext()) yield return routine.Current;
+            }
+            finally
+            {
+                activePreloadCount = Math.Max(0, activePreloadCount - 1);
+            }
         }
 
 

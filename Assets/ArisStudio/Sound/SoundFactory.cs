@@ -539,6 +539,7 @@ namespace ArisStudio.Sound
             voice?.ResetState();
 
             OfflineAudioMixer.ClearClipCache();
+            preloadSessionVersion++;
             // Destroy native AudioClip assets only after every AudioSource has been stopped and cleared.
             ClearAllAudioAssetScopes();
         }
@@ -1009,9 +1010,32 @@ namespace ArisStudio.Sound
             RuntimeAssetRegistry.Shared.ReleaseKey(ScopeAmb, id);
         }
 
+        private int preloadSessionVersion;
+        private readonly Dictionary<int, int> activePreloadsBySession = new Dictionary<int, int>();
+        public bool HasPendingPreloads =>
+            activePreloadsBySession.TryGetValue(preloadSessionVersion, out var count) && count > 0;
+
+        private IEnumerator TrackPreloadSession(int session, IEnumerator routine)
+        {
+            activePreloadsBySession.TryGetValue(session, out var count);
+            activePreloadsBySession[session] = count + 1;
+            try
+            {
+                while (routine.MoveNext()) yield return routine.Current;
+            }
+            finally
+            {
+                if (activePreloadsBySession.TryGetValue(session, out var current))
+                {
+                    if (current <= 1) activePreloadsBySession.Remove(session);
+                    else activePreloadsBySession[session] = current - 1;
+                }
+            }
+        }
+
         public void LoadBgm(string nameId, string bgmName)
         {
-            StartCoroutine(LoadBgmRoutine(nameId, bgmName));
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadBgmRoutine(nameId, bgmName)));
         }
 
         private IEnumerator LoadBgmRoutine(string nameId, string bgmName)
@@ -1040,18 +1064,18 @@ namespace ArisStudio.Sound
 
         public void LoadSoundEffect(string nameId, string soundEffectName)
         {
-            StartCoroutine(LoadSound(nameId, soundEffectName, "SoundEffect"));
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadSound(nameId, soundEffectName, "SoundEffect")));
         }
 
         public void LoadVoice(string nameId, string voiceName)
         {
-            StartCoroutine(LoadSound(nameId, voiceName, "Voice"));
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadSound(nameId, voiceName, "Voice")));
         }
 
         public void LoadAmbience(string nameId, string fileName)
         {
             if (string.IsNullOrEmpty(nameId) || string.IsNullOrEmpty(fileName)) return;
-            StartCoroutine(LoadAmbienceClipCoroutine(nameId, fileName, ambienceSessionVersion, null));
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadAmbienceClipCoroutine(nameId, fileName, ambienceSessionVersion, null)));
         }
 
         private AudioType SelectAudioType(string soundName)
@@ -1316,6 +1340,7 @@ namespace ArisStudio.Sound
                 : effect ? new[] { "", ".wav", ".ogg", ".mp3" }
                 : kind == "Ambience" ? new[] { "", ".ogg", ".wav", ".mp3" }
                 : new[] { ".ogg", ".wav", ".mp3", "" };
+            var hadValidLocation = false;
             foreach (var location in SafePathResolver.MediaLocations(request, roots))
             {
                 if (SafePathResolver.IsHttpRoot(location.root))
@@ -1328,6 +1353,7 @@ namespace ArisStudio.Sound
                     var candidate = location.name + extension;
                     if (!SafePathResolver.TryResolveUnderRoot(location.root, candidate, out var candidateUri,
                         out var local, out error)) return false;
+                    hadValidLocation = true;
                     if (!File.Exists(local)) continue;
                     resolvedName = kind == "Bgm" && location.root == SafePathResolver.ExtraDirectory(bgmDataPath)
                         ? AssetPaths.CatalogKey(AssetFolder.Bgm, Path.GetRelativePath(location.root, local).Replace('\\', '/'), true)
@@ -1336,7 +1362,7 @@ namespace ArisStudio.Sound
                     return true;
                 }
             }
-            error = $"Audio file not found: {request}";
+            error = hadValidLocation ? null : "Invalid audio path or unavailable media root.";
             return false;
         }
 
@@ -1369,53 +1395,68 @@ namespace ArisStudio.Sound
 
             if (!TryResolveAudio(soundName, soundType, out var resolvedName, out var requestUri, out var pathError, basePath))
             {
-                debugConsole?.PrintLog($"<color=red>Rejected {soundType} path: {soundName} ({pathError})</color>");
+                if (!string.IsNullOrEmpty(pathError))
+                {
+                    debugConsole?.PrintLog($"<color=red>Rejected {soundType} path: {soundName} ({pathError})</color>");
+                }
+                else
+                {
+                    debugConsole?.PrintLog($"<color=yellow>{soundType} file not found: {soundName}</color>");
+                }
                 yield break;
             }
 
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(scope);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
+            var exportLoadToken = VideoExportController.HasFrameClock ? BeginDynamicAudioLoad() : null;
+            try
             {
-                yield return www.SendWebRequest();
-                if (www.result != UnityWebRequest.Result.Success)
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                 {
-                    if (RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
+                    yield return www.SendWebRequest();
+                    if (www.result != UnityWebRequest.Result.Success)
                     {
-                        debugConsole?.PrintLog($"<color=red>Failed to load {soundType}: {soundName} ({www.error})</color>");
+                        if (RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
+                        {
+                            debugConsole?.PrintLog($"<color=red>Failed to load {soundType}: {soundName} ({www.error})</color>");
+                        }
+                        yield break;
                     }
-                    yield break;
+
+                    var clip = DownloadHandlerAudioClip.GetContent(www);
+                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
+                    {
+                        RuntimeAssetRegistry.DestroyUnityObject(clip);
+                        yield break;
+                    }
+
+                    if (clip == null)
+                    {
+                        debugConsole?.PrintLog($"<color=red>Failed to decode {soundType}: {soundName}</color>");
+                        yield break;
+                    }
+
+                    if (targetDict.TryGetValue(nameId, out var existingClip) &&
+                        existingClip != null &&
+                        !ReferenceEquals(existingClip, clip))
+                    {
+                        DetachClipFromSources(existingClip);
+                    }
+
+                    RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(scope, nameId, clip);
+                    targetDict[nameId] = clip;
+
+                    if (soundType == "Bgm")
+                    {
+                        RegisterBgmLoop(nameId, soundName, resolvedName, clip);
+                    }
                 }
 
-                var clip = DownloadHandlerAudioClip.GetContent(www);
-                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
-                {
-                    RuntimeAssetRegistry.DestroyUnityObject(clip);
-                    yield break;
-                }
-
-                if (clip == null)
-                {
-                    debugConsole?.PrintLog($"<color=red>Failed to decode {soundType}: {soundName}</color>");
-                    yield break;
-                }
-
-                if (targetDict.TryGetValue(nameId, out var existingClip) &&
-                    existingClip != null &&
-                    !ReferenceEquals(existingClip, clip))
-                {
-                    DetachClipFromSources(existingClip);
-                }
-
-                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(scope, nameId, clip);
-                targetDict[nameId] = clip;
-
-                if (soundType == "Bgm")
-                {
-                    RegisterBgmLoop(nameId, soundName, resolvedName, clip);
-                }
+                debugConsole?.PrintLog($"Load {soundType}: <color=lime>{soundName}</color>");
             }
-
-            debugConsole?.PrintLog($"Load {soundType}: <color=lime>{soundName}</color>");
+            finally
+            {
+                EndDynamicAudioLoad(exportLoadToken);
+            }
         }
 
         #endregion
@@ -1492,7 +1533,7 @@ namespace ArisStudio.Sound
                         }
                         CancelEndingBgmFade();
                         CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
-                        if (bgm.IsFading)
+                        if (bgm.IsVolumeFading)
                         {
                             bgm.RestoreBaselineVolume();
                         }
@@ -1529,9 +1570,14 @@ namespace ArisStudio.Sound
                     break;
 
                 case "pause":
-                    CancelBgmCommandFade(restoreFadeScale: true);
                     CancelEndingBgmFade();
                     CancelL2dBgmState();
+                    if (pendingScenarioBgm != null)
+                    {
+                        pendingBgmLoopCommands.Add(l);
+                        break;
+                    }
+                    CancelBgmCommandFade(restoreFadeScale: true);
                     bgm.Pause();
                     break;
 
@@ -1557,9 +1603,14 @@ namespace ArisStudio.Sound
                 case "fade":
                     if (l.Length >= 4 && TryParseFloat(l[2], out var targetVol) && TryParseFloat(l[3], out var duration))
                     {
-                        CancelBgmCommandFade(restoreFadeScale: false);
                         CancelEndingBgmFade();
                         CancelL2dBgmState();
+                        if (pendingScenarioBgm != null)
+                        {
+                            pendingBgmLoopCommands.Add(l);
+                            break;
+                        }
+                        CancelBgmCommandFade(restoreFadeScale: false);
                         bgm.Fade(targetVol, duration);
                         debugConsole?.PrintLog($"Fade Bgm: <color=lime>{targetVol:F2}</color> ({duration:F2}s)");
                     }
@@ -1594,9 +1645,14 @@ namespace ArisStudio.Sound
                     break;
 
                 case "down":
-                    CancelBgmCommandFade(restoreFadeScale: false);
                     CancelEndingBgmFade();
                     CancelL2dBgmState();
+                    if (pendingScenarioBgm != null)
+                    {
+                        pendingBgmLoopCommands.Add(l);
+                        break;
+                    }
+                    CancelBgmCommandFade(restoreFadeScale: false);
                     bgm.Down();
                     break;
             }
@@ -1611,7 +1667,7 @@ namespace ArisStudio.Sound
                 {
                     CancelBgmCommandFade(restoreFadeScale: true);
                 }
-                if (bgm.IsFading)
+                if (bgm.IsVolumeFading)
                 {
                     bgm.RestoreBaselineVolume();
                 }
@@ -1650,8 +1706,31 @@ namespace ArisStudio.Sound
             PlayScenarioBgm(id, clip, fadeIn);
             foreach (var command in pendingBgmLoopCommands)
             {
-                if (command[1] == "once") bgm.Once();
-                else HandleBgmLoopCommand(command);
+                if (command == null || command.Length < 2) continue;
+                switch (command[1].ToLowerInvariant())
+                {
+                    case "once":
+                        bgm.Once();
+                        break;
+                    case "loop":
+                        HandleBgmLoopCommand(command);
+                        break;
+                    case "pause":
+                        bgm.Pause();
+                        break;
+                    case "down":
+                        bgm.Down();
+                        break;
+                    case "fade":
+                        if (command.Length >= 4 &&
+                            TryParseFloat(command[2], out var deferredVol) &&
+                            TryParseFloat(command[3], out var deferredDur))
+                        {
+                            bgm.Fade(deferredVol, deferredDur);
+                            debugConsole?.PrintLog($"Fade Bgm: <color=lime>{deferredVol:F2}</color> ({deferredDur:F2}s)");
+                        }
+                        break;
+                }
             }
             pendingBgmLoopCommands.Clear();
         }

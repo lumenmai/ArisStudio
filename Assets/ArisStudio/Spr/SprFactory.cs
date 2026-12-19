@@ -180,7 +180,8 @@ namespace ArisStudio.Spr
         // ReSharper disable Unity.PerformanceAnalysis
         public void Initialize()
         {
-            StopAllCoroutines();
+            // Do not StopAllCoroutines() here: active portrait loaders check IsScopeVersionCurrent
+            // on resume and cleanly dispose temporary Texture2D/UnityWebRequest handles.
             RuntimeAssetRegistry.Shared.ClearScope(AssetRegistryScope);
 
             foreach (var sprName in ssList)
@@ -582,6 +583,8 @@ namespace ArisStudio.Spr
             return idToAssetName.TryGetValue(id.Trim(), out assetName);
         }
 
+        public bool HasPendingPreloads => loading.Count > 0;
+
         private void StartPortraitLoad(string id, string assetName, Func<PortraitLoad, IEnumerator> create)
         {
             if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(assetName))
@@ -593,12 +596,18 @@ namespace ArisStudio.Spr
 
         private IEnumerator FinishPortraitLoad(string id, PortraitLoad request, IEnumerator create)
         {
-            yield return create;
-            // Failure or a superseded request must not receive future stage commands.
-            if (loading.TryGetValue(id, out var current) && current == request)
+            try
             {
-                loading.Remove(id);
-                if (!HasLoadedSpr(id)) controllerTargets.Remove(id);
+                while (create.MoveNext()) yield return create.Current;
+            }
+            finally
+            {
+                // Failure or a superseded request must not receive future stage commands.
+                if (loading.TryGetValue(id, out var current) && current == request)
+                {
+                    loading.Remove(id);
+                    if (!HasLoadedSpr(id)) controllerTargets.Remove(id);
+                }
             }
         }
 
@@ -1743,11 +1752,14 @@ namespace ArisStudio.Spr
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove == null) return;
 
+            // Remove from showList immediately so concurrent ApplyLayout calls cannot
+            // interrupt the slide-out coroutine and pull the exiting sprite back on stage.
+            RemoveFromShowList(id);
+            if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
+
             sprMove.SlideOutToSide(toRight, () =>
             {
                 SetSpriteVisibilityDirect(sprGo, false);
-                RemoveFromShowList(id);
-                if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
             });
         }
 
@@ -2253,6 +2265,15 @@ namespace ArisStudio.Spr
                                 ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
                             }
                         }
+                        if (isNamedSlot)
+                        {
+                            var slotMask = SlotMask(l[3]);
+                            if (slotMask != 0)
+                            {
+                                BindControllerTarget(id, slotMask);
+                            }
+                            ApplyPortraitQueue(id, sprGo, l, entry, group);
+                        }
                         positionedSprites.Add(id);
                     }
                     break;
@@ -2296,6 +2317,15 @@ namespace ArisStudio.Spr
                                 ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
                             }
                             sprMove.Move2X(targetX, speed);
+                        }
+                        if (isNamedSlot)
+                        {
+                            var slotMask = SlotMask(l[3]);
+                            if (slotMask != 0)
+                            {
+                                BindControllerTarget(id, slotMask);
+                            }
+                            ApplyPortraitQueue(id, sprGo, l, entry, group);
                         }
                         positionedSprites.Add(id);
                     }
