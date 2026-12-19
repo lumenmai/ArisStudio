@@ -38,7 +38,7 @@ namespace ArisStudio.ScreenEffect
         {
             sl = false;
             slTimer = 0f;
-            if (curtain != null) curtain.HideD();
+            if (curtain != null) curtain.ResetState();
             if (speedLine != null) speedLine.enabled = false;
             SetWeather("smoke", "hide");
             SetWeather("dust", "hide");

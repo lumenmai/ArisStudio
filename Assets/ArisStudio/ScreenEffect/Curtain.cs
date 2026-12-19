@@ -164,6 +164,10 @@ namespace ArisStudio.ScreenEffect
             hiding = false;
             showTime = 0f;
             hideTime = 0f;
+            if (curtain != null && curtain.color.a <= 0.001f)
+            {
+                SetAlpha(1f);
+            }
             gameObject.SetActive(true);
         }
 
@@ -208,6 +212,18 @@ namespace ArisStudio.ScreenEffect
             hiding = false;
             showTime = 0f;
             hideTime = 0f;
+            gameObject.SetActive(false);
+        }
+
+        public void ResetState()
+        {
+            EnsureCurtain();
+            showing = false;
+            hiding = false;
+            showTime = 0f;
+            hideTime = 0f;
+            ApplyColorRgb(Color.black);
+            SetAlpha(1f);
             gameObject.SetActive(false);
         }
 

@@ -53,8 +53,12 @@ namespace ArisStudio.Sound
             loopEnabled = false;
             isPaused = false;
             voice.loop = false;
-            RefreshVolumeFromSlider();
+            volume = userBaselineVolume;
+            ApplyVolumeUI(volume);
+            ApplyEffectiveVolume();
         }
+
+        private float userBaselineVolume = 1f;
 
         public void SetVoice(AudioClip ac)
         {
@@ -137,7 +141,6 @@ namespace ArisStudio.Sound
         {
             volume = Mathf.Clamp01(v);
             EnsureSource();
-            ApplyVolumeUI(volume);
             ApplyEffectiveVolume();
         }
 
@@ -188,6 +191,7 @@ namespace ArisStudio.Sound
 
             if (saveToPrefs)
             {
+                userBaselineVolume = volume;
                 PlayerPrefs.SetFloat(VoiceVolumePrefKey, volume);
                 PlayerPrefs.Save();
             }
@@ -211,6 +215,7 @@ namespace ArisStudio.Sound
                     volume = 1f;
                 }
 
+                userBaselineVolume = volume;
                 ApplyVolumeUI(volume);
                 ApplyEffectiveVolume();
             }

@@ -503,6 +503,7 @@ namespace ArisStudio.Sound
             CancelL2dBgmState();
             CancelL2dVoiceState();
             pendingUiSounds.Clear();
+            activeDynamicAudioLoads = 0;
             l2dSfxSessionVersion++;
             StopAllFxAudioInternal(destroyChannels: true);
             fxClipCache.Clear();
@@ -520,7 +521,7 @@ namespace ArisStudio.Sound
             bgmLoopPoints.Clear();
             bgmManualLoopOverrides.Clear();
             bgm?.ReleaseClips();
-            bgm?.RefreshVolumeFromSlider();
+            bgm?.RestoreBaselineVolume();
 
             uiClickClip = null;
             soundEffectList.Clear();
@@ -826,6 +827,8 @@ namespace ArisStudio.Sound
             }
         }
 
+        public static event Action OnMasterAudioChanged;
+
         private void OnMasterSliderChanged()
         {
             if (isRestoringUi || masterSlider == null) return;
@@ -834,6 +837,7 @@ namespace ArisStudio.Sound
             masterVolume = Mathf.Clamp01(masterSlider.value / 10f);
             if (masterValueText != null) masterValueText.text = $"{masterVolume:F1} v";
             RefreshAllVolumes();
+            OnMasterAudioChanged?.Invoke();
 
             PlayerPrefs.SetFloat(MasterVolumePrefKey, masterVolume);
             PlayerPrefs.Save();
@@ -845,6 +849,7 @@ namespace ArisStudio.Sound
             masterMuted = !masterMuted;
             UpdateMuteButtonVisual(masterMuteButton, masterMuted);
             RefreshAllVolumes();
+            OnMasterAudioChanged?.Invoke();
             PlayerPrefs.SetInt(MasterMutePrefKey, masterMuted ? 1 : 0);
             PlayerPrefs.Save();
             PlayUiClickSfx();
@@ -1420,7 +1425,19 @@ namespace ArisStudio.Sound
                     break;
 
                 case "play":
-                    if (pendingScenarioBgm != null || bgm.IsPlaying) break;
+                    if (pendingScenarioBgm != null) break;
+                    if (bgm.IsPlaying)
+                    {
+                        if (bgmCommandFadeCoroutine != null)
+                        {
+                            CancelBgmCommandFade(restoreFadeScale: true);
+                        }
+                        if (bgm.IsFading)
+                        {
+                            bgm.RestoreBaselineVolume();
+                        }
+                        break;
+                    }
                     CancelBgmCommandFade(restoreFadeScale: true);
                     CancelEndingBgmFade();
                     CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
@@ -1527,7 +1544,19 @@ namespace ArisStudio.Sound
 
         private void RequestScenarioBgm(string id, AudioClip clip, float fadeOut = ScenarioBgmFadeSeconds, float? fadeIn = null)
         {
-            if (pendingScenarioBgm == clip || (pendingScenarioBgm == null && bgm.IsPlaying && bgm.CurrentClip == clip)) return;
+            if (pendingScenarioBgm == clip) return;
+            if (pendingScenarioBgm == null && bgm.IsPlaying && bgm.CurrentClip == clip)
+            {
+                if (bgmCommandFadeCoroutine != null)
+                {
+                    CancelBgmCommandFade(restoreFadeScale: true);
+                }
+                if (bgm.IsFading)
+                {
+                    bgm.RestoreBaselineVolume();
+                }
+                return;
+            }
 
             var hasOldTrack = bgm.IsPlaying;
             CancelBgmCommandFade(restoreFadeScale: false);
@@ -1603,7 +1632,22 @@ namespace ArisStudio.Sound
             CancelBgmCommandFade(restoreFadeScale: false);
             CancelEndingBgmFade();
             CancelL2dBgmState();
+            StopAmbienceImmediate();
+            bgmDuckEnabled = false;
+            bgmDuckCurrentScale = 1f;
+            bgm?.SetDuckScale(1f);
+            OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor, immediateReset: true);
             bgm?.ReleaseClips();
+            bgm?.RestoreBaselineVolume();
+            se?.ResetState();
+            voice?.ResetState();
+        }
+
+        public void SyncOfflineExportVolumes()
+        {
+            bgm?.ApplyEffectiveVolume();
+            se?.SyncOfflineVolume();
+            voice?.ApplyEffectiveVolume();
         }
 
         public void StopForScenarioVideo()
@@ -1615,6 +1659,7 @@ namespace ArisStudio.Sound
             se?.Stop();
             StopVoice();
             pendingUiSounds.Clear();
+            activeDynamicAudioLoads = 0;
             l2dSfxSessionVersion++;
             StopAllFxAudio();
         }
@@ -2577,6 +2622,54 @@ namespace ArisStudio.Sound
             }
         }
 
+        private int activeDynamicAudioLoads;
+        public bool HasPendingExportAudioLoads => activeDynamicAudioLoads > 0;
+
+        public IEnumerator PreloadExportUiAudioRoutine()
+        {
+            if (string.IsNullOrEmpty(soundEffectDataPath)) yield break;
+
+            if (uiClickClip == null && TryResolveSfxRequest(UiClickSfxFileName, out _, out var clickUri, out _))
+            {
+                var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeUi);
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(clickUri, AudioType.WAV))
+                {
+                    yield return www.SendWebRequest();
+                    if (www.result == UnityWebRequest.Result.Success &&
+                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeUi, scopeVersion))
+                    {
+                        var loaded = DownloadHandlerAudioClip.GetContent(www);
+                        if (loaded != null)
+                        {
+                            uiClickClip = loaded;
+                            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeUi, UiClickSfxFileName, uiClickClip);
+                        }
+                    }
+                }
+            }
+
+            const string stampFile = "UI_Stamp_ST_01.wav";
+            if (!TryGetCachedSoundEffect(stampFile, out _) &&
+                TryResolveSfxRequest(stampFile, out var resolvedStamp, out var stampUri, out _))
+            {
+                var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeSe);
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(stampUri, SelectAudioType(resolvedStamp)))
+                {
+                    yield return www.SendWebRequest();
+                    if (www.result == UnityWebRequest.Result.Success &&
+                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion))
+                    {
+                        var clip = DownloadHandlerAudioClip.GetContent(www);
+                        if (clip != null)
+                        {
+                            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeSe, stampFile, clip);
+                            soundEffectList[stampFile] = clip;
+                        }
+                    }
+                }
+            }
+        }
+
         private IEnumerator PlayL2dVoiceSequenceCoroutine(List<string> specs, float gapSeconds, int version, Action onComplete)
         {
             for (var i = 0; i < specs.Count; i++)
@@ -2593,47 +2686,55 @@ namespace ArisStudio.Sound
                     }
 
                     var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeVoice);
-                    using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
+                    activeDynamicAudioLoads++;
+                    try
                     {
-                        yield return www.SendWebRequest();
-                        if (www.result != UnityWebRequest.Result.Success)
+                        using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                         {
-                            if (version == l2dVoiceRequestVersion &&
-                                RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion))
+                            yield return www.SendWebRequest();
+                            if (www.result != UnityWebRequest.Result.Success)
                             {
-                                debugConsole?.PrintLog($"<color=red>Failed to load L2D Voice: {resolvedName} ({www.error})</color>");
+                                if (version == l2dVoiceRequestVersion &&
+                                    RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion))
+                                {
+                                    debugConsole?.PrintLog($"<color=red>Failed to load L2D Voice: {resolvedName} ({www.error})</color>");
+                                }
+                                if (version != l2dVoiceRequestVersion ||
+                                    !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion))
+                                {
+                                    yield break;
+                                }
+                                continue;
                             }
-                            if (version != l2dVoiceRequestVersion ||
-                                !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion))
+
+                            clip = DownloadHandlerAudioClip.GetContent(www);
+                            if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion) ||
+                                version != l2dVoiceRequestVersion)
                             {
+                                RuntimeAssetRegistry.DestroyUnityObject(clip);
                                 yield break;
                             }
-                            continue;
-                        }
 
-                        clip = DownloadHandlerAudioClip.GetContent(www);
-                        if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeVoice, scopeVersion) ||
-                            version != l2dVoiceRequestVersion)
-                        {
-                            RuntimeAssetRegistry.DestroyUnityObject(clip);
-                            yield break;
-                        }
+                            if (clip == null)
+                            {
+                                debugConsole?.PrintLog($"<color=red>Failed to decode L2D Voice: {resolvedName}</color>");
+                                continue;
+                            }
 
-                        if (clip == null)
-                        {
-                            debugConsole?.PrintLog($"<color=red>Failed to decode L2D Voice: {resolvedName}</color>");
-                            continue;
-                        }
+                            if (voiceList.TryGetValue(spec, out var existingClip) &&
+                                existingClip != null &&
+                                !ReferenceEquals(existingClip, clip))
+                            {
+                                DetachClipFromSources(existingClip);
+                            }
 
-                        if (voiceList.TryGetValue(spec, out var existingClip) &&
-                            existingClip != null &&
-                            !ReferenceEquals(existingClip, clip))
-                        {
-                            DetachClipFromSources(existingClip);
+                            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeVoice, spec, clip);
+                            voiceList[spec] = clip;
                         }
-
-                        RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeVoice, spec, clip);
-                        voiceList[spec] = clip;
+                    }
+                    finally
+                    {
+                        activeDynamicAudioLoads = Math.Max(0, activeDynamicAudioLoads - 1);
                     }
                 }
 
@@ -2807,47 +2908,55 @@ namespace ArisStudio.Sound
             }
 
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeSe);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
+            activeDynamicAudioLoads++;
+            try
             {
-                yield return www.SendWebRequest();
-                if (www.result != UnityWebRequest.Result.Success)
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                 {
-                    if (!silentOnMissing &&
-                        sessionVersion == l2dSfxSessionVersion &&
-                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion))
+                    yield return www.SendWebRequest();
+                    if (www.result != UnityWebRequest.Result.Success)
                     {
-                        debugConsole?.PrintLog($"<color=yellow>Failed to load L2D SFX: {resolvedName} ({www.error})</color>");
+                        if (!silentOnMissing &&
+                            sessionVersion == l2dSfxSessionVersion &&
+                            RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion))
+                        {
+                            debugConsole?.PrintLog($"<color=yellow>Failed to load L2D SFX: {resolvedName} ({www.error})</color>");
+                        }
+                        yield break;
                     }
-                    yield break;
-                }
 
-                var clip = DownloadHandlerAudioClip.GetContent(www);
-                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion) ||
-                    sessionVersion != l2dSfxSessionVersion)
-                {
-                    RuntimeAssetRegistry.DestroyUnityObject(clip);
-                    yield break;
-                }
-
-                if (clip == null)
-                {
-                    if (!silentOnMissing)
+                    var clip = DownloadHandlerAudioClip.GetContent(www);
+                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeSe, scopeVersion) ||
+                        sessionVersion != l2dSfxSessionVersion)
                     {
-                        debugConsole?.PrintLog($"<color=yellow>Failed to decode L2D SFX: {resolvedName}</color>");
+                        RuntimeAssetRegistry.DestroyUnityObject(clip);
+                        yield break;
                     }
-                    yield break;
-                }
 
-                if (soundEffectList.TryGetValue(clipName, out var existingClip) &&
-                    existingClip != null &&
-                    !ReferenceEquals(existingClip, clip))
-                {
-                    DetachClipFromSources(existingClip);
-                }
+                    if (clip == null)
+                    {
+                        if (!silentOnMissing)
+                        {
+                            debugConsole?.PrintLog($"<color=yellow>Failed to decode L2D SFX: {resolvedName}</color>");
+                        }
+                        yield break;
+                    }
 
-                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeSe, clipName, clip);
-                soundEffectList[clipName] = clip;
-                se?.PlayOneShotWithParams(clipName, clip, volume, pitch);
+                    if (soundEffectList.TryGetValue(clipName, out var existingClip) &&
+                        existingClip != null &&
+                        !ReferenceEquals(existingClip, clip))
+                    {
+                        DetachClipFromSources(existingClip);
+                    }
+
+                    RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeSe, clipName, clip);
+                    soundEffectList[clipName] = clip;
+                    se?.PlayOneShotWithParams(clipName, clip, volume, pitch);
+                }
+            }
+            finally
+            {
+                activeDynamicAudioLoads = Math.Max(0, activeDynamicAudioLoads - 1);
             }
         }
 

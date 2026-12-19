@@ -67,6 +67,7 @@ namespace ArisStudio.Sound
                 try
                 {
                     globalVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(SeVolumePrefKey));
+                    userBaselineVolume = globalVolume;
                     if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(globalVolume * 10f));
                     if (vText != null) vText.text = $"{globalVolume:F1} v";
                     ApplyVolumes();
@@ -79,15 +80,19 @@ namespace ArisStudio.Sound
             else if (vSlider != null)
             {
                 globalVolume = Mathf.Clamp01(vSlider.value / 10f);
+                userBaselineVolume = globalVolume;
                 if (vText != null) vText.text = $"{globalVolume:F1} v";
                 ApplyVolumes();
             }
             else
             {
                 globalVolume = primary.volume;
+                userBaselineVolume = globalVolume;
                 ApplyVolumes();
             }
         }
+
+        private float userBaselineVolume = 1f;
 
         private void Update()
         {
@@ -130,7 +135,16 @@ namespace ArisStudio.Sound
             }
             idVolumes.Clear();
             lastUsedChannel = null;
-            ApplySliderVolume(saveToPrefs: false);
+            down = false;
+            globalVolume = userBaselineVolume;
+            if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(globalVolume * 10f));
+            if (vText != null) vText.text = $"{globalVolume:F1} v";
+            ApplyVolumes();
+        }
+
+        public void SyncOfflineVolume()
+        {
+            OfflineAudioMixer.SetSeGlobalVolume(globalVolume);
         }
 
         public void DetachClipIfMatches(AudioClip clip)
@@ -424,8 +438,6 @@ namespace ArisStudio.Sound
             EnsureInitialized();
             down = false;
             globalVolume = Mathf.Clamp01(v);
-            if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(globalVolume * 10f));
-            if (vText != null) vText.text = $"{globalVolume:F1} v";
             ApplyVolumes();
         }
 
@@ -465,6 +477,7 @@ namespace ArisStudio.Sound
 
             if (saveToPrefs)
             {
+                userBaselineVolume = globalVolume;
                 PlayerPrefs.SetFloat(SeVolumePrefKey, globalVolume);
                 PlayerPrefs.Save();
             }

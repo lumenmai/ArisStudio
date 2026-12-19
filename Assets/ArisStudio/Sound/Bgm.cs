@@ -63,11 +63,14 @@ namespace ArisStudio.Sound
         private float downTime;
         private float ov;
         private float logicalVolume = 0.3f;
+        private float userBaselineVolume = 0.3f;
         private float fadeScale = 1f;
         private float duckScale = 1f;
         private bool isRestoring;
 
         private Coroutine fadeCoroutine;
+
+        public bool IsFading => fadeCoroutine != null;
 
         private AudioSource ActiveSource
         {
@@ -838,7 +841,6 @@ namespace ArisStudio.Sound
             down = false;
             fadeScale = 1f;
             logicalVolume = Mathf.Clamp01(v);
-            ApplyVolumeUI(logicalVolume);
             ApplyEffectiveVolume();
         }
 
@@ -890,6 +892,17 @@ namespace ArisStudio.Sound
             ApplySliderVolume(saveToPrefs: false);
         }
 
+        public void RestoreBaselineVolume()
+        {
+            EnsureSources();
+            StopFade();
+            down = false;
+            fadeScale = 1f;
+            logicalVolume = userBaselineVolume;
+            ApplyVolumeUI(logicalVolume);
+            ApplyEffectiveVolume();
+        }
+
         private void ApplySliderVolume(bool saveToPrefs)
         {
             EnsureSources();
@@ -898,13 +911,13 @@ namespace ArisStudio.Sound
             fadeScale = 1f;
             logicalVolume = vSlider != null ? Mathf.Clamp01(vSlider.value / 10f) : logicalVolume;
             if (vText != null) vText.text = $"{logicalVolume:F1} v";
-            ApplyEffectiveVolume();
-
             if (saveToPrefs)
             {
+                userBaselineVolume = logicalVolume;
                 PlayerPrefs.SetFloat(BgmVolumePrefKey, logicalVolume);
                 PlayerPrefs.Save();
             }
+            ApplyEffectiveVolume();
         }
 
         private void RestoreSavedVolume()
@@ -925,6 +938,7 @@ namespace ArisStudio.Sound
                     logicalVolume = Mathf.Clamp01(bgm != null ? bgm.volume : 0.3f);
                 }
 
+                userBaselineVolume = logicalVolume;
                 ApplyVolumeUI(logicalVolume);
                 ApplyEffectiveVolume();
             }
@@ -961,13 +975,11 @@ namespace ArisStudio.Sound
                 elapsed += Time.deltaTime;
                 var t = Mathf.Clamp01(elapsed / duration);
                 logicalVolume = Mathf.Lerp(startVol, targetVol, t);
-                ApplyVolumeUI(logicalVolume);
                 ApplyEffectiveVolume();
                 yield return null;
             }
 
             logicalVolume = targetVol;
-            ApplyVolumeUI(logicalVolume);
             ApplyEffectiveVolume();
             fadeCoroutine = null;
         }
