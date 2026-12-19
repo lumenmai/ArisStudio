@@ -282,6 +282,39 @@ internal static class InteractionTests
         Test.Require(neSpace.ExpandedLines.Any(s => s.Contains("bg=\"My Room.jpg\"")),
             "nextepisode bg= with spaces must stay quoted");
 
+        // AS-P3-02: nextepisode without positional title also preserves quoted bg= with spaces.
+        var neNoTitle = Compile("nextepisode bg=\"My Room.jpg\"");
+        Test.Require(neNoTitle.ExpandedLines.Any(s => s.Contains("bg=\"My Room.jpg\"")),
+            "titleless nextepisode bg= with spaces must stay quoted: " + string.Join(" | ", neNoTitle.ExpandedLines));
+
+        // AS-P1-01: FalldownLeftKeep / FalldownRightKeep in colon dialogue compile as actions, not expressions.
+        var keepActions = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            aris(FalldownLeftKeep): "左侧倒地保持"
+            aris(FalldownRightKeep): "右侧倒地保持"
+            """);
+        Test.Require(keepActions.ExpandedLines.Any(s => s.Equals("s aris FalldownLeftKeep", StringComparison.OrdinalIgnoreCase)),
+            "FalldownLeftKeep must expand to action command: " + string.Join(" | ", keepActions.ExpandedLines));
+        Test.Require(keepActions.ExpandedLines.Any(s => s.Equals("s aris FalldownRightKeep", StringComparison.OrdinalIgnoreCase)),
+            "FalldownRightKeep must expand to action command: " + string.Join(" | ", keepActions.ExpandedLines));
+        Test.Require(!keepActions.ExpandedLines.Any(s => s.Contains("spr state aris Falldown", StringComparison.OrdinalIgnoreCase)),
+            "Falldown*Keep must not be misclassified as spr state");
+
+        // AS-P3-01: quoted amb "load" must be rejected inside beat: / delayed commands and never register KnownAmbIds.
+        var quotedAmbInBeat = Compile("""
+            beat:
+              amb "load" rain Rain.ogg
+              wait 1
+            end beat
+            """);
+        Test.Require(quotedAmbInBeat.Diagnostics.Count > 0,
+            "quoted amb \"load\" inside beat: must emit diagnostic");
+        Test.Require(!quotedAmbInBeat.ExpandedLines.Any(s => s.Contains("amb \"load\"")),
+            "quoted amb \"load\" inside beat: must not pass through");
+        var quotedAmbDelayed = Compile("at 0.5 amb \"load\" rain Rain.ogg");
+        Test.Require(quotedAmbDelayed.Diagnostics.Count > 0,
+            "delayed quoted amb \"load\" must emit diagnostic");
+
         Console.WriteLine("Touch/question tests passed: finite geometry, arbitration, 2/3/1, Int64, revisit targets, nested branches, CST edits, ASB and translated fields.");
     }
 }

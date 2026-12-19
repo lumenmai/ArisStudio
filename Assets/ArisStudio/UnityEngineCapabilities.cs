@@ -71,7 +71,7 @@ namespace ArisStudio
         [Serializable]
         private sealed class OfficialTransitionRow
         {
-            public long Name;
+            public ulong Name;
             public string TransitionOut;
             public string TransitionIn;
             public int TransitionOutDuration;
@@ -98,7 +98,7 @@ namespace ArisStudio
             var rows = new Dictionary<string, OfficialTransitionRow>(table.Entries.Length, StringComparer.Ordinal);
             foreach (var row in table.Entries)
             {
-                if (row == null || row.Name <= 0 || string.IsNullOrWhiteSpace(row.TransitionOut) ||
+                if (row == null || row.Name == 0 || string.IsNullOrWhiteSpace(row.TransitionOut) ||
                     string.IsNullOrWhiteSpace(row.TransitionIn) ||
                     row.TransitionOutDuration <= 0 || row.TransitionInDuration <= 0)
                     throw new InvalidDataException($"Invalid transition row (ID {row?.Name}).");

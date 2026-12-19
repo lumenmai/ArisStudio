@@ -280,6 +280,7 @@ namespace Aris.Compiler
                 {
                     if (TryTokenizeRespectingQuotes(line, out var ambTokens, out _) &&
                         ambTokens.Count >= 4 &&
+                        !ambTokens[1].IsFullyQuoted &&
                         ambTokens[1].Value.Equals("load", StringComparison.OrdinalIgnoreCase))
                     {
                         RegisterExplicitLoad(ctx, "amb", ambTokens[2].Value);
@@ -562,7 +563,7 @@ namespace Aris.Compiler
                 var beatKw = ScenarioAdvanceRules.Keyword(line);
                 if (beatKw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase) || IsEndChoiceLine(line) ||
                     ((beatKw == "amb" || beatKw == "ambience") &&
-                     ScenarioAdvanceRules.Keyword(line.TrimStart().Substring(beatKw.Length)) == "load"))
+                     ScenarioAdvanceRules.Keyword(line.TrimStart().Substring(beatKw.Length)).Trim('"', '`') == "load"))
                 {
                     ctx.AddDiagnostic(entry.SourceLine, "Error", "ReservedBeatCommand", "Command is reserved for a separate scenario line.");
                     continue;
@@ -2347,7 +2348,7 @@ namespace Aris.Compiler
 
             if (positional.Count == 0)
             {
-                return string.IsNullOrEmpty(bgId) ? line : "nextepisode `` bg=" + bgId;
+                return string.IsNullOrEmpty(bgId) ? line : "nextepisode `` bg=" + FormatNextEpisodeBgArg(bgId);
             }
 
             var sb = new StringBuilder("nextepisode `");
@@ -2812,8 +2813,10 @@ namespace Aris.Compiler
 
         private static string ProcessAmbCommand(PreprocessContext ctx, string line, string[] tokens)
         {
-            var action = UnwrapBackticks(tokens[1]);
-            if (action.Equals("load", StringComparison.OrdinalIgnoreCase))
+            var rawAction = tokens[1];
+            var action = UnwrapBackticks(rawAction);
+            if (!rawAction.StartsWith("`", StringComparison.Ordinal) &&
+                action.Equals("load", StringComparison.OrdinalIgnoreCase))
             {
                 if (tokens.Length >= 4)
                 {

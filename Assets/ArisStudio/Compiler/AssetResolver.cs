@@ -228,13 +228,15 @@ namespace Aris.Compiler
         {
             if (kind == AssetKind.SpineBackground || kind == AssetKind.L2d)
             {
-                var relative = AssetPaths.Relative(name, "L2D");
+                var normalized = LookupKey(name);
+                if (normalized == null) return null;
+                var relative = AssetPaths.Relative(normalized, "L2D");
                 if (kind == AssetKind.SpineBackground && !relative.StartsWith("SpineBG/", StringComparison.OrdinalIgnoreCase))
                 {
                     var scenario = FindSkeleton(folder, "SpineBG/" + relative, extra);
                     if (scenario != null) return scenario;
                 }
-                return FindSkeleton(folder, relative, extra) ?? FindSkeleton(AssetFolder.Spr, AssetPaths.Relative(name, "Spr"), extra);
+                return FindSkeleton(folder, relative, extra) ?? FindSkeleton(AssetFolder.Spr, AssetPaths.Relative(normalized, "Spr"), extra);
             }
             var match = FindFile(folder, AssetPaths.Key(folder, name, extra), extensions);
             if (match == null && kind == AssetKind.Ambience)

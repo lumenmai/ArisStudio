@@ -79,6 +79,7 @@ internal static class CatalogTests
             Add("Data/Bgm/song.ogg");
             Add("Data/Image/Background/city.jpg");
             Add("Data/Image/Background/old.png");
+            Add("Data/L2D/SpineBG/data_scene.skel");
             var host = config with { DataRoot = Path.Combine(temp.FullName, "Data"), AssetIndexDir = null };
             var original = Generation.Load(host);
             foreach (var path in new[] { "Spr/oc/02.png", "Spr/oc/01.png", "Spr/rig/other.skel", "Spr/rig/other.atlas",
@@ -104,6 +105,7 @@ internal static class CatalogTests
             Check(AssetKind.Ambience, "song", "Extra/Bgm/song.wav");
             Check(AssetKind.L2d, "home", "Extra/L2D/home/home.skel");
             Check(AssetKind.SpineBackground, "scene", "Extra/L2D/SpineBG/scene.skel");
+            Check(AssetKind.SpineBackground, @"SpineBG\data_scene", "SpineBG/data_scene.skel");
             Check(AssetKind.Video, "clip", "Extra/Video/clip.mp4");
             Check(AssetKind.Sprite, "oc/02.png", "Extra/Spr/oc/02.png");
             Check(AssetKind.Sprite, "rig", "Extra/Spr/rig/other");
@@ -112,6 +114,36 @@ internal static class CatalogTests
                 g.Resolver.ResolveFile(AssetKind.Background, invalid, out var exists);
                 Test.Require(!exists, invalid);
             }
+
+            // AS-P2-13: trailing slash on --data-root when only Extra/ exists must still resolve sibling Extra/.
+            var extraOnly = Directory.CreateTempSubdirectory("aris-extra-only-");
+            try
+            {
+                var extraBg = Path.Combine(extraOnly.FullName, "Extra", "Image", "Background", "only.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(extraBg)!);
+                File.WriteAllBytes(extraBg, []);
+                var trailingRoot = Path.Combine(extraOnly.FullName, "Data") + Path.DirectorySeparatorChar;
+                var extraGen = Generation.Load(config with { DataRoot = trailingRoot, AssetIndexDir = null });
+                var resolvedOnly = extraGen.Resolver.ResolveFile(AssetKind.Background, "only", out var onlyExists);
+                Test.Require(onlyExists && resolvedOnly == "Extra/Image/Background/only.png",
+                    "trailing slash DataRoot with sibling Extra/ must succeed");
+            }
+            finally { extraOnly.Delete(true); }
+
+            // AS-P2-13: explicit missing table path must fail instead of falling back silently.
+            var missingTable = Path.Combine(temp.FullName, "nonexistent_table.json");
+            try
+            {
+                Generation.Load(host with { BgmTablePath = missingTable });
+                throw new Exception("Missing explicit BgmTablePath was silently accepted.");
+            }
+            catch (FileNotFoundException) { }
+            try
+            {
+                Generation.Load(host with { TransitionTablePath = missingTable });
+                throw new Exception("Missing explicit TransitionTablePath was silently accepted.");
+            }
+            catch (FileNotFoundException) { }
             Test.Require(g.Resolver.TryResolveSprite("oc", true, out var asset) && asset == "Extra/Spr/oc", "Extra beats Data suffix");
             var portraits = new PortraitIndex(g.Catalog.GetRelativeFiles(AssetFolder.Spr));
             Test.Require(portraits.TryFind("Extra/Spr/oc", false, out _, out var images) &&

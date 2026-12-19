@@ -42,8 +42,12 @@ internal sealed record Configuration(string? DataRoot, string? AssetIndexDir, st
         var roots = TableRoots(scriptPath).ToArray();
         var directories = roots.Select(r => Path.Combine(r.Extra, "Tables"))
             .Concat(roots.Select(r => Path.Combine(r.Data, "Tables"))).Append(ExecutableDirectory);
-        string? Find(string? path, string name) => File.Exists(path) ? path :
-            directories.Select(dir => Path.Combine(dir, name)).FirstOrDefault(File.Exists);
+        string? Find(string? path, string name)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+                return File.Exists(path) ? path : throw new FileNotFoundException($"Table file not found: '{path}'.", path);
+            return directories.Select(dir => Path.Combine(dir, name)).FirstOrDefault(File.Exists);
+        }
         return (Find(TransitionTablePath, "scenario_transition_table.json"), Find(BgmTablePath, "bgm_official_table.json"));
     }
 }
@@ -52,13 +56,21 @@ internal sealed record Configuration(string? DataRoot, string? AssetIndexDir, st
 // including metadata ignored by the semantic IDs, to detect deployment during a reload.
 internal sealed class ConfigurationReader
 {
+    private const long MaxConfigBytes = 64L * 1024 * 1024;
     private readonly Dictionary<string, byte[]> hashes = new();
     public T Read<T>(string path, JsonTypeInfo<T> type) where T : class
     {
         try
         {
-            var bytes = File.ReadAllBytes(path);
-            hashes[path] = SHA256.HashData(bytes);
+            var full = Path.GetFullPath(path);
+            var info = new FileInfo(full);
+            if (!info.Exists)
+                throw new FileNotFoundException($"File not found: '{full}'.", full);
+            Artifacts.EnsureNoReparsePointInPath(full, requireExistingLeaf: true);
+            if (info.Length > MaxConfigBytes)
+                throw new InvalidDataException($"Configuration file exceeds maximum size ({MaxConfigBytes} bytes): '{full}'.");
+            var bytes = File.ReadAllBytes(full);
+            hashes[full] = SHA256.HashData(bytes);
             ReadOnlySpan<byte> json = bytes;
             if (json.StartsWith(System.Text.Encoding.UTF8.Preamble)) json = json[3..];
             return JsonSerializer.Deserialize(json, type) ?? throw new JsonException("Unexpected null.");

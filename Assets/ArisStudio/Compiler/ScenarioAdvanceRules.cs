@@ -106,7 +106,7 @@ namespace ArisStudio
             var kw = Keyword(command);
             if (kw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase)) return true;
             if ((kw == "amb" || kw == "ambience") &&
-                Keyword(command.TrimStart().Substring(kw.Length)) == "load")
+                Keyword(command.TrimStart().Substring(kw.Length)).Trim('"', '`') == "load")
                 return true;
             switch (kw)
             {

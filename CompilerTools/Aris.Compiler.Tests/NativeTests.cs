@@ -301,7 +301,20 @@ internal static class NativeTests
         var restored = Call("r", "reload", new { bgmTablePath = c.BgmTablePath, transitionTablePath = c.TransitionTablePath });
         Test.Equal(snapshot, Str(restored, "newSnapshotId"), "restored snapshot");
         Change(profile, snapshot);
-        Test.Equal(JsonValueKind.Null, Call("bye", "shutdown", new {}).ValueKind, "shutdown");
+
+        // AS-P3-03: truncated ASB passed to i18nDiff must map to -32602 Invalid Params.
+        var truncatedB64 = Convert.ToBase64String([0x41, 0x53, 0x42, 0x00, 0x01]);
+        Test.Equal(-32602, Int(Call("d", "i18nDiff", new { oldBase64 = truncatedB64, newBase64 = truncatedB64 }, "error"), "code"),
+            "truncated ASB i18nDiff code");
+
+        // AS-P3-03: batch requests after shutdown must not execute and must return -32600.
+        input.Write(Frame("""[{"jsonrpc":"2.0","id":"bye","method":"shutdown","params":{}},{"jsonrpc":"2.0","id":"after","method":"listTables","params":{}}]"""));
+        input.Flush();
+        var batchReply = Next();
+        Test.Equal(JsonValueKind.Array, batchReply.ValueKind, "shutdown batch array");
+        Test.Equal(2, batchReply.GetArrayLength(), "shutdown batch length");
+        Test.Equal(JsonValueKind.Null, batchReply[0].GetProperty("result").ValueKind, "shutdown");
+        Test.Equal(-32600, Int(batchReply[1].GetProperty("error"), "code"), "post-shutdown batch rejected");
         Test.Equal(-1, output.ReadByte(), "trailing protocol bytes");
     }
 }

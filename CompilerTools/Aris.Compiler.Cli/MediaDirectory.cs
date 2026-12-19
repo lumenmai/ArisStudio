@@ -161,7 +161,7 @@ internal sealed class MediaDirectory
             // Allow an empty or custom-only workspace whose parent directory exists
             // even when Data/ has not been created yet.
             var extraRoot = AssetPaths.ExtraRoot(root);
-            var workspaceParent = extraRoot != null ? Directory.GetParent(root) : null;
+            var workspaceParent = extraRoot != null ? new DirectoryInfo(root).Parent : null;
             if (workspaceParent != null && workspaceParent.Exists)
             {
                 result.ScanFolder(extraRoot, true);

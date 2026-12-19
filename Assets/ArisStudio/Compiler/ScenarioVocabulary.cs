@@ -118,7 +118,7 @@ namespace ArisStudio.Core
             "al", "ar", "dl", "dr",
             "falldownL", "falldownR", "falldownLeft", "falldownRight",
             "falldownLAuto", "falldownRAuto", "falldownLeftAuto", "falldownRightAuto",
-            "falldownLKeep", "falldownRKeep",
+            "falldownLKeep", "falldownRKeep", "falldownLeftKeep", "falldownRightKeep",
             "stiff"
         });
 
@@ -128,7 +128,7 @@ namespace ArisStudio.Core
             "shake", "shakeX", "shakeY", "stiff",
             "falldownL", "falldownR", "falldownLeft", "falldownRight",
             "falldownLAuto", "falldownRAuto", "falldownLeftAuto", "falldownRightAuto",
-            "falldownLKeep", "falldownRKeep",
+            "falldownLKeep", "falldownRKeep", "falldownLeftKeep", "falldownRightKeep",
             "close", "closeD", "back", "backD",
             "ar", "al", "dl", "dr"
         });

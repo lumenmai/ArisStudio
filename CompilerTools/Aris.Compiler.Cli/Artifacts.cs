@@ -28,6 +28,29 @@ internal static class Artifacts
 {
     private const long MaxArtifactReadBytes = 128L * 1024 * 1024;
 
+    internal static void EnsureNoReparsePointInPath(string fullPath, bool requireExistingLeaf)
+    {
+        if (File.Exists(fullPath) && File.GetAttributes(fullPath).HasFlag(FileAttributes.ReparsePoint))
+            throw new UnauthorizedAccessException($"Refusing to access symlink/reparse point '{fullPath}'.");
+        if (requireExistingLeaf && Directory.Exists(fullPath) &&
+            new DirectoryInfo(fullPath).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new UnauthorizedAccessException($"Refusing to access symlink/reparse point '{fullPath}'.");
+
+        var root = Path.GetPathRoot(fullPath);
+        for (var dir = new DirectoryInfo(Path.GetDirectoryName(fullPath) ?? string.Empty);
+             dir != null;
+             dir = dir.Parent)
+        {
+            if (!string.IsNullOrEmpty(root) &&
+                string.Equals(dir.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
+                break;
+            if (dir.Exists && dir.LinkTarget != null)
+                throw new UnauthorizedAccessException($"Refusing to traverse symlink/junction directory '{dir.FullName}'.");
+        }
+    }
+
     private static string ValidateOutputFilePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
@@ -38,8 +61,7 @@ internal static class Artifacts
             throw new ArgumentException($"Invalid output file path '{path}'.");
         if (Directory.Exists(full))
             throw new IOException($"Output path is an existing directory: '{full}'.");
-        if (File.Exists(full) && File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint))
-            throw new UnauthorizedAccessException($"Refusing to overwrite symlink/reparse point '{full}'.");
+        EnsureNoReparsePointInPath(full, requireExistingLeaf: false);
         return full;
     }
 
@@ -51,8 +73,7 @@ internal static class Artifacts
         var info = new FileInfo(full);
         if (!info.Exists)
             throw new FileNotFoundException($"File not found: '{full}'.", full);
-        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new UnauthorizedAccessException($"Refusing to read symlink/reparse point '{full}'.");
+        EnsureNoReparsePointInPath(full, requireExistingLeaf: true);
         if (info.Length > MaxArtifactReadBytes)
             throw new InvalidDataException($"Artifact file exceeds maximum size ({MaxArtifactReadBytes} bytes): '{full}'.");
         return File.ReadAllBytes(full);
@@ -117,13 +138,20 @@ internal static class Artifacts
         static AsbDocument Load(string? path, byte[]? bytes)
         {
             if ((path == null) == (bytes == null)) throw RpcFault.Invalid("Supply exactly one path or base64 per artifact.");
-            return AsbBinaryCodec.Read(bytes ?? ReadBoundedArtifactBytes(path!));
+            var raw = bytes ?? ReadBoundedArtifactBytes(path!);
+            try { return AsbBinaryCodec.Read(raw); }
+            catch (EndOfStreamException ex) { throw new InvalidDataException("Truncated ASB binary.", ex); }
         }
         var a = Load(p.OldPath, p.OldBase64);
         var b = Load(p.NewPath, p.NewBase64);
         var diff = AsbI18nDiff.Compare(a, b);
-        var overlay = p.Lang == null ? null : AsstStringTableCodec.Apply(b,
-            AsstStringTableCodec.Read(ReadBoundedArtifactBytes(p.Lang)));
+        AsbLocalization? overlay = null;
+        if (p.Lang != null)
+        {
+            var langBytes = ReadBoundedArtifactBytes(p.Lang);
+            try { overlay = AsstStringTableCodec.Apply(b, AsstStringTableCodec.Read(langBytes)); }
+            catch (EndOfStreamException ex) { throw new InvalidDataException("Truncated ASST string table.", ex); }
+        }
         return new(diff.Added.Select(StringItem.From).ToArray(), diff.Removed.Select(StringItem.From).ToArray(),
             diff.Unchanged.Select(StringItem.From).ToArray(), overlay?.MissingIds.Select(StringItem.From).ToArray() ?? [],
             overlay?.StaleIds.Select(id => id.ToString("X16")).ToArray() ?? []);

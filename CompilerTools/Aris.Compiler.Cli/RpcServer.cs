@@ -31,9 +31,28 @@ internal static class RpcFraming
                 throw new InvalidDataException("Invalid Content-Length.");
             length = bytes;
         }
-        var body = new byte[length ?? throw new InvalidDataException("Missing Content-Length.")];
-        input.ReadExactly(body);
-        return body;
+        int total = length ?? throw new InvalidDataException("Missing Content-Length.");
+        const int StreamThreshold = 1024 * 1024;
+        if (total <= StreamThreshold)
+        {
+            var body = new byte[total];
+            input.ReadExactly(body);
+            return body;
+        }
+
+        // Read large frames incrementally so an oversized header followed by immediate EOF
+        // cannot trigger a 128 MB upfront allocation.
+        using var ms = new MemoryStream(Math.Min(total, 65536));
+        var chunk = new byte[65536];
+        int remaining = total;
+        while (remaining > 0)
+        {
+            int n = input.Read(chunk, 0, Math.Min(chunk.Length, remaining));
+            if (n <= 0) throw new EndOfStreamException("Unable to read beyond the end of the stream.");
+            ms.Write(chunk, 0, n);
+            remaining -= n;
+        }
+        return ms.ToArray();
     }
 
     public static void Write(Stream output, ReadOnlySpan<byte> body)
@@ -65,7 +84,15 @@ internal sealed class RpcServer(CompilerService service)
                 {
                     var replies = new List<JsonElement>();
                     foreach (var item in message.EnumerateArray())
+                    {
+                        if (service.Stopped)
+                        {
+                            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var stoppedId))
+                                replies.Add(Error(stoppedId, new(-32600, "Compiler service is shutting down.")));
+                            continue;
+                        }
                         if (Handle(item, changes) is {} reply) replies.Add(reply);
+                    }
                     response = replies.Count == 0 ? null : JsonSerializer.SerializeToElement(replies.ToArray(), WireJson.Default.JsonElementArray);
                 }
                 else response = Handle(message, changes);
