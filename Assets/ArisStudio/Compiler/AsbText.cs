@@ -13,7 +13,7 @@ namespace Aris.Compiler
     {
         internal static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly Regex Tokens = new Regex(
-            @"\r\n?|\n|(?-i:\\n|#n)|<br */? *>|" +
+            @"\r\n?|\n|(?-i:\\n|#n)|<br *(?:/ *)?>|" +
             @"\[wa:(?<pause>[^\]]*)\]|</\s*(?:b|i|color|size)\s*>|<(?:b|i)\s*>|" +
             @"<color=\s*(?<quote>[""']?)(?:\#[a-f0-9]{3,4}|\#[a-f0-9]{6}|\#[a-f0-9]{8}|[a-z]+)\k<quote>\s*>|" +
             @"<size=\s*(?=[0-9]{0,5}[1-9])\d{1,6}\s*>|\[size=(?<size>[^\]]*)\]|" +

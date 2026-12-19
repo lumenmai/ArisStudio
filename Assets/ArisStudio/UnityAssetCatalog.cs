@@ -71,11 +71,17 @@ namespace ArisStudio
 
             var files = new List<string>();
             var start = new DirectoryInfo(directory);
-            // Do not follow a junction in either a logical root (including Image) or its descendants.
+            var normalizedRoot = Path.GetFullPath(root)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // Do not follow a junction inside the logical Data/Extra root or its descendants,
+            // while allowing workspaces hosted under an outer junction/OneDrive/mount point.
             for (var parent = start; parent != null; parent = parent.Parent)
             {
                 if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0)
                     return Array.Empty<string>();
+                var parentFull = parent.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(parentFull, normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                    break;
             }
             Collect(start, "", files);
             files.Sort(StringComparer.Ordinal);

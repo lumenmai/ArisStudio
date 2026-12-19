@@ -105,6 +105,9 @@ namespace ArisStudio
             if (GetOwner(command) != ScenarioAdvanceOwner.Immediate) return true;
             var kw = Keyword(command);
             if (kw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase)) return true;
+            if ((kw == "amb" || kw == "ambience") &&
+                Keyword(command.TrimStart().Substring(kw.Length)) == "load")
+                return true;
             switch (kw)
             {
                 case "beat:":

@@ -156,10 +156,37 @@ internal sealed class MediaDirectory
             if (!uri.IsFile) throw new InvalidDataException($"Unsupported data root scheme '{uri.Scheme}'.");
             root = uri.LocalPath;
         }
-        if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"Missing data root '{root}'.");
+        if (!Directory.Exists(root))
+        {
+            // Allow an empty or custom-only workspace whose parent directory exists
+            // even when Data/ has not been created yet.
+            var extraRoot = AssetPaths.ExtraRoot(root);
+            var workspaceParent = extraRoot != null ? Directory.GetParent(root) : null;
+            if (workspaceParent != null && workspaceParent.Exists)
+            {
+                result.ScanFolder(extraRoot, true);
+                return result.Freeze();
+            }
+            throw new DirectoryNotFoundException($"Missing data root '{root}'.");
+        }
         result.ScanFolder(root, false);
         result.ScanFolder(AssetPaths.ExtraRoot(root), true);
         return result.Freeze();
+    }
+
+    private static bool HasReparsePointWithinRoot(DirectoryInfo subdir, string logicalRoot)
+    {
+        var normalizedRoot = Path.GetFullPath(logicalRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        for (var current = subdir; current != null; current = current.Parent)
+        {
+            if (current.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return true;
+            var currentFull = current.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(currentFull, normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                break;
+        }
+        return false;
     }
 
     private void ScanFolder(string? root, bool extra)
@@ -173,9 +200,7 @@ internal sealed class MediaDirectory
         {
             var subdir = new DirectoryInfo(Path.Combine(root, AssetPaths.Folder(folder)));
             if (!subdir.Exists) continue;
-            var parent = subdir;
-            while (parent != null && !parent.Attributes.HasFlag(FileAttributes.ReparsePoint)) parent = parent.Parent;
-            if (parent != null) continue;
+            if (HasReparsePointWithinRoot(subdir, root)) continue;
             foreach (var file in Directory.EnumerateFiles(subdir.FullName, "*", options))
                 Add(folder, AssetPaths.CatalogKey(folder, Path.GetRelativePath(subdir.FullName, file).Replace('\\', '/'), extra));
         }

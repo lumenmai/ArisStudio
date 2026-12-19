@@ -86,13 +86,26 @@ internal sealed class CompilerService(Generation generation)
                 if (p.TryGetProperty("outputPath", out var path))
                     output = path.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(path.GetString())
                         ? path.GetString() : throw RpcFault.Invalid("Invalid outputPath.");
-                return JsonSerializer.SerializeToElement(Artifacts.Compile(g, text, request.Document?.DocId ?? request.DocId,
-                    version, output), wire.CompileReport);
+                try
+                {
+                    return JsonSerializer.SerializeToElement(Artifacts.Compile(g, text, request.Document?.DocId ?? request.DocId,
+                        version, output), wire.CompileReport);
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
+                {
+                    throw RpcFault.Invalid(ex.Message);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new RpcFault(-32003, ex.Message, ids);
+                }
             }
             case "i18nDiff":
                 try { return JsonSerializer.SerializeToElement(Artifacts.Diff(Read(p, wire.DiffParams)), wire.DiffReport); }
-                catch (Exception ex) when (ex is InvalidDataException or IOException)
+                catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
                 { throw RpcFault.Invalid(ex.Message); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { throw new RpcFault(-32003, ex.Message, ids); }
             case "parse":
             {
                 var (text, version) = ReadDocument(Read(p, wire.DiagnosticParams));

@@ -135,7 +135,14 @@ namespace Aris.Compiler
                 AppendQuestionField(command, item.Text);
                 AppendQuestionField(command, item.Target ?? string.Empty);
             }
+            var emittedIndex = ctx.Result.ExpandedLines.Count;
             ctx.EmitLine(command.ToString(), opener.SourceLine);
+            if (options.Count > 0)
+            {
+                var optionSources = new List<int>(options.Count);
+                for (var oi = 0; oi < options.Count; oi++) optionSources.Add(options[oi].Source);
+                ctx.QuestionOptionSourceLines[emittedIndex] = optionSources;
+            }
             if (branches.Count == 0) return null;
             int endSource = entries[index].SourceLine;
             return () =>

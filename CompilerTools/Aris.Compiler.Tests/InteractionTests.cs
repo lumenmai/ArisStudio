@@ -125,7 +125,8 @@ internal static class InteractionTests
             "question branch ending with end clear must still emit join jump");
 
         var missingQ = Compile("question \"Q\":\n[1] \"A\" -> no_such_target\nend question");
-        Test.Require(missingQ.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_target"), "question missing target warning");
+        Test.Require(missingQ.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_target" && d.SourceLine == 2),
+            "question missing target warning should report exact option source line");
         var missingLoop = Compile("loop no_such_loop");
         Test.Require(missingLoop.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_loop"), "loop missing target warning");
         var validBookmarkLoop = Compile("bookmark bm1\nloop bm1");
@@ -135,6 +136,45 @@ internal static class InteractionTests
         Test.Require(beatChoiceHl.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "ReservedBeatCommand"), "beat choice(highlight=1) must error");
         var delayedChoice = Compile("at 0.5 choice:");
         Test.Require(delayedChoice.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "ForbiddenDelayedCommand"), "delayed choice must error");
+        var beatAmbLoad = Compile("beat:\n  amb load rain rain.ogg\nend beat");
+        Test.Require(beatAmbLoad.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "ReservedBeatCommand"), "beat amb load must error");
+        var delayedAmbLoad = Compile("at 0.5 ambience load rain rain.ogg");
+        Test.Require(delayedAmbLoad.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "ForbiddenDelayedCommand"), "delayed ambience load must error");
+
+        var ambienceForward = Compile("amb play rain\nambience load rain rain_heavy.ogg");
+        Test.Require(!ambienceForward.ImplicitPreloadCommands.Any(s => s.Contains("rain.ogg", StringComparison.OrdinalIgnoreCase)),
+            "ambience load forward declaration must suppress implicit amb preload");
+
+        var beatQuestionLoad = Compile("beat:\n  question \"Choose\":\n    - [1] \"Enter\"\n      load spr aris aris_spr\n      aris(01, Heart, pos=f3): \"Hello!\"\n      spr show aris f3\n  end question\nend beat");
+        Test.Require(!beatQuestionLoad.DiagnosticDetails.Any(d => d.Code == "UnknownCharacter"),
+            "explicit load inside beat > question branch must register");
+        Test.Require(beatQuestionLoad.ExpandedLines.Any(s => s.StartsWith("th aris ", StringComparison.OrdinalIgnoreCase)),
+            "dialogue inside beat > question branch with explicit load must preserve spr highlight");
+
+        // ScriptFormatter: indent cap prevents O(N^2) blowup & BOM first line strips leading spaces on block openers.
+        var bomFormatted = ScriptFormatter.Format("\uFEFF  beat:\n  wait 1\n  end beat\n");
+        Test.Equal("\uFEFFbeat:\n  wait 1\nend beat\n", bomFormatted, "BOM first-line block opener formatting");
+        var deepBeats = string.Concat(Enumerable.Repeat("beat:\n", 5000));
+        var formattedDeep = ScriptFormatter.Format(deepBeats);
+        Test.Require(formattedDeep.Length < 3_000_000, "deep unclosed beat formatting must stay bounded");
+
+        // AsbText linear regex check (no quadratic backtracking on spaces after <br).
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        _ = AsbText.Canonical("<br" + new string(' ', 25000) + "!");
+        sw.Stop();
+        Test.Require(sw.ElapsedMilliseconds < 200, $"AsbText <br regex took too long: {sw.ElapsedMilliseconds}ms");
+
+        // Blank workspace without Data/ must scan cleanly (and still pick up Extra/).
+        var blankWs = Directory.CreateTempSubdirectory("aris-blank-ws-");
+        try
+        {
+            var extraBg = Directory.CreateDirectory(Path.Combine(blankWs.FullName, "Extra", "Image", "Background"));
+            File.WriteAllBytes(Path.Combine(extraBg.FullName, "custom_room.jpg"), []);
+            var scanned = MediaDirectory.Scan(Path.Combine(blankWs.FullName, "Data"), null);
+            Test.Require(scanned[AssetFolder.Background].Contains("Extra/Image/Background/custom_room.jpg"),
+                "blank workspace without Data/ should still scan Extra/");
+        }
+        finally { blankWs.Delete(true); }
 
         var deepSb = new System.Text.StringBuilder();
         for (int d = 0; d < 260; d++) deepSb.Append("choice:\n- \"x\"\n");

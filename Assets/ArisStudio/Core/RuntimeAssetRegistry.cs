@@ -111,8 +111,11 @@ namespace ArisStudio.Core
                 new Dictionary<string, Object>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, IDisposable> KeyedHandles =
                 new Dictionary<string, IDisposable>(StringComparer.OrdinalIgnoreCase);
-            public readonly LinkedList<string> LruOrder = new LinkedList<string>();
-            public readonly Dictionary<string, LinkedListNode<string>> LruNodes =
+            public readonly LinkedList<string> ObjectLruOrder = new LinkedList<string>();
+            public readonly Dictionary<string, LinkedListNode<string>> ObjectLruNodes =
+                new Dictionary<string, LinkedListNode<string>>(StringComparer.OrdinalIgnoreCase);
+            public readonly LinkedList<string> HandleLruOrder = new LinkedList<string>();
+            public readonly Dictionary<string, LinkedListNode<string>> HandleLruNodes =
                 new Dictionary<string, LinkedListNode<string>>(StringComparer.OrdinalIgnoreCase);
             public readonly List<Object> TransientObjects = new List<Object>();
         }
@@ -160,12 +163,12 @@ namespace ArisStudio.Core
             if (ReferenceEquals(asset, null))
             {
                 bucket.KeyedObjects.Remove(key);
-                RemoveLruKey(bucket, key);
+                RemoveLruKey(bucket.ObjectLruOrder, bucket.ObjectLruNodes, key);
                 return;
             }
 
             bucket.KeyedObjects[key] = asset;
-            TouchLruKey(bucket, key);
+            TouchLruKey(bucket.ObjectLruOrder, bucket.ObjectLruNodes, key);
             EnforceObjectLruLimit(bucket, maxEntries, key);
         }
 
@@ -185,12 +188,12 @@ namespace ArisStudio.Core
             if (handle == null)
             {
                 bucket.KeyedHandles.Remove(key);
-                RemoveLruKey(bucket, key);
+                RemoveLruKey(bucket.HandleLruOrder, bucket.HandleLruNodes, key);
                 return;
             }
 
             bucket.KeyedHandles[key] = handle;
-            TouchLruKey(bucket, key);
+            TouchLruKey(bucket.HandleLruOrder, bucket.HandleLruNodes, key);
             EnforceHandleLruLimit(bucket, maxEntries, key);
         }
 
@@ -211,10 +214,16 @@ namespace ArisStudio.Core
                 return;
             }
 
-            if (scopes.TryGetValue(scope, out var bucket) &&
-                (bucket.KeyedObjects.ContainsKey(key) || bucket.KeyedHandles.ContainsKey(key)))
+            if (scopes.TryGetValue(scope, out var bucket))
             {
-                TouchLruKey(bucket, key);
+                if (bucket.KeyedObjects.ContainsKey(key))
+                {
+                    TouchLruKey(bucket.ObjectLruOrder, bucket.ObjectLruNodes, key);
+                }
+                if (bucket.KeyedHandles.ContainsKey(key))
+                {
+                    TouchLruKey(bucket.HandleLruOrder, bucket.HandleLruNodes, key);
+                }
             }
         }
 
@@ -242,7 +251,8 @@ namespace ArisStudio.Core
                 handle?.Dispose();
             }
 
-            RemoveLruKey(bucket, key);
+            RemoveLruKey(bucket.ObjectLruOrder, bucket.ObjectLruNodes, key);
+            RemoveLruKey(bucket.HandleLruOrder, bucket.HandleLruNodes, key);
         }
 
         public int ClearScope(string scope)
@@ -268,8 +278,10 @@ namespace ArisStudio.Core
             }
             bucket.TransientObjects.Clear();
 
-            bucket.LruNodes.Clear();
-            bucket.LruOrder.Clear();
+            bucket.ObjectLruNodes.Clear();
+            bucket.ObjectLruOrder.Clear();
+            bucket.HandleLruNodes.Clear();
+            bucket.HandleLruOrder.Clear();
             return nextVersion;
         }
 
@@ -311,25 +323,31 @@ namespace ArisStudio.Core
             return bucket;
         }
 
-        private static void TouchLruKey(ScopeBucket bucket, string key)
+        private static void TouchLruKey(
+            LinkedList<string> order,
+            Dictionary<string, LinkedListNode<string>> nodes,
+            string key)
         {
-            if (bucket.LruNodes.TryGetValue(key, out var existingNode))
+            if (nodes.TryGetValue(key, out var existingNode))
             {
-                bucket.LruOrder.Remove(existingNode);
-                bucket.LruOrder.AddLast(existingNode);
+                order.Remove(existingNode);
+                order.AddLast(existingNode);
                 return;
             }
 
-            var node = bucket.LruOrder.AddLast(key);
-            bucket.LruNodes[key] = node;
+            var node = order.AddLast(key);
+            nodes[key] = node;
         }
 
-        private static void RemoveLruKey(ScopeBucket bucket, string key)
+        private static void RemoveLruKey(
+            LinkedList<string> order,
+            Dictionary<string, LinkedListNode<string>> nodes,
+            string key)
         {
-            if (bucket.LruNodes.TryGetValue(key, out var node))
+            if (nodes.TryGetValue(key, out var node))
             {
-                bucket.LruOrder.Remove(node);
-                bucket.LruNodes.Remove(key);
+                order.Remove(node);
+                nodes.Remove(key);
             }
         }
 
@@ -340,19 +358,19 @@ namespace ArisStudio.Core
                 return;
             }
 
-            while (bucket.KeyedObjects.Count > maxEntries && bucket.LruOrder.First != null)
+            while (bucket.KeyedObjects.Count > maxEntries && bucket.ObjectLruOrder.First != null)
             {
-                var candidate = bucket.LruOrder.First.Value;
+                var candidate = bucket.ObjectLruOrder.First.Value;
                 if (string.Equals(candidate, protectedKey, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (bucket.LruOrder.First.Next == null)
+                    if (bucket.ObjectLruOrder.First.Next == null)
                     {
                         break;
                     }
-                    candidate = bucket.LruOrder.First.Next.Value;
+                    candidate = bucket.ObjectLruOrder.First.Next.Value;
                 }
 
-                RemoveLruKey(bucket, candidate);
+                RemoveLruKey(bucket.ObjectLruOrder, bucket.ObjectLruNodes, candidate);
                 if (bucket.KeyedObjects.TryGetValue(candidate, out var evicted))
                 {
                     bucket.KeyedObjects.Remove(candidate);
@@ -368,19 +386,19 @@ namespace ArisStudio.Core
                 return;
             }
 
-            while (bucket.KeyedHandles.Count > maxEntries && bucket.LruOrder.First != null)
+            while (bucket.KeyedHandles.Count > maxEntries && bucket.HandleLruOrder.First != null)
             {
-                var candidate = bucket.LruOrder.First.Value;
+                var candidate = bucket.HandleLruOrder.First.Value;
                 if (string.Equals(candidate, protectedKey, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (bucket.LruOrder.First.Next == null)
+                    if (bucket.HandleLruOrder.First.Next == null)
                     {
                         break;
                     }
-                    candidate = bucket.LruOrder.First.Next.Value;
+                    candidate = bucket.HandleLruOrder.First.Next.Value;
                 }
 
-                RemoveLruKey(bucket, candidate);
+                RemoveLruKey(bucket.HandleLruOrder, bucket.HandleLruNodes, candidate);
                 if (bucket.KeyedHandles.TryGetValue(candidate, out var evicted))
                 {
                     bucket.KeyedHandles.Remove(candidate);

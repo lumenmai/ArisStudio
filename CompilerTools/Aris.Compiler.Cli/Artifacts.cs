@@ -26,16 +26,54 @@ internal sealed record CompileReport(string? DocId, long Revision, long DocVersi
 
 internal static class Artifacts
 {
+    private const long MaxArtifactReadBytes = 128L * 1024 * 1024;
+
+    private static string ValidateOutputFilePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
+            throw new ArgumentException("Invalid output path.");
+        string full = Path.GetFullPath(path);
+        string? dir = Path.GetDirectoryName(full);
+        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(Path.GetFileName(full)))
+            throw new ArgumentException($"Invalid output file path '{path}'.");
+        if (Directory.Exists(full))
+            throw new IOException($"Output path is an existing directory: '{full}'.");
+        if (File.Exists(full) && File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint))
+            throw new UnauthorizedAccessException($"Refusing to overwrite symlink/reparse point '{full}'.");
+        return full;
+    }
+
+    private static byte[] ReadBoundedArtifactBytes(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
+            throw new ArgumentException("Invalid artifact path.");
+        string full = Path.GetFullPath(path);
+        var info = new FileInfo(full);
+        if (!info.Exists)
+            throw new FileNotFoundException($"File not found: '{full}'.", full);
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new UnauthorizedAccessException($"Refusing to read symlink/reparse point '{full}'.");
+        if (info.Length > MaxArtifactReadBytes)
+            throw new InvalidDataException($"Artifact file exceeds maximum size ({MaxArtifactReadBytes} bytes): '{full}'.");
+        return File.ReadAllBytes(full);
+    }
+
     internal static void AtomicWrite(string path, byte[] bytes)
     {
-        string full = Path.GetFullPath(path);
-        string temp = Path.Combine(Path.GetDirectoryName(full)!, "." + Guid.NewGuid().ToString("N") + ".tmp");
+        string full = ValidateOutputFilePath(path);
+        string dir = Path.GetDirectoryName(full)!;
+        if (!Directory.Exists(dir))
+            throw new DirectoryNotFoundException($"Output directory does not exist: '{dir}'.");
+        string temp = Path.Combine(dir, "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             File.WriteAllBytes(temp, bytes);
             File.Move(temp, full, true);
         }
-        finally { File.Delete(temp); }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        }
     }
 
     internal static CompileReport Compile(Generation g, string text, string? docId, long version,
@@ -79,13 +117,13 @@ internal static class Artifacts
         static AsbDocument Load(string? path, byte[]? bytes)
         {
             if ((path == null) == (bytes == null)) throw RpcFault.Invalid("Supply exactly one path or base64 per artifact.");
-            return AsbBinaryCodec.Read(bytes ?? File.ReadAllBytes(path!));
+            return AsbBinaryCodec.Read(bytes ?? ReadBoundedArtifactBytes(path!));
         }
         var a = Load(p.OldPath, p.OldBase64);
         var b = Load(p.NewPath, p.NewBase64);
         var diff = AsbI18nDiff.Compare(a, b);
         var overlay = p.Lang == null ? null : AsstStringTableCodec.Apply(b,
-            AsstStringTableCodec.Read(File.ReadAllBytes(p.Lang)));
+            AsstStringTableCodec.Read(ReadBoundedArtifactBytes(p.Lang)));
         return new(diff.Added.Select(StringItem.From).ToArray(), diff.Removed.Select(StringItem.From).ToArray(),
             diff.Unchanged.Select(StringItem.From).ToArray(), overlay?.MissingIds.Select(StringItem.From).ToArray() ?? [],
             overlay?.StaleIds.Select(id => id.ToString("X16")).ToArray() ?? []);

@@ -365,7 +365,6 @@ namespace ArisStudio.Core
 
                 if (inst.Opcode == "question")
                 {
-                    var anyBranchAdded = false;
                     if (Aris.Compiler.CompiledQuestion.TryRead(inst.RawExpandedText, out var compiledQuestion) &&
                         compiledQuestion.Answers != null)
                     {
@@ -378,15 +377,12 @@ namespace ArisStudio.Core
                                 optDst <= clampedTarget)
                             {
                                 TryVisit(optDst, u, clampedTarget, parent, queue);
-                                anyBranchAdded = true;
                             }
                         }
                     }
 
-                    if (!anyBranchAdded)
-                    {
-                        TryVisit(u + 1, u, clampedTarget, parent, queue);
-                    }
+                    // An exhausted revisit or empty-target answer always falls through to u + 1.
+                    TryVisit(u + 1, u, clampedTarget, parent, queue);
                     continue;
                 }
 
@@ -440,18 +436,28 @@ namespace ArisStudio.Core
                     inst.Args.Length >= 1 &&
                     TryGetSyntheticOptionPrefix(inst.Args[0], out var blockPrefix, out var isFirstOption))
                 {
-                    // Find where this synthetic choice/question option ends (`jump <prefix>_end`)
+                    // Find where this synthetic choice/question option ends (`jump <prefix>_end`,
+                    // next sibling option, end target, or terminal instruction).
                     var endOfOpt = -1;
                     var endPrefix = blockPrefix + "_end";
+                    var siblingOptPrefix = blockPrefix + "_opt_";
                     for (var k = i + 1; k < Instructions.Count; k++)
                     {
                         var ki = Instructions[k];
-                        if (ki != null &&
-                            ki.Opcode == "jump" &&
+                        if (ki == null) continue;
+                        if (ki.Opcode == "jump" &&
                             ki.Args.Length >= 1 &&
                             ki.Args[0].StartsWith(endPrefix, StringComparison.OrdinalIgnoreCase))
                         {
                             endOfOpt = k;
+                            break;
+                        }
+                        if (ki.Opcode == "target" &&
+                            ki.Args.Length >= 1 &&
+                            (ki.Args[0].StartsWith(siblingOptPrefix, StringComparison.OrdinalIgnoreCase) ||
+                             ki.Args[0].StartsWith(endPrefix, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            endOfOpt = k - 1;
                             break;
                         }
                     }

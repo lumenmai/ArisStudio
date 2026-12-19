@@ -83,6 +83,8 @@ namespace Aris.Compiler
             public readonly IAssetResolver Resolver;
             public readonly ScriptPreprocessResult Result = new ScriptPreprocessResult();
 
+            public readonly Dictionary<int, List<int>> QuestionOptionSourceLines =
+                new Dictionary<int, List<int>>();
             public readonly Dictionary<string, string> KnownSprIds =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, string> KnownBgIds =
@@ -220,19 +222,48 @@ namespace Aris.Compiler
 
         private static void ScanExplicitDeclarations(PreprocessContext ctx, string[] rawLines)
         {
-            // Only standalone loads and targets can declare resources or labels.
+            // Only standalone loads and targets (including inside inline question branches
+            // that are emitted outside any enclosing beat) can declare resources or labels.
+            var blockStack = new Stack<string>();
             var beatDepth = 0;
             for (var i = 0; i < rawLines.Length; i++)
             {
                 var line = NormalizeLine(rawLines[i]);
                 if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase))
                 {
+                    blockStack.Push("beat");
                     beatDepth++;
                     continue;
                 }
-                if (beatDepth > 0)
+                if (IsQuestionOpener(line))
                 {
-                    if (IsEndBeat(line)) beatDepth--;
+                    blockStack.Push("question");
+                    continue;
+                }
+                if (IsEndBeat(line))
+                {
+                    if (blockStack.Count > 0 && blockStack.Peek() == "beat")
+                    {
+                        blockStack.Pop();
+                        beatDepth--;
+                    }
+                    else if (beatDepth > 0)
+                    {
+                        beatDepth--;
+                    }
+                    continue;
+                }
+                if (IsEndQuestion(line))
+                {
+                    if (blockStack.Count > 0 && blockStack.Peek() == "question")
+                    {
+                        blockStack.Pop();
+                    }
+                    continue;
+                }
+                var insideDirectBeat = beatDepth > 0 && (blockStack.Count == 0 || blockStack.Peek() == "beat");
+                if (insideDirectBeat)
+                {
                     continue;
                 }
                 if (StartsWithKeyword(line, "target"))
@@ -245,7 +276,7 @@ namespace Aris.Compiler
                     continue;
                 }
 
-                if (StartsWithKeyword(line, "amb"))
+                if (StartsWithKeyword(line, "amb") || StartsWithKeyword(line, "ambience"))
                 {
                     if (TryTokenizeRespectingQuotes(line, out var ambTokens, out _) &&
                         ambTokens.Count >= 4 &&
@@ -529,7 +560,9 @@ namespace Aris.Compiler
 
                 // Reject declarations before expansion, which may register characters or assets.
                 var beatKw = ScenarioAdvanceRules.Keyword(line);
-                if (beatKw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase) || IsEndChoiceLine(line))
+                if (beatKw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase) || IsEndChoiceLine(line) ||
+                    ((beatKw == "amb" || beatKw == "ambience") &&
+                     ScenarioAdvanceRules.Keyword(line.TrimStart().Substring(beatKw.Length)) == "load"))
                 {
                     ctx.AddDiagnostic(entry.SourceLine, "Error", "ReservedBeatCommand", "Command is reserved for a separate scenario line.");
                     continue;
@@ -3106,12 +3139,16 @@ namespace Aris.Compiler
                 {
                     if (CompiledQuestion.TryRead(line, out var compiledQuestion) && compiledQuestion.Answers != null)
                     {
+                        ctx.QuestionOptionSourceLines.TryGetValue(i, out var optSources);
                         for (var a = 0; a < compiledQuestion.Answers.Count; a++)
                         {
                             var targetName = compiledQuestion.Answers[a].Target;
                             if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
                             {
-                                ctx.AddDiagnostic(srcLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
+                                var optLine = optSources != null && a < optSources.Count && optSources[a] > 0
+                                    ? optSources[a]
+                                    : srcLine;
+                                ctx.AddDiagnostic(optLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
                             }
                         }
                     }
