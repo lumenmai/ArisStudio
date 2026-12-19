@@ -560,12 +560,12 @@ target after
 | `next` | 等待显式输入。Auto 开启时仍需输入。只接受进入本行后下一帧起的输入。离线导出按导出的 Auto 秒数模拟输入 |
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
-| `auto waitvoice on\|off` | 旧指令，无效果。Auto 等待当前剧情语音源停止播放后用实时计时。L2D 待播队列不参与等待，离线导出使用逐帧时钟 |
+| `auto waitvoice on\|off` | 旧指令，无效果。Auto 与离线导出会等待当前非循环剧情语音及进行中的 L2D 语音序列播放结束后再开始计时；循环语音不阻塞推进，离线导出使用逐帧时钟 |
 | `auto select on\|off` | Auto 模式下按 `2.0s × 选项数` 倒计时后选择普通分支的首项（默认 `on`） |
 | `user name "<名称>"` / `user callname "<称呼>"` | 仅在当前剧本内替换 `[USERNAME]` / `[CALLNAME]`，重新加载时清除，不写入本地设置 |
 | `skip title "<标题>"` / `skip summary "<摘要>"` | 设定剧情跳过弹窗展示的章节标题与剧情梗概 |
 | `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |
-| `video play <id> [full]` / `video stop` | 播放预加载剧情视频前停止 BGM、剧情音效和语音。视频结束、跳过或失败后继续执行。`full` 覆盖对话框。离线导出会录入视频画面，视频内嵌音轨只在实时播放中输出 |
+| `video play <id> [full]` / `video stop` | 播放预加载剧情视频前停止 BGM、独立环境音、剧情音效和语音。视频结束、跳过或失败后继续执行。`full` 覆盖对话框。离线导出会录入视频画面，并通过 FFmpeg 解码同步混入视频内嵌音轨 |
 | `video pause` / `video resume` | 视频占行期间，剧本暂停须有可达的恢复或停止，例如仍待触发的定时恢复，或当前 beat 后续子命令中的恢复。视频行之后的串行恢复须等该行完成。若暂停触发时缺少可达路径，播放器会略过暂停并提示源行。交互播放时可在调试台直接暂停，再由操作员恢复 |
 | `ChangeTxt <script_name>` | 加载 `0Txt/` 下的另一份剧本。Auto 和离线导出加载成功后从首行继续。导出设置中的分支选项只适用于起始剧本，换稿后使用各选择的第 1 项。导出遇到换稿错误会报告源行、目标剧本及原因 |
 
@@ -594,7 +594,7 @@ end finish
 - 离线导出的选项行号指向剧情行行首。beat 含老师回复时，从 `beat:` 所在行配置回复，等块内子命令全部执行后开始计选择等待时间。
 
 - 点击、快捷键、滚轮和快进都从剧情行进入后的下一帧起响应。跳章跳到已装载剧本的跳过位置，并取消在途的换稿或预览启动。
-- `bookmark` 注册本地书签后立即推进。回到同一书签时会生成新的入行序号。
+- `bookmark [set] <id>` 注册本地书签后立即推进（兼容省略或保留 `set` 关键字）。回到同一书签时会生成新的入行序号。
 
 ### 7.5 官方结局 (`end`)
 
@@ -621,12 +621,12 @@ end finish
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | 设定逻辑音量（默认 `0.3`）、线性渐变、或 `1.0s` 淡至静音 |
 | BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 显式覆盖自定义循环区间（`reset` 恢复内置表循环点）或设为单次播放 |
-| Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`） |
+| Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`）；与 `load` 一致，须独立成行，不可置于 `beat:` 或 `at`/`delay` 内 |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
 | SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
 | SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
-| Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 在当前语音源停止后才计时，循环语音会持续占用语音源。已播语音可在对话记录中重播 |
+| Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 与离线导出仅等待非循环语音结束，循环语音不阻塞推进。已播语音可在对话记录中重播 |
 | Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
 
 **官方 BGM ID**。数字 ID 从随包官方表按行取值，同一文件可有多个 ID 和不同的循环区间。例如 `bgm 34` 全曲循环，`bgm 10034` 播放同一个 `Theme_34` 文件并在 `44.35s` 至 `107.5s` 之间循环。文件名及 `load bgm` 声明的别名沿用按文件名的循环表。若脚本已声明同名数字别名，优先解析该别名。纯数字的自定义文件名也可带扩展名使用。
@@ -754,8 +754,8 @@ l2d hide aris_home restorebgm
 | :--- | :--- | :--- | :--- |
 | `scriptPath` | `string` | 必填 | 待导出的剧本文本路径（UTF-8） |
 | `userName` / `userCallName` | `string` | 未设置 | 仅本次导出使用的玩家姓名和学生称呼，可分别指定 |
-| `outputPath` | `string` | 必填 | 最终 MP4 输出路径 |
-| `statusPath` | `string` | 必填 | 实时写入导出进度 JSON 的状态文件路径 |
+| `outputPath` | `string` | 必填 | 最终视频输出路径（仅支持 `.mp4` / `.mkv` / `.mov`） |
+| `statusPath` | `string` | 必填 | 实时写入导出进度 JSON（无 BOM UTF-8）的状态文件路径，父目录不存在时自动创建 |
 | `ffmpegPath` | `string` | 必填 | 外部 `ffmpeg.exe` 可执行文件路径 |
 | `width` / `height` | `int` | `1920` / `1080` | 离屏渲染输出分辨率 |
 | `fps` | `int` | `60` | 虚拟固定帧率（`30` 或 `60`） |
