@@ -278,7 +278,7 @@ namespace ArisStudio.Image
 
             if (bgShowing)
             {
-                bgShowTimer += Time.deltaTime;
+                bgShowTimer += VideoExportController.ScenarioScaledDelta;
                 if (bgShowTimer >= BgChangeShowTime)
                 {
                     bgShowTimer = 0f;
@@ -292,7 +292,7 @@ namespace ArisStudio.Image
             }
             else if (bgHiding)
             {
-                bgShowTimer += Time.deltaTime;
+                bgShowTimer += VideoExportController.ScenarioScaledDelta;
                 if (bgShowTimer >= BgChangeShowTime)
                 {
                     bgShowTimer = 0f;
@@ -458,6 +458,56 @@ namespace ArisStudio.Image
         public bool HasLoadedCover(string id)
         {
             return !string.IsNullOrEmpty(id) && coverList.TryGetValue(id, out var tex) && tex != null;
+        }
+
+        public void InvalidateLoadedBg(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            backgroundLoads.Remove(id);
+            if (backgroundList.TryGetValue(id, out var tex))
+            {
+                backgroundList.Remove(id);
+                if (tex != null)
+                {
+                    if (backgroundImage != null && ReferenceEquals(backgroundImage.texture, tex))
+                    {
+                        backgroundImage.texture = null;
+                    }
+                    if (bgOverlayImage != null && ReferenceEquals(bgOverlayImage.texture, tex))
+                    {
+                        bgOverlayImage.texture = null;
+                    }
+                    if (ReferenceEquals(bgCrossfadeTargetTexture, tex))
+                    {
+                        bgCrossfadeTargetTexture = null;
+                    }
+                }
+            }
+            RuntimeAssetRegistry.Shared.ReleaseKey(BgAssetScope, id);
+        }
+
+        public void InvalidateLoadedCover(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (coverList.TryGetValue(id, out var tex))
+            {
+                coverList.Remove(id);
+                if (tex != null)
+                {
+                    if (coverImage != null && ReferenceEquals(coverImage.texture, tex))
+                    {
+                        coverImage.texture = null;
+                    }
+                    foreach (var kv in activeCovers)
+                    {
+                        if (kv.Value != null && ReferenceEquals(kv.Value.texture, tex))
+                        {
+                            kv.Value.texture = null;
+                        }
+                    }
+                }
+            }
+            RuntimeAssetRegistry.Shared.ReleaseKey(CoverAssetScope, id);
         }
 
         public void LoadBackground(string nameId, string bgName)
@@ -1054,7 +1104,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 bgOverlayImage.color = new Color(1f, 1f, 1f, t);
                 yield return null;
@@ -1267,7 +1317,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && backgroundImage != null)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ApplyBgScale(Vector3.LerpUnclamped(startScale, targetScale, t));
                 yield return null;
@@ -1286,7 +1336,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && backgroundImage != null)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ApplyBgScrollOffset(Vector2.LerpUnclamped(startOffset, targetOffset, t));
                 yield return null;
@@ -1532,7 +1582,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && target != null)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 target.color = new Color(1f, 1f, 1f, Mathf.Lerp(fromAlpha, toAlpha, t));
                 target.rectTransform.localScale = Vector3.LerpUnclamped(fromScale, toScale, t);
@@ -1559,7 +1609,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && target != null)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 target.rectTransform.anchoredPosition = Vector2.LerpUnclamped(start, dest, t);
                 yield return null;
@@ -1578,7 +1628,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && target != null)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 target.rectTransform.localScale = Vector3.LerpUnclamped(start, dest, t);
                 yield return null;

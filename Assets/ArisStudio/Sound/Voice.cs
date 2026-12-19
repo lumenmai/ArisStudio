@@ -87,9 +87,9 @@ namespace ArisStudio.Sound
         public void Pause()
         {
             EnsureSource();
-            if (voice.isPlaying)
+            if (IsPlaying)
             {
-                voice.Pause();
+                if (voice.isPlaying) voice.Pause();
                 isPaused = true;
             }
             OfflineAudioMixer.PauseVoice();
@@ -141,6 +141,15 @@ namespace ArisStudio.Sound
         {
             volume = Mathf.Clamp01(v);
             EnsureSource();
+            ApplyEffectiveVolume();
+        }
+
+        public void ResetToDefaultVolume(float defaultVolume)
+        {
+            EnsureSource();
+            volume = Mathf.Clamp01(defaultVolume);
+            userBaselineVolume = volume;
+            ApplyVolumeUI(volume);
             ApplyEffectiveVolume();
         }
 

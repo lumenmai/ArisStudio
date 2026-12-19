@@ -70,7 +70,7 @@ namespace ArisStudio.Sound
 
         private Coroutine fadeCoroutine;
 
-        public bool IsFading => fadeCoroutine != null;
+        public bool IsFading => fadeCoroutine != null || down;
 
         private AudioSource ActiveSource
         {
@@ -107,7 +107,7 @@ namespace ArisStudio.Sound
             {
                 EnsureSources();
                 if (isPaused) return false;
-                if (customLoop.Valid && OfflineAudioMixer.IsRecording) return OfflineAudioMixer.IsBgmPlaying;
+                if (OfflineAudioMixer.IsRecording) return OfflineAudioMixer.IsBgmPlaying;
                 if (dspLoopActive && currentClip != null) return true;
                 return (bgm != null && bgm.isPlaying) ||
                        (loopCompanionSource != null && loopCompanionSource.isPlaying);
@@ -130,6 +130,7 @@ namespace ArisStudio.Sound
         }
 
         public float CurrentVolume => logicalVolume;
+        public float UserBaselineVolume => userBaselineVolume;
         public float FadeScale => fadeScale;
         public float DuckScale => duckScale;
         public bool HasLoopInterval => hasLoopInterval;
@@ -194,6 +195,8 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             ResetDspLoopRuntimeState();
+            primaryPlayStartDsp = 0.0;
+            primaryPlayStartOffsetSec = 0f;
             if (bgm != null) bgm.Stop();
             if (loopCompanionSource != null) loopCompanionSource.Stop();
             activeSlot = 0;
@@ -406,7 +409,7 @@ namespace ArisStudio.Sound
                 }
                 else if (tailFadeDuration > 0f)
                 {
-                    tailFadeElapsed += Time.deltaTime;
+                    tailFadeElapsed += VideoExportController.ScenarioScaledDelta;
                     if (tailFadeElapsed >= tailFadeDuration)
                     {
                         tailSrc.Stop();
@@ -447,7 +450,7 @@ namespace ArisStudio.Sound
             }
 
             if (!down) return;
-            downTime += Time.deltaTime;
+            downTime += VideoExportController.ScenarioScaledDelta;
 
             if (downTime >= ChangeDownTime || downTime / ChangeDownTime >= 0.95f)
             {
@@ -583,7 +586,7 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 yield return null;
-                elapsed += OfflineAudioMixer.IsRecording ? Time.deltaTime : Time.unscaledDeltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 fadeScale = Mathf.Clamp01((float)(elapsed / duration));
                 ApplyEffectiveVolume();
             }
@@ -614,7 +617,6 @@ namespace ArisStudio.Sound
             src.time = clampedTime;
 
             logicalVolume = Mathf.Clamp01(volume);
-            ApplyVolumeUI(logicalVolume);
             var baseGain = ComputeBaseEffectiveVolume();
             ApplyRealtimeVolumesOnly();
             primaryPlayStartDsp = AudioSettings.dspTime;
@@ -645,7 +647,13 @@ namespace ArisStudio.Sound
                 }
                 else
                 {
-                    ActiveSource?.UnPause();
+                    var src = ActiveSource;
+                    if (src != null)
+                    {
+                        src.UnPause();
+                        primaryPlayStartDsp = AudioSettings.dspTime;
+                        primaryPlayStartOffsetSec = src.time;
+                    }
                 }
             }
             else if (!IsPlaying)
@@ -666,6 +674,8 @@ namespace ArisStudio.Sound
                         src.clip = currentClip;
                         src.loop = loopEnabled;
                         src.volume = ComputeRealtimeEffectiveVolume();
+                        primaryPlayStartDsp = AudioSettings.dspTime;
+                        primaryPlayStartOffsetSec = src.time;
                         src.Play();
                     }
                 }
@@ -821,8 +831,11 @@ namespace ArisStudio.Sound
                 {
                     src.clip = currentClip;
                     src.loop = loopEnabled;
-                    src.time = Mathf.Clamp(resumeTime, 0f, Mathf.Max(0f, currentClip.length - 0.02f));
+                    var clampedResume = Mathf.Clamp(resumeTime, 0f, Mathf.Max(0f, currentClip.length - 0.02f));
+                    src.time = clampedResume;
                     src.volume = ComputeRealtimeEffectiveVolume();
+                    primaryPlayStartDsp = AudioSettings.dspTime;
+                    primaryPlayStartOffsetSec = clampedResume;
                     src.Play();
                     if (isPaused) src.Pause();
                 }
@@ -903,6 +916,18 @@ namespace ArisStudio.Sound
             ApplyEffectiveVolume();
         }
 
+        public void ResetToDefaultVolume(float defaultVolume)
+        {
+            EnsureSources();
+            StopFade();
+            down = false;
+            fadeScale = 1f;
+            logicalVolume = Mathf.Clamp01(defaultVolume);
+            userBaselineVolume = logicalVolume;
+            ApplyVolumeUI(logicalVolume);
+            ApplyEffectiveVolume();
+        }
+
         private void ApplySliderVolume(bool saveToPrefs)
         {
             EnsureSources();
@@ -972,7 +997,7 @@ namespace ArisStudio.Sound
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 logicalVolume = Mathf.Lerp(startVol, targetVol, t);
                 ApplyEffectiveVolume();
@@ -986,6 +1011,8 @@ namespace ArisStudio.Sound
 
         public void StopFade()
         {
+            down = false;
+            downTime = 0f;
             if (fadeCoroutine == null) return;
             StopCoroutine(fadeCoroutine);
             fadeCoroutine = null;

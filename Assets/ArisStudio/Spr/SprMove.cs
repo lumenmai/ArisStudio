@@ -11,7 +11,7 @@ namespace ArisStudio.Spr
         //Move
         private bool baseStateInitialized;
         private float logicalBaseX, logicalBaseY, logicalBaseZ;
-        private float initialLocalBaseY, initialLocalBaseZ;
+        private float initialLocalBaseX, initialLocalBaseY, initialLocalBaseZ;
         private float moveX, moveY;
         private float moveXStart, moveXDuration, moveXElapsed;
         private float moveYSpeed;
@@ -103,6 +103,7 @@ namespace ArisStudio.Spr
             logicalBaseX = lp.x;
             logicalBaseY = lp.y;
             logicalBaseZ = lp.z;
+            initialLocalBaseX = lp.x;
             initialLocalBaseY = lp.y;
             initialLocalBaseZ = lp.z;
             baseStateInitialized = true;
@@ -129,6 +130,7 @@ namespace ArisStudio.Spr
             isCloseUp = false;
             slotOffsetY = 0f;
             slotScale = 1f;
+            logicalBaseX = initialLocalBaseX;
             logicalBaseY = initialLocalBaseY;
             logicalBaseZ = initialLocalBaseZ;
             ApplySynthesizedTransform();

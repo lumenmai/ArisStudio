@@ -53,7 +53,7 @@ namespace ArisStudio
             if (!showing) return;
 
             EnsureCanvasGroup();
-            t += VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
+            t += VideoExportController.ScenarioRenderDelta;
 
             if (t < TotalDuration)
             {

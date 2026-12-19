@@ -22,7 +22,7 @@ namespace ArisStudio.ScreenEffect
         private float startAlpha;
         private float targetAlpha;
 
-        private static float DeltaTime => VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
+        private static float DeltaTime => VideoExportController.ScenarioRenderDelta;
 
         public bool HasActiveTransition => showing || hiding;
 

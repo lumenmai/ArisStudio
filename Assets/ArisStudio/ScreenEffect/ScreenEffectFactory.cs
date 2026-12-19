@@ -125,11 +125,14 @@ namespace ArisStudio.ScreenEffect
                     switch (l[1])
                     {
                         case "show":
+                            sl = false;
+                            slTimer = 0f;
                             speedLine.enabled = true;
                             break;
                         case "hide":
                             speedLine.enabled = false;
                             sl = false;
+                            slTimer = 0f;
                             break;
                         case "s":
                             if (l.Length >= 3 && TryParseFloat(l[2], out var parsedSlSec))
@@ -224,11 +227,14 @@ namespace ArisStudio.ScreenEffect
                             switch (l[2])
                             {
                                 case "show":
+                                    sl = false;
+                                    slTimer = 0f;
                                     speedLine.enabled = true;
                                     break;
                                 case "hide":
                                     speedLine.enabled = false;
                                     sl = false;
+                                    slTimer = 0f;
                                     break;
                                 case "s":
                                     if (l.Length >= 4 && TryParseFloat(l[3], out var screenSlSec))

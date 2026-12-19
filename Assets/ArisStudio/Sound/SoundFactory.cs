@@ -131,6 +131,7 @@ namespace ArisStudio.Sound
                 "bgm_official_table.json", LoadOfficialBgmTable, new Dictionary<int, OfficialBgmEntry>());
 
         readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
+        private readonly Dictionary<string, string> bgmRequestedNames = new Dictionary<string, string>();
         private readonly CustomBgmMetadata customMetadata = new CustomBgmMetadata();
         private readonly Dictionary<AudioClip, (string Id, string Path)> customBgmFiles =
             new Dictionary<AudioClip, (string, string)>();
@@ -310,6 +311,9 @@ namespace ArisStudio.Sound
         private void OnDestroy()
         {
             UnbindVolumeHooks();
+            CancelL2dBgmState();
+            CancelL2dVoiceState();
+            ClearAllDynamicAudioLoads();
             StopAllFxAudioInternal(destroyChannels: false);
             fxAudioChannels.Clear();
             fxClipCache.Clear();
@@ -383,7 +387,7 @@ namespace ArisStudio.Sound
                 ? Mathf.Max(0.01f, 1f - bgmDuckFactor)
                 : Mathf.Max(0.01f, bgmDuckEnabled ? (1f - bgmDuckFactor) : bgmDuckReleaseSpan);
             var duration = isAttack ? BgmDuckAttackSeconds : BgmDuckReleaseSeconds;
-            var step = (span / duration) * Time.deltaTime;
+            var step = (span / duration) * VideoExportController.ScenarioScaledDelta;
             bgmDuckCurrentScale = Mathf.MoveTowards(bgmDuckCurrentScale, target, step);
             bgm.SetDuckScale(bgmDuckCurrentScale);
         }
@@ -503,7 +507,7 @@ namespace ArisStudio.Sound
             CancelL2dBgmState();
             CancelL2dVoiceState();
             pendingUiSounds.Clear();
-            activeDynamicAudioLoads = 0;
+            ClearAllDynamicAudioLoads();
             l2dSfxSessionVersion++;
             StopAllFxAudioInternal(destroyChannels: true);
             fxClipCache.Clear();
@@ -517,6 +521,7 @@ namespace ArisStudio.Sound
             OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor, immediateReset: true);
 
             bgmList.Clear();
+            bgmRequestedNames.Clear();
             customBgmFiles.Clear();
             bgmLoopPoints.Clear();
             bgmManualLoopOverrides.Clear();
@@ -533,6 +538,7 @@ namespace ArisStudio.Sound
             voiceList.Clear();
             voice?.ResetState();
 
+            OfflineAudioMixer.ClearClipCache();
             // Destroy native AudioClip assets only after every AudioSource has been stopped and cleared.
             ClearAllAudioAssetScopes();
         }
@@ -913,9 +919,9 @@ namespace ArisStudio.Sound
                 if (masterSlider != null) masterSlider.SetValueWithoutNotify(10f);
                 if (masterValueText != null) masterValueText.text = $"{masterVolume:F1} v";
 
-                if (bgm != null) bgm.SetVolume(0.3f);
-                if (se != null) se.SetVolume(1f);
-                if (voice != null) voice.SetVolume(1f);
+                if (bgm != null) bgm.ResetToDefaultVolume(0.3f);
+                if (se != null) se.ResetToDefaultVolume(1f);
+                if (voice != null) voice.ResetToDefaultVolume(1f);
 
                 UpdateMuteButtonVisual(masterMuteButton, masterMuted);
                 UpdateMuteButtonVisual(bgmMuteButton, bgmMuted);
@@ -928,6 +934,7 @@ namespace ArisStudio.Sound
             }
 
             RefreshAllVolumes();
+            OnMasterAudioChanged?.Invoke();
             PlayUiClickSfx();
         }
 
@@ -952,7 +959,54 @@ namespace ArisStudio.Sound
 
         public bool HasLoadedAmbience(string id)
         {
-            return !string.IsNullOrEmpty(id) && TryGetCachedAmbienceClip(id, out _);
+            return !string.IsNullOrEmpty(id) && ambienceList.TryGetValue(id, out var clip) && clip != null;
+        }
+
+        public void InvalidateLoadedBgm(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (bgmList.TryGetValue(id, out var clip))
+            {
+                bgmList.Remove(id);
+                if (clip != null) DetachClipFromSources(clip);
+            }
+            bgmRequestedNames.Remove(id);
+            bgmLoopPoints.Remove(id);
+            bgmManualLoopOverrides.Remove(id);
+            RuntimeAssetRegistry.Shared.ReleaseKey(ScopeBgm, id);
+        }
+
+        public void InvalidateLoadedSe(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (soundEffectList.TryGetValue(id, out var clip))
+            {
+                soundEffectList.Remove(id);
+                if (clip != null) DetachClipFromSources(clip);
+            }
+            RuntimeAssetRegistry.Shared.ReleaseKey(ScopeSe, id);
+        }
+
+        public void InvalidateLoadedVoice(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (voiceList.TryGetValue(id, out var clip))
+            {
+                voiceList.Remove(id);
+                if (clip != null) DetachClipFromSources(clip);
+            }
+            RuntimeAssetRegistry.Shared.ReleaseKey(ScopeVoice, id);
+        }
+
+        public void InvalidateLoadedAmbience(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (ambienceList.TryGetValue(id, out var clip))
+            {
+                ambienceList.Remove(id);
+                if (clip != null) DetachClipFromSources(clip);
+            }
+            RuntimeAssetRegistry.Shared.ReleaseKey(ScopeAmb, id);
         }
 
         public void LoadBgm(string nameId, string bgmName)
@@ -1158,6 +1212,10 @@ namespace ArisStudio.Sound
 
         private void RegisterBgmLoop(string id, string requested, string resolved, AudioClip clip)
         {
+            if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(requested))
+            {
+                bgmRequestedNames[id] = requested;
+            }
             if (!AssetPaths.IsExtra(resolved))
             {
                 ApplyOfficialBgmLoopIfApplicable(id, requested, clip);
@@ -1364,7 +1422,7 @@ namespace ArisStudio.Sound
 
         private static bool TryParseFloat(string s, out float value)
         {
-            return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+            return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
         }
 
         public void SoundCommand(string soundCommand)
@@ -1432,6 +1490,8 @@ namespace ArisStudio.Sound
                         {
                             CancelBgmCommandFade(restoreFadeScale: true);
                         }
+                        CancelEndingBgmFade();
+                        CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
                         if (bgm.IsFading)
                         {
                             bgm.RestoreBaselineVolume();
@@ -1580,7 +1640,7 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 yield return null;
-                elapsed += OfflineAudioMixer.IsRecording ? Time.deltaTime : Time.unscaledDeltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 bgm.SetFadeScale(Mathf.Lerp(initialGain, 0f, (float)(elapsed / duration)));
             }
 
@@ -1632,15 +1692,58 @@ namespace ArisStudio.Sound
             CancelBgmCommandFade(restoreFadeScale: false);
             CancelEndingBgmFade();
             CancelL2dBgmState();
-            StopAmbienceImmediate();
+            ResetAmbiencePlaybackForReplay();
             bgmDuckEnabled = false;
+            bgmDuckFactor = 0.55f;
+            bgmDuckReleaseSpan = 0.45f;
             bgmDuckCurrentScale = 1f;
             bgm?.SetDuckScale(1f);
             OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor, immediateReset: true);
+            bgmManualLoopOverrides.Clear();
+            bgmLoopPoints.Clear();
+            foreach (var kv in bgmList)
+            {
+                if (kv.Value != null && !customBgmFiles.ContainsKey(kv.Value))
+                {
+                    bgmRequestedNames.TryGetValue(kv.Key, out var reqName);
+                    ApplyOfficialBgmLoopIfApplicable(kv.Key, reqName, kv.Value);
+                }
+            }
             bgm?.ReleaseClips();
             bgm?.RestoreBaselineVolume();
             se?.ResetState();
             voice?.ResetState();
+        }
+
+        private void ResetAmbiencePlaybackForReplay()
+        {
+            ambienceRequestVersion++;
+            ambienceVolVersion++;
+
+            if (ambienceFadeCoroutine != null)
+            {
+                StopCoroutine(ambienceFadeCoroutine);
+                ambienceFadeCoroutine = null;
+            }
+
+            if (ambienceVolCoroutine != null)
+            {
+                StopCoroutine(ambienceVolCoroutine);
+                ambienceVolCoroutine = null;
+            }
+
+            if (ambienceLoadCoroutine != null)
+            {
+                CancelActiveAmbienceLoad();
+                StopCoroutine(ambienceLoadCoroutine);
+                ambienceLoadCoroutine = null;
+            }
+
+            StopAmbienceImmediate();
+            ambienceVolume = 1f;
+            ambienceClipVolume = 1f;
+            ambienceFadeScale = 1f;
+            ambienceActiveSlot = 0;
         }
 
         public void SyncOfflineExportVolumes()
@@ -1655,11 +1758,11 @@ namespace ArisStudio.Sound
             CancelBgmCommandFade(restoreFadeScale: false);
             CancelEndingBgmFade();
             CancelL2dBgmState();
+            ResetAmbiencePlaybackForReplay();
             bgm?.Stop();
             se?.Stop();
             StopVoice();
             pendingUiSounds.Clear();
-            activeDynamicAudioLoads = 0;
             l2dSfxSessionVersion++;
             StopAllFxAudio();
         }
@@ -1743,7 +1846,7 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 if (version != bgmCommandFadeVersion || bgm == null) yield break;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 bgm.SetFadeScale(Mathf.Lerp(startScale, 0f, t));
                 yield return null;
@@ -2069,7 +2172,7 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 if (version != endingBgmFadeVersion || bgm == null) yield break;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 bgm.SetFadeScale(Mathf.Lerp(startScale, 0f, t));
                 yield return null;
@@ -2085,9 +2188,9 @@ namespace ArisStudio.Sound
 
         private float GetBgmSliderVolume()
         {
-            if (bgm != null && bgm.vSlider != null)
+            if (bgm != null)
             {
-                return Mathf.Clamp01(bgm.vSlider.value / 10f);
+                return Mathf.Clamp01(bgm.UserBaselineVolume);
             }
 
             return 0.3f;
@@ -2125,6 +2228,7 @@ namespace ArisStudio.Sound
             hasL2dBgmBaselineVolume = true;
 
             l2dBgmRequestVersion++;
+            CancelActiveL2dBgmLoad();
             if (l2dBgmCoroutine != null)
             {
                 StopCoroutine(l2dBgmCoroutine);
@@ -2150,6 +2254,7 @@ namespace ArisStudio.Sound
 
             var wasTransitioning = l2dBgmCoroutine != null;
             l2dBgmRequestVersion++;
+            CancelActiveL2dBgmLoad();
             if (l2dBgmCoroutine != null)
             {
                 StopCoroutine(l2dBgmCoroutine);
@@ -2218,6 +2323,7 @@ namespace ArisStudio.Sound
         {
             var wasFading = l2dBgmCoroutine != null;
             l2dBgmRequestVersion++;
+            CancelActiveL2dBgmLoad();
             if (l2dBgmCoroutine != null)
             {
                 StopCoroutine(l2dBgmCoroutine);
@@ -2254,46 +2360,64 @@ namespace ArisStudio.Sound
                 }
 
                 var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeBgm);
-                using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(fileName)))
+                var loadToken = BeginDynamicAudioLoad();
+                activeL2dBgmLoadToken = loadToken;
+                try
                 {
-                    yield return www.SendWebRequest();
-                    if (www.result != UnityWebRequest.Result.Success)
+                    using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(fileName)))
                     {
-                        if (version == l2dBgmRequestVersion && RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion))
+                        activeL2dBgmRequest = www;
+                        try
                         {
-                            debugConsole?.PrintLog($"<color=red>Failed to load L2D BGM: {fileName} ({www.error})</color>");
+                            yield return www.SendWebRequest();
+                        }
+                        finally
+                        {
+                            if (ReferenceEquals(activeL2dBgmRequest, www)) activeL2dBgmRequest = null;
+                        }
+                        if (www.result != UnityWebRequest.Result.Success)
+                        {
+                            if (version == l2dBgmRequestVersion && RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion))
+                            {
+                                debugConsole?.PrintLog($"<color=red>Failed to load L2D BGM: {fileName} ({www.error})</color>");
+                                l2dBgmCoroutine = null;
+                                hasL2dBgmBaselineVolume = false;
+                            }
+                            yield break;
+                        }
+
+                        clip = DownloadHandlerAudioClip.GetContent(www);
+                        if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion) ||
+                            version != l2dBgmRequestVersion)
+                        {
+                            RuntimeAssetRegistry.DestroyUnityObject(clip);
+                            yield break;
+                        }
+
+                        if (clip == null)
+                        {
+                            debugConsole?.PrintLog($"<color=red>Failed to decode L2D BGM: {fileName}</color>");
                             l2dBgmCoroutine = null;
                             hasL2dBgmBaselineVolume = false;
+                            yield break;
                         }
-                        yield break;
-                    }
 
-                    clip = DownloadHandlerAudioClip.GetContent(www);
-                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion) ||
-                        version != l2dBgmRequestVersion)
-                    {
-                        RuntimeAssetRegistry.DestroyUnityObject(clip);
-                        yield break;
-                    }
+                        if (bgmList.TryGetValue(bgmIdOrFile, out var existingClip) &&
+                            existingClip != null &&
+                            !ReferenceEquals(existingClip, clip))
+                        {
+                            DetachClipFromSources(existingClip);
+                        }
 
-                    if (clip == null)
-                    {
-                        debugConsole?.PrintLog($"<color=red>Failed to decode L2D BGM: {fileName}</color>");
-                        l2dBgmCoroutine = null;
-                        hasL2dBgmBaselineVolume = false;
-                        yield break;
+                        RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeBgm, bgmIdOrFile, clip);
+                        bgmList[bgmIdOrFile] = clip;
+                        RegisterBgmLoop(bgmIdOrFile, fileName, fileName, clip);
                     }
-
-                    if (bgmList.TryGetValue(bgmIdOrFile, out var existingClip) &&
-                        existingClip != null &&
-                        !ReferenceEquals(existingClip, clip))
-                    {
-                        DetachClipFromSources(existingClip);
-                    }
-
-                    RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeBgm, bgmIdOrFile, clip);
-                    bgmList[bgmIdOrFile] = clip;
-                    RegisterBgmLoop(bgmIdOrFile, fileName, fileName, clip);
+                }
+                finally
+                {
+                    if (ReferenceEquals(activeL2dBgmLoadToken, loadToken)) activeL2dBgmLoadToken = null;
+                    EndDynamicAudioLoad(loadToken);
                 }
             }
 
@@ -2427,7 +2551,7 @@ namespace ArisStudio.Sound
             while (elapsed < duration)
             {
                 if (version != l2dBgmRequestVersion) yield break;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 bgm.SetVolume(Mathf.Lerp(startVol, targetVol, t));
                 yield return null;
@@ -2612,9 +2736,91 @@ namespace ArisStudio.Sound
             }
         }
 
+        private static readonly HashSet<object> globalActiveDynamicAudioLoads = new HashSet<object>();
+        private readonly HashSet<object> activeDynamicAudioLoads = new HashSet<object>();
+        private object activeL2dVoiceLoadToken;
+        private UnityWebRequest activeL2dVoiceRequest;
+        private object activeL2dBgmLoadToken;
+        private UnityWebRequest activeL2dBgmRequest;
+        private object activeAmbienceLoadToken;
+        private UnityWebRequest activeAmbienceRequest;
+
+        internal static object BeginGlobalDynamicAudioLoad()
+        {
+            var token = new object();
+            globalActiveDynamicAudioLoads.Add(token);
+            return token;
+        }
+
+        internal static void EndGlobalDynamicAudioLoad(object token)
+        {
+            if (token != null) globalActiveDynamicAudioLoads.Remove(token);
+        }
+
+        private object BeginDynamicAudioLoad()
+        {
+            var token = new object();
+            activeDynamicAudioLoads.Add(token);
+            return token;
+        }
+
+        private void EndDynamicAudioLoad(object token)
+        {
+            if (token != null) activeDynamicAudioLoads.Remove(token);
+        }
+
+        private static void AbortAndDisposeRequest(ref UnityWebRequest req)
+        {
+            var current = req;
+            req = null;
+            if (current == null) return;
+            try { current.Abort(); } catch { }
+            try { current.Dispose(); } catch { }
+        }
+
+        private void CancelActiveL2dBgmLoad()
+        {
+            if (activeL2dBgmLoadToken != null)
+            {
+                EndDynamicAudioLoad(activeL2dBgmLoadToken);
+                activeL2dBgmLoadToken = null;
+            }
+            AbortAndDisposeRequest(ref activeL2dBgmRequest);
+        }
+
+        private void CancelActiveAmbienceLoad()
+        {
+            if (activeAmbienceLoadToken != null)
+            {
+                EndDynamicAudioLoad(activeAmbienceLoadToken);
+                activeAmbienceLoadToken = null;
+            }
+            AbortAndDisposeRequest(ref activeAmbienceRequest);
+        }
+
+        private void ClearAllDynamicAudioLoads()
+        {
+            CancelActiveL2dBgmLoad();
+            CancelActiveAmbienceLoad();
+            if (activeL2dVoiceLoadToken != null)
+            {
+                EndDynamicAudioLoad(activeL2dVoiceLoadToken);
+                activeL2dVoiceLoadToken = null;
+            }
+            AbortAndDisposeRequest(ref activeL2dVoiceRequest);
+            activeDynamicAudioLoads.Clear();
+            globalActiveDynamicAudioLoads.Clear();
+        }
+
         private void CancelL2dVoiceState()
         {
             l2dVoiceRequestVersion++;
+            if (activeL2dVoiceLoadToken != null)
+            {
+                EndDynamicAudioLoad(activeL2dVoiceLoadToken);
+                activeL2dVoiceLoadToken = null;
+            }
+            AbortAndDisposeRequest(ref activeL2dVoiceRequest);
             if (l2dVoiceCoroutine != null)
             {
                 StopCoroutine(l2dVoiceCoroutine);
@@ -2622,8 +2828,8 @@ namespace ArisStudio.Sound
             }
         }
 
-        private int activeDynamicAudioLoads;
-        public bool HasPendingExportAudioLoads => activeDynamicAudioLoads > 0;
+        public bool HasPendingExportAudioLoads =>
+            activeDynamicAudioLoads.Count > 0 || globalActiveDynamicAudioLoads.Count > 0;
 
         public IEnumerator PreloadExportUiAudioRoutine()
         {
@@ -2686,12 +2892,21 @@ namespace ArisStudio.Sound
                     }
 
                     var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeVoice);
-                    activeDynamicAudioLoads++;
+                    var loadToken = BeginDynamicAudioLoad();
+                    activeL2dVoiceLoadToken = loadToken;
                     try
                     {
                         using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                         {
-                            yield return www.SendWebRequest();
+                            activeL2dVoiceRequest = www;
+                            try
+                            {
+                                yield return www.SendWebRequest();
+                            }
+                            finally
+                            {
+                                if (ReferenceEquals(activeL2dVoiceRequest, www)) activeL2dVoiceRequest = null;
+                            }
                             if (www.result != UnityWebRequest.Result.Success)
                             {
                                 if (version == l2dVoiceRequestVersion &&
@@ -2734,7 +2949,8 @@ namespace ArisStudio.Sound
                     }
                     finally
                     {
-                        activeDynamicAudioLoads = Math.Max(0, activeDynamicAudioLoads - 1);
+                        if (ReferenceEquals(activeL2dVoiceLoadToken, loadToken)) activeL2dVoiceLoadToken = null;
+                        EndDynamicAudioLoad(loadToken);
                     }
                 }
 
@@ -2761,7 +2977,7 @@ namespace ArisStudio.Sound
                     while (elapsed < gapSeconds)
                     {
                         if (version != l2dVoiceRequestVersion) yield break;
-                        elapsed += Time.deltaTime;
+                        elapsed += VideoExportController.ScenarioScaledDelta;
                         yield return null;
                     }
                 }
@@ -2844,19 +3060,27 @@ namespace ArisStudio.Sound
         private IEnumerator LoadUiSound(string uri, int sessionVersion)
         {
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeUi);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.WAV))
+            var loadToken = BeginDynamicAudioLoad();
+            try
             {
-                yield return www.SendWebRequest();
-                if (sessionVersion != l2dSfxSessionVersion) yield break;
-                var requests = pendingUiSounds.ToArray();
-                pendingUiSounds.Clear();
-                if (www.result != UnityWebRequest.Result.Success ||
-                    !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeUi, scopeVersion)) yield break;
-                uiClickClip = DownloadHandlerAudioClip.GetContent(www);
-                if (uiClickClip == null) yield break;
-                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeUi, UiClickSfxFileName, uiClickClip);
-                foreach (var request in requests)
-                    se?.PlayOneShotWithParams(UiClickSfxFileName, uiClickClip, request.volume, request.pitch);
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.WAV))
+                {
+                    yield return www.SendWebRequest();
+                    if (sessionVersion != l2dSfxSessionVersion) yield break;
+                    var requests = pendingUiSounds.ToArray();
+                    pendingUiSounds.Clear();
+                    if (www.result != UnityWebRequest.Result.Success ||
+                        !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeUi, scopeVersion)) yield break;
+                    uiClickClip = DownloadHandlerAudioClip.GetContent(www);
+                    if (uiClickClip == null) yield break;
+                    RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeUi, UiClickSfxFileName, uiClickClip);
+                    foreach (var request in requests)
+                        se?.PlayOneShotWithParams(UiClickSfxFileName, uiClickClip, request.volume, request.pitch);
+                }
+            }
+            finally
+            {
+                EndDynamicAudioLoad(loadToken);
             }
         }
 
@@ -2908,7 +3132,7 @@ namespace ArisStudio.Sound
             }
 
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeSe);
-            activeDynamicAudioLoads++;
+            var loadToken = BeginDynamicAudioLoad();
             try
             {
                 using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
@@ -2956,7 +3180,7 @@ namespace ArisStudio.Sound
             }
             finally
             {
-                activeDynamicAudioLoads = Math.Max(0, activeDynamicAudioLoads - 1);
+                EndDynamicAudioLoad(loadToken);
             }
         }
 
@@ -3213,29 +3437,37 @@ namespace ArisStudio.Sound
         private IEnumerator LoadFxAudioCoroutine(string resolvedName, string uri, int sessionVersion)
         {
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeFx);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(uri, SelectAudioType(resolvedName)))
+            var loadToken = BeginDynamicAudioLoad();
+            try
             {
-                yield return www.SendWebRequest();
-                if (sessionVersion != fxAudioSessionVersion || !pendingFxLoads.TryGetValue(uri, out var listeners))
-                    yield break;
-                pendingFxLoads.Remove(uri);
-
-                AudioClip clip = null;
-                if (www.result == UnityWebRequest.Result.Success &&
-                    RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeFx, scopeVersion))
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(uri, SelectAudioType(resolvedName)))
                 {
-                    var stem = Path.GetFileNameWithoutExtension(resolvedName);
-                    if (!fxClipCache.TryGetValue(stem, out clip) || clip == null)
+                    yield return www.SendWebRequest();
+                    if (sessionVersion != fxAudioSessionVersion || !pendingFxLoads.TryGetValue(uri, out var listeners))
+                        yield break;
+                    pendingFxLoads.Remove(uri);
+
+                    AudioClip clip = null;
+                    if (www.result == UnityWebRequest.Result.Success &&
+                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeFx, scopeVersion))
                     {
-                        clip = DownloadHandlerAudioClip.GetContent(www);
-                        if (clip != null)
+                        var stem = Path.GetFileNameWithoutExtension(resolvedName);
+                        if (!fxClipCache.TryGetValue(stem, out clip) || clip == null)
                         {
-                            RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeFx, stem, clip);
-                            fxClipCache[stem] = clip;
+                            clip = DownloadHandlerAudioClip.GetContent(www);
+                            if (clip != null)
+                            {
+                                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeFx, stem, clip);
+                                fxClipCache[stem] = clip;
+                            }
                         }
                     }
+                    foreach (var complete in listeners) complete(clip);
                 }
-                foreach (var complete in listeners) complete(clip);
+            }
+            finally
+            {
+                EndDynamicAudioLoad(loadToken);
             }
         }
 
@@ -3306,6 +3538,7 @@ namespace ArisStudio.Sound
 
             if (ambienceLoadCoroutine != null)
             {
+                CancelActiveAmbienceLoad();
                 StopCoroutine(ambienceLoadCoroutine);
                 ambienceLoadCoroutine = null;
             }
@@ -3437,6 +3670,7 @@ namespace ArisStudio.Sound
             var version = ambienceRequestVersion;
             if (ambienceLoadCoroutine != null)
             {
+                CancelActiveAmbienceLoad();
                 StopCoroutine(ambienceLoadCoroutine);
                 ambienceLoadCoroutine = null;
             }
@@ -3470,6 +3704,7 @@ namespace ArisStudio.Sound
 
             if (ambienceLoadCoroutine != null)
             {
+                CancelActiveAmbienceLoad();
                 StopCoroutine(ambienceLoadCoroutine);
                 ambienceLoadCoroutine = null;
             }
@@ -3655,7 +3890,7 @@ namespace ArisStudio.Sound
                 return;
             }
 
-            ambienceFadeOutElapsed += Time.deltaTime;
+            ambienceFadeOutElapsed += VideoExportController.ScenarioScaledDelta;
             var t = ambienceFadeOutDuration > 0f ? Mathf.Clamp01(ambienceFadeOutElapsed / ambienceFadeOutDuration) : 1f;
             fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));
             if (t >= 1f)
@@ -3696,7 +3931,7 @@ namespace ArisStudio.Sound
                     yield return null;
                     continue;
                 }
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 ambienceFadeScale = Mathf.Clamp01(elapsed / duration);
                 ApplyAmbienceVolumes();
                 yield return null;
@@ -3719,7 +3954,7 @@ namespace ArisStudio.Sound
                     yield return null;
                     continue;
                 }
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ambienceFadeScale = Mathf.Lerp(startScale, 0f, t);
                 ApplyAmbienceVolumes();
@@ -3742,7 +3977,7 @@ namespace ArisStudio.Sound
                     yield return null;
                     continue;
                 }
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ambienceVolume = Mathf.Lerp(startVol, targetVol, t);
                 ApplyAmbienceVolumes();
@@ -3793,46 +4028,68 @@ namespace ArisStudio.Sound
             }
 
             var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeAmb);
-            using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
+            var isPlaybackLoad = onLoaded != null;
+            var loadToken = isPlaybackLoad ? BeginDynamicAudioLoad() : null;
+            if (isPlaybackLoad) activeAmbienceLoadToken = loadToken;
+            try
             {
-                yield return www.SendWebRequest();
-                if (www.result != UnityWebRequest.Result.Success)
+                using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                 {
-                    if (sessionVersion == ambienceSessionVersion &&
-                        RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion))
+                    if (isPlaybackLoad) activeAmbienceRequest = www;
+                    try
                     {
-                        debugConsole?.PrintLog($"<color=red>Failed to load Ambience: {resolvedName} ({www.error})</color>");
-                        onLoaded?.Invoke(null);
+                        yield return www.SendWebRequest();
                     }
-                    yield break;
-                }
+                    finally
+                    {
+                        if (isPlaybackLoad && ReferenceEquals(activeAmbienceRequest, www)) activeAmbienceRequest = null;
+                    }
+                    if (www.result != UnityWebRequest.Result.Success)
+                    {
+                        if (sessionVersion == ambienceSessionVersion &&
+                            RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion))
+                        {
+                            debugConsole?.PrintLog($"<color=red>Failed to load Ambience: {resolvedName} ({www.error})</color>");
+                            onLoaded?.Invoke(null);
+                        }
+                        yield break;
+                    }
 
-                var clip = DownloadHandlerAudioClip.GetContent(www);
-                if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion) ||
-                    sessionVersion != ambienceSessionVersion)
+                    var clip = DownloadHandlerAudioClip.GetContent(www);
+                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion) ||
+                        sessionVersion != ambienceSessionVersion)
+                    {
+                        RuntimeAssetRegistry.DestroyUnityObject(clip);
+                        yield break;
+                    }
+
+                    if (clip == null)
+                    {
+                        debugConsole?.PrintLog($"<color=red>Failed to decode Ambience: {resolvedName}</color>");
+                        onLoaded?.Invoke(null);
+                        yield break;
+                    }
+
+                    if (ambienceList.TryGetValue(nameId, out var existingClip) &&
+                        existingClip != null &&
+                        !ReferenceEquals(existingClip, clip))
+                    {
+                        DetachClipFromSources(existingClip);
+                    }
+
+                    RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeAmb, nameId, clip);
+                    ambienceList[nameId] = clip;
+                    debugConsole?.PrintLog($"Load Ambience: <color=lime>{resolvedName}</color>");
+                    onLoaded?.Invoke(clip);
+                }
+            }
+            finally
+            {
+                if (isPlaybackLoad)
                 {
-                    RuntimeAssetRegistry.DestroyUnityObject(clip);
-                    yield break;
+                    if (ReferenceEquals(activeAmbienceLoadToken, loadToken)) activeAmbienceLoadToken = null;
+                    EndDynamicAudioLoad(loadToken);
                 }
-
-                if (clip == null)
-                {
-                    debugConsole?.PrintLog($"<color=red>Failed to decode Ambience: {resolvedName}</color>");
-                    onLoaded?.Invoke(null);
-                    yield break;
-                }
-
-                if (ambienceList.TryGetValue(nameId, out var existingClip) &&
-                    existingClip != null &&
-                    !ReferenceEquals(existingClip, clip))
-                {
-                    DetachClipFromSources(existingClip);
-                }
-
-                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeAmb, nameId, clip);
-                ambienceList[nameId] = clip;
-                debugConsole?.PrintLog($"Load Ambience: <color=lime>{resolvedName}</color>");
-                onLoaded?.Invoke(clip);
             }
         }
 

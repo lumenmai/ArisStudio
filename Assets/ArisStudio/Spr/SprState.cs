@@ -62,6 +62,7 @@ namespace ArisStudio.Spr
         private bool isWhiteSilhouette;
         private bool isGlitch;
         private bool initialIsComm;
+        private string initialSkinName;
         private float currentHighlight = 1f;
         private int colorFilterMode;
         private float colorFilterAmount;
@@ -318,6 +319,9 @@ namespace ArisStudio.Spr
             IsComm = firstPage != null && (firstPage.name.StartsWith("Comm", StringComparison.OrdinalIgnoreCase) ||
                      (firstPage.shader != null && firstPage.shader.name == "Comm"));
             initialIsComm = IsComm;
+            initialSkinName = sa != null && sa.Skeleton != null && sa.Skeleton.Skin != null
+                ? sa.Skeleton.Skin.Name
+                : null;
             isSpr = true;
             isSilhouette = false;
             isWhiteSilhouette = false;
@@ -879,6 +883,26 @@ namespace ArisStudio.Spr
             IsComm = initialIsComm;
             if (isSpr)
             {
+                if (sa != null)
+                {
+                    sa.AnimationState?.ClearTrack(1);
+                    sa.AnimationState?.ClearTrack(EyeBlinkTrackIndex);
+                    if (sa.Skeleton != null)
+                    {
+                        if (!string.IsNullOrEmpty(initialSkinName) &&
+                            sa.Skeleton.Data != null &&
+                            sa.Skeleton.Data.FindSkin(initialSkinName) != null)
+                        {
+                            sa.Skeleton.SetSkin(initialSkinName);
+                        }
+                        else if (sa.Skeleton.Data != null && sa.Skeleton.Data.DefaultSkin != null)
+                        {
+                            sa.Skeleton.SetSkin(sa.Skeleton.Data.DefaultSkin);
+                        }
+                        sa.Skeleton.SetSlotsToSetupPose();
+                    }
+                }
+                InitializeDefaultBlink();
                 ApplyActiveSlotMaterials();
                 ApplyColorFilterToMaterials(defaultSlotMaterials);
                 ApplyColorFilterToMaterials(commSlotMaterials);
@@ -887,6 +911,8 @@ namespace ArisStudio.Spr
             }
             else if (cs != null)
             {
+                cs.SetColorFilter("none", 0f);
+                cs.ResetInitialSprite();
                 cs.SetGlitch(false);
                 cs.SetSilhouette(false);
                 cs.SetWhiteSilhouette(false);

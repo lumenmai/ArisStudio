@@ -441,6 +441,17 @@ namespace ArisStudio.Sound
             ApplyVolumes();
         }
 
+        public void ResetToDefaultVolume(float defaultVolume)
+        {
+            EnsureInitialized();
+            down = false;
+            globalVolume = Mathf.Clamp01(defaultVolume);
+            userBaselineVolume = globalVolume;
+            if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(globalVolume * 10f));
+            if (vText != null) vText.text = $"{globalVolume:F1} v";
+            ApplyVolumes();
+        }
+
         public void SetChannelVolume(string id, float v)
         {
             EnsureInitialized();

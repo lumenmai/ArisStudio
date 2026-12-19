@@ -444,7 +444,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = EvaluateEase(elapsed / duration, easeMode);
                 currentZoom = Mathf.LerpUnclamped(startZoom, targetZoom, t);
                 needsIdentitySync = true;
@@ -463,7 +463,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = EvaluateEase(elapsed / duration, easeMode);
                 currentOffset = Vector2.LerpUnclamped(startOffset, targetOffset, t);
                 needsIdentitySync = true;
@@ -482,7 +482,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var progress = Mathf.Clamp01(elapsed / duration);
                 var offsetX = worldAmplitude * curve.Evaluate(progress);
                 shakeOffset = new Vector2(offsetX, 0f);
@@ -504,7 +504,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var progress = Mathf.Clamp01(elapsed / duration);
                 var damping = 1f - progress;
                 var nx = Mathf.PerlinNoise(seedX + elapsed * frequency, 0.5f) * 2f - 1f;
@@ -527,7 +527,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = EvaluateEase(elapsed / duration, easeMode);
                 currentZoom = Mathf.LerpUnclamped(startZoom, 1f, t);
                 currentOffset = Vector2.LerpUnclamped(startOffset, Vector2.zero, t);

@@ -1025,7 +1025,8 @@ namespace ArisStudio.ScreenEffect
         public static float CurrentViewportScale()
         {
             var cam = Camera.main;
-            var orthoSize = cam != null && cam.orthographic ? cam.orthographicSize : 10f;
+            var aspect = cam != null && cam.aspect > 0.001f ? cam.aspect : (16f / 9f);
+            var orthoSize = ArisStudio.Spr.OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
             return (orthoSize * 2f) / ReferenceViewportHeight;
         }
 
@@ -1858,7 +1859,8 @@ namespace ArisStudio.ScreenEffect
         {
             var reoriented = new List<Renderer>();
             var cam = Camera.main;
-            var localWorldScale = (cam != null && cam.orthographic) ? cam.orthographicSize : 10f;
+            var aspect = cam != null && cam.aspect > 0.001f ? cam.aspect : (16f / 9f);
+            var localWorldScale = ArisStudio.Spr.OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
             var systems = instance.GetComponentsInChildren<ParticleSystem>(true);
             foreach (var ps in systems)
             {

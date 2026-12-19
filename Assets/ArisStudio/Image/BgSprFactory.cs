@@ -255,6 +255,8 @@ namespace ArisStudio.Image
             public bool isSpineBg;
             public string assetKey;
             public string boundBgm;
+            public string initialBoundBgm;
+            public string initialSkinName;
             public L2dTimelineData timelineData;
             public bool allowSpineVoiceEvents;
             public int? activeVoicePartFilter;
@@ -401,8 +403,40 @@ namespace ArisStudio.Image
             return !string.IsNullOrEmpty(id) && bgSprList.TryGetValue(id, out var entry) && entry != null && entry.gameObject != null;
         }
 
+        public void InvalidateLoadedBgSpr(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (bgSprList.TryGetValue(id, out var entry))
+            {
+                bgSprList.Remove(id);
+                if (string.Equals(activeL2dId, id, StringComparison.Ordinal))
+                {
+                    activeL2dId = null;
+                }
+                if (entry != null)
+                {
+                    entry.animVersion++;
+                    entry.allowSpineVoiceEvents = false;
+                    entry.activeVoicePartFilter = null;
+                    entry.timelinePlaying = false;
+                    StopPatMotion(entry);
+                    StopEntryCoroutines(entry);
+                    UnbindEntrySpineEvents(entry);
+                    RuntimeAssetRegistry.Shared.ReleaseKey(BgSprAssetScope, id);
+                    if (entry.assetHandle == null)
+                    {
+                        DestroyUnmanagedEntryObjects(entry);
+                    }
+                    return;
+                }
+            }
+            RuntimeAssetRegistry.Shared.ReleaseKey(BgSprAssetScope, id);
+        }
+
         public void HideAllForHotPreview()
         {
+            autoBgmEnabled = true;
+            autoVoiceEnabled = true;
             foreach (var kv in bgSprList)
             {
                 var entry = kv.Value;
@@ -414,8 +448,25 @@ namespace ArisStudio.Image
                 entry.timelinePlaying = false;
                 entry.userOffset = Vector2.zero;
                 entry.userScale = 1f;
+                entry.boundBgm = entry.initialBoundBgm;
+                entry.boundVoices.Clear();
                 StopPatMotion(entry);
                 StopEntryCoroutines(entry);
+
+                var skeleton = entry.skeletonAnimation != null ? entry.skeletonAnimation.Skeleton : null;
+                if (skeleton != null)
+                {
+                    if (!string.IsNullOrEmpty(entry.initialSkinName) && skeleton.Data.FindSkin(entry.initialSkinName) != null)
+                    {
+                        skeleton.SetSkin(entry.initialSkinName);
+                    }
+                    else
+                    {
+                        var defaultSkin = skeleton.Data.DefaultSkin ?? skeleton.Data.FindSkin("default");
+                        if (defaultSkin != null) skeleton.SetSkin(defaultSkin);
+                    }
+                    skeleton.SetSlotsToSetupPose();
+                }
 
                 if (entry.gameObject != null)
                 {
@@ -1312,7 +1363,7 @@ namespace ArisStudio.Image
 
             if (bgSprList.Count == 0) return;
 
-            var dt = Time.deltaTime;
+            var dt = VideoExportController.ScenarioScaledDelta;
             if (dt <= 0f) return;
 
             foreach (var kv in bgSprList)
@@ -2001,6 +2052,8 @@ namespace ArisStudio.Image
                 hasExplicitLoadAnim = hasExplicitLoadAnim,
                 assetKey = assetKey,
                 boundBgm = boundBgm,
+                initialBoundBgm = boundBgm,
+                initialSkinName = skeletonAnimation.Skeleton?.Skin?.Name,
                 timelineData = loadedTimeline
             };
 
@@ -2351,6 +2404,8 @@ namespace ArisStudio.Image
                 isSpineBg = true,
                 assetKey = assetKey,
                 boundBgm = null,
+                initialBoundBgm = null,
+                initialSkinName = skeletonAnimation.Skeleton?.Skin?.Name,
                 timelineData = null,
                 allowSpineVoiceEvents = false
             };
@@ -2652,6 +2707,7 @@ namespace ArisStudio.Image
                 return;
             }
 
+            HideActiveAllL2d();
             HideActiveSpineBgsExcept(id);
 
             var wasActive = entry.gameObject.activeSelf;
@@ -3080,11 +3136,35 @@ namespace ArisStudio.Image
         private void HandleStart(string[] tokens)
         {
             if (tokens.Length < 3) return;
-            if (!TryGetEntry(tokens[2], out var entry)) return;
+            var id = tokens[2];
+            if (!TryGetEntry(id, out var entry)) return;
 
             if (!entry.isSpineBg)
             {
-                activeL2dId = tokens[2];
+                activeL2dId = id;
+                HideActiveSpineBgsExcept(null);
+            }
+            else
+            {
+                HideActiveAllL2d();
+            }
+
+            foreach (var kv in bgSprList)
+            {
+                if (kv.Key != id && kv.Value != null && kv.Value.isSpineBg == entry.isSpineBg)
+                {
+                    kv.Value.animVersion++;
+                    kv.Value.allowSpineVoiceEvents = false;
+                    kv.Value.activeVoicePartFilter = null;
+                    kv.Value.timelinePlaying = false;
+                    StopEntryCoroutines(kv.Value);
+                    if (kv.Value.gameObject != null)
+                    {
+                        kv.Value.gameObject.SetActive(false);
+                    }
+                    SetBgLayerActive(kv.Value, false);
+                    SetAllSceneLayersActive(kv.Value, false);
+                }
             }
 
             var hideUi = false;
@@ -5209,7 +5289,7 @@ namespace ArisStudio.Image
             while (entry.animVersion == myVersion && tr != null && !tr.IsComplete && elapsed < maxWait)
             {
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
             }
 
             if (entry.animVersion != myVersion)
@@ -5524,7 +5604,7 @@ namespace ArisStudio.Image
                 }
 
                 yield return null;
-                t += Time.deltaTime;
+                t += VideoExportController.ScenarioScaledDelta;
             }
 
             if (entry.animVersion != myVersion)
@@ -6042,7 +6122,7 @@ namespace ArisStudio.Image
             while (elapsed < duration)
             {
                 if (tr == null) yield break;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 var nextPos = Vector3.LerpUnclamped(startPos, targetPos, t);
                 ApplyEntryPosition(entry, nextPos);
@@ -6065,7 +6145,7 @@ namespace ArisStudio.Image
             while (elapsed < duration)
             {
                 if (tr == null) yield break;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 var nextScale = Vector3.LerpUnclamped(startScale, targetScale, t);
                 ApplyEntryScale(entry, nextScale);

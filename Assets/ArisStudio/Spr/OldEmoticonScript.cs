@@ -151,6 +151,9 @@ namespace ArisStudio.Spr
         private AudioSource overrideAudioSource;
         private int audioVersion;
         private float activeAudioVolScale = 1f;
+        private Coroutine audioCoroutine;
+        private object activeOggLoadToken;
+        private UnityWebRequest activeOggRequest;
 
         private EmoPlayback activePlayback;
         private readonly Dictionary<string, EmoPlayback> runtimeRoots =
@@ -170,7 +173,7 @@ namespace ArisStudio.Spr
             }
 
             var clip = GetEmoticon(alias.ClipKey) ?? ProceduralScenarioAnimation.Emoticon(alias.ClipKey);
-            StartCoroutine(PlayEmotionAudio(alias.ClipKey, alias.AudioResourceName, GetEmotionVolumeScale(alias.ClipKey)));
+            audioCoroutine = StartCoroutine(PlayEmotionAudio(alias.ClipKey, alias.AudioResourceName, GetEmotionVolumeScale(alias.ClipKey)));
             if (clip == null) return;
             var playback = EnsurePlayback(clip);
             if (playback == null) return;
@@ -298,7 +301,7 @@ namespace ArisStudio.Spr
 
             if (activePlayback != null)
             {
-                activePlayback.Tick(Time.deltaTime);
+                activePlayback.Tick(VideoExportController.ScenarioScaledDelta);
                 if (activePlayback.Finished)
                 {
                     FinishPlayback();
@@ -318,14 +321,41 @@ namespace ArisStudio.Spr
             playing = false;
         }
 
+        private void ReleaseActiveOggLoad()
+        {
+            if (activeOggLoadToken != null)
+            {
+                ArisStudio.Sound.SoundFactory.EndGlobalDynamicAudioLoad(activeOggLoadToken);
+                activeOggLoadToken = null;
+            }
+            if (activeOggRequest != null)
+            {
+                var req = activeOggRequest;
+                activeOggRequest = null;
+                try { req.Abort(); } catch { }
+                try { req.Dispose(); } catch { }
+            }
+        }
+
         private void OnDisable()
         {
             StopCurrentEmotion();
         }
 
+        private void OnDestroy()
+        {
+            ReleaseActiveOggLoad();
+        }
+
         private void StopCurrentEmotion()
         {
             audioVersion++;
+            ReleaseActiveOggLoad();
+            if (audioCoroutine != null)
+            {
+                StopCoroutine(audioCoroutine);
+                audioCoroutine = null;
+            }
             if (activePlayback != null)
             {
                 activePlayback.End();
@@ -475,16 +505,34 @@ namespace ArisStudio.Spr
 
                     var version = audioVersion;
                     var scope = RuntimeAssetRegistry.Shared.GetScopeVersion(SoundCacheScope);
-                    using var request = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.OGGVORBIS);
-                    yield return request.SendWebRequest();
-                    if (request.result == UnityWebRequest.Result.Success)
-                        clip = DownloadHandlerAudioClip.GetContent(request);
-                    if (version != audioVersion || !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(SoundCacheScope, scope))
+                    var loadToken = ArisStudio.Sound.SoundFactory.BeginGlobalDynamicAudioLoad();
+                    activeOggLoadToken = loadToken;
+                    try
                     {
-                        RuntimeAssetRegistry.DestroyUnityObject(clip);
-                        yield break;
+                        using var request = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.OGGVORBIS);
+                        activeOggRequest = request;
+                        try
+                        {
+                            yield return request.SendWebRequest();
+                        }
+                        finally
+                        {
+                            if (ReferenceEquals(activeOggRequest, request)) activeOggRequest = null;
+                        }
+                        if (request.result == UnityWebRequest.Result.Success)
+                            clip = DownloadHandlerAudioClip.GetContent(request);
+                        if (version != audioVersion || !RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(SoundCacheScope, scope))
+                        {
+                            RuntimeAssetRegistry.DestroyUnityObject(clip);
+                            yield break;
+                        }
+                        if (clip != null) break;
                     }
-                    if (clip != null) break;
+                    finally
+                    {
+                        if (ReferenceEquals(activeOggLoadToken, loadToken)) activeOggLoadToken = null;
+                        ArisStudio.Sound.SoundFactory.EndGlobalDynamicAudioLoad(loadToken);
+                    }
                 }
                 if (clip == null) yield break;
 

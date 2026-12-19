@@ -759,7 +759,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < rampTime)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = rampTime > 0f ? Mathf.Clamp01(elapsed / rampTime) : 1f;
                 wave = Mathf.Lerp(startVal, peakIntensity, t);
                 yield return null;
@@ -768,7 +768,7 @@ namespace ArisStudio.ScreenEffect
             elapsed = 0f;
             while (elapsed < fadeTime)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = fadeTime > 0f ? Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / fadeTime)) : 1f;
                 wave = Mathf.Lerp(peakIntensity, 0f, t);
                 yield return null;
@@ -813,7 +813,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < duration)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 setter(Mathf.LerpUnclamped(start, target, t));
                 yield return null;
@@ -832,7 +832,7 @@ namespace ArisStudio.ScreenEffect
 
             while (elapsed < rampTime)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = rampTime > 0f ? Mathf.Clamp01(elapsed / rampTime) : 1f;
                 flashColor = new Color(color.r, color.g, color.b, Mathf.Lerp(startAlpha, 1f, t));
                 yield return null;
@@ -841,7 +841,7 @@ namespace ArisStudio.ScreenEffect
             elapsed = 0f;
             while (elapsed < fadeTime)
             {
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = fadeTime > 0f ? Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / fadeTime)) : 1f;
                 flashColor = new Color(color.r, color.g, color.b, Mathf.Lerp(1f, 0f, t));
                 yield return null;

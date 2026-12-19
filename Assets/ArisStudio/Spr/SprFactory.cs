@@ -312,9 +312,18 @@ namespace ArisStudio.Spr
                 if (mask == 0)
                 {
                     if (target.slot != 0) mask = target.slot;
-                    else if (!bindings.TryGetValue(target.id, out mask) && !controllerTargets.TryGetValue(target.id, out mask) &&
-                             !target.entrance && firstSlots != null)
-                        firstSlots.TryGetValue(target.id, out mask); // An action may precede its first named declaration.
+                    else if (!bindings.TryGetValue(target.id, out mask))
+                    {
+                        if (target.entrance && autoLayoutEnabled)
+                        {
+                            mask = 0;
+                        }
+                        else if (!controllerTargets.TryGetValue(target.id, out mask) &&
+                                 !target.entrance && firstSlots != null)
+                        {
+                            firstSlots.TryGetValue(target.id, out mask); // An action may precede its first named declaration.
+                        }
+                    }
                     bindings[target.id] = mask;
                 }
                 // Free coordinates/auto-layout have no official controller. Keep each unbound
@@ -361,6 +370,8 @@ namespace ArisStudio.Spr
                 // Explicit free-coordinate entrance detaches any prior named slot (such as b1..b3).
                 controllerTargets.Remove(id);
             }
+            else if (!group && !hasExplicitSlotArg && autoLayoutEnabled)
+                target = 0;
             else if (!group && entry != null)
                 target = entry.Mask;
             else controllerTargets.TryGetValue(id, out target);
@@ -426,6 +437,33 @@ namespace ArisStudio.Spr
         public bool HasLoadedSpr(string id)
         {
             return !string.IsNullOrEmpty(id) && ssList.TryGetValue(id, out var go) && go != null;
+        }
+
+        public void InvalidateLoadedSpr(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            loading.Remove(id);
+            showList.Remove(id);
+            positionedSprites.Remove(id);
+            controllerTargets.Remove(id);
+            idToAssetName.Remove(id);
+            extraCharacterFolders.Remove(id);
+            if (ssList.TryGetValue(id, out var existingGo))
+            {
+                ssList.Remove(id);
+                RuntimeAssetRegistry.Shared.ReleaseKey(AssetRegistryScope, id);
+                if (existingGo != null)
+                {
+                    var root = existingGo.transform.parent != null && existingGo.transform.parent.gameObject != sprBaseGo
+                        ? existingGo.transform.parent.gameObject
+                        : existingGo;
+                    RuntimeAssetRegistry.DestroyUnityObject(root);
+                }
+            }
+            else
+            {
+                RuntimeAssetRegistry.Shared.ReleaseKey(AssetRegistryScope, id);
+            }
         }
 
         private ScenarioColorFilter? scenarioColorFilter;
@@ -1651,6 +1689,18 @@ namespace ArisStudio.Spr
         {
             showList.Remove(id);
             positionedSprites.Remove(id);
+            if (controllerTargets.TryGetValue(id, out var slot))
+            {
+                for (var i = 0; i < showList.Count; i++)
+                {
+                    var other = showList[i];
+                    if (other != id && controllerTargets.TryGetValue(other, out var otherSlot) && otherSlot == slot)
+                    {
+                        controllerTargets.Remove(id);
+                        break;
+                    }
+                }
+            }
         }
 
         private void SlideSpriteIn(string id, GameObject sprGo, bool fromRight, string[] l, PortraitEntry entry, bool group)
@@ -1661,6 +1711,7 @@ namespace ArisStudio.Spr
             sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
 
             var targetX = sprMove.GetX();
+            var hasExplicitPos = false;
             if (l.Length >= 4 &&
                 TryParseTargetX(l[3], true, out var parsedX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
             {
@@ -1668,10 +1719,21 @@ namespace ArisStudio.Spr
                 sprMove.ApplySlotTransform(slotY, slotScale);
                 ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
                 positionedSprites.Add(id);
+                hasExplicitPos = true;
+            }
+            else if (!group && autoLayoutEnabled)
+            {
+                controllerTargets.Remove(id);
+                sprMove.ApplySlotTransform(0f, 1f);
             }
 
             AddToShowList(id);
             ApplyPortraitQueue(id, sprGo, l, entry, group);
+            if (!group && !hasExplicitPos && autoLayoutEnabled)
+            {
+                ApplyLayout(autoLayoutSpeed);
+                targetX = sprMove.GetEffectiveX();
+            }
             SetSpriteVisibilityDirect(sprGo, true);
             sprMove.SlideInFromSide(fromRight, targetX);
         }
@@ -1685,6 +1747,7 @@ namespace ArisStudio.Spr
             {
                 SetSpriteVisibilityDirect(sprGo, false);
                 RemoveFromShowList(id);
+                if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
             });
         }
 
@@ -1725,6 +1788,7 @@ namespace ArisStudio.Spr
                 {
                     SetSpriteVisibilityDirect(sprGo, false);
                     RemoveFromShowList(id);
+                    if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                 }, restoreBaselineOnComplete: true);
             }
             else
@@ -2161,6 +2225,16 @@ namespace ArisStudio.Spr
                     {
                         sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
                         ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
+                        var slotMask = SlotMask(l[3]);
+                        if (slotMask != 0)
+                        {
+                            BindControllerTarget(id, slotMask);
+                        }
+                        else if (TryParseFloat(l[3], out _))
+                        {
+                            controllerTargets.Remove(id);
+                        }
+                        ApplyPortraitQueue(id, sprGo, l, entry, group);
                     }
                     break;
                 }

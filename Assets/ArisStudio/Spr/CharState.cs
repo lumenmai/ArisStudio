@@ -75,11 +75,14 @@ namespace ArisStudio.Spr
             }
         }
 
+        private Sprite initialSprite;
+
         public void Init(Dictionary<string, Sprite> charSpriteList, Material defMat = null, Material commMat = null)
         {
             sprState = GetComponent<SprState>();
             charState = charSpriteList;
             sd = GetComponent<SpriteRenderer>();
+            initialSprite = sd != null ? sd.sprite : null;
             defTemplateMaterial = defMat;
             commTemplateMaterial = commMat;
             defaultMaterialInstance = null;
@@ -415,6 +418,14 @@ namespace ArisStudio.Spr
             currentHighlight = Mathf.Clamp01(f);
             if (IsAnySilhouette || isComm) return;
             ApplyCurrentVisualState();
+        }
+
+        public void ResetInitialSprite()
+        {
+            if (sd != null && initialSprite != null)
+            {
+                sd.sprite = initialSprite;
+            }
         }
 
         public void SetState(string stateName)
