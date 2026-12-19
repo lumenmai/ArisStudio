@@ -71,6 +71,7 @@ namespace ArisStudio.Sound
         private static double bgmLoopEndFrame;
         private static float bgmLoopTransitionSec = 0.2f;
         private static float bgmLoopOffsetSec;
+        private static bool bgmLoopHasWrapped;
 
         // Outgoing loop "ring tail" voice: when the main BGM wraps back to the loop start, the
         // outgoing stream keeps playing here so its natural reverb / outro is never chopped.
@@ -198,6 +199,7 @@ namespace ArisStudio.Sound
             bgmLoopEndFrame = 0;
             bgmLoopTransitionSec = 0.2f;
             bgmLoopOffsetSec = 0f;
+            bgmLoopHasWrapped = false;
             bgmTargetGain = 0f;
             bgmLastGain = 0f;
             ResetLoopTail();
@@ -321,6 +323,7 @@ namespace ArisStudio.Sound
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
             bgmLoopEndFrame = 0;
+            bgmLoopHasWrapped = false;
             bgmFramePos = bgmClip != null
                 ? Math.Max(0.0, Math.Min(startSec * bgmClip.Frequency, Math.Max(0, bgmClip.Frames - 1)))
                 : 0.0;
@@ -393,6 +396,7 @@ namespace ArisStudio.Sound
             if (!isRecording) return;
             bgmPlaying = false;
             bgmFramePos = 0.0;
+            bgmLoopHasWrapped = false;
             bgmLastGain = 0f;
             fadeOutBgmClip = null;
             ResetLoopTail();
@@ -419,6 +423,7 @@ namespace ArisStudio.Sound
             bgmLoopEndFrame = Math.Min(endSec * bgmClip.Frequency, bgmClip.Frames);
             bgmLoopTransitionSec = float.IsFinite(transitionSec) ? Mathf.Max(0f, transitionSec) : 0.2f;
             bgmLoopOffsetSec = float.IsFinite(offsetSec) ? Mathf.Clamp(offsetSec, -0.5f, 0.5f) : 0f;
+            bgmLoopHasWrapped = false;
             ResetLoopTail();
             if (bgmFramePos >= bgmLoopEndFrame)
             {
@@ -433,6 +438,7 @@ namespace ArisStudio.Sound
             bgmHasLoopInterval = false;
             bgmLoopStartFrame = 0;
             bgmLoopEndFrame = 0;
+            bgmLoopHasWrapped = false;
             ResetLoopTail();
         }
 
@@ -1001,14 +1007,20 @@ namespace ArisStudio.Sound
                     else if (bgmHasLoopInterval && bgmLoopEndFrame > bgmLoopStartFrame)
                     {
                         var clampedOffset = Mathf.Clamp(bgmLoopOffsetSec, -0.5f, 0.5f);
-                        var wrapFrame = Math.Min((double)bgmClip.Frames, bgmLoopEndFrame - clampedOffset * bgmClip.Frequency);
-                        if (wrapFrame <= bgmLoopStartFrame) wrapFrame = Math.Min((double)bgmClip.Frames, bgmLoopEndFrame);
+                        var baseWrapFrame = Math.Min((double)bgmClip.Frames, bgmLoopEndFrame);
+                        // Match Bgm.cs ScheduleNextLoopSegment: offset nudges only the initial wrap
+                        // boundary so every subsequent cycle stays exactly (loopEnd - loopStart) without drift.
+                        var wrapFrame = bgmLoopHasWrapped
+                            ? baseWrapFrame
+                            : Math.Min((double)bgmClip.Frames, bgmLoopEndFrame - clampedOffset * bgmClip.Frequency);
+                        if (wrapFrame <= bgmLoopStartFrame) wrapFrame = baseWrapFrame;
                         if (bgmFramePos >= wrapFrame)
                         {
                             // Hand the outgoing stream to the ring-tail voice so its reverb / outro
                             // keeps sounding underneath the freshly restarted loop pass.
                             StartLoopTail(bgmClip, wrapFrame);
                             bgmFramePos = bgmLoopStartFrame + (bgmFramePos - wrapFrame);
+                            bgmLoopHasWrapped = true;
                         }
                     }
                     else if (bgmFramePos >= bgmClip.Frames)

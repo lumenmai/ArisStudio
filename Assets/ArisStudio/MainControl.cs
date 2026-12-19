@@ -153,6 +153,7 @@ namespace ArisStudio
         private int totalSourceLines;
         private bool hasReachedEndCommand;
         private readonly Dictionary<string, string> loadedAssetSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> failedPreloadSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public string CurrentScriptName => currentScriptName ?? string.Empty;
         public int CurrentSourceLineNumber => currentSourceLineNumber;
@@ -165,12 +166,14 @@ namespace ArisStudio
         public bool IsSelecting => isSelecting;
         public bool IsBanner => isBanner;
         public bool IsBannerActive => isBanner || isBannerClosing;
+        public bool IsEndingSequenceActive => end != null && end.IsPlayingSequence;
         public bool IsMenuAvailableForUser => menuGo == null || menuGo.activeSelf;
         public bool IsDebugConsoleOpen => debugConsole != null && debugConsole.gameObject.activeSelf;
         public bool IsFrontUiHidden => uiHotkeyHidden || (topBarPopup != null && topBarPopup.IsFrontUiHidden);
         public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
         public bool IsWaitingScenarioVideo => isWaitingScenarioVideo;
         public bool IsPreparingScenarioVideo => isWaitingScenarioVideo && videoFactory != null && videoFactory.IsPreparing;
+        internal bool IsWaitingExportVideoAudio => isWaitingScenarioVideo && videoFactory != null && videoFactory.IsWaitingExportVideoAudio;
         internal bool HasPendingExportAudioLoads => soundFactory != null && soundFactory.HasPendingExportAudioLoads;
         internal void SyncOfflineExportAudioVolumes() => soundFactory?.SyncOfflineExportVolumes();
         internal IEnumerator PreloadExportUiAudioRoutine() => soundFactory?.PreloadExportUiAudioRoutine();
@@ -469,7 +472,11 @@ namespace ArisStudio
         private void Update()
         {
             UiImages.Tick();
-            if (IsScenarioStartupPending) return;
+            if (IsScenarioStartupPending ||
+                (VideoExportController.IsActive && (HasPendingExportAudioLoads || IsPreparingScenarioVideo)))
+            {
+                return;
+            }
 
             var remaining = MaxCommandsPerFrame;
             if (activeScenarioLine?.Executing == true)
@@ -1278,7 +1285,7 @@ namespace ArisStudio
                 {
                     var rawText = www.downloadHandler.text ?? string.Empty;
                     if (rawText.Length > 0 && rawText[0] == '\uFEFF') rawText = rawText.Substring(1);
-                    var rawLines = rawText.Split('\n');
+                    var rawLines = rawText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
                     processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
                     sourceLineCount = rawLines.Length;
                 }
@@ -1485,7 +1492,7 @@ namespace ArisStudio
 
         private IEnumerator StartLoadedScenario(int expectedSessionVersion, int startIndex, ScenarioPlaybackIntent playback)
         {
-            yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, 5.0f);
+            yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, VideoExportController.IsActive ? 15.0f : 5.0f);
             if (expectedSessionVersion != scheduleSessionVersion) yield break;
 
             if (VideoExportController.IsActive)
@@ -1544,6 +1551,7 @@ namespace ArisStudio
             skipPopupTitle = string.Empty;
             skipPopupSummary = string.Empty;
             loadedAssetSignatures.Clear();
+            failedPreloadSignatures.Clear();
             currentScriptPreloadKeys.Clear();
             expandedToSourceLine = Array.Empty<int>();
             compiledScript = null;
@@ -2251,18 +2259,53 @@ namespace ArisStudio
                 }
             }
 
-            var tokens = outside.ToString().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            for (var i = 1; i < tokens.Length; i++)
+            var text = outside.ToString();
+            var idx = 0;
+            var tokenIndex = 0;
+            while (idx < text.Length)
             {
-                var tok = tokens[i];
-                if (tok.Length > 3 && tok.StartsWith("bg=", StringComparison.OrdinalIgnoreCase))
+                while (idx < text.Length && char.IsWhiteSpace(text[idx])) idx++;
+                if (idx >= text.Length) break;
+
+                var tokSb = new StringBuilder();
+                while (idx < text.Length && !char.IsWhiteSpace(text[idx]))
                 {
-                    var val = tok.Substring(3).Trim().Trim('"', '`');
+                    if (text[idx] == '"')
+                    {
+                        idx++;
+                        while (idx < text.Length)
+                        {
+                            if (text[idx] == '\\' && idx + 1 < text.Length &&
+                                (text[idx + 1] == '"' || text[idx + 1] == '\\'))
+                            {
+                                tokSb.Append(text[idx + 1]);
+                                idx += 2;
+                                continue;
+                            }
+                            if (text[idx] == '"')
+                            {
+                                idx++;
+                                break;
+                            }
+                            tokSb.Append(text[idx++]);
+                        }
+                    }
+                    else
+                    {
+                        tokSb.Append(text[idx++]);
+                    }
+                }
+
+                var tok = tokSb.ToString();
+                if (tokenIndex >= 1 && tok.Length > 3 && tok.StartsWith("bg=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = tok.Substring(3).Trim();
                     if (!string.IsNullOrEmpty(val))
                     {
                         return val;
                     }
                 }
+                tokenIndex++;
             }
 
             return null;

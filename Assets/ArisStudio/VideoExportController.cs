@@ -483,10 +483,11 @@ namespace ArisStudio
                     DrainReadbacks();
                     var startupPending = mainControl.IsScenarioStartupPending;
                     var videoPending = mainControl.IsPreparingScenarioVideo;
+                    var videoAudioPending = mainControl.IsWaitingExportVideoAudio;
                     var audioPending = mainControl.HasPendingExportAudioLoads;
                     if (startupPending || videoPending || audioPending)
                     {
-                        Time.timeScale = (startupPending || audioPending) ? 0f : 1f;
+                        Time.timeScale = (startupPending || audioPending || videoAudioPending) ? 0f : 1f;
                         var nowMs = wallClock.ElapsedMilliseconds;
                         if (waitStartedMs < 0)
                         {
@@ -494,7 +495,7 @@ namespace ArisStudio
                         }
                         else if (nowMs - waitStartedMs >= ExportWaitWatchdogMs)
                         {
-                            FailAndQuit($"导出等待动态资源超时（>{ExportWaitWatchdogMs / 1000}s）：startup={startupPending}, video={videoPending}, audio={audioPending}。");
+                            FailAndQuit($"导出等待动态资源超时（>{ExportWaitWatchdogMs / 1000}s）：startup={startupPending}, video={videoPending}, videoAudio={videoAudioPending}, audio={audioPending}。");
                             yield break;
                         }
                         continue;
@@ -667,24 +668,58 @@ namespace ArisStudio
             mainControl.selectButton.Select(desired);
         }
 
+        private static void PreflightOutputDestination(string outputPath, string outDir)
+        {
+            if (File.Exists(outputPath))
+            {
+                if ((File.GetAttributes(outputPath) & FileAttributes.ReadOnly) != 0)
+                {
+                    throw new IOException($"输出文件为只读状态，无法覆盖：{outputPath}");
+                }
+                using (new FileStream(outputPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                }
+            }
+
+            if (!string.IsNullOrEmpty(outDir))
+            {
+                var probePath = Path.Combine(outDir, $".__as_probe_{Guid.NewGuid():N}.tmp");
+                try
+                {
+                    using (new FileStream(probePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(probePath))
+                    {
+                        try { File.Delete(probePath); } catch { }
+                    }
+                }
+            }
+        }
+
         private bool PrepareEncoderAndBuffers()
         {
             try
             {
-                var statusDir = !string.IsNullOrEmpty(config.statusPath)
-                    ? Path.GetDirectoryName(config.statusPath)
+                var statusDir = !string.IsNullOrWhiteSpace(config.statusPath)
+                    ? Path.GetDirectoryName(Path.GetFullPath(config.statusPath))
                     : Path.GetTempPath();
                 tempDir = !string.IsNullOrEmpty(statusDir) ? statusDir : Path.GetTempPath();
                 Directory.CreateDirectory(tempDir);
 
-                tempVideoPath = Path.Combine(tempDir, "export_video_only.mp4");
-                tempWavPath = Path.Combine(tempDir, "export_audio_48k.wav");
+                var runId = Guid.NewGuid().ToString("N").Substring(0, 12);
+                tempVideoPath = Path.Combine(tempDir, $"export_video_{runId}.mp4");
+                tempWavPath = Path.Combine(tempDir, $"export_audio_{runId}.wav");
 
                 var outDir = Path.GetDirectoryName(config.outputPath);
                 if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
                 {
                     Directory.CreateDirectory(outDir);
                 }
+                PreflightOutputDestination(config.outputPath, outDir);
 
                 var msaaSamples = SystemInfo.maxTextureSize > 0 ? 4 : 1;
                 captureRT = new RenderTexture(config.width, config.height, 24, RenderTextureFormat.ARGB32)
@@ -797,7 +832,9 @@ namespace ArisStudio
                 // Apply UI changes before the cameras render, including the frame a choice is made.
                 mainControl.EnsureExportCleanOverlays();
                 if (config.hideUiMenu) mainControl.EnsureExportMenuHidden();
-                if (!mainControl.IsScenarioStartupPending && !mainControl.IsPreparingScenarioVideo)
+                if (!mainControl.IsScenarioStartupPending &&
+                    !mainControl.IsPreparingScenarioVideo &&
+                    !mainControl.HasPendingExportAudioLoads)
                     HandleAutomaticBranchChoice();
                 UpdateExportCanvases();
             }
@@ -1040,6 +1077,8 @@ namespace ArisStudio
                         error = "FFmpeg 视频编码收尾超时。";
                         return false;
                     }
+                    // Flush async BeginErrorReadLine() callbacks before inspecting ffmpegVideoStderr.
+                    ffmpegVideoProc.WaitForExit();
                     if (ffmpegVideoProc.ExitCode != 0)
                     {
                         lock (ffmpegVideoStderr)

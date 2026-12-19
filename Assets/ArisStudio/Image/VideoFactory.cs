@@ -49,6 +49,7 @@ namespace ArisStudio.Image
         private Transform menuTransform;
 
         private bool isPlayPending;
+        private bool pendingPlayAfterExportAudio;
         private bool waitingFirstFrame;
         private bool isPaused;
         private float firstFrameWaitDeadline;
@@ -56,7 +57,8 @@ namespace ArisStudio.Image
         private long lastFrame;
 
         public bool HasActiveTransition => videoPlayer != null;
-        public bool IsPreparing => isPlayPending || waitingFirstFrame || isExtractingExportAudio;
+        public bool IsPreparing => isPlayPending || waitingFirstFrame || isExtractingExportAudio || pendingPlayAfterExportAudio;
+        internal bool IsWaitingExportVideoAudio => isExtractingExportAudio || pendingPlayAfterExportAudio;
 
         public void SnapActiveTransitionsToEnd()
         {
@@ -84,8 +86,31 @@ namespace ArisStudio.Image
         private void Update()
         {
             if (videoPlayer == null) return;
-            FlushPendingExportVideoAudio();
             var now = Time.realtimeSinceStartup;
+
+            if (pendingPlayAfterExportAudio)
+            {
+                if (isExtractingExportAudio)
+                {
+                    firstFrameWaitDeadline = now + FirstFrameRevealTimeoutSeconds;
+                    playbackDeadline = now + PlaybackTimeoutSeconds;
+                    return;
+                }
+
+                pendingPlayAfterExportAudio = false;
+                FlushPendingExportVideoAudio();
+                firstFrameWaitDeadline = now + FirstFrameRevealTimeoutSeconds;
+                playbackDeadline = now + PlaybackTimeoutSeconds;
+                videoPlayer.Play();
+                return;
+            }
+
+            if (isExtractingExportAudio)
+            {
+                playbackDeadline = now + PlaybackTimeoutSeconds;
+            }
+
+            FlushPendingExportVideoAudio();
             if (waitingFirstFrame && now >= firstFrameWaitDeadline)
             {
                 waitingFirstFrame = false;
@@ -193,38 +218,76 @@ namespace ArisStudio.Image
                     proc = Process.Start(psi);
                     if (proc != null)
                     {
+                        var reachedCap = false;
+                        var timedOut = false;
+                        using var timeoutCts = new CancellationTokenSource(ExportVideoAudioExtractTimeoutMs);
                         using var reg = cts.Token.Register(() =>
                         {
+                            try { if (!proc.HasExited) proc.Kill(); } catch { }
+                        });
+                        using var timeoutReg = timeoutCts.Token.Register(() =>
+                        {
+                            timedOut = true;
                             try { if (!proc.HasExited) proc.Kill(); } catch { }
                         });
                         var stderrTask = proc.StandardError.ReadToEndAsync();
                         using var ms = new MemoryStream();
                         var buf = new byte[32768];
                         var stdout = proc.StandardOutput.BaseStream;
-                        var sw = Stopwatch.StartNew();
                         int read;
                         while (!cts.IsCancellationRequested &&
-                               sw.ElapsedMilliseconds < ExportVideoAudioExtractTimeoutMs &&
+                               !timedOut &&
                                (read = stdout.Read(buf, 0, buf.Length)) > 0)
                         {
                             var allowed = Math.Min(read, MaxExportVideoAudioBytes - (int)ms.Length);
                             if (allowed > 0) ms.Write(buf, 0, allowed);
-                            if (ms.Length >= MaxExportVideoAudioBytes) break;
+                            if (ms.Length >= MaxExportVideoAudioBytes)
+                            {
+                                reachedCap = true;
+                                break;
+                            }
+                        }
+                        if (reachedCap || timedOut)
+                        {
+                            try { if (!proc.HasExited) proc.Kill(); } catch { }
                         }
                         if (!proc.WaitForExit(3000))
                         {
                             try { proc.Kill(); proc.WaitForExit(1000); } catch { }
                         }
-                        try { stderrTask.Wait(1000); } catch { }
-
-                        if (!cts.IsCancellationRequested && proc.ExitCode == 0 && ms.Length >= 8)
+                        var stderrText = string.Empty;
+                        try
                         {
-                            var raw = ms.ToArray();
-                            var floatCount = (raw.Length / 8) * 2; // align to stereo f32 frames
-                            if (floatCount > 0)
+                            if (stderrTask.Wait(1000)) stderrText = stderrTask.Result;
+                        }
+                        catch { }
+
+                        if (!cts.IsCancellationRequested)
+                        {
+                            if (reachedCap)
                             {
-                                pcm = new float[floatCount];
-                                Buffer.BlockCopy(raw, 0, pcm, 0, floatCount * 4);
+                                Debug.LogWarning($"[VideoFactory] Export audio extraction hit {MaxExportVideoAudioBytes / (1024 * 1024)} MiB cap for '{Path.GetFileName(localPath)}'; using truncated PCM.");
+                            }
+                            else if (timedOut)
+                            {
+                                Debug.LogWarning($"[VideoFactory] Export audio extraction timed out after {ExportVideoAudioExtractTimeoutMs}ms for '{Path.GetFileName(localPath)}'.");
+                            }
+                            else if (proc.ExitCode != 0 &&
+                                     (string.IsNullOrEmpty(stderrText) ||
+                                      stderrText.IndexOf("does not contain any stream", StringComparison.OrdinalIgnoreCase) < 0))
+                            {
+                                Debug.LogWarning($"[VideoFactory] Export audio extraction failed (exit={proc.ExitCode}) for '{Path.GetFileName(localPath)}': {stderrText?.Trim()}");
+                            }
+
+                            if ((proc.ExitCode == 0 || reachedCap) && !timedOut && ms.Length >= 8)
+                            {
+                                var raw = ms.ToArray();
+                                var floatCount = (raw.Length / 8) * 2; // align to stereo f32 frames
+                                if (floatCount > 0)
+                                {
+                                    pcm = new float[floatCount];
+                                    Buffer.BlockCopy(raw, 0, pcm, 0, floatCount * 4);
+                                }
                             }
                         }
                     }
@@ -440,6 +503,7 @@ namespace ArisStudio.Image
             var player = videoPlayer;
             videoPlayer = null;
             isPlayPending = false;
+            pendingPlayAfterExportAudio = false;
             waitingFirstFrame = false;
             isPaused = false;
 
@@ -494,6 +558,12 @@ namespace ArisStudio.Image
             if (videoOverlay != null)
             {
                 videoOverlay.SetActive(false);
+            }
+
+            if (VideoExportController.IsActive && isExtractingExportAudio)
+            {
+                pendingPlayAfterExportAudio = true;
+                return;
             }
 
             source.Play();
