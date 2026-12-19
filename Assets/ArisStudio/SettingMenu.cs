@@ -21,6 +21,7 @@ namespace ArisStudio
 
         public void ChangeMenuState()
         {
+            if (VideoExportController.IsActive) return;
             ResolveSoundFactory()?.PlayUiClickSfx();
             var popup = EnsureTopBarPopup();
 

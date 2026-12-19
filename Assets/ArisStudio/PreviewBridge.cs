@@ -278,6 +278,12 @@ namespace ArisStudio
 
                 if (method == "POST" && string.Equals(path, "/preview", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (!IsJsonContentType(req.ContentType))
+                    {
+                        WriteJsonResponse(resp, 415, "{\"ok\":false,\"error\":\"Content-Type must be application/json\"}");
+                        return;
+                    }
+
                     if (req.ContentLength64 > MaxRequestBytes)
                     {
                         WriteJsonResponse(resp, 413, "{\"ok\":false,\"error\":\"Payload too large\"}");
@@ -519,6 +525,18 @@ namespace ArisStudio
                    port >= 1 && port <= 65535;
         }
 
+        private static bool IsJsonContentType(string contentType)
+        {
+            if (string.IsNullOrWhiteSpace(contentType))
+            {
+                return false;
+            }
+
+            var semicolon = contentType.IndexOf(';');
+            var mediaType = (semicolon >= 0 ? contentType.Substring(0, semicolon) : contentType).Trim();
+            return string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsAllowedOriginHeader(string originHeader)
         {
             if (string.IsNullOrWhiteSpace(originHeader))
@@ -529,7 +547,7 @@ namespace ArisStudio
             var trimmed = originHeader.Trim();
             if (string.Equals(trimmed, "null", StringComparison.OrdinalIgnoreCase))
             {
-                return true;
+                return false;
             }
 
             if (string.Equals(trimmed, "tauri://localhost", StringComparison.OrdinalIgnoreCase))

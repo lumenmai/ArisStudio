@@ -14,6 +14,7 @@ using ArisStudio.ScreenEffect;
 using ArisStudio.Sound;
 using ArisStudio.Spr;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
 using UnityEngine.UI;
 using Debug = UnityEngine.Debug;
@@ -78,7 +79,10 @@ namespace ArisStudio
         public static double FrameTime => frameClock == null ? 0 : (double)frameClock.frameCount / frameClock.config.fps;
         public static float ScenarioRenderDelta => frameClock == null
             ? Time.unscaledDeltaTime
-            : frameClock.mainControl != null && (frameClock.mainControl.IsPreparingScenarioVideo || frameClock.mainControl.IsScenarioStartupPending)
+            : frameClock.mainControl != null &&
+              (frameClock.mainControl.IsPreparingScenarioVideo ||
+               frameClock.mainControl.IsScenarioStartupPending ||
+               frameClock.mainControl.HasPendingExportAudioLoads)
                 ? 0f
                 : 1f / frameClock.config.fps;
 
@@ -133,11 +137,72 @@ namespace ArisStudio
         private bool finished;
         private Stopwatch wallClock;
         private long lastStatusWriteMs;
+        private EventSystem disabledEventSystem;
+        private bool restoredEventSystemState;
+
+        private void LockUiEventSystemForExport()
+        {
+            var es = EventSystem.current;
+            if (es != null && es.enabled)
+            {
+                disabledEventSystem = es;
+                restoredEventSystemState = true;
+                es.enabled = false;
+            }
+        }
+
+        private void RestoreUiEventSystemAfterExport()
+        {
+            if (restoredEventSystemState && disabledEventSystem != null)
+            {
+                disabledEventSystem.enabled = true;
+            }
+            disabledEventSystem = null;
+            restoredEventSystemState = false;
+        }
+
+        private static bool TryValidateOutputPath(string outputPath, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(outputPath))
+            {
+                error = "输出路径不能为空。";
+                return false;
+            }
+            try
+            {
+                var full = Path.GetFullPath(outputPath.Trim());
+                var fileName = Path.GetFileName(full);
+                var ext = Path.GetExtension(fileName);
+                var dir = Path.GetDirectoryName(full);
+                if (string.IsNullOrWhiteSpace(fileName) || string.IsNullOrWhiteSpace(dir))
+                {
+                    error = $"输出路径无效：{outputPath}";
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(ext) ||
+                    !(ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                      ext.Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                      ext.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
+                      ext.Equals(".webm", StringComparison.OrdinalIgnoreCase)))
+                {
+                    error = $"输出文件缺少有效的视频扩展名（.mp4/.mkv/.mov/.webm）：{outputPath}";
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"输出路径格式错误：{ex.Message}";
+                return false;
+            }
+        }
 
         public void BeginExport(MainControl control, string configPath)
         {
             mainControl = control;
             IsActive = true;
+            LockUiEventSystemForExport();
 
             try
             {
@@ -152,6 +217,22 @@ namespace ArisStudio
                 if (config == null)
                 {
                     FailAndQuit("无法解析导出配置 JSON。");
+                    return;
+                }
+
+                // Ensure status directory exists before any early failure so export_status.json is always written.
+                if (!string.IsNullOrWhiteSpace(config.statusPath))
+                {
+                    var statusDir = Path.GetDirectoryName(Path.GetFullPath(config.statusPath));
+                    if (!string.IsNullOrEmpty(statusDir) && !Directory.Exists(statusDir))
+                    {
+                        Directory.CreateDirectory(statusDir);
+                    }
+                }
+
+                if (!TryValidateOutputPath(config.outputPath, out var outputPathErr))
+                {
+                    FailAndQuit(outputPathErr);
                     return;
                 }
 
@@ -323,6 +404,15 @@ namespace ArisStudio
                 yield break;
             }
 
+            // Synchronize user baseline/effective BGM, SE, and Voice volumes into OfflineAudioMixer
+            // and pre-warm built-in UI SFX so fast offline rendering does not drift on async loads.
+            mainControl.SyncOfflineExportAudioVolumes();
+            var preloadUiAudio = mainControl.PreloadExportUiAudioRoutine();
+            if (preloadUiAudio != null)
+            {
+                yield return StartCoroutine(preloadUiAudio);
+            }
+
             wallClock = Stopwatch.StartNew();
             frameCount = 0;
             frameClock = this;
@@ -378,7 +468,9 @@ namespace ArisStudio
                 {
                     // Completed requests are only valid for one player frame, even while playback waits.
                     DrainReadbacks();
-                    if (mainControl.IsScenarioStartupPending || mainControl.IsPreparingScenarioVideo) continue;
+                    if (mainControl.IsScenarioStartupPending ||
+                        mainControl.IsPreparingScenarioVideo ||
+                        mainControl.HasPendingExportAudioLoads) continue;
                     CaptureCurrentFrame();
                 }
                 catch (Exception ex)
@@ -1034,8 +1126,17 @@ namespace ArisStudio
         private void WriteStatus(string phase, double progress, string message, string error = "")
         {
             if (config == null || string.IsNullOrWhiteSpace(config.statusPath)) return;
+            var isTerminal = string.Equals(phase, "done", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(phase, "error", StringComparison.OrdinalIgnoreCase);
+            var tmpPath = config.statusPath + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
             try
             {
+                var statusDir = Path.GetDirectoryName(Path.GetFullPath(config.statusPath));
+                if (!string.IsNullOrEmpty(statusDir) && !Directory.Exists(statusDir))
+                {
+                    Directory.CreateDirectory(statusDir);
+                }
+
                 var elapsedSec = wallClock != null ? wallClock.Elapsed.TotalSeconds : 0.0;
                 var status = new VideoExportStatus
                 {
@@ -1052,23 +1153,60 @@ namespace ArisStudio
                 };
 
                 var json = JsonUtility.ToJson(status);
-                var tmpPath = config.statusPath + ".tmp";
                 File.WriteAllText(tmpPath, json, Encoding.UTF8);
-                if (File.Exists(config.statusPath))
+
+                var maxAttempts = isTerminal ? 8 : 2;
+                Exception lastEx = null;
+                for (var attempt = 0; attempt < maxAttempts; attempt++)
                 {
-                    File.Delete(config.statusPath);
+                    try
+                    {
+                        if (File.Exists(config.statusPath))
+                        {
+                            File.Replace(tmpPath, config.statusPath, null, true);
+                        }
+                        else
+                        {
+                            File.Move(tmpPath, config.statusPath);
+                        }
+                        lastEx = null;
+                        break;
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        lastEx = ex;
+                        if (attempt + 1 < maxAttempts)
+                        {
+                            Thread.Sleep(25 * (attempt + 1));
+                        }
+                    }
                 }
-                File.Move(tmpPath, config.statusPath);
+
+                if (lastEx != null && isTerminal)
+                {
+                    Debug.LogWarning($"[VideoExportController] 写入终态 status 失败（{phase}）：{lastEx.Message}");
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore transient file contention while KeiEditor polls status.
+                if (isTerminal)
+                {
+                    Debug.LogWarning($"[VideoExportController] 写入终态 status 异常（{phase}）：{ex.Message}");
+                }
+            }
+            finally
+            {
+                if (File.Exists(tmpPath))
+                {
+                    DeleteMuxTemp(tmpPath);
+                }
             }
         }
 
         private void StopScenarioCapture()
         {
             if (frameClock == this) frameClock = null;
+            RestoreUiEventSystemAfterExport();
             RestoreExportLayout();
             if (mainControl != null) mainControl.CancelVideoExportPlayback();
             Time.captureFramerate = 0;
