@@ -77,7 +77,7 @@ namespace Aris.Compiler
 
         // Emit only the interaction inside its beat. Branch bodies are separate executable lines,
         // and the ordinary successor jumps around them on an exhausted revisit.
-        private static Action CompileQuestion(PreprocessContext ctx, List<SourceLineEntry> entries, ref int index)
+        private static Action CompileQuestion(PreprocessContext ctx, List<SourceLineEntry> entries, ref int index, int nestingDepth = 0)
         {
             var opener = entries[index];
             TryTokenizeRespectingQuotes(opener.Text.Substring(0, opener.Text.Length - 1), out var header, out bool unclosed);
@@ -145,9 +145,9 @@ namespace Aris.Compiler
                 {
                     ctx.EmitLine("target " + branch.Target, branch.Source);
                     int start = ctx.Result.ExpandedLines.Count;
-                    ProcessLineSequence(ctx, branch.Body);
+                    ProcessLineSequence(ctx, branch.Body, nestingDepth + 1);
                     var last = FindLastNonEmptyCommand(ctx.Result.ExpandedLines, start);
-                    if (!StartsWithKeyword(last, "jump") && !StartsWithKeyword(last, "end"))
+                    if (!IsTerminalBranchCommand(last))
                         ctx.EmitLine("jump " + endTarget, branch.Body[branch.Body.Count - 1].SourceLine);
                 }
                 ctx.EmitLine("target " + endTarget, endSource);

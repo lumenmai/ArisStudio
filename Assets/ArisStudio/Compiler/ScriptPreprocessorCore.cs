@@ -183,23 +183,40 @@ namespace Aris.Compiler
                 return ctx.Result;
             }
 
-            ScanExplicitDeclarations(ctx, rawLines);
+            // Normalize UTF-8 BOM on the first line so diagnostics, compile, and Unity runtime agree.
+            var normalizedFirst = rawLines[0] != null && rawLines[0].Length > 0 && rawLines[0][0] == '\uFEFF'
+                ? rawLines[0].Substring(1)
+                : rawLines[0];
+            string[] linesToProcess;
+            if (!ReferenceEquals(normalizedFirst, rawLines[0]))
+            {
+                linesToProcess = (string[])rawLines.Clone();
+                linesToProcess[0] = normalizedFirst;
+            }
+            else
+            {
+                linesToProcess = rawLines;
+            }
 
-            var entries = new List<SourceLineEntry>(rawLines.Length);
-            for (var i = 0; i < rawLines.Length; i++)
+            ScanExplicitDeclarations(ctx, linesToProcess);
+
+            var entries = new List<SourceLineEntry>(linesToProcess.Length);
+            for (var i = 0; i < linesToProcess.Length; i++)
             {
                 entries.Add(new SourceLineEntry
                 {
-                    Text = NormalizeLine(rawLines[i]),
+                    Text = NormalizeLine(linesToProcess[i]),
                     SourceLine = i + 1
                 });
             }
 
-            ProcessLineSequence(ctx, entries);
+            ProcessLineSequence(ctx, entries, 0);
             RunStaticDiagnostics(ctx, validateReferences);
 
             return ctx.Result;
         }
+
+        private const int MaxBlockNestingDepth = 240;
 
         private static void ScanExplicitDeclarations(PreprocessContext ctx, string[] rawLines)
         {
@@ -228,6 +245,17 @@ namespace Aris.Compiler
                     continue;
                 }
 
+                if (StartsWithKeyword(line, "amb"))
+                {
+                    if (TryTokenizeRespectingQuotes(line, out var ambTokens, out _) &&
+                        ambTokens.Count >= 4 &&
+                        ambTokens[1].Value.Equals("load", StringComparison.OrdinalIgnoreCase))
+                    {
+                        RegisterExplicitLoad(ctx, "amb", ambTokens[2].Value);
+                    }
+                    continue;
+                }
+
                 if (!StartsWithKeyword(line, "load")) continue;
 
                 if (!TryTokenizeRespectingQuotes(line, out var tokens, out _) || tokens.Count < 3) continue;
@@ -237,8 +265,16 @@ namespace Aris.Compiler
             }
         }
 
-        private static void ProcessLineSequence(PreprocessContext ctx, List<SourceLineEntry> entries)
+        private static void ProcessLineSequence(PreprocessContext ctx, List<SourceLineEntry> entries, int depth = 0)
         {
+            if (depth > MaxBlockNestingDepth)
+            {
+                var srcLine = entries != null && entries.Count > 0 ? entries[0].SourceLine : 0;
+                ctx.AddDiagnostic(srcLine, "Error", "NestingDepthExceeded",
+                    $"Block nesting depth exceeds the maximum supported limit ({MaxBlockNestingDepth}).");
+                return;
+            }
+
             ChoiceBlockState activeChoice = null;
 
             for (var i = 0; i < entries.Count; i++)
@@ -272,7 +308,7 @@ namespace Aris.Compiler
                         var completed = activeChoice;
                         completed.CloseSourceLine = sourceLine;
                         activeChoice = null;
-                        CompileChoiceBlock(ctx, completed);
+                        CompileChoiceBlock(ctx, completed, depth);
                         continue;
                     }
 
@@ -314,7 +350,7 @@ namespace Aris.Compiler
 
                 if (IsQuestionOpener(line))
                 {
-                    var branches = CompileQuestion(ctx, entries, ref i);
+                    var branches = CompileQuestion(ctx, entries, ref i, depth);
                     branches?.Invoke();
                     continue;
                 }
@@ -343,7 +379,7 @@ namespace Aris.Compiler
 
                 if (line.Equals("beat:", StringComparison.OrdinalIgnoreCase))
                 {
-                    i = CompileBeat(ctx, entries, i);
+                    i = CompileBeat(ctx, entries, i, depth);
                     continue;
                 }
                 if (IsEndBeat(line))
@@ -372,7 +408,7 @@ namespace Aris.Compiler
             if (activeChoice != null)
             {
                 ctx.AddDiagnostic(activeChoice.OpenSourceLine, "Error", "UnclosedChoice", "Unclosed 'choice' block (missing 'end choice').");
-                CompileChoiceBlock(ctx, activeChoice);
+                CompileChoiceBlock(ctx, activeChoice, depth);
             }
         }
 
@@ -423,7 +459,7 @@ namespace Aris.Compiler
             }
         }
 
-        private static int CompileBeat(PreprocessContext ctx, List<SourceLineEntry> entries, int opener)
+        private static int CompileBeat(PreprocessContext ctx, List<SourceLineEntry> entries, int opener, int nestingDepth = 0)
         {
             var sourceStart = entries[opener].SourceLine;
             var start = ctx.Result.ExpandedLines.Count;
@@ -492,12 +528,19 @@ namespace Aris.Compiler
                 }
 
                 // Reject declarations before expansion, which may register characters or assets.
-                switch (ScenarioAdvanceRules.Keyword(line))
+                var beatKw = ScenarioAdvanceRules.Keyword(line);
+                if (beatKw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase) || IsEndChoiceLine(line))
+                {
+                    ctx.AddDiagnostic(entry.SourceLine, "Error", "ReservedBeatCommand", "Command is reserved for a separate scenario line.");
+                    continue;
+                }
+                switch (beatKw)
                 {
                     case "target":
                     case "bookmark":
                     case "choice":
                     case "choice:":
+                    case "endchoice":
                     case "jump":
                     case "loop":
                     case "changetxt":
@@ -511,7 +554,7 @@ namespace Aris.Compiler
                 var first = ctx.Result.ExpandedLines.Count;
                 Action branches = null;
                 if (IsQuestionOpener(line))
-                    branches = CompileQuestion(ctx, entries, ref i);
+                    branches = CompileQuestion(ctx, entries, ref i, nestingDepth);
                 else
                     ExpandAndEmitLine(ctx, line, entry.SourceLine);
                 var valid = true;
@@ -1854,7 +1897,7 @@ namespace Aris.Compiler
             return NormalizeUnquotedLineBreaks(afterDash);
         }
 
-        private static void CompileChoiceBlock(PreprocessContext ctx, ChoiceBlockState block)
+        private static void CompileChoiceBlock(PreprocessContext ctx, ChoiceBlockState block, int depth = 0)
         {
             if (block.Options.Count == 0)
             {
@@ -1935,7 +1978,7 @@ namespace Aris.Compiler
 
                 ctx.EmitLine("target " + optTargets[i], optHeaderLine);
                 var startIdx = ctx.Result.ExpandedLines.Count;
-                ProcessLineSequence(ctx, opt.BodyLines);
+                ProcessLineSequence(ctx, opt.BodyLines, depth + 1);
 
                 var optEndLine = optHeaderLine;
                 for (var b = opt.BodyLines.Count - 1; b >= 0; b--)
@@ -1949,7 +1992,7 @@ namespace Aris.Compiler
                 if (optEndLine > lastEmittedLine) lastEmittedLine = optEndLine;
 
                 var lastCmd = FindLastNonEmptyCommand(ctx.Result.ExpandedLines, startIdx);
-                if (!StartsWithKeyword(lastCmd, "jump") && !StartsWithKeyword(lastCmd, "end"))
+                if (!IsTerminalBranchCommand(lastCmd))
                 {
                     ctx.EmitLine("jump " + endTarget, optEndLine);
                 }
@@ -1957,6 +2000,15 @@ namespace Aris.Compiler
 
             var endSourceLine = block.CloseSourceLine > 0 ? block.CloseSourceLine : lastEmittedLine;
             ctx.EmitLine("target " + endTarget, endSourceLine);
+        }
+
+        private static bool IsTerminalBranchCommand(string cmd)
+        {
+            if (string.IsNullOrEmpty(cmd)) return false;
+            if (StartsWithKeyword(cmd, "jump")) return true;
+            if (!StartsWithKeyword(cmd, "end")) return false;
+            var rest = cmd.Length > 3 ? cmd.Substring(3).Trim() : string.Empty;
+            return !StartsWithKeyword(rest, "clear");
         }
 
         private static bool HasExecutableBodyLines(List<SourceLineEntry> bodyLines)
@@ -2671,6 +2723,14 @@ namespace Aris.Compiler
         private static string ProcessAmbCommand(PreprocessContext ctx, string line, string[] tokens)
         {
             var action = UnwrapBackticks(tokens[1]);
+            if (action.Equals("load", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tokens.Length >= 4)
+                {
+                    RegisterExplicitLoad(ctx, "amb", UnwrapBackticks(tokens[2]));
+                }
+                return line;
+            }
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("crossfade", StringComparison.OrdinalIgnoreCase))
@@ -2972,12 +3032,24 @@ namespace Aris.Compiler
         private static void RunStaticDiagnostics(PreprocessContext ctx, bool validateReferences)
         {
             var definedTargets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var definedBookmarks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var lines = ctx.Result.ExpandedLines;
             var sourceMap = ctx.Result.ExpandedToSourceLine;
 
             for (var i = 0; i < lines.Count; i++)
             {
                 var line = UnwrapDelayedCommand(lines[i]);
+                if (StartsWithKeyword(line, "bookmark"))
+                {
+                    if (TryTokenizeRespectingQuotes(line, out var bmTokens, out _) && bmTokens.Count >= 2)
+                    {
+                        var bmName = bmTokens[1].Value.Equals("set", StringComparison.OrdinalIgnoreCase) && bmTokens.Count >= 3
+                            ? bmTokens[2].Value
+                            : bmTokens[1].Value;
+                        if (!string.IsNullOrEmpty(bmName)) definedBookmarks.Add(bmName);
+                    }
+                    continue;
+                }
                 if (!StartsWithKeyword(line, "target")) continue;
 
                 var targetName = line.Length > 6 ? line.Substring(6).Trim() : string.Empty;
@@ -3010,6 +3082,38 @@ namespace Aris.Compiler
                     if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
                     {
                         ctx.AddDiagnostic(srcLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
+                    }
+                    continue;
+                }
+
+                if (StartsWithKeyword(line, "loop"))
+                {
+                    var rest = line.Length > 4 ? line.Substring(4).Trim() : string.Empty;
+                    if (rest.Length == 0) continue;
+
+                    var spaceIdx = rest.IndexOfAny(WhitespaceSeparators);
+                    var targetName = spaceIdx >= 0 ? rest.Substring(0, spaceIdx) : rest;
+                    if (!string.IsNullOrEmpty(targetName) &&
+                        !definedTargets.ContainsKey(targetName) &&
+                        !definedBookmarks.Contains(targetName))
+                    {
+                        ctx.AddDiagnostic(srcLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
+                    }
+                    continue;
+                }
+
+                if (StartsWithKeyword(line, "question"))
+                {
+                    if (CompiledQuestion.TryRead(line, out var compiledQuestion) && compiledQuestion.Answers != null)
+                    {
+                        for (var a = 0; a < compiledQuestion.Answers.Count; a++)
+                        {
+                            var targetName = compiledQuestion.Answers[a].Target;
+                            if (!string.IsNullOrEmpty(targetName) && !definedTargets.ContainsKey(targetName))
+                            {
+                                ctx.AddDiagnostic(srcLine, "Warning", "MissingTarget", "Target '" + targetName + "' is not defined in this script.", targetName);
+                            }
+                        }
                     }
                     continue;
                 }

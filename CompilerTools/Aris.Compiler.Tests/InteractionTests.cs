@@ -100,6 +100,49 @@ internal static class InteractionTests
         var nested = Compile("beat:\ntext lang ja\nquestion \"Q\":\n- \"A\":\nchoice:\n- \"B\"\nwait 1\nend choice\nend question\nend beat");
         Test.Require(nested.Diagnostics.Count == 0 && nested.ScenarioLines[0].Owner == ScenarioAdvanceOwner.Question &&
             nested.ScenarioLines[0].End == 2 && nested.ExpandedLines.Any(s => s.StartsWith("button ")), "nested inline branch outside beat");
+
+        // Regression tests for BOM first-line, amb load, end clear branch join, missing question/loop targets, reserved beat/delayed choice, and nesting depth guard.
+        var bomChar = Compile("\uFEFFchar aris \"爱丽丝\" \"游戏开发部\" spr=aris_spr\nload end\nshow aris@f3\naris: \"hi\"");
+        Test.Require(!bomChar.DiagnosticDetails.Any(d => d.Code == "UnknownCharacter"), "UTF-8 BOM first-line char should register");
+        var bomBeat = Compile("\uFEFFbeat:\n  wait 1\nend beat");
+        Test.Equal(0, bomBeat.Diagnostics.Count, "UTF-8 BOM first-line beat should parse cleanly");
+
+        var ambLoad = Compile("amb load rain rain_loop.ogg\namb play rain");
+        Test.Require(ambLoad.ExpandedLines.Contains("amb load rain rain_loop.ogg"), "amb load must stay intact");
+        Test.Require(!ambLoad.ExpandedLines.Any(s => s.StartsWith("amb play load ", StringComparison.OrdinalIgnoreCase)), "amb load must not rewrite to amb play load");
+        Test.Require(!ambLoad.ImplicitPreloadCommands.Any(s => s.Contains("load.ogg", StringComparison.OrdinalIgnoreCase)), "amb load must not emit bogus load.ogg");
+
+        var endClearChoice = Compile("choice:\n- \"A\"\n  end clear\n- \"B\"\n  \"B text\"\nend choice");
+        int endClearIdx = endClearChoice.ExpandedLines.IndexOf("end clear");
+        Test.Require(endClearIdx >= 0 && endClearIdx + 1 < endClearChoice.ExpandedLines.Count &&
+            endClearChoice.ExpandedLines[endClearIdx + 1].StartsWith("jump __choice_", StringComparison.OrdinalIgnoreCase),
+            "choice branch ending with end clear must still emit join jump");
+
+        var endClearQuestion = Compile("question \"Q\":\n- \"A\":\n  end clear\n- \"B\":\n  \"B text\"\nend question");
+        int qEndClearIdx = endClearQuestion.ExpandedLines.IndexOf("end clear");
+        Test.Require(qEndClearIdx >= 0 && qEndClearIdx + 1 < endClearQuestion.ExpandedLines.Count &&
+            endClearQuestion.ExpandedLines[qEndClearIdx + 1].StartsWith("jump __question_", StringComparison.OrdinalIgnoreCase),
+            "question branch ending with end clear must still emit join jump");
+
+        var missingQ = Compile("question \"Q\":\n[1] \"A\" -> no_such_target\nend question");
+        Test.Require(missingQ.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_target"), "question missing target warning");
+        var missingLoop = Compile("loop no_such_loop");
+        Test.Require(missingLoop.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_loop"), "loop missing target warning");
+        var validBookmarkLoop = Compile("bookmark bm1\nloop bm1");
+        Test.Require(!validBookmarkLoop.DiagnosticDetails.Any(d => d.Code == "MissingTarget"), "loop to bookmark must be valid");
+
+        var beatChoiceHl = Compile("beat:\n  choice(highlight=1):\nend beat");
+        Test.Require(beatChoiceHl.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "ReservedBeatCommand"), "beat choice(highlight=1) must error");
+        var delayedChoice = Compile("at 0.5 choice:");
+        Test.Require(delayedChoice.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "ForbiddenDelayedCommand"), "delayed choice must error");
+
+        var deepSb = new System.Text.StringBuilder();
+        for (int d = 0; d < 260; d++) deepSb.Append("choice:\n- \"x\"\n");
+        deepSb.Append("\"leaf\"\n");
+        for (int d = 0; d < 260; d++) deepSb.Append("end choice\n");
+        var deepRes = Compile(deepSb.ToString());
+        Test.Require(deepRes.DiagnosticDetails.Any(d => d.Severity == "Error" && d.Code == "NestingDepthExceeded"), "excessive choice nesting must fail gracefully");
+
         Console.WriteLine("Touch/question tests passed: finite geometry, arbitration, 2/3/1, Int64, revisit targets, nested branches, CST edits, ASB and translated fields.");
     }
 }

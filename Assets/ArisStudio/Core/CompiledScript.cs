@@ -363,7 +363,36 @@ namespace ArisStudio.Core
                     continue;
                 }
 
-                if (inst.Opcode == "end" || inst.Opcode == "changetxt")
+                if (inst.Opcode == "question")
+                {
+                    var anyBranchAdded = false;
+                    if (Aris.Compiler.CompiledQuestion.TryRead(inst.RawExpandedText, out var compiledQuestion) &&
+                        compiledQuestion.Answers != null)
+                    {
+                        for (var a = 0; a < compiledQuestion.Answers.Count; a++)
+                        {
+                            var targetLabel = compiledQuestion.Answers[a].Target;
+                            if (!string.IsNullOrEmpty(targetLabel) &&
+                                Targets.TryGetValue(targetLabel, out var optDst) &&
+                                optDst > u &&
+                                optDst <= clampedTarget)
+                            {
+                                TryVisit(optDst, u, clampedTarget, parent, queue);
+                                anyBranchAdded = true;
+                            }
+                        }
+                    }
+
+                    if (!anyBranchAdded)
+                    {
+                        TryVisit(u + 1, u, clampedTarget, parent, queue);
+                    }
+                    continue;
+                }
+
+                if (inst.Opcode == "changetxt" ||
+                    (inst.Opcode == "end" &&
+                     !(inst.Args.Length > 0 && inst.Args[0].Equals("clear", StringComparison.OrdinalIgnoreCase))))
                 {
                     // Terminal instruction; do not fall through into dead/disconnected blocks if another branch reaches target.
                     continue;
@@ -409,29 +438,28 @@ namespace ArisStudio.Core
                 if (inst != null &&
                     inst.Opcode == "target" &&
                     inst.Args.Length >= 1 &&
-                    inst.Args[0].StartsWith("__choice_", StringComparison.OrdinalIgnoreCase) &&
-                    inst.Args[0].IndexOf("_opt_", StringComparison.OrdinalIgnoreCase) > 0)
+                    TryGetSyntheticOptionPrefix(inst.Args[0], out var blockPrefix, out var isFirstOption))
                 {
-                    // Find where this synthetic choice option ends (`jump __choice_N_end`)
+                    // Find where this synthetic choice/question option ends (`jump <prefix>_end`)
                     var endOfOpt = -1;
+                    var endPrefix = blockPrefix + "_end";
                     for (var k = i + 1; k < Instructions.Count; k++)
                     {
                         var ki = Instructions[k];
                         if (ki != null &&
                             ki.Opcode == "jump" &&
                             ki.Args.Length >= 1 &&
-                            ki.Args[0].StartsWith("__choice_", StringComparison.OrdinalIgnoreCase) &&
-                            ki.Args[0].EndsWith("_end", StringComparison.OrdinalIgnoreCase))
+                            ki.Args[0].StartsWith(endPrefix, StringComparison.OrdinalIgnoreCase))
                         {
                             endOfOpt = k;
                             break;
                         }
                     }
 
-                    // If clampedTarget is NOT inside [i .. endOfOpt], skip non-first sibling options (`_opt_2`, `_opt_3`, ...)
+                    // If clampedTarget is NOT inside [i .. endOfOpt], skip sibling options (keep first choice opt for backwards compat)
                     if (endOfOpt >= i &&
                         clampedTarget > endOfOpt &&
-                        !inst.Args[0].EndsWith("_opt_1", StringComparison.OrdinalIgnoreCase))
+                        !isFirstOption)
                     {
                         i = endOfOpt + 1;
                         continue;
@@ -443,6 +471,24 @@ namespace ArisStudio.Core
             }
 
             return fallback;
+        }
+
+        private static bool TryGetSyntheticOptionPrefix(string label, out string blockPrefix, out bool isFirstChoiceOption)
+        {
+            blockPrefix = null;
+            isFirstChoiceOption = false;
+            if (string.IsNullOrEmpty(label)) return false;
+
+            var isChoice = label.StartsWith("__choice_", StringComparison.OrdinalIgnoreCase);
+            var isQuestion = !isChoice && label.StartsWith("__question_", StringComparison.OrdinalIgnoreCase);
+            if (!isChoice && !isQuestion) return false;
+
+            var optIdx = label.IndexOf("_opt_", StringComparison.OrdinalIgnoreCase);
+            if (optIdx <= 0) return false;
+
+            blockPrefix = label.Substring(0, optIdx);
+            isFirstChoiceOption = isChoice && label.EndsWith("_opt_1", StringComparison.OrdinalIgnoreCase);
+            return true;
         }
     }
 }

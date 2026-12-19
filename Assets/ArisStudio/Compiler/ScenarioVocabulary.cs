@@ -94,7 +94,7 @@ namespace ArisStudio.Core
 
         public static readonly VocabularySet KnownAmbVerbs = new VocabularySet(new[]
         {
-            "set", "play", "crossfade", "fade", "stop", "pause", "resume", "vol", "v"
+            "load", "set", "play", "crossfade", "fade", "stop", "pause", "resume", "vol", "v"
         });
 
         public static readonly VocabularySet KnownL2dVerbs = new VocabularySet(new[]

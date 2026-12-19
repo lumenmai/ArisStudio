@@ -103,9 +103,16 @@ namespace ArisStudio
         {
             if (!TryGetDelayedLeaf(command, out command)) return true;
             if (GetOwner(command) != ScenarioAdvanceOwner.Immediate) return true;
-            switch (Keyword(command))
+            var kw = Keyword(command);
+            if (kw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase)) return true;
+            switch (kw)
             {
                 case "beat:":
+                case "choice":
+                case "choice:":
+                case "endchoice":
+                case "question":
+                case "endquestion":
                 case "wait":
                 case "target":
                 case "bookmark":
