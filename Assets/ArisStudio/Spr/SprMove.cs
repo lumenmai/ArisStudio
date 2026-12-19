@@ -11,6 +11,7 @@ namespace ArisStudio.Spr
         //Move
         private bool baseStateInitialized;
         private float logicalBaseX, logicalBaseY, logicalBaseZ;
+        private float initialLocalBaseY, initialLocalBaseZ;
         private float moveX, moveY;
         private float moveXStart, moveXDuration, moveXElapsed;
         private float moveYSpeed;
@@ -102,7 +103,35 @@ namespace ArisStudio.Spr
             logicalBaseX = lp.x;
             logicalBaseY = lp.y;
             logicalBaseZ = lp.z;
+            initialLocalBaseY = lp.y;
+            initialLocalBaseZ = lp.z;
             baseStateInitialized = true;
+        }
+
+        public void ResetPreviewTransform()
+        {
+            EnsureBaseStateInitialized();
+            if (slideCoroutine != null)
+            {
+                StopCoroutine(slideCoroutine);
+                slideCoroutine = null;
+            }
+            pendingSlideOnComplete = null;
+            xMoving = false;
+            yMoving = false;
+            xShaking = false;
+            yShaking = false;
+            shakeOffsetX = 0f;
+            shakeOffsetY = 0f;
+            animOffsetX = 0f;
+            animOffsetY = 0f;
+            animScaleYFactor = 1f;
+            isCloseUp = false;
+            slotOffsetY = 0f;
+            slotScale = 1f;
+            logicalBaseY = initialLocalBaseY;
+            logicalBaseZ = initialLocalBaseZ;
+            ApplySynthesizedTransform();
         }
 
         private void OnDisable()

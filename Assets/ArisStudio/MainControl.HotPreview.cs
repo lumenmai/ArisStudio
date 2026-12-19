@@ -64,6 +64,7 @@ namespace ArisStudio
             sprFactory?.ResetPreviewBindings();
             sprFactory?.SprCommand("spr autolayout off");
             imageFactory?.ImageCommand("bg hideD");
+            imageFactory?.ResetBgTransform(0f);
             imageFactory?.ImageCommand("cover clear");
             bgSprFactory?.HideAllForHotPreview();
             screenEffectFactory?.Initialize();

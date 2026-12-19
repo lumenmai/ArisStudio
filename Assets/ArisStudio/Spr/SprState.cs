@@ -61,6 +61,7 @@ namespace ArisStudio.Spr
         private bool isSilhouette;
         private bool isWhiteSilhouette;
         private bool isGlitch;
+        private bool initialIsComm;
         private float currentHighlight = 1f;
         private int colorFilterMode;
         private float colorFilterAmount;
@@ -316,6 +317,7 @@ namespace ArisStudio.Spr
             var firstPage = instanceAtlasPages.Length > 0 ? instanceAtlasPages[0] : null;
             IsComm = firstPage != null && (firstPage.name.StartsWith("Comm", StringComparison.OrdinalIgnoreCase) ||
                      (firstPage.shader != null && firstPage.shader.name == "Comm"));
+            initialIsComm = IsComm;
             isSpr = true;
             isSilhouette = false;
             isWhiteSilhouette = false;
@@ -375,6 +377,7 @@ namespace ArisStudio.Spr
             cs = GetComponent<CharState>();
             cs.Init(charSpriteList, defMat, commMat);
             isSpr = false;
+            initialIsComm = IsComm;
             isSilhouette = false;
             isWhiteSilhouette = false;
             isGlitch = false;
@@ -861,6 +864,34 @@ namespace ArisStudio.Spr
             else if (cs != null)
             {
                 cs.SnapTransitionToEnd();
+            }
+        }
+
+        public void ResetPreviewVisualState()
+        {
+            portraitFade.Stop();
+            currentHighlight = 1f;
+            colorFilterMode = 0;
+            colorFilterAmount = 0f;
+            isSilhouette = false;
+            isWhiteSilhouette = false;
+            isGlitch = false;
+            IsComm = initialIsComm;
+            if (isSpr)
+            {
+                ApplyActiveSlotMaterials();
+                ApplyColorFilterToMaterials(defaultSlotMaterials);
+                ApplyColorFilterToMaterials(commSlotMaterials);
+                ApplyColorFilterToMaterials(glitchSlotMaterials);
+                ApplyCurrentVisualState();
+            }
+            else if (cs != null)
+            {
+                cs.SetGlitch(false);
+                cs.SetSilhouette(false);
+                cs.SetWhiteSilhouette(false);
+                cs.SetSignal(initialIsComm);
+                cs.HighLight(1f);
             }
         }
 

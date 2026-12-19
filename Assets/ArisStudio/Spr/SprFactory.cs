@@ -330,10 +330,37 @@ namespace ArisStudio.Spr
             return result;
         }
 
+        private void BindControllerTarget(string id, int target)
+        {
+            if (target == 0) return;
+            // Evict any previously hidden sprite bound to this exact named slot so group commands
+            // (e.g. `front show`) do not revive an old displaced occupant onto the same slot.
+            List<string> stale = null;
+            foreach (var pair in controllerTargets)
+            {
+                if (pair.Value == target && pair.Key != id && !showList.Contains(pair.Key))
+                {
+                    stale ??= new List<string>(2);
+                    stale.Add(pair.Key);
+                }
+            }
+            if (stale != null)
+            {
+                for (var i = 0; i < stale.Count; i++) controllerTargets.Remove(stale[i]);
+            }
+            controllerTargets[id] = target;
+        }
+
         private void ApplyPortraitQueue(string id, GameObject go, string[] tokens, PortraitEntry entry, bool group)
         {
-            var target = !group && tokens.Length >= 4 ? SlotMask(tokens[3]) : 0;
-            if (target != 0) controllerTargets[id] = target;
+            var hasExplicitSlotArg = !group && tokens.Length >= 4;
+            var target = hasExplicitSlotArg ? SlotMask(tokens[3]) : 0;
+            if (target != 0) BindControllerTarget(id, target);
+            else if (hasExplicitSlotArg && TryParseFloat(tokens[3], out _))
+            {
+                // Explicit free-coordinate entrance detaches any prior named slot (such as b1..b3).
+                controllerTargets.Remove(id);
+            }
             else if (!group && entry != null)
                 target = entry.Mask;
             else controllerTargets.TryGetValue(id, out target);
@@ -356,6 +383,17 @@ namespace ArisStudio.Spr
             portraitIndex = null;
             controllerTargets.Clear();
             foreach (var request in loading.Values) request.Commands.Clear();
+
+            // Reset per-character visual/transform modifiers on reused instances so jumping backwards
+            // in hot preview never leaks silhouettes, glitch, close-up, slot scaling, or filters.
+            foreach (var pair in ssList)
+            {
+                var go = pair.Value;
+                if (go == null) continue;
+                go.GetComponent<SprAnimation>()?.ResetProceduralPose();
+                go.GetComponent<SprMove>()?.ResetPreviewTransform();
+                go.GetComponent<SprState>()?.ResetPreviewVisualState();
+            }
 
             // Incremental previews reuse loaded sprites after metadata-only edits.
             if (extraCharacterFolders.Count == 0) return;
@@ -1983,7 +2021,8 @@ namespace ArisStudio.Spr
                 if (!group && IsEntrance(verb) && args.Length >= 4)
                 {
                     var target = SlotMask(args[3]);
-                    if (target != 0) controllerTargets[id] = target;
+                    if (target != 0) BindControllerTarget(id, target);
+                    else if (TryParseFloat(args[3], out _)) controllerTargets.Remove(id);
                 }
                 request.Commands.Add(go => ExecuteSingleSpriteCommand(id, go, verb, args, entry, group));
             }
@@ -2017,6 +2056,13 @@ namespace ArisStudio.Spr
                     var sprMove = sprGo.GetComponent<SprMove>();
                     if (sprMove != null && !hasExplicitPos)
                     {
+                        if (!group && autoLayoutEnabled)
+                        {
+                            // Unpositioned entrance under autolayout brings a previously back-row sprite
+                            // back into the front-row auto-layout pool.
+                            controllerTargets.Remove(id);
+                            sprMove.ApplySlotTransform(0f, 1f);
+                        }
                         sprMove.SetX(sprMove.GetX());
                     }
 

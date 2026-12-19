@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using ArisStudio.Core;
+using ArisStudio.Sound;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.Video;
@@ -22,6 +23,7 @@ namespace ArisStudio.Image
         private GameObject playerHost;
         private VideoPlayer videoPlayer;
         private AudioSource videoAudioSource;
+        private float videoVolume = 1f;
 
         private GameObject videoOverlay;
         private RawImage videoRawImage;
@@ -61,6 +63,8 @@ namespace ArisStudio.Image
         private void Awake()
         {
             EnsurePlayerAndOverlay();
+            SoundFactory.OnMasterAudioChanged += ApplyVideoAudioVolume;
+            ApplyVideoAudioVolume();
         }
 
         private void Update()
@@ -91,8 +95,17 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
+            SoundFactory.OnMasterAudioChanged -= ApplyVideoAudioVolume;
             StopPlayback();
             ReleaseRenderTexture();
+        }
+
+        private void ApplyVideoAudioVolume()
+        {
+            if (videoAudioSource == null) return;
+            videoAudioSource.volume = SoundFactory.MasterMuted
+                ? 0f
+                : Mathf.Clamp01(videoVolume * SoundFactory.MasterVolume);
         }
 
         public void SetVideoDataPath(string rootPath)
@@ -105,6 +118,8 @@ namespace ArisStudio.Image
             StopPlayback();
             ReleaseRenderTexture();
             videoList.Clear();
+            videoVolume = 1f;
+            ApplyVideoAudioVolume();
         }
 
         public bool HasLoadedVideo(string id)
@@ -166,10 +181,8 @@ namespace ArisStudio.Image
                 case "vol":
                     if (tokens.Length >= 3 && float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var vol))
                     {
-                        if (videoAudioSource != null)
-                        {
-                            videoAudioSource.volume = Mathf.Clamp01(vol);
-                        }
+                        videoVolume = Mathf.Clamp01(vol);
+                        ApplyVideoAudioVolume();
                     }
                     break;
             }
@@ -214,6 +227,7 @@ namespace ArisStudio.Image
                 videoPlayer.controlledAudioTrackCount = 1;
                 videoPlayer.EnableAudioTrack(0, true);
                 videoPlayer.SetTargetAudioSource(0, videoAudioSource);
+                ApplyVideoAudioVolume();
             }
             videoPlayer.prepareCompleted += OnVideoPrepared;
             videoPlayer.loopPointReached += OnVideoLoopPointReached;

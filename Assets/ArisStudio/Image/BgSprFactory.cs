@@ -2550,6 +2550,7 @@ namespace ArisStudio.Image
                 }
             }
 
+            HideActiveAllL2d();
             HideActiveSpineBgsExcept(id);
 
             StopEntryCoroutines(entry);
@@ -2861,6 +2862,7 @@ namespace ArisStudio.Image
             if (!entry.isSpineBg)
             {
                 activeL2dId = id;
+                HideActiveSpineBgsExcept(null);
             }
 
             foreach (var kv in bgSprList)
