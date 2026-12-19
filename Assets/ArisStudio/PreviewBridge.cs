@@ -261,6 +261,13 @@ namespace ArisStudio
                         {
                             HandleContext(captured);
                         }
+                        catch (Exception ex)
+                        {
+                            if (!isStopping)
+                            {
+                                Debug.LogWarning($"[PreviewBridge] Request worker error: {ex.Message}");
+                            }
+                        }
                         finally
                         {
                             requestSlots.Release();
@@ -374,6 +381,9 @@ namespace ArisStudio
             {
             }
             catch (IOException)
+            {
+            }
+            catch (AggregateException)
             {
             }
             finally
@@ -695,6 +705,7 @@ namespace ArisStudio
                     {
                         body = null;
                         try { inputStream.Close(); } catch { }
+                        _ = readTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                         return BodyReadStatus.TimedOut;
                     }
 

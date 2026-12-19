@@ -80,6 +80,8 @@ namespace ArisStudio.Spr
 
         private Coroutine slideCoroutine;
         private float slideTargetX;
+        private bool isSlideOutActive;
+        private float slideOutRestX;
         private Action pendingSlideOnComplete;
 
         public bool IsCloseUp => isCloseUp;
@@ -112,12 +114,7 @@ namespace ArisStudio.Spr
         public void ResetPreviewTransform()
         {
             EnsureBaseStateInitialized();
-            if (slideCoroutine != null)
-            {
-                StopCoroutine(slideCoroutine);
-                slideCoroutine = null;
-            }
-            pendingSlideOnComplete = null;
+            StopSlideCoroutine();
             xMoving = false;
             yMoving = false;
             xShaking = false;
@@ -142,8 +139,9 @@ namespace ArisStudio.Spr
             var dirty = false;
             if (slideCoroutine != null)
             {
+                var settledX = isSlideOutActive ? slideOutRestX : slideTargetX;
                 StopSlideCoroutine();
-                logicalBaseX = slideTargetX;
+                logicalBaseX = settledX;
                 dirty = true;
             }
 
@@ -195,11 +193,13 @@ namespace ArisStudio.Spr
 
             if (slideCoroutine != null)
             {
+                var settledX = isSlideOutActive ? slideOutRestX : slideTargetX;
                 StopCoroutine(slideCoroutine);
                 slideCoroutine = null;
+                isSlideOutActive = false;
                 slideCallback = pendingSlideOnComplete;
                 pendingSlideOnComplete = null;
-                logicalBaseX = slideTargetX;
+                logicalBaseX = settledX;
                 dirty = true;
             }
 
@@ -257,6 +257,7 @@ namespace ArisStudio.Spr
                 StopCoroutine(slideCoroutine);
                 slideCoroutine = null;
             }
+            isSlideOutActive = false;
             pendingSlideOnComplete = null;
         }
 
@@ -346,7 +347,7 @@ namespace ArisStudio.Spr
         public float GetX()
         {
             EnsureBaseStateInitialized();
-            return logicalBaseX;
+            return isSlideOutActive ? slideOutRestX : logicalBaseX;
         }
 
         /// <summary>
@@ -354,7 +355,7 @@ namespace ArisStudio.Spr
         /// </summary>
         public float GetEffectiveX()
         {
-            if (slideCoroutine != null) return slideTargetX;
+            if (slideCoroutine != null) return isSlideOutActive ? slideOutRestX : slideTargetX;
             if (xMoving) return moveX;
             return GetX();
         }
@@ -494,37 +495,42 @@ namespace ArisStudio.Spr
             }
 
             slideTargetX = targetX;
+            isSlideOutActive = false;
             pendingSlideOnComplete = null;
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(startX, targetX, OfficialSlideDuration, null));
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(startX, targetX, OfficialSlideDuration, null, restoreToRestX: false, restX: targetX));
         }
 
         /// <summary>
         /// 侧滑退场 (dl/dr)：官方 0.6s 定长二次 Ease-Out，终点按官方 UIScenarioNew 8 槽位像素值换算。
+        /// 退场隐藏后将 logicalBaseX 恢复为退场前槽位 restX，避免后续无显式槽位重入停留在画外。
         /// speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
         /// </summary>
         public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f)
         {
             EnsureBaseStateInitialized();
+            var restX = isSlideOutActive ? slideOutRestX : logicalBaseX;
             StopSlideCoroutine();
             xMoving = false;
 
             var currentX = logicalBaseX;
-            var endX = ResolveSlideEndpointX(false, toRight, currentX);
+            var endX = ResolveSlideEndpointX(false, toRight, restX);
 
             if (!gameObject.activeInHierarchy || speed <= 0f)
             {
-                logicalBaseX = endX;
-                ApplySynthesizedTransform();
                 onComplete?.Invoke();
+                logicalBaseX = restX;
+                ApplySynthesizedTransform();
                 return;
             }
 
+            isSlideOutActive = true;
+            slideOutRestX = restX;
             slideTargetX = endX;
             pendingSlideOnComplete = onComplete;
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(currentX, endX, OfficialSlideDuration, onComplete));
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(currentX, endX, OfficialSlideDuration, onComplete, restoreToRestX: true, restX: restX));
         }
 
-        private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float duration, Action onComplete)
+        private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float duration, Action onComplete, bool restoreToRestX, float restX)
         {
             var elapsed = 0f;
             do
@@ -539,8 +545,14 @@ namespace ArisStudio.Spr
             logicalBaseX = targetX;
             ApplySynthesizedTransform();
             slideCoroutine = null;
+            isSlideOutActive = false;
             pendingSlideOnComplete = null;
             onComplete?.Invoke();
+            if (restoreToRestX)
+            {
+                logicalBaseX = restX;
+                ApplySynthesizedTransform();
+            }
         }
 
         public void Move2Y(float y, float speed)

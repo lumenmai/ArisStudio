@@ -142,6 +142,15 @@ namespace ArisStudio.Sound
 
         public static bool IsRecording => isRecording;
 
+        internal static bool IsAmbiencePlaying =>
+            isRecording && ambPlaying && !ambPaused && ambClip != null;
+
+        internal static bool IsAmbienceActiveOrPaused =>
+            isRecording && ambPlaying && ambClip != null;
+
+        internal static bool IsAmbienceFadingOut =>
+            isRecording && fadeOutAmbClip != null && fadeOutAmbTotalSamples > 0;
+
         public static bool IsVoicePlaying =>
             isRecording && voicePlaying && !voicePaused && voiceClip != null &&
             (voiceLoop || voiceFramePos < voiceClip.Frames);

@@ -665,7 +665,7 @@ namespace ArisStudio
             var desired = Mathf.Clamp(resolvedTimedChoiceOption, 1, optionCount);
             Debug.Log($"[VideoExportController] Auto-selecting option {desired}/{optionCount} at L{line.SourceLine} " +
                       $"script={line.ScriptVersion} session={line.Session} entry={line.Sequence} frame={frameCount}");
-            mainControl.selectButton.Select(desired);
+            mainControl.selectButton.SelectInternal(desired);
         }
 
         private static void PreflightOutputDestination(string outputPath, string outDir)
@@ -772,7 +772,8 @@ namespace ArisStudio
                     CreateNoWindow = true,
                     RedirectStandardInput = true,
                     RedirectStandardError = true,
-                    RedirectStandardOutput = false
+                    RedirectStandardOutput = false,
+                    StandardErrorEncoding = Encoding.UTF8
                 };
 
                 ffmpegVideoProc = new Process { StartInfo = psi };
@@ -1022,10 +1023,16 @@ namespace ArisStudio
                 throw new InvalidOperationException($"回读帧大小错误：{pixels.Length}");
             if (!bufferPool.TryTake(out var buffer)) buffer = new byte[pixels.Length];
             pixels.CopyTo(buffer);
-            // A failed encoder no longer consumes the bounded queue.
+            // A failed or stalled encoder no longer consumes the bounded queue.
+            const long QueueStallTimeoutMs = 60_000;
+            var stallWatch = Stopwatch.StartNew();
             while (!frameQueue.TryAdd(buffer, 100))
             {
                 if (!string.IsNullOrEmpty(writerError)) throw new IOException(writerError);
+                if (ffmpegVideoProc == null || ffmpegVideoProc.HasExited)
+                    throw new IOException("FFmpeg 视频编码进程已意外退出。");
+                if (stallWatch.ElapsedMilliseconds >= QueueStallTimeoutMs)
+                    throw new IOException($"FFmpeg 视频编码队列阻塞超过 {QueueStallTimeoutMs / 1000} 秒，已中止导出。");
             }
             queuedFrames++;
         }
@@ -1132,7 +1139,9 @@ namespace ArisStudio
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardError = true,
-                    RedirectStandardOutput = true
+                    RedirectStandardOutput = true,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    StandardOutputEncoding = Encoding.UTF8
                 };
 
                 using (var proc = Process.Start(psi))
@@ -1477,6 +1486,7 @@ namespace ArisStudio
             StopScenarioCapture();
             OfflineAudioMixer.Abort();
             DisposeVideoEncoder();
+            CleanupTempMedia();
         }
     }
 }

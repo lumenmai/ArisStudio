@@ -2954,11 +2954,16 @@ namespace ArisStudio.Image
                 activeL2dId = id;
                 HideActiveSpineBgsExcept(null);
             }
+            else
+            {
+                HideActiveAllL2d(exceptSpineBgId: id);
+            }
 
             foreach (var kv in bgSprList)
             {
                 if (kv.Key != id && kv.Value != null && kv.Value.isSpineBg == entry.isSpineBg)
                 {
+                    StopPatMotion(kv.Value);
                     kv.Value.animVersion++;
                     kv.Value.allowSpineVoiceEvents = false;
                     kv.Value.activeVoicePartFilter = null;
@@ -2973,6 +2978,7 @@ namespace ArisStudio.Image
                 }
             }
 
+            StopPatMotion(entry);
             StopEntryCoroutines(entry);
             entry.animVersion++;
             entry.allowSpineVoiceEvents = false;

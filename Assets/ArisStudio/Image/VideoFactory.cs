@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ArisStudio.Core;
@@ -111,7 +112,7 @@ namespace ArisStudio.Image
             }
 
             FlushPendingExportVideoAudio();
-            if (waitingFirstFrame && now >= firstFrameWaitDeadline)
+            if (waitingFirstFrame && !VideoExportController.IsActive && now >= firstFrameWaitDeadline)
             {
                 waitingFirstFrame = false;
                 if (videoOverlay != null && videoPlayer.isPlaying)
@@ -175,7 +176,6 @@ namespace ArisStudio.Image
             if (cts != null)
             {
                 try { cts.Cancel(); } catch { }
-                try { cts.Dispose(); } catch { }
             }
         }
 
@@ -191,6 +191,7 @@ namespace ArisStudio.Image
 
             var session = ++exportAudioSession;
             var cts = new CancellationTokenSource();
+            var token = cts.Token;
             lock (exportAudioLock)
             {
                 exportAudioCts = cts;
@@ -213,7 +214,8 @@ namespace ArisStudio.Image
                         UseShellExecute = false,
                         CreateNoWindow = true,
                         RedirectStandardOutput = true,
-                        RedirectStandardError = true
+                        RedirectStandardError = true,
+                        StandardErrorEncoding = Encoding.UTF8
                     };
                     proc = Process.Start(psi);
                     if (proc != null)
@@ -221,7 +223,7 @@ namespace ArisStudio.Image
                         var reachedCap = false;
                         var timedOut = false;
                         using var timeoutCts = new CancellationTokenSource(ExportVideoAudioExtractTimeoutMs);
-                        using var reg = cts.Token.Register(() =>
+                        using var reg = token.Register(() =>
                         {
                             try { if (!proc.HasExited) proc.Kill(); } catch { }
                         });
@@ -235,7 +237,7 @@ namespace ArisStudio.Image
                         var buf = new byte[32768];
                         var stdout = proc.StandardOutput.BaseStream;
                         int read;
-                        while (!cts.IsCancellationRequested &&
+                        while (!token.IsCancellationRequested &&
                                !timedOut &&
                                (read = stdout.Read(buf, 0, buf.Length)) > 0)
                         {
@@ -262,7 +264,7 @@ namespace ArisStudio.Image
                         }
                         catch { }
 
-                        if (!cts.IsCancellationRequested)
+                        if (!token.IsCancellationRequested)
                         {
                             if (reachedCap)
                             {
@@ -294,7 +296,7 @@ namespace ArisStudio.Image
                 }
                 catch (Exception ex)
                 {
-                    if (!cts.IsCancellationRequested)
+                    if (!token.IsCancellationRequested)
                     {
                         Debug.LogWarning($"[VideoFactory] Export audio extraction skipped: {ex.Message}");
                     }
@@ -304,12 +306,17 @@ namespace ArisStudio.Image
                     try { proc?.Dispose(); } catch { }
                     lock (exportAudioLock)
                     {
-                        if (session == exportAudioSession && !cts.IsCancellationRequested)
+                        if (ReferenceEquals(exportAudioCts, cts))
+                        {
+                            exportAudioCts = null;
+                        }
+                        if (session == exportAudioSession && !token.IsCancellationRequested)
                         {
                             pendingExportVideoPcm = pcm;
                             pendingExportVideoAudioReady = true;
                         }
                     }
+                    try { cts.Dispose(); } catch { }
                     if (session == exportAudioSession)
                     {
                         isExtractingExportAudio = false;

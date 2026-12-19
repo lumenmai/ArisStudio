@@ -106,6 +106,7 @@ namespace ArisStudio.Sound
         [Serializable]
         private sealed class OfficialBgmTableData
         {
+            public int version;
             public OfficialBgmEntry[] entries;
         }
 
@@ -130,18 +131,18 @@ namespace ArisStudio.Sound
             new OfficialTableLoader.Cache<Dictionary<int, OfficialBgmEntry>>(
                 "bgm_official_table.json", LoadOfficialBgmTable, new Dictionary<int, OfficialBgmEntry>());
 
-        readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>();
-        private readonly Dictionary<string, string> bgmRequestedNames = new Dictionary<string, string>();
+        readonly Dictionary<string, AudioClip> bgmList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> bgmRequestedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly CustomBgmMetadata customMetadata = new CustomBgmMetadata();
         private readonly Dictionary<AudioClip, (string Id, string Path)> customBgmFiles =
             new Dictionary<AudioClip, (string, string)>();
         private readonly Dictionary<(string Id, int ScopeVersion), int> pendingBgmLoads =
             new Dictionary<(string Id, int ScopeVersion), int>();
-        readonly Dictionary<string, AudioClip> soundEffectList = new Dictionary<string, AudioClip>();
-        readonly Dictionary<string, AudioClip> voiceList = new Dictionary<string, AudioClip>();
+        readonly Dictionary<string, AudioClip> soundEffectList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, AudioClip> voiceList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, AudioClip> ambienceList = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
-        readonly Dictionary<string, BgmLoopRange> bgmLoopPoints = new Dictionary<string, BgmLoopRange>();
-        readonly HashSet<string> bgmManualLoopOverrides = new HashSet<string>(StringComparer.Ordinal);
+        readonly Dictionary<string, BgmLoopRange> bgmLoopPoints = new Dictionary<string, BgmLoopRange>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> bgmManualLoopOverrides = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private bool hasSavedL2dBgm;
         private AudioClip savedL2dBgmClip;
@@ -1096,18 +1097,36 @@ namespace ArisStudio.Sound
             return AudioType.UNKNOWN;
         }
 
+        private static bool IsValidOfficialRelativeKey(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\\') >= 0 || path.IndexOf('\0') >= 0 ||
+                path.StartsWith("/", StringComparison.Ordinal) || path.EndsWith("/", StringComparison.Ordinal) ||
+                path.Contains("://", StringComparison.Ordinal) || path.IndexOf(':') >= 0)
+            {
+                return false;
+            }
+            foreach (var seg in path.Split('/'))
+            {
+                if (string.IsNullOrEmpty(seg) || seg == "." || seg == "..") return false;
+            }
+            return true;
+        }
+
         private static Dictionary<int, OfficialBgmEntry> LoadOfficialBgmTable(string text)
         {
             var table = JsonUtility.FromJson<OfficialBgmTableData>(text);
-            if (table?.entries == null || table.entries.Length == 0)
-                throw new InvalidDataException("No BGM rows.");
+            if (table == null || table.version != 1 || table.entries == null || table.entries.Length == 0)
+                throw new InvalidDataException("Expected a nonempty BGM table with version 1.");
 
             var rows = new Dictionary<int, OfficialBgmEntry>(table.entries.Length);
             foreach (var row in table.entries)
             {
-                if (row == null || row.Id <= 0 || string.IsNullOrWhiteSpace(Path.GetFileName(row.Path)) ||
-                    !float.IsFinite(row.Volume) || !float.IsFinite(row.LoopStartTime) || !float.IsFinite(row.LoopEndTime) ||
-                    !float.IsFinite(row.LoopTranstionTime) || !float.IsFinite(row.LoopOffsetTime))
+                if (row == null || row.Id <= 0 || !IsValidOfficialRelativeKey(row.Path) ||
+                    !float.IsFinite(row.Volume) ||
+                    !float.IsFinite(row.LoopStartTime) || row.LoopStartTime < 0f ||
+                    !float.IsFinite(row.LoopEndTime) || row.LoopEndTime < 0f ||
+                    !float.IsFinite(row.LoopTranstionTime) || row.LoopTranstionTime < 0f ||
+                    !float.IsFinite(row.LoopOffsetTime) || row.LoopOffsetTime < 0f)
                     throw new InvalidDataException($"Invalid BGM row (ID {row?.Id}).");
                 rows.Add(row.Id, row);
             }
@@ -1533,7 +1552,7 @@ namespace ArisStudio.Sound
                         }
                         CancelEndingBgmFade();
                         CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
-                        if (bgm.IsVolumeFading)
+                        if (bgm.IsVolumeFading || bgm.CurrentVolume <= 0.0001f)
                         {
                             bgm.RestoreBaselineVolume();
                         }
@@ -1542,6 +1561,10 @@ namespace ArisStudio.Sound
                     CancelBgmCommandFade(restoreFadeScale: true);
                     CancelEndingBgmFade();
                     CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
+                    if (bgm.CurrentVolume <= 0.0001f)
+                    {
+                        bgm.RestoreBaselineVolume();
+                    }
                     bgm.Play();
                     break;
 
@@ -1652,8 +1675,15 @@ namespace ArisStudio.Sound
                         pendingBgmLoopCommands.Add(l);
                         break;
                     }
-                    CancelBgmCommandFade(restoreFadeScale: false);
-                    bgm.Down();
+                    if (bgm != null && bgm.IsPlaying)
+                    {
+                        StartBgmStopFade(1.0f);
+                    }
+                    else
+                    {
+                        CancelBgmCommandFade(restoreFadeScale: true);
+                        bgm?.Stop();
+                    }
                     break;
             }
         }
@@ -1667,9 +1697,15 @@ namespace ArisStudio.Sound
                 {
                     CancelBgmCommandFade(restoreFadeScale: true);
                 }
-                if (bgm.IsVolumeFading)
+                var wasMutedByFade = bgm.CurrentVolume <= 0.0001f;
+                if (bgm.IsVolumeFading || wasMutedByFade)
                 {
                     bgm.RestoreBaselineVolume();
+                    if (wasMutedByFade && fadeIn.HasValue && fadeIn.Value > 0f)
+                    {
+                        bgm.SetFadeScale(0f);
+                        bgm.StartFadeIn(fadeIn.Value);
+                    }
                 }
                 return;
             }
@@ -1719,7 +1755,7 @@ namespace ArisStudio.Sound
                         bgm.Pause();
                         break;
                     case "down":
-                        bgm.Down();
+                        if (bgm != null && bgm.IsPlaying) StartBgmStopFade(1.0f);
                         break;
                     case "fade":
                         if (command.Length >= 4 &&
@@ -1737,6 +1773,10 @@ namespace ArisStudio.Sound
 
         private void PlayScenarioBgm(string id, AudioClip clip, float? fadeIn)
         {
+            if (bgm.CurrentVolume <= 0.0001f)
+            {
+                bgm.RestoreBaselineVolume();
+            }
             var hasLoop = bgmLoopPoints.TryGetValue(id, out var loop);
             var custom = GetCustomLoop(clip);
             // useStartFadeIn in the official player applies to playback without a manual loop.
@@ -3727,6 +3767,7 @@ namespace ArisStudio.Sound
 
                 case "v":
                 case "vol":
+                case "fade":
                 {
                     if (l.Length < 3 || !TryParseFloat(l[2], out var targetVol)) break;
                     var fadeSec = 0.3f;
@@ -3796,7 +3837,10 @@ namespace ArisStudio.Sound
 
             EnsureAmbienceSources();
             var active = AmbienceActiveSource;
-            if (fadeSec <= 0.001f || active == null || !active.isPlaying)
+            var activePlaying = OfflineAudioMixer.IsRecording
+                ? OfflineAudioMixer.IsAmbiencePlaying
+                : (active != null && active.isPlaying);
+            if (fadeSec <= 0.001f || !activePlaying)
             {
                 StopAmbienceImmediate();
                 return;
@@ -3811,13 +3855,17 @@ namespace ArisStudio.Sound
             EnsureAmbienceSources();
             var active = AmbienceActiveSource;
             var fadeOut = AmbienceFadeOutSource;
-            var hasActive = active != null && active.isPlaying;
-            var hasFadeOut = ambienceIsFadingOut && fadeOut != null && fadeOut.isPlaying;
+            var hasActive = OfflineAudioMixer.IsRecording
+                ? OfflineAudioMixer.IsAmbiencePlaying
+                : (active != null && active.isPlaying);
+            var hasFadeOut = OfflineAudioMixer.IsRecording
+                ? (ambienceIsFadingOut && OfflineAudioMixer.IsAmbienceFadingOut)
+                : (ambienceIsFadingOut && fadeOut != null && fadeOut.isPlaying);
             if (!hasActive && !hasFadeOut) return;
 
             ambiencePaused = true;
-            if (hasActive) active.Pause();
-            if (hasFadeOut) fadeOut.Pause();
+            if (active != null && active.isPlaying) active.Pause();
+            if (fadeOut != null && fadeOut.isPlaying) fadeOut.Pause();
             OfflineAudioMixer.PauseAmbience();
             debugConsole?.PrintLog("Pause Ambience");
         }
@@ -3881,7 +3929,9 @@ namespace ArisStudio.Sound
             }
 
             var prevSource = AmbienceActiveSource;
-            var prevPlaying = prevSource != null && prevSource.isPlaying && prevSource.clip != null;
+            var prevPlaying = OfflineAudioMixer.IsRecording
+                ? OfflineAudioMixer.IsAmbiencePlaying
+                : (prevSource != null && prevSource.isPlaying && prevSource.clip != null);
             var prevScale = ambienceClipVolume * ambienceFadeScale;
 
             var clampedClipVol = Mathf.Clamp01(clipVol);
@@ -3963,7 +4013,10 @@ namespace ArisStudio.Sound
         {
             if (!ambienceIsFadingOut || ambiencePaused) return;
             var fadeOut = AmbienceFadeOutSource;
-            if (fadeOut == null || !fadeOut.isPlaying)
+            var fadeOutActive = OfflineAudioMixer.IsRecording
+                ? OfflineAudioMixer.IsAmbienceFadingOut
+                : (fadeOut != null && fadeOut.isPlaying);
+            if (!fadeOutActive)
             {
                 StopAmbienceFadeOutSlot();
                 return;
@@ -3971,7 +4024,10 @@ namespace ArisStudio.Sound
 
             ambienceFadeOutElapsed += VideoExportController.ScenarioScaledDelta;
             var t = ambienceFadeOutDuration > 0f ? Mathf.Clamp01(ambienceFadeOutElapsed / ambienceFadeOutDuration) : 1f;
-            fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));
+            if (fadeOut != null)
+            {
+                fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));
+            }
             if (t >= 1f)
             {
                 StopAmbienceFadeOutSlot();
@@ -3982,16 +4038,22 @@ namespace ArisStudio.Sound
         {
             var active = ambiencePrimarySource != null || ambienceSecondarySource != null ? AmbienceActiveSource : null;
             var activeGain = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceClipVolume * ambienceFadeScale);
-            if (active != null && (active.isPlaying || (ambiencePaused && active.clip != null)))
+            var hasActive = OfflineAudioMixer.IsRecording
+                ? OfflineAudioMixer.IsAmbienceActiveOrPaused
+                : (active != null && (active.isPlaying || (ambiencePaused && active.clip != null)));
+            if (hasActive)
             {
-                active.volume = activeGain;
+                if (active != null) active.volume = activeGain;
                 OfflineAudioMixer.SetAmbienceEffectiveGain(activeGain);
             }
 
             if (ambienceIsFadingOut)
             {
                 var fadeOut = AmbienceFadeOutSource;
-                if (fadeOut != null && (fadeOut.isPlaying || (ambiencePaused && fadeOut.clip != null)))
+                var hasFadeOut = OfflineAudioMixer.IsRecording
+                    ? OfflineAudioMixer.IsAmbienceFadingOut
+                    : (fadeOut != null && (fadeOut.isPlaying || (ambiencePaused && fadeOut.clip != null)));
+                if (hasFadeOut && fadeOut != null)
                 {
                     var t = ambienceFadeOutDuration > 0f ? Mathf.Clamp01(ambienceFadeOutElapsed / ambienceFadeOutDuration) : 1f;
                     fadeOut.volume = ComputeEffectiveAmbienceGain(ambienceVolume * ambienceFadeOutStartScale * (1f - t));

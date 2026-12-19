@@ -782,7 +782,7 @@ namespace ArisStudio.Spr
 
             if (atlasTextAsset != null)
             {
-                RuntimeAssetRegistry.Shared.RegisterTransientObject(AssetRegistryScope, atlasTextAsset);
+                assetHandle.AtlasTextAsset = atlasTextAsset;
             }
 
             var sprBaseClone = Instantiate(sprBaseGo);
@@ -964,7 +964,7 @@ namespace ArisStudio.Spr
 
             if (atlasTextAsset != null)
             {
-                RuntimeAssetRegistry.Shared.RegisterTransientObject(AssetRegistryScope, atlasTextAsset);
+                assetHandle.AtlasTextAsset = atlasTextAsset;
             }
 
             var sprBaseClone = Instantiate(sprBaseGo);
@@ -2208,6 +2208,7 @@ namespace ArisStudio.Spr
 
                 // SprAnimation
                 case "empty":
+                case "idle":
                 {
                     sprGo.GetComponent<SprAnimation>().Empty();
                     break;
@@ -2390,27 +2391,33 @@ namespace ArisStudio.Spr
                             SlideSpriteOut(id, sprGo, true);
                             break;
                         case "falldownl":
+                        case "falldownleft":
                         {
                             var autoHide = l.Length < 4 || !TryParseFallDownAutoHideArg(l[3], out var parsedAutoHide) || parsedAutoHide;
                             FallDownSprite(id, sprGo, false, autoHide);
                             break;
                         }
                         case "falldownr":
+                        case "falldownright":
                         {
                             var autoHide = l.Length < 4 || !TryParseFallDownAutoHideArg(l[3], out var parsedAutoHide) || parsedAutoHide;
                             FallDownSprite(id, sprGo, true, autoHide);
                             break;
                         }
                         case "falldownlauto":
+                        case "falldownleftauto":
                             FallDownSprite(id, sprGo, false, true);
                             break;
                         case "falldownrauto":
+                        case "falldownrightauto":
                             FallDownSprite(id, sprGo, true, true);
                             break;
                         case "falldownlkeep":
+                        case "falldownleftkeep":
                             FallDownSprite(id, sprGo, false, false);
                             break;
                         case "falldownrkeep":
+                        case "falldownrightkeep":
                             FallDownSprite(id, sprGo, true, false);
                             break;
                         case "stiff":

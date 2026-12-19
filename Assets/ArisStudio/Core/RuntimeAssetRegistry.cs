@@ -16,6 +16,7 @@ namespace ArisStudio.Core
         public ScriptableObject SkeletonDataAsset;
         public ScriptableObject AtlasAsset;
         public TextAsset SkelTextAsset;
+        public TextAsset AtlasTextAsset;
         public readonly List<Material> Materials = new List<Material>();
         public readonly List<Texture2D> Textures = new List<Texture2D>();
         private bool disposed;
@@ -39,6 +40,9 @@ namespace ArisStudio.Core
 
             RuntimeAssetRegistry.DestroyUnityObject(SkelTextAsset);
             SkelTextAsset = null;
+
+            RuntimeAssetRegistry.DestroyUnityObject(AtlasTextAsset);
+            AtlasTextAsset = null;
 
             for (var i = 0; i < Materials.Count; i++)
             {

@@ -345,7 +345,8 @@ namespace ArisStudio.Sound
             currentSegmentEndDsp = startDsp + segDur;
             nextSegmentScheduled = false;
 
-            if (segDur <= LoopScheduleLeadTime + 0.05)
+            var effectiveLead = LoopScheduleLeadTime + Math.Max(0.0, LoopOffsetClamped);
+            if (segDur <= effectiveLead + 0.05)
             {
                 ScheduleNextLoopSegment();
             }
@@ -396,7 +397,8 @@ namespace ArisStudio.Sound
             currentSegmentEndDsp = anchoredEnd;
             nextSegmentScheduled = false;
 
-            if (anchoredEnd - nowDsp <= LoopScheduleLeadTime + 0.05)
+            var effectiveLead = LoopScheduleLeadTime + Math.Max(0.0, LoopOffsetClamped);
+            if (anchoredEnd - nowDsp <= effectiveLead + 0.05)
             {
                 ScheduleNextLoopSegment();
             }
@@ -433,7 +435,8 @@ namespace ArisStudio.Sound
             {
                 var nowDsp = AudioSettings.dspTime;
 
-                if (!nextSegmentScheduled && nowDsp >= currentSegmentEndDsp - LoopScheduleLeadTime)
+                var effectiveLead = LoopScheduleLeadTime + Math.Max(0.0, LoopOffsetClamped);
+                if (!nextSegmentScheduled && nowDsp >= currentSegmentEndDsp - effectiveLead)
                 {
                     ScheduleNextLoopSegment();
                 }

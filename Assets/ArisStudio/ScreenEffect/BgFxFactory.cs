@@ -252,6 +252,7 @@ namespace ArisStudio.ScreenEffect
 
             effectDataPath = newPath;
             soundEffectDataPath = BuildPath(rootPath, "SoundEffect");
+            Initialize();
             pathVersion++;
             StopWebLoadCoroutines();
             pendingTextureMaterials.Clear();
