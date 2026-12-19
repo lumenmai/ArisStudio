@@ -216,6 +216,13 @@ namespace ArisStudio
         private void Update()
         {
             if (!isSelecting || VideoExportController.IsActive) return;
+            if (mainControl != null && mainControl.ShouldBlockChoiceHotkeys) return;
+            if (EventSystem.current != null &&
+                EventSystem.current.currentSelectedGameObject != null &&
+                EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null)
+            {
+                return;
+            }
 
             var maxHotkeyCount = Mathf.Min(optionTargets.Count, 9);
             for (var i = 0; i < maxHotkeyCount; i++)
@@ -1598,7 +1605,7 @@ namespace ArisStudio
 
             private void Update()
             {
-                if (isAnimatingClick) return;
+                if (isAnimatingClick || VideoExportController.IsActive) return;
 
                 var targetMultiplier = isPressed ? PressScaleMultiplier : (isHovered ? HoverScaleMultiplier : 1f);
                 var targetScale = baseScale * targetMultiplier;

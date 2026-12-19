@@ -167,6 +167,9 @@ namespace ArisStudio
         public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
         public bool IsWaitingScenarioVideo => isWaitingScenarioVideo;
         public bool IsPreparingScenarioVideo => isWaitingScenarioVideo && videoFactory != null && videoFactory.IsPreparing;
+        internal bool HasPendingExportAudioLoads => soundFactory != null && soundFactory.HasPendingExportAudioLoads;
+        internal void SyncOfflineExportAudioVolumes() => soundFactory?.SyncOfflineExportVolumes();
+        internal IEnumerator PreloadExportUiAudioRoutine() => soundFactory?.PreloadExportUiAudioRoutine();
         public bool HasReachedEndCommand => hasReachedEndCommand;
         internal int ScenarioEndingFrame { get; private set; }
         internal float ScenarioEndingDuration => end != null ? end.LastTriggeredTotalDurationSeconds : 0f;
@@ -178,6 +181,13 @@ namespace ArisStudio
         public bool IsUiMenuHiddenByScript => uiMenuHidden;
         public bool IsUiTextHiddenByScript => uiTextHidden;
         public bool IsTopBarPopupOpen => topBarPopup != null && topBarPopup.IsAnyModalOrMenuOpen;
+        public bool ShouldBlockChoiceHotkeys =>
+            IsTopBarPopupOpen ||
+            IsDialogueLogOpen ||
+            (settingAreaGo != null && settingAreaGo.activeSelf) ||
+            (debugConsole != null && debugConsole.gameObject.activeSelf) ||
+            uiHotkeyHidden ||
+            (topBarPopup != null && topBarPopup.IsFrontUiHidden);
 
         public void RegisterTopBarPopup(OfficialTopBarPopup popup)
         {
@@ -521,6 +531,7 @@ namespace ArisStudio
 
         public void SetAuto(bool b)
         {
+            if (VideoExportController.IsActive && !b) return;
             if (isAuto != b) autoAdvanceAt = null;
             isAuto = b;
             selectButton?.NotifyAutoStateChanged(isAuto, autoSelectEnabled && !VideoExportController.IsActive);
@@ -1245,7 +1256,9 @@ namespace ArisStudio
                 }
                 else
                 {
-                    var rawLines = (www.downloadHandler.text ?? string.Empty).Split('\n');
+                    var rawText = www.downloadHandler.text ?? string.Empty;
+                    if (rawText.Length > 0 && rawText[0] == '\uFEFF') rawText = rawText.Substring(1);
+                    var rawLines = rawText.Split('\n');
                     processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
                     sourceLineCount = rawLines.Length;
                 }
@@ -1488,6 +1501,7 @@ namespace ArisStudio
             skipPopupTitle = string.Empty;
             skipPopupSummary = string.Empty;
             loadedAssetSignatures.Clear();
+            currentScriptPreloadKeys.Clear();
             expandedToSourceLine = Array.Empty<int>();
             compiledScript = null;
             currentSourceLineNumber = 0;

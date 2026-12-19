@@ -79,14 +79,16 @@ namespace ArisStudio
             }
         }
 
+        private readonly HashSet<string> currentScriptPreloadKeys = new HashSet<string>(StringComparer.Ordinal);
+
         public bool AreAllPreloadedAssetsReady()
         {
-            if (loadedAssetSignatures == null || loadedAssetSignatures.Count == 0)
+            if (currentScriptPreloadKeys.Count == 0)
             {
                 return true;
             }
 
-            foreach (var sigKey in loadedAssetSignatures.Keys)
+            foreach (var sigKey in currentScriptPreloadKeys)
             {
                 if (string.IsNullOrEmpty(sigKey)) continue;
                 var sep = sigKey.IndexOf(':');
@@ -181,6 +183,7 @@ namespace ArisStudio
                     loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
                     string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
                 {
+                    currentScriptPreloadKeys.Add(sigKey);
                     return false;
                 }
 
@@ -346,9 +349,10 @@ namespace ArisStudio
                     }
                 }
 
-                if (!string.IsNullOrEmpty(sigKey))
+                if (!string.IsNullOrEmpty(sigKey) && (startedAsyncLoad || IsPreloadAssetAlreadyLoaded(loadType, assetId)))
                 {
                     loadedAssetSignatures[sigKey] = normalizedSignature;
+                    currentScriptPreloadKeys.Add(sigKey);
                 }
 
                 return startedAsyncLoad;
@@ -373,7 +377,33 @@ namespace ArisStudio
         {
             targetList.Clear();
             bookmarkList.Clear();
-            return ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: false);
+            currentScriptPreloadKeys.Clear();
+            var started = ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: false);
+            PruneStaleFailedPreloadSignatures();
+            return started;
+        }
+
+        private void PruneStaleFailedPreloadSignatures()
+        {
+            if (loadedAssetSignatures == null || loadedAssetSignatures.Count == 0) return;
+            List<string> staleKeys = null;
+            foreach (var sigKey in loadedAssetSignatures.Keys)
+            {
+                if (currentScriptPreloadKeys.Contains(sigKey)) continue;
+                var sep = sigKey.IndexOf(':');
+                if (sep <= 0 || sep >= sigKey.Length - 1) continue;
+                var typeKey = sigKey.Substring(0, sep);
+                var assetId = sigKey.Substring(sep + 1);
+                if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
+                {
+                    staleKeys ??= new List<string>(4);
+                    staleKeys.Add(sigKey);
+                }
+            }
+            if (staleKeys != null)
+            {
+                for (var i = 0; i < staleKeys.Count; i++) loadedAssetSignatures.Remove(staleKeys[i]);
+            }
         }
 
         private void PreLoad(string[] texts, List<string> implicitPreloadCommands = null, int[] sourceLineMap = null)

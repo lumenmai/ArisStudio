@@ -92,50 +92,50 @@ namespace ArisStudio
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.D))
-            {
-                debugConsole.gameObject.SetActive(true);
-            }
-
-            if (Input.GetKeyDown(KeyCode.A))
-            {
-                if (autoButtonDefault != null && autoButtonDefault.activeSelf)
-                {
-                    if (mainControl != null) mainControl.SetAuto(true);
-                    autoButtonDefault.SetActive(false);
-                    if (autoButtonSelect != null) autoButtonSelect.SetActive(true);
-                    PlayUiClickSfx();
-                    return;
-                }
-
-                if (autoButtonSelect != null && autoButtonSelect.activeSelf)
-                {
-                    if (mainControl != null) mainControl.SetAuto(false);
-                    if (autoButtonDefault != null) autoButtonDefault.SetActive(true);
-                    autoButtonSelect.SetActive(false);
-                    PlayUiClickSfx();
-                    return;
-                }
-            }
-
-            if (Input.GetKeyDown(KeyCode.R))
-            {
-                mainControl.LoadTextData();
-            }
-
-            if (Input.GetKeyDown(KeyCode.Space))
-            {
-                mainControl.SetPlay();
-            }
-
-            if (Input.GetKeyDown(KeyCode.F))
-            {
-                ToggleFullScreen();
-            }
-
             var isStoryPlaybackMode = settingArea == null || !settingArea.activeSelf;
             if (isStoryPlaybackMode)
             {
+                if (Input.GetKeyDown(KeyCode.D))
+                {
+                    debugConsole.gameObject.SetActive(true);
+                }
+
+                if (Input.GetKeyDown(KeyCode.A))
+                {
+                    if (autoButtonDefault != null && autoButtonDefault.activeSelf)
+                    {
+                        if (mainControl != null) mainControl.SetAuto(true);
+                        autoButtonDefault.SetActive(false);
+                        if (autoButtonSelect != null) autoButtonSelect.SetActive(true);
+                        PlayUiClickSfx();
+                        return;
+                    }
+
+                    if (autoButtonSelect != null && autoButtonSelect.activeSelf)
+                    {
+                        if (mainControl != null) mainControl.SetAuto(false);
+                        if (autoButtonDefault != null) autoButtonDefault.SetActive(true);
+                        autoButtonSelect.SetActive(false);
+                        PlayUiClickSfx();
+                        return;
+                    }
+                }
+
+                if (Input.GetKeyDown(KeyCode.R))
+                {
+                    mainControl.LoadTextData();
+                }
+
+                if (Input.GetKeyDown(KeyCode.Space))
+                {
+                    mainControl.SetPlay();
+                }
+
+                if (Input.GetKeyDown(KeyCode.F))
+                {
+                    ToggleFullScreen();
+                }
+
                 if (Input.GetKeyDown(KeyCode.L) && mainControl != null)
                 {
                     mainControl.ToggleDialogueLog();
