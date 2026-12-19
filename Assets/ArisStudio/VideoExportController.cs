@@ -72,8 +72,12 @@ namespace ArisStudio
     /// </summary>
     public class VideoExportController : MonoBehaviour
     {
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+        private const long ExportWaitWatchdogMs = 30_000;
+
         private static VideoExportController frameClock;
         public static bool HasFrameClock => frameClock != null;
+        internal static string ActiveFfmpegPath => frameClock != null && frameClock.config != null ? frameClock.config.ffmpegPath : null;
         public static int ExportFrameRate => frameClock == null ? 0 : frameClock.config.fps;
         public static int FrameNumber => frameClock == null ? 0 : frameClock.frameCount;
         public static double FrameTime => frameClock == null ? 0 : (double)frameClock.frameCount / frameClock.config.fps;
@@ -85,6 +89,7 @@ namespace ArisStudio
                frameClock.mainControl.HasPendingExportAudioLoads)
                 ? 0f
                 : 1f / frameClock.config.fps;
+        public static float ScenarioScaledDelta => frameClock == null ? Time.deltaTime : ScenarioRenderDelta;
 
         public static bool IsActive { get; private set; }
 
@@ -161,8 +166,9 @@ namespace ArisStudio
             restoredEventSystemState = false;
         }
 
-        private static bool TryValidateOutputPath(string outputPath, out string error)
+        private static bool TryValidateOutputPath(string outputPath, out string normalizedPath, out string error)
         {
+            normalizedPath = null;
             error = null;
             if (string.IsNullOrWhiteSpace(outputPath))
             {
@@ -172,6 +178,11 @@ namespace ArisStudio
             try
             {
                 var full = Path.GetFullPath(outputPath.Trim());
+                if (Directory.Exists(full))
+                {
+                    error = $"输出路径不能是已存在的目录：{outputPath}";
+                    return false;
+                }
                 var fileName = Path.GetFileName(full);
                 var ext = Path.GetExtension(fileName);
                 var dir = Path.GetDirectoryName(full);
@@ -183,12 +194,12 @@ namespace ArisStudio
                 if (string.IsNullOrWhiteSpace(ext) ||
                     !(ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
                       ext.Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
-                      ext.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
-                      ext.Equals(".webm", StringComparison.OrdinalIgnoreCase)))
+                      ext.Equals(".mov", StringComparison.OrdinalIgnoreCase)))
                 {
-                    error = $"输出文件缺少有效的视频扩展名（.mp4/.mkv/.mov/.webm）：{outputPath}";
+                    error = $"输出文件缺少有效的视频扩展名（仅支持 .mp4/.mkv/.mov）：{outputPath}";
                     return false;
                 }
+                normalizedPath = full;
                 return true;
             }
             catch (Exception ex)
@@ -230,11 +241,12 @@ namespace ArisStudio
                     }
                 }
 
-                if (!TryValidateOutputPath(config.outputPath, out var outputPathErr))
+                if (!TryValidateOutputPath(config.outputPath, out var normalizedOutputPath, out var outputPathErr))
                 {
                     FailAndQuit(outputPathErr);
                     return;
                 }
+                config.outputPath = normalizedOutputPath;
 
                 config.width = Mathf.Clamp(config.width > 0 ? config.width : 1920, 640, 3840) & ~1;
                 config.height = Mathf.Clamp(config.height > 0 ? config.height : 1080, 360, 2160) & ~1;
@@ -446,6 +458,7 @@ namespace ArisStudio
 
             var endOfFrame = new WaitForEndOfFrame();
             var maxFrames = config.maxDurationSeconds * config.fps;
+            long waitStartedMs = -1;
 
             while (!finished)
             {
@@ -468,9 +481,26 @@ namespace ArisStudio
                 {
                     // Completed requests are only valid for one player frame, even while playback waits.
                     DrainReadbacks();
-                    if (mainControl.IsScenarioStartupPending ||
-                        mainControl.IsPreparingScenarioVideo ||
-                        mainControl.HasPendingExportAudioLoads) continue;
+                    var startupPending = mainControl.IsScenarioStartupPending;
+                    var videoPending = mainControl.IsPreparingScenarioVideo;
+                    var audioPending = mainControl.HasPendingExportAudioLoads;
+                    if (startupPending || videoPending || audioPending)
+                    {
+                        Time.timeScale = (startupPending || audioPending) ? 0f : 1f;
+                        var nowMs = wallClock.ElapsedMilliseconds;
+                        if (waitStartedMs < 0)
+                        {
+                            waitStartedMs = nowMs;
+                        }
+                        else if (nowMs - waitStartedMs >= ExportWaitWatchdogMs)
+                        {
+                            FailAndQuit($"导出等待动态资源超时（>{ExportWaitWatchdogMs / 1000}s）：startup={startupPending}, video={videoPending}, audio={audioPending}。");
+                            yield break;
+                        }
+                        continue;
+                    }
+                    waitStartedMs = -1;
+                    if (Time.timeScale != 1f) Time.timeScale = 1f;
                     CaptureCurrentFrame();
                 }
                 catch (Exception ex)
@@ -490,7 +520,7 @@ namespace ArisStudio
                     var exhaustedLines =
                         mainControl.RunLineNumber >= mainControl.TextsLength &&
                         !mainControl.HasActiveScenarioLine &&
-                        !OfflineAudioMixer.IsVoicePlaying;
+                        !OfflineAudioMixer.IsNonLoopingVoicePlaying;
 
                     if (reachedEndCmd || exhaustedLines)
                     {
@@ -583,6 +613,10 @@ namespace ArisStudio
                 {
                     desired = mappedOption;
                 }
+                else if (mainControl.selectButton.ForcedAutoSelectOptionIndex > 0)
+                {
+                    desired = mainControl.selectButton.ForcedAutoSelectOptionIndex;
+                }
                 else if (!mainControl.selectButton.IsSenseiReplyOnly)
                 {
                     if (config.choices != null && choiceEncounterIndex < config.choices.Length)
@@ -591,6 +625,10 @@ namespace ArisStudio
                     }
                     choiceEncounterIndex++;
                 }
+            }
+            else if (optionCount > 1 && mainControl.selectButton.ForcedAutoSelectOptionIndex > 0)
+            {
+                desired = mainControl.selectButton.ForcedAutoSelectOptionIndex;
             }
             return Mathf.Clamp(desired, 1, optionCount);
         }
@@ -1036,12 +1074,17 @@ namespace ArisStudio
             try
             {
                 var target = Path.GetFullPath(config.outputPath);
-                staged = Path.Combine(Path.GetDirectoryName(target),
-                    $".__as_tmp_{Guid.NewGuid():N}{Path.GetExtension(target)}");
-                var videoCopyTag = config.videoCodec == "h265" ? " -tag:v hvc1" : string.Empty;
+                var ext = Path.GetExtension(target);
+                var isMp4OrMov = ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                 ext.Equals(".mov", StringComparison.OrdinalIgnoreCase);
+                var stageDir = !string.IsNullOrEmpty(tempDir) ? tempDir : Path.GetTempPath();
+                Directory.CreateDirectory(stageDir);
+                staged = Path.Combine(stageDir, $".__as_tmp_{Guid.NewGuid():N}{ext}");
+                var videoCopyTag = (config.videoCodec == "h265" && isMp4OrMov) ? " -tag:v hvc1" : string.Empty;
+                var faststartArg = isMp4OrMov ? " -movflags +faststart" : string.Empty;
                 var args =
                     $"-y -loglevel warning -i {SafePathResolver.QuoteCommandArgument(tempVideoPath)} -i {SafePathResolver.QuoteCommandArgument(tempWavPath)} " +
-                    $"-c:v copy{videoCopyTag} -c:a aac -b:a {config.audioBitrateKbps}k -movflags +faststart -shortest {SafePathResolver.QuoteCommandArgument(staged)}";
+                    $"-c:v copy{videoCopyTag} -c:a aac -b:a {config.audioBitrateKbps}k{faststartArg} -shortest {SafePathResolver.QuoteCommandArgument(staged)}";
 
                 var psi = new ProcessStartInfo
                 {
@@ -1088,22 +1131,7 @@ namespace ArisStudio
                     error = "FFmpeg 未生成有效的封装文件。";
                     return false;
                 }
-                if (File.Exists(target))
-                {
-                    var backup = staged + ".bak";
-                    try
-                    {
-                        File.Replace(staged, target, backup);
-                    }
-                    catch
-                    {
-                        // A partial replacement can leave the original under the backup name.
-                        if (!File.Exists(target) && File.Exists(backup)) File.Move(backup, target);
-                        throw;
-                    }
-                    DeleteMuxTemp(backup);
-                }
-                else File.Move(staged, target);
+                CommitStagedOutputFile(staged, target);
                 return true;
             }
             catch (Exception ex)
@@ -1113,7 +1141,68 @@ namespace ArisStudio
             }
             finally
             {
-                if (staged != null) DeleteMuxTemp(staged);
+                if (staged != null && File.Exists(staged)) DeleteMuxTemp(staged);
+            }
+        }
+
+        private static void CommitStagedOutputFile(string staged, string target)
+        {
+            var sameVolume = string.Equals(
+                Path.GetPathRoot(staged),
+                Path.GetPathRoot(target),
+                StringComparison.OrdinalIgnoreCase);
+
+            if (sameVolume)
+            {
+                if (File.Exists(target))
+                {
+                    var backup = staged + ".bak";
+                    try
+                    {
+                        File.Replace(staged, target, backup);
+                    }
+                    catch
+                    {
+                        if (!File.Exists(target) && File.Exists(backup)) File.Move(backup, target);
+                        throw;
+                    }
+                    DeleteMuxTemp(backup);
+                }
+                else
+                {
+                    File.Move(staged, target);
+                }
+                return;
+            }
+
+            // Cross-volume fallback: stage near target only for the fast copy, then atomically replace.
+            var targetDir = Path.GetDirectoryName(target);
+            var localTmp = Path.Combine(targetDir, $".__as_copy_{Guid.NewGuid():N}{Path.GetExtension(target)}");
+            try
+            {
+                File.Copy(staged, localTmp, overwrite: true);
+                if (File.Exists(target))
+                {
+                    var backup = localTmp + ".bak";
+                    try
+                    {
+                        File.Replace(localTmp, target, backup);
+                    }
+                    catch
+                    {
+                        if (!File.Exists(target) && File.Exists(backup)) File.Move(backup, target);
+                        throw;
+                    }
+                    DeleteMuxTemp(backup);
+                }
+                else
+                {
+                    File.Move(localTmp, target);
+                }
+            }
+            finally
+            {
+                if (File.Exists(localTmp)) DeleteMuxTemp(localTmp);
             }
         }
 
@@ -1153,7 +1242,7 @@ namespace ArisStudio
                 };
 
                 var json = JsonUtility.ToJson(status);
-                File.WriteAllText(tmpPath, json, Encoding.UTF8);
+                File.WriteAllText(tmpPath, json, Utf8NoBom);
 
                 var maxAttempts = isTerminal ? 8 : 2;
                 Exception lastEx = null;
@@ -1206,6 +1295,7 @@ namespace ArisStudio
         private void StopScenarioCapture()
         {
             if (frameClock == this) frameClock = null;
+            Time.timeScale = 1f;
             RestoreUiEventSystemAfterExport();
             RestoreExportLayout();
             if (mainControl != null) mainControl.CancelVideoExportPlayback();
@@ -1240,6 +1330,7 @@ namespace ArisStudio
                 if (ffmpegVideoProc != null && !ffmpegVideoProc.HasExited)
                 {
                     ffmpegVideoProc.Kill();
+                    ffmpegVideoProc.WaitForExit(3000);
                 }
             }
             catch { }

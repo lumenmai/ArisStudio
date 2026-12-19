@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using ArisStudio.Core;
 using ArisStudio.Sound;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.Video;
+using Debug = UnityEngine.Debug;
 
 namespace ArisStudio.Image
 {
@@ -19,11 +23,21 @@ namespace ArisStudio.Image
 
         private string videoDataPath;
         private readonly Dictionary<string, string> videoList = new Dictionary<string, string>();
+        private readonly Dictionary<string, string> videoLocalPaths = new Dictionary<string, string>();
 
         private GameObject playerHost;
         private VideoPlayer videoPlayer;
         private AudioSource videoAudioSource;
         private float videoVolume = 1f;
+
+        private const int MaxExportVideoAudioBytes = 128 * 1024 * 1024;
+        private const int ExportVideoAudioExtractTimeoutMs = 15_000;
+        private readonly object exportAudioLock = new object();
+        private volatile bool isExtractingExportAudio;
+        private CancellationTokenSource exportAudioCts;
+        private float[] pendingExportVideoPcm;
+        private bool pendingExportVideoAudioReady;
+        private int exportAudioSession;
 
         private GameObject videoOverlay;
         private RawImage videoRawImage;
@@ -42,7 +56,7 @@ namespace ArisStudio.Image
         private long lastFrame;
 
         public bool HasActiveTransition => videoPlayer != null;
-        public bool IsPreparing => isPlayPending || waitingFirstFrame;
+        public bool IsPreparing => isPlayPending || waitingFirstFrame || isExtractingExportAudio;
 
         public void SnapActiveTransitionsToEnd()
         {
@@ -70,6 +84,7 @@ namespace ArisStudio.Image
         private void Update()
         {
             if (videoPlayer == null) return;
+            FlushPendingExportVideoAudio();
             var now = Time.realtimeSinceStartup;
             if (waitingFirstFrame && now >= firstFrameWaitDeadline)
             {
@@ -100,12 +115,166 @@ namespace ArisStudio.Image
             ReleaseRenderTexture();
         }
 
-        private void ApplyVideoAudioVolume()
+        private float ComputeEffectiveVideoVolume()
         {
-            if (videoAudioSource == null) return;
-            videoAudioSource.volume = SoundFactory.MasterMuted
+            return SoundFactory.MasterMuted
                 ? 0f
                 : Mathf.Clamp01(videoVolume * SoundFactory.MasterVolume);
+        }
+
+        private void ApplyVideoAudioVolume()
+        {
+            var effective = ComputeEffectiveVideoVolume();
+            if (videoAudioSource != null)
+            {
+                videoAudioSource.volume = effective;
+            }
+            if (OfflineAudioMixer.IsRecording)
+            {
+                OfflineAudioMixer.SetVideoAudioEffectiveGain(effective);
+            }
+        }
+
+        private void CancelExportVideoAudioExtraction()
+        {
+            exportAudioSession++;
+            isExtractingExportAudio = false;
+            CancellationTokenSource cts;
+            lock (exportAudioLock)
+            {
+                cts = exportAudioCts;
+                exportAudioCts = null;
+                pendingExportVideoPcm = null;
+                pendingExportVideoAudioReady = false;
+            }
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
+        private void StartExportVideoAudioExtraction(string localPath)
+        {
+            CancelExportVideoAudioExtraction();
+            var ffmpegPath = VideoExportController.ActiveFfmpegPath;
+            if (string.IsNullOrWhiteSpace(localPath) || !File.Exists(localPath) ||
+                string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath))
+            {
+                return;
+            }
+
+            var session = ++exportAudioSession;
+            var cts = new CancellationTokenSource();
+            lock (exportAudioLock)
+            {
+                exportAudioCts = cts;
+                pendingExportVideoPcm = null;
+                pendingExportVideoAudioReady = false;
+            }
+            isExtractingExportAudio = true;
+
+            Task.Run(() =>
+            {
+                float[] pcm = null;
+                Process proc = null;
+                try
+                {
+                    var args = $"-v error -i {SafePathResolver.QuoteCommandArgument(localPath)} -vn -ac 2 -ar 48000 -f f32le pipe:1";
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = ffmpegPath,
+                        Arguments = args,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    proc = Process.Start(psi);
+                    if (proc != null)
+                    {
+                        using var reg = cts.Token.Register(() =>
+                        {
+                            try { if (!proc.HasExited) proc.Kill(); } catch { }
+                        });
+                        var stderrTask = proc.StandardError.ReadToEndAsync();
+                        using var ms = new MemoryStream();
+                        var buf = new byte[32768];
+                        var stdout = proc.StandardOutput.BaseStream;
+                        var sw = Stopwatch.StartNew();
+                        int read;
+                        while (!cts.IsCancellationRequested &&
+                               sw.ElapsedMilliseconds < ExportVideoAudioExtractTimeoutMs &&
+                               (read = stdout.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            var allowed = Math.Min(read, MaxExportVideoAudioBytes - (int)ms.Length);
+                            if (allowed > 0) ms.Write(buf, 0, allowed);
+                            if (ms.Length >= MaxExportVideoAudioBytes) break;
+                        }
+                        if (!proc.WaitForExit(3000))
+                        {
+                            try { proc.Kill(); proc.WaitForExit(1000); } catch { }
+                        }
+                        try { stderrTask.Wait(1000); } catch { }
+
+                        if (!cts.IsCancellationRequested && proc.ExitCode == 0 && ms.Length >= 8)
+                        {
+                            var raw = ms.ToArray();
+                            var floatCount = (raw.Length / 8) * 2; // align to stereo f32 frames
+                            if (floatCount > 0)
+                            {
+                                pcm = new float[floatCount];
+                                Buffer.BlockCopy(raw, 0, pcm, 0, floatCount * 4);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!cts.IsCancellationRequested)
+                    {
+                        Debug.LogWarning($"[VideoFactory] Export audio extraction skipped: {ex.Message}");
+                    }
+                }
+                finally
+                {
+                    try { proc?.Dispose(); } catch { }
+                    lock (exportAudioLock)
+                    {
+                        if (session == exportAudioSession && !cts.IsCancellationRequested)
+                        {
+                            pendingExportVideoPcm = pcm;
+                            pendingExportVideoAudioReady = true;
+                        }
+                    }
+                    if (session == exportAudioSession)
+                    {
+                        isExtractingExportAudio = false;
+                    }
+                }
+            });
+        }
+
+        private void FlushPendingExportVideoAudio()
+        {
+            if (!OfflineAudioMixer.IsRecording) return;
+            float[] pcm = null;
+            var ready = false;
+            lock (exportAudioLock)
+            {
+                if (pendingExportVideoAudioReady)
+                {
+                    ready = true;
+                    pcm = pendingExportVideoPcm;
+                    pendingExportVideoPcm = null;
+                    pendingExportVideoAudioReady = false;
+                }
+            }
+            if (ready && pcm != null && pcm.Length > 0)
+            {
+                OfflineAudioMixer.SetVideoAudio(pcm, 2, 48000, ComputeEffectiveVideoVolume());
+                if (isPaused) OfflineAudioMixer.PauseVideoAudio();
+            }
         }
 
         public void SetVideoDataPath(string rootPath)
@@ -118,6 +287,14 @@ namespace ArisStudio.Image
             StopPlayback();
             ReleaseRenderTexture();
             videoList.Clear();
+            videoLocalPaths.Clear();
+            videoVolume = 1f;
+            ApplyVideoAudioVolume();
+        }
+
+        public void ResetForHotPreview()
+        {
+            StopPlayback();
             videoVolume = 1f;
             ApplyVideoAudioVolume();
         }
@@ -127,17 +304,26 @@ namespace ArisStudio.Image
             return !string.IsNullOrEmpty(id) && videoList.ContainsKey(id);
         }
 
+        public void InvalidateLoadedVideo(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            videoList.Remove(id);
+            videoLocalPaths.Remove(id);
+        }
+
         public void LoadVideo(string id, string relPath)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(relPath)) return;
 
-            if (!SafePathResolver.TryResolveMedia(videoDataPath, relPath, out var resolvedUri, out _, out var err))
+            if (!SafePathResolver.TryResolveMedia(videoDataPath, relPath, out var resolvedUri, out var localPath, out var err))
             {
                 debugConsole?.PrintLog($"<color=red>Invalid video path '{relPath}': {err}</color>");
                 return;
             }
 
             videoList[id] = resolvedUri;
+            if (!string.IsNullOrEmpty(localPath)) videoLocalPaths[id] = localPath;
+            else videoLocalPaths.Remove(id);
             debugConsole?.PrintLog($"Load Video: <color=lime>{relPath}</color>");
         }
 
@@ -159,6 +345,7 @@ namespace ArisStudio.Image
                     {
                         isPaused = true;
                         videoPlayer.Pause();
+                        OfflineAudioMixer.PauseVideoAudio();
                     }
                     break;
 
@@ -169,6 +356,7 @@ namespace ArisStudio.Image
                         playbackDeadline = Time.realtimeSinceStartup + PlaybackTimeoutSeconds;
                         if (!waitingFirstFrame && videoOverlay != null) videoOverlay.SetActive(true);
                         videoPlayer.Play();
+                        OfflineAudioMixer.ResumeVideoAudio();
                     }
                     break;
 
@@ -220,6 +408,10 @@ namespace ArisStudio.Image
                 // GameTime is driven by captureFramerate during export. No live DSP clock is used.
                 videoPlayer.timeUpdateMode = VideoTimeUpdateMode.GameTime;
                 videoPlayer.audioOutputMode = VideoAudioOutputMode.None;
+                if (videoLocalPaths.TryGetValue(id, out var localPath))
+                {
+                    StartExportVideoAudioExtraction(localPath);
+                }
             }
             else
             {
@@ -243,6 +435,8 @@ namespace ArisStudio.Image
 
         private void StopPlayback()
         {
+            CancelExportVideoAudioExtraction();
+            OfflineAudioMixer.StopVideoAudio();
             var player = videoPlayer;
             videoPlayer = null;
             isPlayPending = false;
@@ -311,6 +505,7 @@ namespace ArisStudio.Image
 
             waitingFirstFrame = false;
             source.sendFrameReadyEvents = false;
+            FlushPendingExportVideoAudio();
             if (videoOverlay != null)
             {
                 videoOverlay.SetActive(true);

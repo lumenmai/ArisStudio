@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace ArisStudio
@@ -26,9 +27,19 @@ namespace ArisStudio
         private const string BridgeVersion = "0.5.3";
         private const int MaxRequestBytes = 4 * 1024 * 1024;
         private const int MaxJsonDepth = 64;
+        private const int MaxConcurrentRequests = 8;
+        private const int BodyReadTimeoutMs = 4000;
         private const string PreviewTokenEnvVar = "ARIS_PREVIEW_TOKEN";
 
+        private enum BodyReadStatus
+        {
+            Ok,
+            TooLarge,
+            TimedOut
+        }
+
         private readonly ConcurrentQueue<string> pendingRequests = new ConcurrentQueue<string>();
+        private readonly SemaphoreSlim requestSlots = new SemaphoreSlim(MaxConcurrentRequests, MaxConcurrentRequests);
 
         private MainControl mainControl;
         private HttpListener listener;
@@ -232,7 +243,29 @@ namespace ArisStudio
 
                 if (context != null)
                 {
-                    HandleContext(context);
+                    if (!requestSlots.Wait(50))
+                    {
+                        try
+                        {
+                            WriteJsonResponse(context.Response, 503, "{\"ok\":false,\"error\":\"Server busy\"}");
+                            context.Response.Close();
+                        }
+                        catch { }
+                        continue;
+                    }
+
+                    var captured = context;
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            HandleContext(captured);
+                        }
+                        finally
+                        {
+                            requestSlots.Release();
+                        }
+                    });
                 }
             }
         }
@@ -290,9 +323,15 @@ namespace ArisStudio
                         return;
                     }
 
-                    if (!TryReadBoundedBodyUtf8(req.InputStream, MaxRequestBytes, out var body))
+                    var readStatus = TryReadBoundedBodyUtf8(req.InputStream, MaxRequestBytes, BodyReadTimeoutMs, out var body);
+                    if (readStatus == BodyReadStatus.TooLarge)
                     {
                         WriteJsonResponse(resp, 413, "{\"ok\":false,\"error\":\"Payload too large\"}");
+                        return;
+                    }
+                    if (readStatus == BodyReadStatus.TimedOut)
+                    {
+                        WriteJsonResponse(resp, 408, "{\"ok\":false,\"error\":\"Request body timeout\"}");
                         return;
                     }
 
@@ -628,21 +667,38 @@ namespace ArisStudio
             return diff == 0;
         }
 
-        private static bool TryReadBoundedBodyUtf8(Stream inputStream, int maxBytes, out string body)
+        private static BodyReadStatus TryReadBoundedBodyUtf8(Stream inputStream, int maxBytes, int timeoutMs, out string body)
         {
             body = string.Empty;
             if (inputStream == null)
             {
-                return true;
+                return BodyReadStatus.Ok;
             }
 
             using (var ms = new MemoryStream())
             {
                 var buffer = new byte[16384];
                 var totalRead = 0;
+                var deadlineTicks = Environment.TickCount + timeoutMs;
                 while (true)
                 {
-                    var read = inputStream.Read(buffer, 0, buffer.Length);
+                    var remaining = deadlineTicks - Environment.TickCount;
+                    if (remaining <= 0)
+                    {
+                        body = null;
+                        try { inputStream.Close(); } catch { }
+                        return BodyReadStatus.TimedOut;
+                    }
+
+                    var readTask = inputStream.ReadAsync(buffer, 0, buffer.Length);
+                    if (!readTask.Wait(remaining))
+                    {
+                        body = null;
+                        try { inputStream.Close(); } catch { }
+                        return BodyReadStatus.TimedOut;
+                    }
+
+                    var read = readTask.Result;
                     if (read <= 0)
                     {
                         break;
@@ -652,7 +708,7 @@ namespace ArisStudio
                     if (totalRead > maxBytes)
                     {
                         body = null;
-                        return false;
+                        return BodyReadStatus.TooLarge;
                     }
 
                     ms.Write(buffer, 0, read);
@@ -666,7 +722,7 @@ namespace ArisStudio
                 }
 
                 body = Encoding.UTF8.GetString(rawBytes, offset, rawBytes.Length - offset);
-                return true;
+                return BodyReadStatus.Ok;
             }
         }
 

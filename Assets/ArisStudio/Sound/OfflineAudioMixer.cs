@@ -125,14 +125,34 @@ namespace ArisStudio.Sound
         private static float voiceTargetGain;
         private static float voiceLastGain;
 
+        // Scenario Video audio track (extracted via FFmpeg during offline export)
+        private static CachedClip videoAudioClip;
+        private static double videoAudioFramePos;
+        private static bool videoAudioPlaying;
+        private static bool videoAudioPaused;
+        private static float videoAudioTargetGain;
+        private static float videoAudioLastGain;
+
         // SE global volume (from SoundEffect)
         private static float seGlobalVolume = 1f;
+
+        private static float SanitizeGain(float g) => float.IsFinite(g) ? Mathf.Clamp01(g) : 0f;
+        private static float SanitizePitch(float p) => float.IsFinite(p) ? Mathf.Clamp(p, 0.25f, 3f) : 1f;
 
         public static bool IsRecording => isRecording;
 
         public static bool IsVoicePlaying =>
             isRecording && voicePlaying && !voicePaused && voiceClip != null &&
             (voiceLoop || voiceFramePos < voiceClip.Frames);
+
+        public static bool IsNonLoopingVoicePlaying =>
+            isRecording && voicePlaying && !voicePaused && !voiceLoop &&
+            voiceClip != null && voiceFramePos < voiceClip.Frames;
+
+        public static void ClearClipCache()
+        {
+            ClipCache.Clear();
+        }
 
         public static bool Begin(string wavPath, int sampleRate, int fps)
         {
@@ -218,6 +238,13 @@ namespace ArisStudio.Sound
             voiceTargetGain = 0f;
             voiceLastGain = 0f;
 
+            videoAudioClip = null;
+            videoAudioFramePos = 0.0;
+            videoAudioPlaying = false;
+            videoAudioPaused = false;
+            videoAudioTargetGain = 0f;
+            videoAudioLastGain = 0f;
+
             SeVoices.Clear();
             nextSeOrder = 0;
         }
@@ -297,7 +324,7 @@ namespace ArisStudio.Sound
             bgmFramePos = bgmClip != null
                 ? Math.Max(0.0, Math.Min(startSec * bgmClip.Frequency, Math.Max(0, bgmClip.Frames - 1)))
                 : 0.0;
-            bgmTargetGain = Mathf.Clamp01(effectiveGain);
+            bgmTargetGain = SanitizeGain(effectiveGain);
             bgmLastGain = bgmTargetGain;
             bgmPlaying = bgmClip != null;
             ResetLoopTail();
@@ -306,7 +333,14 @@ namespace ArisStudio.Sound
         public static void PlayBgm()
         {
             if (!isRecording || bgmClip == null) return;
-            if (customLoop.Valid && !bgmPlaying && !bgmLoop && bgmFramePos >= customLoop.End) bgmFramePos = 0;
+            if (customLoop.Valid && !bgmPlaying && !bgmLoop && bgmFramePos >= customLoop.End)
+            {
+                bgmFramePos = 0.0;
+            }
+            else if (!bgmPlaying && !bgmLoop && bgmFramePos >= bgmClip.Frames)
+            {
+                bgmFramePos = 0.0;
+            }
             bgmPlaying = true;
         }
 
@@ -339,11 +373,12 @@ namespace ArisStudio.Sound
             loopTailActive = true;
             loopTailPlayedSamples = 0;
 
-            var roomFrames = clip.Frames - startFrame;
-            var transitionFrames = (long)Math.Round(bgmLoopTransitionSec * clip.Frequency);
-            var wantsExplicitFade = bgmLoopTransitionSec > 0.25f || roomFrames <= 0.3 * clip.Frequency;
+            var roomSeconds = (clip.Frames - startFrame) / Math.Max(1.0, (double)clip.Frequency);
+            var roomOutSamples = (long)Math.Round(roomSeconds * outputSampleRate);
+            var transitionOutSamples = (long)Math.Round(bgmLoopTransitionSec * outputSampleRate);
+            var wantsExplicitFade = bgmLoopTransitionSec > 0.25f || roomSeconds <= 0.3;
             loopTailFadeTotalSamples = wantsExplicitFade
-                ? Math.Min(Math.Max(1L, transitionFrames), (long)roomFrames)
+                ? Math.Min(Math.Max(1L, transitionOutSamples), Math.Max(1L, roomOutSamples))
                 : 0L;
         }
 
@@ -382,8 +417,8 @@ namespace ArisStudio.Sound
             bgmLoop = true;
             bgmLoopStartFrame = startSec * bgmClip.Frequency;
             bgmLoopEndFrame = Math.Min(endSec * bgmClip.Frequency, bgmClip.Frames);
-            bgmLoopTransitionSec = Mathf.Max(0f, transitionSec);
-            bgmLoopOffsetSec = Mathf.Clamp(offsetSec, -2f, 2f);
+            bgmLoopTransitionSec = float.IsFinite(transitionSec) ? Mathf.Max(0f, transitionSec) : 0.2f;
+            bgmLoopOffsetSec = float.IsFinite(offsetSec) ? Mathf.Clamp(offsetSec, -0.5f, 0.5f) : 0f;
             ResetLoopTail();
             if (bgmFramePos >= bgmLoopEndFrame)
             {
@@ -404,13 +439,13 @@ namespace ArisStudio.Sound
         public static void SetBgmEffectiveGain(float effectiveGain)
         {
             if (!isRecording) return;
-            bgmTargetGain = Mathf.Clamp01(effectiveGain);
+            bgmTargetGain = SanitizeGain(effectiveGain);
         }
 
         public static void SetBgmDucking(bool enabled, float factor, bool immediateReset = false)
         {
             bgmDuckEnabled = enabled;
-            var clampedFactor = Mathf.Clamp(factor, 0.05f, 1f);
+            var clampedFactor = float.IsFinite(factor) ? Mathf.Clamp(factor, 0.05f, 1f) : 0.55f;
             if (immediateReset)
             {
                 bgmDuckFactor = clampedFactor;
@@ -455,7 +490,7 @@ namespace ArisStudio.Sound
             ambClip = nextClip;
             ambFramePos = 0.0;
             ambPaused = false;
-            ambTargetGain = Mathf.Clamp01(effectiveGain);
+            ambTargetGain = SanitizeGain(effectiveGain);
             ambLastGain = ambTargetGain;
             ambPlaying = ambClip != null;
         }
@@ -475,7 +510,7 @@ namespace ArisStudio.Sound
         public static void SetAmbienceEffectiveGain(float effectiveGain)
         {
             if (!isRecording) return;
-            ambTargetGain = Mathf.Clamp01(effectiveGain);
+            ambTargetGain = SanitizeGain(effectiveGain);
         }
 
         public static void StopAmbience(float fadeOutSec = 0f)
@@ -513,7 +548,7 @@ namespace ArisStudio.Sound
             voiceFramePos = 0.0;
             voiceLoop = loop;
             voicePaused = false;
-            voiceTargetGain = Mathf.Clamp01(effectiveGain);
+            voiceTargetGain = SanitizeGain(effectiveGain);
             voiceLastGain = voiceTargetGain;
             voicePlaying = voiceClip != null;
         }
@@ -521,6 +556,10 @@ namespace ArisStudio.Sound
         public static void PlayVoice()
         {
             if (!isRecording || voiceClip == null) return;
+            if (!voicePlaying && !voicePaused && !voiceLoop && voiceFramePos >= voiceClip.Frames)
+            {
+                voiceFramePos = 0.0;
+            }
             voicePaused = false;
             voicePlaying = true;
         }
@@ -549,7 +588,56 @@ namespace ArisStudio.Sound
         public static void SetVoiceEffectiveGain(float effectiveGain)
         {
             if (!isRecording) return;
-            voiceTargetGain = Mathf.Clamp01(effectiveGain);
+            voiceTargetGain = SanitizeGain(effectiveGain);
+        }
+
+        #endregion
+
+        #region Video Audio Hooks
+
+        public static void SetVideoAudio(float[] samples, int channels, int sampleRate, float effectiveGain)
+        {
+            if (!isRecording) return;
+            if (samples == null || samples.Length == 0 || channels <= 0 || sampleRate <= 0)
+            {
+                StopVideoAudio();
+                return;
+            }
+            videoAudioClip = new CachedClip(samples, channels, sampleRate);
+            videoAudioFramePos = 0.0;
+            videoAudioPaused = false;
+            videoAudioTargetGain = SanitizeGain(effectiveGain);
+            videoAudioLastGain = videoAudioTargetGain;
+            videoAudioPlaying = videoAudioClip.Frames > 0;
+        }
+
+        public static void SetVideoAudioEffectiveGain(float effectiveGain)
+        {
+            if (!isRecording) return;
+            videoAudioTargetGain = SanitizeGain(effectiveGain);
+        }
+
+        public static void PauseVideoAudio()
+        {
+            if (!isRecording) return;
+            videoAudioPaused = true;
+        }
+
+        public static void ResumeVideoAudio()
+        {
+            if (!isRecording) return;
+            videoAudioPaused = false;
+        }
+
+        public static void StopVideoAudio()
+        {
+            if (!isRecording) return;
+            videoAudioPlaying = false;
+            videoAudioPaused = false;
+            videoAudioClip = null;
+            videoAudioFramePos = 0.0;
+            videoAudioTargetGain = 0f;
+            videoAudioLastGain = 0f;
         }
 
         #endregion
@@ -559,7 +647,7 @@ namespace ArisStudio.Sound
         public static void SetSeGlobalVolume(float globalVol)
         {
             if (!isRecording) return;
-            seGlobalVolume = Mathf.Clamp01(globalVol);
+            seGlobalVolume = SanitizeGain(globalVol);
         }
 
         public static void PlaySeChannel(string id, AudioClip clip, bool loop, float channelVolume, float pitch)
@@ -581,7 +669,8 @@ namespace ArisStudio.Sound
 
             EnsureSeVoiceCapacity();
 
-            var gain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * Mathf.Clamp01(channelVolume));
+            var safeVol = SanitizeGain(channelVolume);
+            var gain = SanitizeGain(SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * safeVol));
             SeVoices.Add(new SeVoice
             {
                 Id = id,
@@ -589,8 +678,8 @@ namespace ArisStudio.Sound
                 FramePos = 0.0,
                 Loop = loop,
                 Paused = false,
-                ChannelVolume = Mathf.Clamp01(channelVolume),
-                Pitch = Mathf.Clamp(pitch, 0.25f, 3f),
+                ChannelVolume = safeVol,
+                Pitch = SanitizePitch(pitch),
                 LastGain = gain,
                 DirectEffectiveGain = false,
                 StartOrder = ++nextSeOrder
@@ -605,7 +694,7 @@ namespace ArisStudio.Sound
 
             EnsureSeVoiceCapacity();
 
-            var clampedGain = Mathf.Clamp01(effectiveGain);
+            var clampedGain = SanitizeGain(effectiveGain);
             SeVoices.Add(new SeVoice
             {
                 Id = id,
@@ -614,7 +703,7 @@ namespace ArisStudio.Sound
                 Loop = false,
                 Paused = false,
                 ChannelVolume = clampedGain,
-                Pitch = Mathf.Clamp(pitch, 0.25f, 3f),
+                Pitch = SanitizePitch(pitch),
                 LastGain = clampedGain,
                 DirectEffectiveGain = true,
                 StartOrder = ++nextSeOrder
@@ -638,8 +727,8 @@ namespace ArisStudio.Sound
 
             EnsureSeVoiceCapacity();
 
-            var clampedVol = Mathf.Clamp01(volume);
-            var gain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * clampedVol);
+            var clampedVol = SanitizeGain(volume);
+            var gain = SanitizeGain(SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * clampedVol));
             SeVoices.Add(new SeVoice
             {
                 Id = fxId,
@@ -703,11 +792,12 @@ namespace ArisStudio.Sound
         {
             if (!isRecording) return;
             var id = "fx:" + fxKey;
+            var safeVol = SanitizeGain(volume);
             foreach (var voice in SeVoices)
             {
                 if (!voice.IsFx || !string.Equals(voice.Id, id, StringComparison.OrdinalIgnoreCase)) continue;
-                voice.ChannelVolume = volume;
-                voice.LastGain = SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * volume);
+                voice.ChannelVolume = safeVol;
+                voice.LastGain = SanitizeGain(SoundFactory.ComputeEffectiveSeGain(seGlobalVolume * safeVol));
             }
         }
 
@@ -739,7 +829,7 @@ namespace ArisStudio.Sound
         public static void SetSeChannelVolume(string id, float channelVol)
         {
             if (!isRecording || string.IsNullOrEmpty(id)) return;
-            var clamped = Mathf.Clamp01(channelVol);
+            var clamped = SanitizeGain(channelVol);
             for (var i = 0; i < SeVoices.Count; i++)
             {
                 if (!SeVoices[i].DirectEffectiveGain && SeVoices[i].Id == id)
@@ -865,11 +955,16 @@ namespace ArisStudio.Sound
             var ambEndGain = ambTargetGain;
             ambLastGain = ambEndGain;
 
+            var videoAudioStartGain = videoAudioLastGain;
+            var videoAudioEndGain = videoAudioTargetGain;
+            videoAudioLastGain = videoAudioEndGain;
+
             var bgmStep = bgmClip != null ? (double)bgmClip.Frequency / outputSampleRate : 0.0;
             var fadeOutBgmStep = fadeOutBgmClip != null ? (double)fadeOutBgmClip.Frequency / outputSampleRate : 0.0;
             var ambStep = ambClip != null ? (double)ambClip.Frequency / outputSampleRate : 0.0;
             var fadeOutAmbStep = fadeOutAmbClip != null ? (double)fadeOutAmbClip.Frequency / outputSampleRate : 0.0;
             var voiceStep = voiceClip != null ? (double)voiceClip.Frequency / outputSampleRate : 0.0;
+            var videoAudioStep = videoAudioClip != null ? (double)videoAudioClip.Frequency / outputSampleRate : 0.0;
 
             var duckAttackSpan = Math.Max(0.01, 1.0 - bgmDuckFactor);
             var duckReleaseSpan = Math.Max(0.01, bgmDuckEnabled ? (1.0 - bgmDuckFactor) : bgmDuckReleaseSpan);
@@ -905,8 +1000,9 @@ namespace ArisStudio.Sound
                     }
                     else if (bgmHasLoopInterval && bgmLoopEndFrame > bgmLoopStartFrame)
                     {
-                        var wrapFrame = bgmLoopEndFrame - bgmLoopOffsetSec * bgmClip.Frequency;
-                        if (wrapFrame <= bgmLoopStartFrame) wrapFrame = bgmLoopEndFrame;
+                        var clampedOffset = Mathf.Clamp(bgmLoopOffsetSec, -0.5f, 0.5f);
+                        var wrapFrame = Math.Min((double)bgmClip.Frames, bgmLoopEndFrame - clampedOffset * bgmClip.Frequency);
+                        if (wrapFrame <= bgmLoopStartFrame) wrapFrame = Math.Min((double)bgmClip.Frames, bgmLoopEndFrame);
                         if (bgmFramePos >= wrapFrame)
                         {
                             // Hand the outgoing stream to the ring-tail voice so its reverb / outro
@@ -1094,6 +1190,22 @@ namespace ArisStudio.Sound
                     }
                 }
 
+                if (videoAudioPlaying && !videoAudioPaused && videoAudioClip != null)
+                {
+                    if (videoAudioFramePos >= videoAudioClip.Frames)
+                    {
+                        videoAudioPlaying = false;
+                    }
+                    else
+                    {
+                        SampleStereo(videoAudioClip, videoAudioFramePos, out var l, out var r);
+                        var g = videoAudioStartGain + (videoAudioEndGain - videoAudioStartGain) * t;
+                        mixL += l * g;
+                        mixR += r * g;
+                        videoAudioFramePos += videoAudioStep;
+                    }
+                }
+
                 for (var i = SeVoices.Count - 1; i >= 0; i--)
                 {
                     var v = SeVoices[i];
@@ -1234,6 +1346,7 @@ namespace ArisStudio.Sound
 
         private static float SoftClip(float x)
         {
+            if (!float.IsFinite(x)) return 0f;
             if (x > 0.95f) return 0.95f + 0.05f * (float)Math.Tanh((x - 0.95f) / 0.05f);
             if (x < -0.95f) return -0.95f + 0.05f * (float)Math.Tanh((x + 0.95f) / 0.05f);
             return x;
@@ -1241,6 +1354,7 @@ namespace ArisStudio.Sound
 
         private static short FloatToPcm16(float x)
         {
+            if (!float.IsFinite(x)) return 0;
             var clamped = Mathf.Clamp(x, -1f, 1f);
             return (short)Mathf.RoundToInt(clamped * 32767f);
         }

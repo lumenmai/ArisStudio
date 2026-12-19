@@ -68,6 +68,9 @@ namespace ArisStudio
         private bool hasPanelBasePos;
         private bool lastKnownAutoActive;
         private bool isForcedAutoSelect;
+        private int forcedAutoSelectOptionIndex;
+
+        public int ForcedAutoSelectOptionIndex => isForcedAutoSelect ? forcedAutoSelectOptionIndex : 0;
 
 
         private sealed class OptionRubyHost
@@ -574,6 +577,7 @@ namespace ArisStudio
             ConfigureStaticButtonTextLayouts();
             isSelecting = false;
             isForcedAutoSelect = false;
+            forcedAutoSelectOptionIndex = 0;
             CancelAutoSelectCountdown();
 
             if (appearAnimationCoroutine != null)
@@ -670,6 +674,7 @@ namespace ArisStudio
             }
 
             isForcedAutoSelect = forcedCountdown;
+            forcedAutoSelectOptionIndex = (forcedCountdown && i >= 1 && i <= optionTargets.Count) ? i : 0;
             if (!VideoExportController.IsActive && i >= 1 && i <= optionTargets.Count && isActiveAndEnabled)
             {
                 var duration = forcedCountdown ? WaitSelectTime : WaitSelectTime * activeButtons.Count;

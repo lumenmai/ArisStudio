@@ -199,7 +199,7 @@ namespace ArisStudio.ScreenEffect
                     stagedMaterial = new Material(transitionMaterial) { hideFlags = HideFlags.HideAndDontSave };
                 stagedMaterial.SetFloat(ModeProp, mode);
                 stagedMaterial.SetColor(ColorProp, color);
-                stagedMaterial.SetFloat(AspectProp, Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+                stagedMaterial.SetFloat(AspectProp, ResolveCurrentAspect());
                 // The table clocks the covered frame. The swipe prefab clocks its own particles.
                 float sample = family == Family.SwipeM && particleAge.HasValue
                     ? Mathf.Clamp01(particleAge.Value / SwipeMLifetime) : progress;
@@ -842,11 +842,20 @@ namespace ArisStudio.ScreenEffect
             overlay.transform.SetSiblingIndex(targetIdx < menuIdx ? menuIdx - 1 : menuIdx);
         }
 
+        private static float ResolveCurrentAspect()
+        {
+            var cam = Camera.main;
+            if (cam != null && cam.aspect > 0.001f)
+            {
+                return cam.aspect;
+            }
+            return Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
+        }
+
         private void UpdateAspect()
         {
             if (transitionMaterial == null) return;
-            var aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
-            transitionMaterial.SetFloat(AspectProp, aspect);
+            transitionMaterial.SetFloat(AspectProp, ResolveCurrentAspect());
         }
 
         private void StopActiveTransition()
