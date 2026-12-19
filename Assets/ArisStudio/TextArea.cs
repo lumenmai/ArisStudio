@@ -96,6 +96,10 @@ namespace ArisStudio
         private bool parentCanvasRectSearched;
         private bool isFramelessMode;
         private int boxBaseFontSize = DefaultBoxFontSize;
+        private float userTypingInterval = DefaultTypingInterval;
+        private float userAutoSeconds = DefaultAutoSeconds;
+        private float exportLockedTypingInterval = DefaultTypingInterval;
+        private float exportLockedAutoSeconds = DefaultAutoSeconds;
         private readonly TextGenerator bodyLineStepGenerator = new TextGenerator();
         private UnityEngine.UI.Image textAreaBgImage;
         private UnityEngine.UI.Image textTopBgImage;
@@ -155,6 +159,7 @@ namespace ArisStudio
         public void SetTypingIntervalForExport(float seconds)
         {
             var clamped = Mathf.Clamp(seconds, 0f, 0.1f);
+            exportLockedTypingInterval = clamped;
             typingInterval = clamped;
 
             if (sSlider != null)
@@ -166,6 +171,41 @@ namespace ArisStudio
             {
                 tSlider.text = $"{clamped:F2} s";
             }
+        }
+
+        public void SetAutoSecondsForExport(float seconds)
+        {
+            var clamped = Mathf.Clamp(seconds, 0.05f, 15f);
+            exportLockedAutoSeconds = clamped;
+            SetAutoSecondsFromScript(clamped);
+        }
+
+        public void ResetScriptTextOverrides(bool isVideoExport)
+        {
+            boxBaseFontSize = DefaultBoxFontSize;
+            if (!isFramelessMode && tContent != null)
+            {
+                tContent.fontSize = boxBaseFontSize;
+                tContent.resizeTextForBestFit = false;
+                tContent.resizeTextMaxSize = boxBaseFontSize;
+                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
+                ApplyBoxLineSpacing();
+                ValidateLockedBodyLineStep();
+            }
+
+            typingInterval = isVideoExport ? exportLockedTypingInterval : userTypingInterval;
+            if (sSlider != null)
+            {
+                sSlider.SetValueWithoutNotify(Mathf.Clamp(typingInterval * 100f, sSlider.minValue, sSlider.maxValue));
+            }
+            if (tSlider != null)
+            {
+                tSlider.text = $"{typingInterval:F2} s";
+            }
+
+            var targetAuto = isVideoExport ? exportLockedAutoSeconds : userAutoSeconds;
+            SetAutoSecondsFromScript(targetAuto);
+            OnAutoSecondsChanged?.Invoke(targetAuto);
         }
 
         public event Action<float> OnAutoSecondsChanged;
@@ -182,11 +222,13 @@ namespace ArisStudio
                 {
                     typingInterval = Mathf.Clamp(PlayerPrefs.GetFloat(TypingIntervalPrefKey), 0f, 0.1f);
                 }
+                userTypingInterval = typingInterval;
 
                 if (PlayerPrefs.HasKey(AutoSecondsPrefKey))
                 {
                     AutoSeconds = Mathf.Clamp(PlayerPrefs.GetFloat(AutoSecondsPrefKey), MinAutoSeconds, MaxAutoSeconds);
                 }
+                userAutoSeconds = AutoSeconds;
 
                 RuntimeFontResolver.Reload();
                 var initialFont = ApplyChineseReferenceToScene();
@@ -1299,6 +1341,7 @@ namespace ArisStudio
             }
 
             AutoSeconds = Mathf.Clamp(snapped, MinAutoSeconds, MaxAutoSeconds);
+            userAutoSeconds = AutoSeconds;
             if (autoSecondsValueText != null)
             {
                 autoSecondsValueText.text = FormatAutoSeconds(AutoSeconds);
@@ -1376,6 +1419,7 @@ namespace ArisStudio
             PlayerPrefs.Save();
 
             typingInterval = DefaultTypingInterval;
+            userTypingInterval = DefaultTypingInterval;
             if (sSlider != null)
             {
                 sSlider.SetValueWithoutNotify(4f);
@@ -1387,6 +1431,7 @@ namespace ArisStudio
             }
 
             AutoSeconds = DefaultAutoSeconds;
+            userAutoSeconds = DefaultAutoSeconds;
             if (autoSecondsSlider != null)
             {
                 autoSecondsSlider.SetValueWithoutNotify(AutoSeconds);
@@ -1782,6 +1827,7 @@ namespace ArisStudio
         {
             var value = Mathf.Clamp(sSlider.value / 100f, 0f, 0.1f);
             typingInterval = value;
+            userTypingInterval = value;
             if (tSlider != null)
             {
                 tSlider.text = $"{value:F2} s";

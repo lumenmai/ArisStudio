@@ -164,6 +164,10 @@ namespace ArisStudio
         public bool IsWaiting => activeScenarioLine?.Owner == ScenarioAdvanceOwner.Wait;
         public bool IsSelecting => isSelecting;
         public bool IsBanner => isBanner;
+        public bool IsBannerActive => isBanner || isBannerClosing;
+        public bool IsMenuAvailableForUser => menuGo == null || menuGo.activeSelf;
+        public bool IsDebugConsoleOpen => debugConsole != null && debugConsole.gameObject.activeSelf;
+        public bool IsFrontUiHidden => uiHotkeyHidden || (topBarPopup != null && topBarPopup.IsFrontUiHidden);
         public bool IsWaitingL2dTimeline => isWaitingL2dTimeline;
         public bool IsWaitingScenarioVideo => isWaitingScenarioVideo;
         public bool IsPreparingScenarioVideo => isWaitingScenarioVideo && videoFactory != null && videoFactory.IsPreparing;
@@ -363,7 +367,7 @@ namespace ArisStudio
 
             if (topBarPopup == null && settingMenu != null)
             {
-                topBarPopup = settingMenu.GetComponent<OfficialTopBarPopup>() ?? settingMenu.gameObject.AddComponent<OfficialTopBarPopup>();
+                topBarPopup = GetComponent<OfficialTopBarPopup>() ?? gameObject.AddComponent<OfficialTopBarPopup>();
                 topBarPopup.Initialize(settingMenu, settingAreaGo, this);
             }
 
@@ -541,7 +545,7 @@ namespace ArisStudio
 
         public void SetPlay()
         {
-            if (VideoExportController.IsActive || IsDialogueLogOpen || IsScenarioStartupPending || IsTopBarPopupOpen)
+            if (VideoExportController.IsActive || IsDialogueLogOpen || IsScenarioStartupPending || IsTopBarPopupOpen || IsFrontUiHidden)
                 return;
             HandleScenarioInput(false);
         }
@@ -678,7 +682,7 @@ namespace ArisStudio
 
         public void FastForwardStep()
         {
-            if (VideoExportController.IsActive || IsDialogueLogOpen || IsScenarioStartupPending || IsTopBarPopupOpen)
+            if (VideoExportController.IsActive || IsDialogueLogOpen || IsScenarioStartupPending || IsTopBarPopupOpen || IsFrontUiHidden)
                 return;
             HandleScenarioInput(true);
         }
@@ -1072,7 +1076,7 @@ namespace ArisStudio
                 ? cleaned.Substring(0, cleaned.Length - 4)
                 : cleaned;
 
-            if (File.Exists(cleaned))
+            if (Path.IsPathRooted(cleaned) && File.Exists(cleaned))
             {
                 var fullPath = Path.GetFullPath(cleaned);
                 var uri = new Uri(fullPath).AbsoluteUri;
@@ -1109,6 +1113,22 @@ namespace ArisStudio
                         startLine: lineArg, startTarget: startTarget));
                     return true;
                 }
+            }
+
+            if (!Path.IsPathRooted(cleaned) && File.Exists(cleaned))
+            {
+                var fullPath = Path.GetFullPath(cleaned);
+                var uri = new Uri(fullPath).AbsoluteUri;
+                var displayName = Path.GetFileNameWithoutExtension(fullPath);
+                lastCliScriptUri = uri;
+                lastCliScriptDisplayName = displayName;
+                if (loadTxtInputField != null)
+                {
+                    loadTxtInputField.text = displayName;
+                }
+                StartCoroutine(SetTextData(uri, scriptName: displayName, playback: ScenarioPlaybackIntent.Play,
+                    startLine: lineArg, startTarget: startTarget));
+                return true;
             }
 
             if (loadTxtInputField != null)
@@ -1404,8 +1424,15 @@ namespace ArisStudio
             }
 
             autoSeconds = Mathf.Clamp(targetAutoSeconds, 0.2f, 15f);
-            SyncTextAreaAutoSecondsUi(autoSeconds);
-            textArea?.SetTypingIntervalForExport(0.04f);
+            if (textArea != null)
+            {
+                textArea.SetAutoSecondsForExport(autoSeconds);
+                textArea.SetTypingIntervalForExport(0.04f);
+            }
+            else
+            {
+                SyncTextAreaAutoSecondsUi(autoSeconds);
+            }
             hasReachedEndCommand = false;
             VideoExportLoadError = null;
 
@@ -1461,6 +1488,17 @@ namespace ArisStudio
             yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, 5.0f);
             if (expectedSessionVersion != scheduleSessionVersion) yield break;
 
+            if (VideoExportController.IsActive)
+            {
+                soundFactory?.SyncOfflineExportVolumes();
+                var preloadUi = soundFactory?.PreloadExportUiAudioRoutine();
+                if (preloadUi != null)
+                {
+                    yield return StartCoroutine(preloadUi);
+                    if (expectedSessionVersion != scheduleSessionVersion) yield break;
+                }
+            }
+
             scenarioStartupCoroutine = null;
             if (playback == ScenarioPlaybackIntent.WhenAuto && !isAuto) yield break;
 
@@ -1480,6 +1518,11 @@ namespace ArisStudio
             dialogueLog?.Clear();
             subtitleOverlay?.Clear();
             textArea?.ResetScriptLanguage();
+            if (textArea != null)
+            {
+                textArea.ResetScriptTextOverrides(VideoExportController.IsActive);
+                autoSeconds = textArea.AutoSeconds;
+            }
             ResetScriptPlayerNames();
             sprFactory.Initialize();
             imageFactory.Initialize();
@@ -1581,11 +1624,16 @@ namespace ArisStudio
                         break;
 
                     case "bookmark":
-                        if (l.Length >= 2 && !string.IsNullOrWhiteSpace(l[1]))
+                    {
+                        var bookmarkId = l.Length >= 3 && l[1].Equals("set", StringComparison.OrdinalIgnoreCase)
+                            ? l[2]
+                            : (l.Length >= 2 ? l[1] : string.Empty);
+                        if (!string.IsNullOrWhiteSpace(bookmarkId))
                         {
-                            bookmarkList[l[1]] = runLineNumber;
+                            bookmarkList[bookmarkId] = runLineNumber;
                         }
                         break;
+                    }
 
                     case "loop":
                     {

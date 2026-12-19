@@ -44,12 +44,16 @@ namespace ArisStudio
 
         private OfficialTopBarPopup EnsureTopBarPopup()
         {
+            var mc = FindObjectOfType<MainControl>(true);
             if (topBarPopup == null)
             {
-                topBarPopup = GetComponent<OfficialTopBarPopup>() ?? gameObject.AddComponent<OfficialTopBarPopup>();
+                var host = mc != null ? mc.gameObject : gameObject;
+                topBarPopup = host.GetComponent<OfficialTopBarPopup>()
+                              ?? GetComponent<OfficialTopBarPopup>()
+                              ?? host.AddComponent<OfficialTopBarPopup>();
             }
 
-            topBarPopup.Initialize(this, settingArea);
+            topBarPopup.Initialize(this, settingArea, mc);
             return topBarPopup;
         }
 

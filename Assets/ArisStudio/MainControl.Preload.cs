@@ -141,6 +141,50 @@ namespace ArisStudio
             }
         }
 
+        private void InvalidateLoadedAsset(string loadType, string assetId)
+        {
+            if (string.IsNullOrEmpty(loadType) || string.IsNullOrEmpty(assetId)) return;
+            switch (loadType)
+            {
+                case "spr":
+                case "sprc":
+                case "custom":
+                case "customc":
+                case "char":
+                case "charc":
+                    sprFactory?.InvalidateLoadedSpr(assetId);
+                    break;
+                case "bg":
+                    imageFactory?.InvalidateLoadedBg(assetId);
+                    break;
+                case "cover":
+                    imageFactory?.InvalidateLoadedCover(assetId);
+                    break;
+                case "bgm":
+                    soundFactory?.InvalidateLoadedBgm(assetId);
+                    break;
+                case "se":
+                    soundFactory?.InvalidateLoadedSe(assetId);
+                    break;
+                case "voice":
+                    soundFactory?.InvalidateLoadedVoice(assetId);
+                    break;
+                case "amb":
+                case "ambience":
+                    soundFactory?.InvalidateLoadedAmbience(assetId);
+                    break;
+                case "bgs":
+                case "bgspr":
+                case "l2d":
+                case "spinebg":
+                    bgSprFactory?.InvalidateLoadedBgSpr(assetId);
+                    break;
+                case "video":
+                    videoFactory?.InvalidateLoadedVideo(assetId);
+                    break;
+            }
+        }
+
         private static bool TryExtractBracketList(string rawText, out string[] items)
         {
             items = Array.Empty<string>();
@@ -177,14 +221,29 @@ namespace ArisStudio
                 var normalizedSignature = string.Join(" ", textSplit);
                 var sigKey = BuildPreloadSignatureKey(loadType, assetId);
 
-                if (skipIfLoaded &&
-                    !string.IsNullOrEmpty(sigKey) &&
-                    IsPreloadAssetAlreadyLoaded(loadType, assetId) &&
-                    loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
-                    string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
+                if (skipIfLoaded && !string.IsNullOrEmpty(sigKey))
                 {
-                    currentScriptPreloadKeys.Add(sigKey);
-                    return false;
+                    var alreadyLoaded = IsPreloadAssetAlreadyLoaded(loadType, assetId);
+                    if (alreadyLoaded &&
+                        loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
+                        string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
+                    {
+                        currentScriptPreloadKeys.Add(sigKey);
+                        return false;
+                    }
+
+                    // Signature changed or previous entry stale: remove old asset immediately so
+                    // WaitForPreloadedAssetsRoutine actually waits for the replacement load and
+                    // a failed replacement cannot silently fall back to the stale asset.
+                    if (alreadyLoaded)
+                    {
+                        loadedAssetSignatures.Remove(sigKey);
+                        InvalidateLoadedAsset(loadType, assetId);
+                    }
+                    else
+                    {
+                        loadedAssetSignatures.Remove(sigKey);
+                    }
                 }
 
                 var startedAsyncLoad = false;
@@ -465,7 +524,10 @@ namespace ArisStudio
                     else if (text.StartsWith("bookmark ", StringComparison.OrdinalIgnoreCase) ||
                              text.StartsWith("bookmark\t", StringComparison.OrdinalIgnoreCase))
                     {
-                        var bookmarkId = text.Substring(9).Trim();
+                        var bmTokens = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        var bookmarkId = bmTokens.Length >= 3 && bmTokens[1].Equals("set", StringComparison.OrdinalIgnoreCase)
+                            ? bmTokens[2]
+                            : (bmTokens.Length >= 2 ? bmTokens[1] : string.Empty);
                         if (string.IsNullOrEmpty(bookmarkId))
                         {
                             var emptyMsg = $"{FormatSourceLinePrefix(lineIndex)}Empty bookmark id.";
@@ -508,12 +570,13 @@ namespace ArisStudio
                             newLoadsStarted++;
                         }
                     }
-                    else if (text.StartsWith("amb load ", StringComparison.OrdinalIgnoreCase) ||
-                             text.StartsWith("amb\tload ", StringComparison.OrdinalIgnoreCase) ||
-                             text.StartsWith("amb load\t", StringComparison.OrdinalIgnoreCase))
+                    else if (text.StartsWith("amb ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("amb\t", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("ambience ", StringComparison.OrdinalIgnoreCase) ||
+                             text.StartsWith("ambience\t", StringComparison.OrdinalIgnoreCase))
                     {
                         var ambTokens = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (ambTokens.Length >= 4)
+                        if (ambTokens.Length >= 4 && ambTokens[1].Equals("load", StringComparison.OrdinalIgnoreCase))
                         {
                             var normalizedLoad = $"load amb {ambTokens[2]} {string.Join(" ", ambTokens, 3, ambTokens.Length - 3)}";
                             if (PreLoad(normalizedLoad, lineIndex, skipIfLoaded))

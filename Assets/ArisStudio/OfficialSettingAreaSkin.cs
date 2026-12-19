@@ -164,6 +164,16 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.Escape) && !IsAnyInputFieldFocused())
             {
+                if (OtherShortcut.LastHotkeyConsumedFrame == Time.frameCount ||
+                    OfficialTopBarPopup.LastHotkeyConsumedFrame == Time.frameCount)
+                {
+                    return;
+                }
+                var picker = FindObjectOfType<ScriptPickerUI>(true);
+                if (picker != null && (picker.IsPopupOpen || picker.LastEscapeConsumedFrame == Time.frameCount))
+                {
+                    return;
+                }
                 RequestClose();
             }
         }

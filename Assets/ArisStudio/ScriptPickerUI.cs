@@ -201,10 +201,14 @@ namespace ArisStudio
             SyncDropdownToInput(inputValue);
         }
 
+        public bool IsPopupOpen => isPopupOpen;
+        public int LastEscapeConsumedFrame { get; private set; } = -1;
+
         private void Update()
         {
             if (isPopupOpen && Input.GetKeyDown(KeyCode.Escape))
             {
+                LastEscapeConsumedFrame = Time.frameCount;
                 ClosePopup();
             }
         }

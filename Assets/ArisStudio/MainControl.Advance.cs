@@ -475,16 +475,30 @@ namespace ArisStudio
                     {
                         if (!VideoExportController.HasFrameClock) break;
                         var exportNow = ScenarioClock;
-                        if (!autoAdvanceAt.HasValue && (soundFactory == null || !soundFactory.IsScenarioVoicePlaying))
+                        var exportVoiceBusy = soundFactory != null && soundFactory.IsVoiceBusy;
+                        if (exportVoiceBusy)
+                        {
+                            autoAdvanceAt = null;
+                        }
+                        else if (!autoAdvanceAt.HasValue)
+                        {
                             autoAdvanceAt = exportNow + autoSeconds;
+                        }
                         if (autoAdvanceAt.HasValue && exportNow >= autoAdvanceAt.Value)
                             TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.ExportInput);
                         break;
                     }
                     if (!isAuto) break;
                     var now = ScenarioClock;
-                    if (!autoAdvanceAt.HasValue && (soundFactory == null || !soundFactory.IsScenarioVoicePlaying))
+                    var voiceBusy = soundFactory != null && soundFactory.IsVoiceBusy;
+                    if (voiceBusy)
+                    {
+                        autoAdvanceAt = null;
+                    }
+                    else if (!autoAdvanceAt.HasValue)
+                    {
                         autoAdvanceAt = now + autoSeconds;
+                    }
                     if (autoAdvanceAt.HasValue && now >= autoAdvanceAt.Value)
                         TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.Auto);
                     break;

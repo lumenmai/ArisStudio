@@ -51,6 +51,9 @@ namespace ArisStudio
             end?.Clear();
             subtitleOverlay?.Clear();
             textArea?.ResetScriptLanguage();
+            textArea?.ResetScriptTextOverrides(isVideoExport: false);
+            skipPopupTitle = string.Empty;
+            skipPopupSummary = string.Empty;
             SetSessionPlayerNames(userName, userCallName);
             dialogueLog?.Clear();
             if (IsDialogueLogOpen)
@@ -72,7 +75,7 @@ namespace ArisStudio
             screenFilterEffect?.Initialize();
             bgFxFactory?.Initialize();
             transitionController?.Initialize();
-            videoFactory?.VideoCommand("video stop");
+            videoFactory?.ResetForHotPreview();
             soundFactory?.ResetBgmForReplay();
             soundFactory?.StopVoice();
             soundFactory?.SoundCommand("se stop");
@@ -361,10 +364,18 @@ namespace ArisStudio
                     break;
 
                 case "video":
-                    if (tokens.Length >= 2 && tokens[1].Equals("play", StringComparison.OrdinalIgnoreCase))
+                    if (tokens.Length >= 2)
                     {
-                        StopAudioForScenarioVideo();
-                        pendingL2dTalk = null;
+                        var videoVerb = tokens[1].ToLowerInvariant();
+                        if (videoVerb == "play")
+                        {
+                            StopAudioForScenarioVideo();
+                            pendingL2dTalk = null;
+                        }
+                        else if (videoVerb == "v" || videoVerb == "vol")
+                        {
+                            videoFactory?.VideoCommand(trimmed);
+                        }
                     }
                     break;
 
@@ -431,12 +442,6 @@ namespace ArisStudio
                 }
 
                 bgFxFactory?.FxCommand(raw);
-
-                if (action == "clear" || action == "reset" || (action == "hide" && tokens.Length < 3))
-                {
-                    // fx clear also drops the filter-bridged presets (wave/tvnoise); keep the filter in sync.
-                    screenFilterEffect?.FilterCommand("filter clear 0");
-                }
             }
         }
 
@@ -608,7 +613,8 @@ namespace ArisStudio
                 l2dVerb == "skin" || l2dVerb == "move" ||
                 l2dVerb == "scale" || l2dVerb == "idle" ||
                 l2dVerb == "bind" || l2dVerb == "unbind" ||
-                l2dVerb == "autobgm")
+                l2dVerb == "autobgm" || l2dVerb == "autovoice" ||
+                l2dVerb == "bindvoice" || l2dVerb == "unbindvoice")
             {
                 bgSprFactory?.BgSprCommand(trimmed);
             }
@@ -844,6 +850,10 @@ namespace ArisStudio
             else if (tokens[1].Equals("size", StringComparison.OrdinalIgnoreCase))
             {
                 textArea?.TextCommand($"text size {tokens[2]}");
+            }
+            else if (tokens[1].Equals("interval", StringComparison.OrdinalIgnoreCase))
+            {
+                textArea?.TextCommand($"text interval {tokens[2]}");
             }
             else if (tokens[1].Equals("lang", StringComparison.OrdinalIgnoreCase))
             {

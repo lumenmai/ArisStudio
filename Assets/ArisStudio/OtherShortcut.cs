@@ -22,6 +22,8 @@ namespace ArisStudio
         private SettingMenu cachedSettingMenu;
         private SoundFactory cachedSoundFactory;
 
+        internal static int LastHotkeyConsumedFrame { get; private set; } = -1;
+
         private void Update()
         {
             if (VideoExportController.IsActive)
@@ -59,7 +61,30 @@ namespace ArisStudio
             {
                 if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.L) || Input.GetMouseButtonDown(1))
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     mainControl.CloseDialogueLog();
+                }
+
+                ctrlSkipTimer = 0f;
+                return;
+            }
+
+            if (OfficialTopBarPopup.LastHotkeyConsumedFrame == Time.frameCount)
+            {
+                ctrlSkipTimer = 0f;
+                return;
+            }
+
+            if (mainControl != null && mainControl.IsFrontUiHidden)
+            {
+                if (Input.GetKeyDown(KeyCode.H))
+                {
+                    LastHotkeyConsumedFrame = Time.frameCount;
+                    mainControl.ToggleUiVisibility();
+                }
+                else if (Input.GetKeyDown(KeyCode.F))
+                {
+                    ToggleFullScreen();
                 }
 
                 ctrlSkipTimer = 0f;
@@ -68,6 +93,13 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.M))
             {
+                var settingOpen = settingArea != null && settingArea.activeSelf;
+                if (!settingOpen && mainControl != null && (mainControl.IsBannerActive || !mainControl.IsMenuAvailableForUser))
+                {
+                    ctrlSkipTimer = 0f;
+                    return;
+                }
+
                 if (cachedSettingMenu == null)
                 {
                     cachedSettingMenu = FindObjectOfType<SettingMenu>(true);
@@ -182,6 +214,7 @@ namespace ArisStudio
 
             if (Input.GetKeyDown(KeyCode.H) && isStoryPlaybackMode)
             {
+                LastHotkeyConsumedFrame = Time.frameCount;
                 mainControl.ToggleUiVisibility();
             }
         }

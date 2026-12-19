@@ -785,7 +785,9 @@ namespace ArisStudio
                 var firstBaseDelay = firstChar == '\n'
                     ? Mathf.Max(initialInterval, LineIntervalTime)
                     : initialInterval;
-                nextDelay = firstBaseDelay + preparsed.GetInlinePauseAt(currentPos);
+                nextDelay = currentPos >= totalLength
+                    ? preparsed.GetInlinePauseAt(currentPos)
+                    : firstBaseDelay + preparsed.GetInlinePauseAt(currentPos);
             }
             else
             {
@@ -795,7 +797,7 @@ namespace ArisStudio
 
             yield return null;
 
-            while (currentPos < totalLength)
+            while (currentPos < totalLength || (currentPos == totalLength && nextDelay > 0f))
             {
                 preparsed = slot.Preparsed;
                 var interval = ResolveTypingInterval();
@@ -808,7 +810,8 @@ namespace ArisStudio
                 timer += VideoExportController.ScenarioRenderDelta;
                 var prevPos = currentPos;
                 var revealedAny = false;
-                while (currentPos < totalLength)
+                var finishedTrailingPause = false;
+                while (currentPos <= totalLength)
                 {
                     var requiredDelay = nextDelay;
                     if (requiredDelay > 0f && timer < requiredDelay)
@@ -821,12 +824,29 @@ namespace ArisStudio
                         timer -= requiredDelay;
                     }
 
+                    if (currentPos >= totalLength)
+                    {
+                        nextDelay = 0f;
+                        finishedTrailingPause = true;
+                        break;
+                    }
+
                     var revealedChar = preparsed.GetVisibleChar(currentPos);
                     currentPos++;
                     revealedAny = true;
 
                     if (currentPos >= totalLength)
                     {
+                        var tailPause = preparsed.GetInlinePauseAt(totalLength);
+                        if (tailPause > 0f)
+                        {
+                            nextDelay = tailPause;
+                        }
+                        else
+                        {
+                            nextDelay = 0f;
+                            finishedTrailingPause = true;
+                        }
                         break;
                     }
 
@@ -838,18 +858,23 @@ namespace ArisStudio
 
                 if (revealedAny)
                 {
+                    slot.RevealedVisibleCount = currentPos;
+                    slot.Text.text = currentPos >= totalLength
+                        ? preparsed.ProcessedText
+                        : preparsed.RevealWithHiddenTail(currentPos, slot.RevealBuilder);
                     if (currentPos >= totalLength)
                     {
-                        slot.Text.text = preparsed.ProcessedText;
-                        break;
+                        UpdateSlotRubyOverlays(slot, int.MaxValue);
                     }
-
-                    slot.RevealedVisibleCount = currentPos;
-                    slot.Text.text = preparsed.RevealWithHiddenTail(currentPos, slot.RevealBuilder);
-                    if (preparsed.HasRubyEndInRange(prevPos, currentPos))
+                    else if (preparsed.HasRubyEndInRange(prevPos, currentPos))
                     {
                         UpdateSlotRubyOverlays(slot, currentPos);
                     }
+                }
+
+                if (finishedTrailingPause)
+                {
+                    break;
                 }
 
                 yield return null;

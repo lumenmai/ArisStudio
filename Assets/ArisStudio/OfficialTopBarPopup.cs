@@ -4,6 +4,7 @@ using ArisStudio.Core;
 using ArisStudio.Sound;
 using ArisStudio.ScreenEffect;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UiAsset = ArisStudio.ScreenEffect.EffectPng.Asset;
 using UnityEngine.UI;
 using UiImage = UnityEngine.UI.Image;
@@ -183,6 +184,7 @@ namespace ArisStudio
         public bool IsSkipPopupOpen => skipPopupRoot != null && skipPopupRoot.activeSelf;
         public bool IsFrontUiHidden => isFrontUiHidden;
         public bool IsAnyModalOrMenuOpen => IsMenuPopupOpen || IsSkipPopupOpen;
+        internal static int LastHotkeyConsumedFrame { get; private set; } = -1;
 
         public void Initialize(SettingMenu ownerSettingMenu, GameObject ownerSettingArea, MainControl ownerMainControl = null)
         {
@@ -262,27 +264,54 @@ namespace ArisStudio
             if (IsMenuPopupOpen)
             {
                 UpdateMenuPopupPosition(force: false);
+            }
 
+            if (OtherShortcut.LastHotkeyConsumedFrame == Time.frameCount)
+            {
+                return;
+            }
+
+            if (IsInputFieldFocused())
+            {
+                return;
+            }
+
+            if (mainControl != null && (mainControl.IsDialogueLogOpen || mainControl.IsDebugConsoleOpen))
+            {
+                return;
+            }
+
+            if (settingArea != null && settingArea.activeSelf)
+            {
+                return;
+            }
+
+            if (IsMenuPopupOpen)
+            {
                 if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.H))
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     OnClickHide();
                     return;
                 }
 
                 if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.S))
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     OnClickSet();
                     return;
                 }
 
                 if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.L))
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     OnClickLog();
                     return;
                 }
 
                 if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.K))
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     OnClickSkip();
                     return;
                 }
@@ -292,6 +321,7 @@ namespace ArisStudio
             {
                 if (IsSkipPopupOpen)
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     PlayUiClick();
                     CloseSkipPopup();
                     return;
@@ -299,6 +329,7 @@ namespace ArisStudio
 
                 if (IsMenuPopupOpen)
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     PlayUiClick();
                     CloseMenuPopup();
                     return;
@@ -306,9 +337,17 @@ namespace ArisStudio
 
                 if (isFrontUiHidden)
                 {
+                    LastHotkeyConsumedFrame = Time.frameCount;
                     RestoreFrontUi(playSfx: true);
                 }
             }
+        }
+
+        private static bool IsInputFieldFocused()
+        {
+            return EventSystem.current != null &&
+                   EventSystem.current.currentSelectedGameObject != null &&
+                   EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null;
         }
 
         public void SetFont(Font font)
