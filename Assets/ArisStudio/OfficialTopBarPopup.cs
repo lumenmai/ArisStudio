@@ -588,6 +588,11 @@ namespace ArisStudio
             {
                 TryAddHideTarget(selectBtn.gameObject, checkMenuHidden: false, checkTextHidden: false);
             }
+
+            if (mainControl != null && mainControl.ActiveInteractionRoot != null)
+            {
+                TryAddHideTarget(mainControl.ActiveInteractionRoot, checkMenuHidden: false, checkTextHidden: false);
+            }
         }
 
         private void TryAddHideTarget(GameObject go, bool checkMenuHidden, bool checkTextHidden)

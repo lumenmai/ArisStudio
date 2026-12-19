@@ -94,7 +94,8 @@ namespace ArisStudio
             if (Input.GetKeyDown(KeyCode.M))
             {
                 var settingOpen = settingArea != null && settingArea.activeSelf;
-                if (!settingOpen && mainControl != null && (mainControl.IsBannerActive || !mainControl.IsMenuAvailableForUser))
+                if (!settingOpen && mainControl != null &&
+                    (mainControl.IsBannerActive || mainControl.IsEndingSequenceActive || !mainControl.IsMenuAvailableForUser))
                 {
                     ctrlSkipTimer = 0f;
                     return;
@@ -125,6 +126,8 @@ namespace ArisStudio
             }
 
             var isStoryPlaybackMode = settingArea == null || !settingArea.activeSelf;
+            var isEndingSequence = mainControl != null && mainControl.IsEndingSequenceActive;
+            var isBannerActive = mainControl != null && mainControl.IsBannerActive;
             if (isStoryPlaybackMode)
             {
                 if (Input.GetKeyDown(KeyCode.D))
@@ -132,9 +135,10 @@ namespace ArisStudio
                     debugConsole.gameObject.SetActive(true);
                 }
 
-                if (Input.GetKeyDown(KeyCode.A))
+                if (Input.GetKeyDown(KeyCode.A) && !isBannerActive && !isEndingSequence &&
+                    (mainControl == null || mainControl.IsMenuAvailableForUser))
                 {
-                    if (autoButtonDefault != null && autoButtonDefault.activeSelf)
+                    if (autoButtonDefault != null && autoButtonDefault.activeInHierarchy)
                     {
                         if (mainControl != null) mainControl.SetAuto(true);
                         autoButtonDefault.SetActive(false);
@@ -143,7 +147,7 @@ namespace ArisStudio
                         return;
                     }
 
-                    if (autoButtonSelect != null && autoButtonSelect.activeSelf)
+                    if (autoButtonSelect != null && autoButtonSelect.activeInHierarchy)
                     {
                         if (mainControl != null) mainControl.SetAuto(false);
                         if (autoButtonDefault != null) autoButtonDefault.SetActive(true);
@@ -158,7 +162,7 @@ namespace ArisStudio
                     mainControl.LoadTextData();
                 }
 
-                if (Input.GetKeyDown(KeyCode.Space))
+                if (Input.GetKeyDown(KeyCode.Space) && !isEndingSequence)
                 {
                     mainControl.SetPlay();
                 }
@@ -168,32 +172,33 @@ namespace ArisStudio
                     ToggleFullScreen();
                 }
 
-                if (Input.GetKeyDown(KeyCode.L) && mainControl != null)
+                if (Input.GetKeyDown(KeyCode.L) && mainControl != null && !isBannerActive && !isEndingSequence)
                 {
                     mainControl.ToggleDialogueLog();
                     return;
                 }
 
-                if (Input.mouseScrollDelta.y > 0.05f && scrollCooldownTimer <= 0f && mainControl != null)
+                if (Input.mouseScrollDelta.y > 0.05f && scrollCooldownTimer <= 0f && mainControl != null &&
+                    !isBannerActive && !isEndingSequence)
                 {
                     mainControl.OpenDialogueLog();
                     scrollCooldownTimer = LogOpenScrollCooldown;
                     return;
                 }
 
-                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+                if ((Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) && !isEndingSequence)
                 {
                     mainControl.SetPlay();
                 }
 
-                if (Input.mouseScrollDelta.y < -0.05f && scrollCooldownTimer <= 0f)
+                if (Input.mouseScrollDelta.y < -0.05f && scrollCooldownTimer <= 0f && !isEndingSequence)
                 {
                     mainControl.SetPlay();
                     scrollCooldownTimer = PlayAdvanceCooldown;
                 }
 
                 var isCtrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-                if (isCtrlHeld && !Input.GetKey(KeyCode.D) && !IsSelectChoiceActive())
+                if (isCtrlHeld && !Input.GetKey(KeyCode.D) && !IsSelectChoiceActive() && !isEndingSequence)
                 {
                     ctrlSkipTimer += Time.unscaledDeltaTime;
                     if (ctrlSkipTimer >= CtrlFastForwardInterval)
@@ -212,7 +217,7 @@ namespace ArisStudio
                 ctrlSkipTimer = 0f;
             }
 
-            if (Input.GetKeyDown(KeyCode.H) && isStoryPlaybackMode)
+            if (Input.GetKeyDown(KeyCode.H) && isStoryPlaybackMode && !isBannerActive && !isEndingSequence)
             {
                 LastHotkeyConsumedFrame = Time.frameCount;
                 mainControl.ToggleUiVisibility();

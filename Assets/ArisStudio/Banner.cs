@@ -61,6 +61,7 @@ namespace ArisStudio
         public bool HasActiveTransition => sequenceCoroutine != null || fadeOutCoroutine != null;
 
         private CanvasGroup canvasGroup;
+        private MainControl cachedMainControl;
         private ScreenFilterEffect screenFilterEffect;
         private Coroutine sequenceCoroutine;
         private Coroutine fadeOutCoroutine;
@@ -385,6 +386,22 @@ namespace ArisStudio
             CloseBannerImmediate();
         }
 
+        private MainControl ResolveMainControl()
+        {
+            if (cachedMainControl == null)
+            {
+                cachedMainControl = FindObjectOfType<MainControl>(true);
+            }
+            return cachedMainControl;
+        }
+
+        private bool ShouldKeepMenuHiddenAfterBanner()
+        {
+            if (VideoExportController.IsActive) return true;
+            var mc = ResolveMainControl();
+            return mc != null && (mc.IsUiMenuHiddenByScript || mc.IsFrontUiHidden);
+        }
+
         public void CloseBannerImmediate()
         {
             StopSequenceCoroutine();
@@ -418,12 +435,13 @@ namespace ArisStudio
             if (b1 != null) b1.SetActive(false);
             if (b2 != null) b2.SetActive(false);
 
+            var keepHidden = ShouldKeepMenuHiddenAfterBanner();
             if (hasSavedMenuState)
             {
-                if (menu != null) menu.SetActive(menuWasActiveBeforeBanner);
+                if (menu != null) menu.SetActive(menuWasActiveBeforeBanner && !keepHidden);
                 hasSavedMenuState = false;
             }
-            else if (menu != null && IsBannerActive())
+            else if (menu != null && IsBannerActive() && !keepHidden)
             {
                 menu.SetActive(true);
             }
@@ -448,8 +466,10 @@ namespace ArisStudio
             }
             else if (menu != null)
             {
+                var mc = ResolveMainControl();
+                var scriptHidden = mc != null && (mc.IsUiMenuHiddenByScript || mc.IsFrontUiHidden);
                 hasSavedMenuState = true;
-                menuWasActiveBeforeBanner = menu.activeSelf;
+                menuWasActiveBeforeBanner = menu.activeSelf && !scriptHidden;
             }
 
             if (textArea != null) textArea.SetActive(false);

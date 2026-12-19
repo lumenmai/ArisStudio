@@ -72,8 +72,17 @@ namespace ArisStudio
         private GameObject cachedMenuGo;
         private GameObject cachedLabelGo;
 
+        private struct FadedForegroundGroup
+        {
+            public CanvasGroup Group;
+            public bool OriginalInteractable;
+            public bool OriginalBlocksRaycasts;
+        }
+
         private readonly List<GameObject> runtimeObjects = new List<GameObject>();
-        private readonly List<CanvasGroup> fadedForegroundGroups = new List<CanvasGroup>();
+        private readonly List<FadedForegroundGroup> fadedForegroundGroups = new List<FadedForegroundGroup>();
+        private Transform elevatedMenuTransform;
+        private int elevatedMenuOriginalSiblingIndex = -1;
         private readonly Dictionary<RectTransform, Vector2> savedAnchoredPositions = new Dictionary<RectTransform, Vector2>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
         private readonly EffectPng frameBlack = new EffectPng(EffectPng.Asset.Scenario_Frame_Black);
@@ -839,6 +848,15 @@ namespace ArisStudio
         private IEnumerator FadeForegroundUiRoutine()
         {
             var targets = CollectActiveForegroundTargets();
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var cg = targets[i].Key;
+                if (cg != null)
+                {
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
+                }
+            }
 
             var elapsed = 0f;
             while (elapsed < FrontUiFadeDuration)
@@ -888,14 +906,19 @@ namespace ArisStudio
                 if (targets[i].Key != null)
                 {
                     targets[i].Key.alpha = 0f;
+                    targets[i].Key.interactable = false;
+                    targets[i].Key.blocksRaycasts = false;
                 }
             }
 
             for (var i = 0; i < fadedForegroundGroups.Count; i++)
             {
-                if (fadedForegroundGroups[i] != null)
+                var cg = fadedForegroundGroups[i].Group;
+                if (cg != null)
                 {
-                    fadedForegroundGroups[i].alpha = 0f;
+                    cg.alpha = 0f;
+                    cg.interactable = false;
+                    cg.blocksRaycasts = false;
                 }
             }
         }
@@ -946,19 +969,110 @@ namespace ArisStudio
             if (!seen.Add(cg)) return;
 
             targets.Add(new KeyValuePair<CanvasGroup, float>(cg, cg.alpha));
-            if (!fadedForegroundGroups.Contains(cg))
+            var alreadyTracked = false;
+            for (var i = 0; i < fadedForegroundGroups.Count; i++)
             {
-                fadedForegroundGroups.Add(cg);
+                if (fadedForegroundGroups[i].Group == cg)
+                {
+                    alreadyTracked = true;
+                    break;
+                }
+            }
+            if (!alreadyTracked)
+            {
+                fadedForegroundGroups.Add(new FadedForegroundGroup
+                {
+                    Group = cg,
+                    OriginalInteractable = cg.interactable,
+                    OriginalBlocksRaycasts = cg.blocksRaycasts
+                });
+            }
+        }
+
+        public void RestoreMenuAfterEnding()
+        {
+            if (VideoExportController.IsActive) return;
+
+            var frontSide = ResolveFrontSideRoot();
+            var menuGo = ResolveCachedChildObject(ref cachedMenuGo, frontSide, "Menu");
+            if (menuGo == null) return;
+
+            var menuCg = menuGo.GetComponent<CanvasGroup>();
+            var restoredFromList = false;
+            if (menuCg != null)
+            {
+                for (var i = fadedForegroundGroups.Count - 1; i >= 0; i--)
+                {
+                    if (fadedForegroundGroups[i].Group == menuCg)
+                    {
+                        menuCg.alpha = 1f;
+                        menuCg.interactable = fadedForegroundGroups[i].OriginalInteractable;
+                        menuCg.blocksRaycasts = fadedForegroundGroups[i].OriginalBlocksRaycasts;
+                        fadedForegroundGroups.RemoveAt(i);
+                        restoredFromList = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!restoredFromList && menuGo.activeInHierarchy && menuCg != null)
+            {
+                menuCg.alpha = 1f;
+                menuCg.interactable = true;
+                menuCg.blocksRaycasts = true;
+            }
+            else if (!menuGo.activeSelf)
+            {
+                menuGo.SetActive(true);
+                if (menuCg != null)
+                {
+                    menuCg.alpha = 1f;
+                    menuCg.interactable = true;
+                    menuCg.blocksRaycasts = true;
+                }
+            }
+
+            // Ensure Menu sits above the End black shutters so mouse-only users always have a visible exit.
+            var endContainer = endFinish != null ? endFinish.transform.parent
+                : (endContinue != null ? endContinue.transform.parent : null);
+            if (endContainer != null && menuGo.transform.parent == endContainer.parent)
+            {
+                var menuIdx = menuGo.transform.GetSiblingIndex();
+                var endIdx = endContainer.GetSiblingIndex();
+                if (menuIdx < endIdx)
+                {
+                    if (elevatedMenuTransform == null)
+                    {
+                        elevatedMenuTransform = menuGo.transform;
+                        elevatedMenuOriginalSiblingIndex = menuIdx;
+                    }
+                    menuGo.transform.SetSiblingIndex(endIdx);
+                }
             }
         }
 
         private void RestoreForegroundUi()
         {
+            if (elevatedMenuTransform != null && elevatedMenuOriginalSiblingIndex >= 0)
+            {
+                var parent = elevatedMenuTransform.parent;
+                if (parent != null)
+                {
+                    var clamped = Mathf.Clamp(elevatedMenuOriginalSiblingIndex, 0, Math.Max(0, parent.childCount - 1));
+                    elevatedMenuTransform.SetSiblingIndex(clamped);
+                }
+            }
+            elevatedMenuTransform = null;
+            elevatedMenuOriginalSiblingIndex = -1;
+
             for (var i = 0; i < fadedForegroundGroups.Count; i++)
             {
-                if (fadedForegroundGroups[i] != null)
+                var entry = fadedForegroundGroups[i];
+                if (entry.Group != null)
                 {
-                    fadedForegroundGroups[i].alpha = 1f;
+                    entry.Group.alpha = 1f;
+                    entry.Group.interactable = entry.OriginalInteractable;
+                    entry.Group.blocksRaycasts = entry.OriginalBlocksRaycasts;
                 }
             }
             fadedForegroundGroups.Clear();

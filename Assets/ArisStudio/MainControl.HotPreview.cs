@@ -474,6 +474,25 @@ namespace ArisStudio
                 bgSprFactory?.HideActiveAllL2d();
                 imageFactory?.ImageCommand("bg hideD");
             }
+            else if (bgAction == "scale" && tokens.Length >= 3)
+            {
+                imageFactory?.ImageCommand($"bg scale {tokens[2]} 0");
+            }
+            else if (bgAction == "scroll")
+            {
+                if (tokens.Length >= 6)
+                {
+                    imageFactory?.ImageCommand($"bg scroll {tokens[2]} {tokens[3]} {tokens[4]} {tokens[5]} 0");
+                }
+                else if (tokens.Length >= 4)
+                {
+                    imageFactory?.ImageCommand($"bg scroll {tokens[2]} {tokens[3]} 0");
+                }
+            }
+            else if (bgAction == "reset")
+            {
+                imageFactory?.ImageCommand("bg reset 0");
+            }
         }
 
         private void ReplayCoverCommand(string[] tokens)

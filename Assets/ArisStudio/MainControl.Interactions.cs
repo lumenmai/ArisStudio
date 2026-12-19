@@ -34,6 +34,9 @@ namespace ArisStudio
             rect.offsetMin = rect.offsetMax = Vector2.zero;
         }
 
+        private GameObject activeInteractionRoot;
+        internal GameObject ActiveInteractionRoot => activeInteractionRoot;
+
         private RectTransform OpenInteractionRoot(string name, ActiveScenarioLine line, Color backdrop)
         {
             var root = InteractionRect(name, selectButton.transform.parent);
@@ -42,10 +45,15 @@ namespace ArisStudio
             var block = InteractionRect("BackBlock", root);
             StretchInteraction(block);
             block.gameObject.AddComponent<UiImage>().color = backdrop;
+            activeInteractionRoot = root.gameObject;
             isSelecting = true;
             RegisterScenarioLineCleanup(line.Token, () =>
             {
                 // Scene teardown can destroy this sibling before MainControl.OnDestroy runs.
+                if (activeInteractionRoot == (root != null ? root.gameObject : null))
+                {
+                    activeInteractionRoot = null;
+                }
                 if (root == null) return;
                 root.gameObject.SetActive(false);
                 Destroy(root.gameObject);

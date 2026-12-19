@@ -99,13 +99,27 @@ namespace ArisStudio
 
         private int ResolveScenarioSourceLine(int source)
         {
+            var bestStart = -1;
+            var bestSpan = int.MaxValue;
             for (var index = 0; index < textsLength;)
             {
                 var line = GetScenarioLine(index);
-                if (line.SourceEnd >= source) return line.Start;
+                if (line.SourceStart <= source && line.SourceEnd >= source)
+                {
+                    var span = line.SourceEnd - line.SourceStart;
+                    if (bestStart < 0 || span < bestSpan)
+                    {
+                        bestStart = line.Start;
+                        bestSpan = span;
+                    }
+                }
+                else if (bestStart < 0 && line.SourceStart > source)
+                {
+                    bestStart = line.Start;
+                }
                 index = line.End;
             }
-            return -1;
+            return bestStart;
         }
 
         private void BeginScenarioLine(bool standalonePreview = false)
@@ -434,8 +448,18 @@ namespace ArisStudio
                 StopPreviousBeatVoice();
 
             runLineNumber = line.Owner == ScenarioAdvanceOwner.End ? textsLength : destination;
+            if (line.Owner == ScenarioAdvanceOwner.End && !VideoExportController.IsActive)
+            {
+                end?.RestoreMenuAfterEnding();
+            }
+            var shouldContinueStandalone =
+                cause == ScenarioAdvanceCause.Input ||
+                cause == ScenarioAdvanceCause.FastForward ||
+                cause == ScenarioAdvanceCause.Selection ||
+                cause == ScenarioAdvanceCause.QuestionSelected ||
+                cause == ScenarioAdvanceCause.TouchHit;
             isPlaying = line.Owner != ScenarioAdvanceOwner.End &&
-                        !(line.StandalonePreview && line.Owner == ScenarioAdvanceOwner.Immediate && !isAuto);
+                        !(line.StandalonePreview && !isAuto && !shouldContinueStandalone);
             var frame = ScenarioFrame;
             Debug.Log($"[ScenarioAdvance] L{line.Info.SourceStart} session={line.Token.Session} entry={line.Token.Sequence} " +
                       $"cause={cause} owner={line.Owner} next={runLineNumber} " +

@@ -70,6 +70,7 @@ namespace ArisStudio
 
                 if (AreAllPreloadedAssetsReady())
                 {
+                    RecordFailedPreloadSignatures();
                     // One extra settle frame so instantiated Unity objects finish OnEnable/Start.
                     yield return null;
                     yield break;
@@ -77,13 +78,46 @@ namespace ArisStudio
 
                 yield return null;
             }
+            RecordFailedPreloadSignatures();
         }
 
         private readonly HashSet<string> currentScriptPreloadKeys = new HashSet<string>(StringComparer.Ordinal);
 
+        private void RecordFailedPreloadSignatures()
+        {
+            foreach (var sigKey in currentScriptPreloadKeys)
+            {
+                if (string.IsNullOrEmpty(sigKey)) continue;
+                var sep = sigKey.IndexOf(':');
+                if (sep <= 0 || sep >= sigKey.Length - 1) continue;
+                var typeKey = sigKey.Substring(0, sep);
+                var assetId = sigKey.Substring(sep + 1);
+                if (IsPreloadAssetAlreadyLoaded(typeKey, assetId))
+                {
+                    failedPreloadSignatures.Remove(sigKey);
+                }
+                else if (loadedAssetSignatures.TryGetValue(sigKey, out var sig))
+                {
+                    failedPreloadSignatures[sigKey] = sig;
+                }
+            }
+        }
+
         public bool AreAllPreloadedAssetsReady()
         {
             if (currentScriptPreloadKeys.Count == 0)
+            {
+                return true;
+            }
+
+            // If no factory has an active preload coroutine running, all loads have settled
+            // (either succeeded or failed), so do not stall until timeout on a missing asset.
+            var anyFactoryPending =
+                (sprFactory != null && sprFactory.HasPendingPreloads) ||
+                (imageFactory != null && imageFactory.HasPendingPreloads) ||
+                (soundFactory != null && soundFactory.HasPendingPreloads) ||
+                (bgSprFactory != null && bgSprFactory.HasPendingPreloads);
+            if (!anyFactoryPending)
             {
                 return true;
             }
@@ -228,6 +262,16 @@ namespace ArisStudio
                         loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
                         string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
                     {
+                        failedPreloadSignatures.Remove(sigKey);
+                        currentScriptPreloadKeys.Add(sigKey);
+                        return false;
+                    }
+
+                    if (!alreadyLoaded &&
+                        failedPreloadSignatures.TryGetValue(sigKey, out var failedSignature) &&
+                        string.Equals(failedSignature, normalizedSignature, StringComparison.Ordinal))
+                    {
+                        // Do not re-trigger an identical missing asset on every hot-preview line change.
                         currentScriptPreloadKeys.Add(sigKey);
                         return false;
                     }
@@ -235,6 +279,7 @@ namespace ArisStudio
                     // Signature changed or previous entry stale: remove old asset immediately so
                     // WaitForPreloadedAssetsRoutine actually waits for the replacement load and
                     // a failed replacement cannot silently fall back to the stale asset.
+                    failedPreloadSignatures.Remove(sigKey);
                     if (alreadyLoaded)
                     {
                         loadedAssetSignatures.Remove(sigKey);
