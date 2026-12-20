@@ -2,6 +2,8 @@
 
 <div align="center">
 
+简体中文 | [English](README.en.md)
+
 <img src="./Logo.jpg" width="720" alt="Aris Studio 爱丽丝工坊">
 
 做你自己的碧蓝档案故事 | Make your own BlueArchive story
@@ -18,9 +20,7 @@
 
 ## 项目简介
 
-本项目基于 [Tualin14](https://github.com/Tualin14)（部长）原作 [ArisStudio](https://github.com/Tualin14/ArisStudio) 继续开发与重构。
-
-完整介绍、快速上手指南与配套创作工具请访问 [官方网站](https://lumenmai.github.io/)。
+本项目延续自 [Tualin14（部长）](https://github.com/Tualin14) 的原作（原仓库 [Tualin14/ArisStudio](https://github.com/Tualin14/ArisStudio)）。完整介绍、上手教程与配套工具见 [官方网站](https://lumenmai.github.io/)。
 
 ## 获取与使用
 
@@ -28,8 +28,6 @@
 
 - **使用手册（`使用手册.pdf`）**：图形化入门与操作指南，随群内文件附带。
 - **完整指令手册（[Docs/COMMANDS.md](Docs/COMMANDS.md)）**：完整剧本语法、官方词表、素材目录结构与命令行参数参考。
-
-如需从源码自行构建，见下方[「从源码构建 Windows 播放器」](#从源码构建-windows-播放器)。
 
 > 本仓库 Releases 不提供安装包下载。
 
@@ -46,32 +44,10 @@
 
 ## 主要演进
 
-- **引擎与渲染底座升级**：相较原作升级至新版 Unity LTS 与 Spine 4.2 运行时，支持 L2D 记忆大厅、SpineBG 动态背景、官方 8 槽位立绘队列与 20 种官方情绪气泡。
-- **官方演出语义对齐**：逐项对齐官方排版、转场动画、BGM 循环与压低、选项分支以及结尾淡出表现。
-- **独立编译器与热试播**：新增独立 NativeAOT 脚本编译器与 `PreviewBridge` 实时热试播桥接，提升预览与校验效率。
-- **离线视频导出**：内置虚拟定帧离线 MP4 导出与离线混音管线，保证高分辨率下音画同步与零掉帧。
-
-## 从源码构建 Windows 播放器
-
-> [!WARNING]
-> **Spine 运行库许可提醒**：公开源码仓库不包含 Spine 商业运行库源码或预编译二进制文件。开发者需自行确认符合 [Esoteric Software 的 Spine Runtimes 许可](https://esotericsoftware.com/spine-runtimes-license)，并按许可获取和使用运行库。
-
-1. 安装 Unity `2022.3.62f3c1` 和 Windows Build Support 模块。
-2. 使用该版本 Unity 打开仓库根目录，按 [spine-unity 官方指南](https://esotericsoftware.com/spine-unity-download) 将 `spine-unity 4.2.121`（含 `spine-csharp` 依赖）导入 `Assets/Spine/`，等待脚本编译完成。
-3. 打开 **File → Build Settings**，确认已按顺序勾选 `Assets/Scenes/ArisStudio.unity` 和 `Assets/Scenes/Preview.unity`，目标平台选择 Windows / x86_64，点击 **Build** 输出到独立的空目录。
-4. 将整个 [Public/](Public/) 目录复制到 `ArisStudio.exe` 旁并保留目录结构。界面与气泡贴图依次查找 `Extra/`、`Data/`、`Public/`。另行取得的素材按[指令手册](Docs/COMMANDS.md)放入同级的 `Data/`，切勿将已有素材的目录用作构建输出目录。
-5. 中、日文默认字体及参考字体包放入 `Data/Fonts/`；缺少外置字体时播放器会回退到内置资源圆体。用户自定义字体放入 `Extra/Fonts/`。
-
-## 独立编译器测试
-
-安装 .NET 10 SDK 后，在仓库根目录运行以下命令即可执行基础测试（无需安装 Unity 或准备素材）：
-
-```bash
-dotnet run --project CompilerTools/Aris.Compiler.Tests
-```
-
-- 追加 `-- --runtime <播放器根目录>` 可检查参考表和素材索引（需提供 `Data/Tables/` 与 `AssetIndex/`）；再加 `--asset-index` 可使用索引代替本地媒体扫描。
-- 设置环境变量 `ARIS_GOLDEN_DIR` 可启用快照比对。
+- 升级至 Unity LTS 与 Spine 4.2，支持记忆大厅 L2D、Spine 动态背景、前/后排 8 槽位立绘与 20 种官方情绪气泡。
+- 对齐游戏内的对话排版、转场、BGM 循环与压低、分支选项和结尾过场表现。
+- 新增独立 .NET 剧本编译器与实时预览接口（`PreviewBridge`），支持边写边播和离线校验。
+- 内置离线视频导出与混音，无需录屏即可稳定输出高分辨率 MP4。
 
 ## 贡献
 
