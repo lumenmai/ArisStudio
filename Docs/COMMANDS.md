@@ -73,23 +73,24 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 - **参考设计宽度 / 16:9 高度**：`2960 px × 1665 px`（正交相机 `orthoSize = 10.0`，视口世界高度 `20.0`，16:9 视口世界宽度 `35.5556`）
 - **像素换算比**：`1 px = 20 / 1665 ≈ 0.012012 world unit`
 - **立绘枢轴高度**：`Y = 10.8`（世界坐标基准）
-- **Z 轴深度与 SortingOrder 层级（由远到近）**：
-  - `BackSide_BG (10.0)` -> `L2D / SpineBG (5.0)` -> `FX_Background (2.5)` -> `Characters_BackRow (Z=0.0, SortingOrder 1..99)` -> `Characters_FrontRow (Z=0.0, SortingOrder 100..999)` -> `FX_Front (-2.0)` -> `FrontSide_UI (-5.0)` -> `Main_Camera (-10.0)`
+- **Z 轴深度与材质渲染队列（由远到近）**：
+  - 立绘的 `Material.renderQueue` 按 `Q = 3090 + 前排偏移 + 本记录序号 + 1` 计算。前排偏移为 10，后排为 0，序号从 0 起算。
+  - `BackSide_BG (10.0)` -> `L2D / SpineBG (5.0)` -> `FX_Background (2.5)` -> `Characters_BackRow (Z=0.0, Q 偏移 0)` -> `Characters_FrontRow (Z=0.0, Q 偏移 10)` -> `FX_Front (-2.0)` -> `FrontSide_UI (-5.0)` -> `Main_Camera (-10.0)`
 
 ### 2.1 官方 8 槽位参数表
 
 舞台仅存在**前排 5 槽位 (`f1`–`f5`)** 与 **后排 3 槽位 (`b1`–`b3`)** 共 8 个官方标准槽位（亦兼容别名 `farleft`/`left`/`center`/`right`/`farright` 或 `fl`/`l`/`c`/`r`/`fr`）：
 
-| 槽位 ID | 排位 | 世界 X | 1440p 像素 X | Y 偏移 | 缩放 | 默认 Z / SortingOrder | 位置说明 |
+| 槽位 ID | 排位 | 世界 X | 1440p 像素 X | Y 偏移 | 缩放 | 默认 Z / Q 偏移 | 位置说明 |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |
-| `f1` | Front | `-11.1111` | `-925 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排最左 |
-| `f2` | Front | `-5.2252` | `-435 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排左 |
-| `f3` | Front | `0.0000` | `0 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排居中 |
-| `f4` | Front | `+5.2252` | `+435 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排右 |
-| `f5` | Front | `+11.1111` | `+925 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `100..999` | 前排最右 |
-| `b1` | Back | `-6.4264` | `-535 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `1..99` | 后排左（位于前排之后） |
-| `b2` | Back | `0.0000` | `0 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `1..99` | 后排中（位于前排之后） |
-| `b3` | Back | `+6.4264` | `+535 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `1..99` | 后排右（位于前排之后） |
+| `f1` | Front | `-11.1111` | `-925 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `+10` | 前排最左 |
+| `f2` | Front | `-5.2252` | `-435 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `+10` | 前排左 |
+| `f3` | Front | `0.0000` | `0 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `+10` | 前排居中 |
+| `f4` | Front | `+5.2252` | `+435 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `+10` | 前排右 |
+| `f5` | Front | `+11.1111` | `+925 px` | `0.0000` (`0 px`) | `1.0x` | `0.0` / `+10` | 前排最右 |
+| `b1` | Back | `-6.4264` | `-535 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `+0` | 后排左（位于前排之后） |
+| `b2` | Back | `0.0000` | `0 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `+0` | 后排中（位于前排之后） |
+| `b3` | Back | `+6.4264` | `+535 px` | `+2.2222` (`+185 px`) | `0.8x` | `0.0` / `+0` | 后排右（位于前排之后） |
 
 ### 2.2 舞台站位示意图
 
@@ -97,10 +98,10 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
   -11.11       -6.43   -5.23        0.00        +5.23   +6.43       +11.11  (World X)
 +---------------------------------------------------------------------------+
 |                                                                           |
-|                [ b1 ]            [ b2 ]            [ b3 ]                 | <- Back Row:  0.8x, Y=+2.22 (+185px), Order 1..99
+|                [ b1 ]            [ b2 ]            [ b3 ]                 | <- Back Row:  0.8x, Y=+2.22 (+185px), Q offset +0
 |                -535px             0px              +535px                 |    (位于前排之后，不受自动排位影响)
 |                                                                           |
-|   [ f1 ]              [ f2 ]     [ f3 ]     [ f4 ]              [ f5 ]    | <- Front Row: 1.0x, Y=0, Order 100..999
+|   [ f1 ]              [ f2 ]     [ f3 ]     [ f4 ]              [ f5 ]    | <- Front Row: 1.0x, Y=0, Q offset +10
 |   -925px              -435px      0px       +435px              +925px    |    (参与 spr layout 自动排位)
 |                                                                           |
 +---------------------------------------------------------------------------+
@@ -132,14 +133,14 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色 |
 | `s <id> hideD` | `0.0s` | 瞬时隐藏角色 |
 | `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色 |
-| `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、滤镜或隐藏（兼容 `#all`/`all_front`/`all_back`） |
+| `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、滤镜或隐藏。批量隐藏按来源槽位筛选，`front` 只隐藏前排，`back` 只隐藏后排，另一排保持可见。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
 | `s <id> al [slot]` | `0.6s` EaseOutQuad | 从目标槽位对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
 | `s <id> ar [slot]` | `0.6s` EaseOutQuad | 从目标槽位对应的左侧屏外起点向右滑入，如 `f1` 从 `X = -2500 px` 滑至 `-925 px` |
 | `s <id> dl` | `0.6s` EaseOutQuad | 从当前位置滑至左侧屏外并隐藏，八个槽位的终点均为 `X = -3000 px` |
 | `s <id> dr` | `0.6s` EaseOutQuad | 滑至当前槽位对应的右侧屏外终点并隐藏，如 `f1` 为 `X = 3500 px`、`b2` 为 `3000 px` |
-| `s <id> pos <slot\|x>` | `0.0s` | 瞬时将角色定位到官方槽位或世界 X 坐标 |
-| `s <id> move <slot\|x> <speed>` | 按速度计算 | 水平平滑移动到目标槽位或世界 X（推荐 `speed = 20..35`） |
-| `s <id> movex <slot\|x> <speed>` | 按速度计算 | 同 `move`，沿 X 轴平滑移动到槽位或世界 X |
+| `s <id> pos <slot\|x>` | `0.0s` | 瞬时将角色定位到官方槽位或世界 X 坐标，已在场角色保留入场时的槽位归属 |
+| `s <id> move <slot\|x> <speed>` | 按速度计算 | 水平平滑移动到目标槽位或世界 X，保留来源槽位与渲染队列 `Q`（推荐 `speed = 20..35`） |
+| `s <id> movex <slot\|x> <speed>` | 按速度计算 | 同 `move`，只改变位置表现，保留来源槽位与 `Q` |
 | `s <id> movey <world_y> <speed>` | 按速度计算 | 沿 Y 轴平滑移动到指定局部 Y 偏移 |
 | `s <id> y <world_y>` | `0.0s` | 瞬时设置局部 Y 偏移 |
 | `s <id> z <depth>` | `0.0s` | 瞬时设置深度层级（数值越大越靠近镜头） |
@@ -433,8 +434,8 @@ end beat
 | `UI_FX_HorSwipe_RtoL` | `transition HorSwipe_RtoL` | Full | `2.0s` | 是 |
 | `UI_FX_HorSwipe_RtoL_In` | `transition HorSwipe_RtoL_In` | In | `1.0s` | 否（保持遮黑） |
 | `UI_FX_HorSwipe_RtoL_Out` | `transition HorSwipe_RtoL_Out` | Out | `1.0s` | 是 |
-| `UI_FX_HorSwipe_M_In` | `transition HorSwipe_M_In` | In | `1.5s` | 是 |
-| `UI_FX_HorSwipe_M_Out` | `transition HorSwipe_M_Out` | Out | `1.5s` | 否（保持遮罩激活） |
+| `UI_FX_HorSwipe_M_In` | `transition HorSwipe_M_In` 或 `transition HorSwipe_M` | In（单段，mode 100） | `1.5s` | 是（揭开画面） |
+| `UI_FX_HorSwipe_M_Out` | `transition HorSwipe_M_Out` | Out | `1.5s` | 否（合拢后保持遮盖，`hides_on_end = false`） |
 | `UI_FX_VerSwipe_BtoT` | `transition VerSwipe_BtoT` | Full | `2.0s` | 是 |
 | `UI_FX_VerSwipe_BtoT_In` | `transition VerSwipe_BtoT_In` | In | `1.0s` | 否（保持遮黑） |
 | `UI_FX_VerSwipe_BtoT_Out` | `transition VerSwipe_BtoT_Out` | Out | `1.0s` | 是 |
@@ -467,6 +468,7 @@ wait 1.0
 - **推荐高级语法**（预处理器自动展开为槽位、表情、情绪、动作、语音与 `th` 高亮）：
   - 角色发言：`<id>: "台词内容"`
   - 多人齐声发言：`<id1>+<id2>+...[(...)]: "台词内容"`（只对在场非通讯角色调整亮度，所列角色为 `1.0`，其余为 `0.41`；省略 `name=` 时自动以 `&` 拼接显示名，省略 `club=` 时取首个非空社团）；`all[(name="...", club="...")]: "台词内容"`（同时高亮全部在场非通讯角色，姓名和社团默认留空。例如 `all(name="大家"): "收到！"`）
+  - 对白（含多人齐声）和旁白单独使用 `voice=` 时，展开为 `voice play <id> once`，单次播放，不继承此前的 `voice loop` 设置。与 `talk=` 同用时由 `l2d talk` 同步播放语音。
   - 带修饰符发言：`<id>(<expr>, <Emoticon>, <action>, pos=<slot>, voice=<id_or_rel_path>, talk=<l2d_slot>, name="<临时名>", club="<临时社团>"): "台词内容"`（黑影或未揭名阶段推荐用全角 `name="？？？", club=""` 与 `voice=` 同行绑定；中文剧情严禁使用半角 `???`）
   - 纯旁白：`"旁白内容"`（无名字、无社团）
 - **底层对话指令**（**必须**使用反引号 `` ` `` 包裹三个字段；**严禁写成双引号 `t "..." "" "..."`**，否则引擎会判定格式错误并静默跳过该行，导致无字幕且语音与下一句台词抢拍）：
@@ -567,7 +569,7 @@ target after
 | `ui hide\|show [all\|menu\|text]` / `ui hideD\|showD [all\|menu\|text]` | 平滑淡入淡出或瞬时（`hideD`/`showD`）隐藏/恢复指定 UI 层 |
 | `video play <id> [full]` / `video stop` | 播放预加载剧情视频前停止 BGM、独立环境音、剧情音效和语音。视频结束、跳过或失败后继续执行。`full` 覆盖对话框。离线导出会录入视频画面，并通过 FFmpeg 解码同步混入视频内嵌音轨 |
 | `video pause` / `video resume` | 视频占行期间，剧本暂停须有可达的恢复或停止，例如仍待触发的定时恢复，或当前 beat 后续子命令中的恢复。视频行之后的串行恢复须等该行完成。若暂停触发时缺少可达路径，播放器会略过暂停并提示源行。交互播放时可在调试台直接暂停，再由操作员恢复 |
-| `ChangeTxt <script_name>` | 加载 `0Txt/` 下的另一份剧本。Auto 和离线导出加载成功后从首行继续。导出设置中的分支选项只适用于起始剧本，换稿后使用各选择的第 1 项。导出遇到换稿错误会报告源行、目标剧本及原因 |
+| `ChangeTxt <script_name>` | 加载 `0Txt/` 下的另一份剧本。换稿成功后从首行继续，保留原播放模式，手动仍为 `Play`，`Auto` 继续自动播放。离线导出也从首行继续。导出设置中的分支选项只适用于起始剧本，换稿后使用各选择的第 1 项。导出遇到换稿错误会报告源行、目标剧本及原因 |
 
 #### 同一剧情行（beat）
 
@@ -598,6 +600,8 @@ end finish
 
 ### 7.5 官方结局 (`end`)
 
+`end continue` 与 `end finish` 均支持按住 `Ctrl` 快进。进入纯黑阶段后，右上角 `AUTO` / `MENU` 隐藏，`A` 和 `H` 键无效。
+
 离线导出的尾长从结尾触发帧起算。即使设为 0 秒，也会保留完整的 `end finish` 或 `end continue` 动画。
 
 | 指令语法 | 总时长 | 演出细节 |
@@ -619,7 +623,7 @@ end finish
 | BGM | `bgm crossfade <id> [sec=1.0]` | 按 `sec` 淡出旧曲，停止后按 `sec` 淡入新曲 |
 | BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
-| BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | 设定逻辑音量（默认 `0.3`）、线性渐变、或 `1.0s` 淡至静音 |
+| BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down` | `vol` 设定逻辑音量（默认 `0.3`），显式 `bgm vol 0` 换曲后仍静音。`fade` 线性渐变。`down` 用 `1.0s` 淡出并停轨，保留 `logicalVolume`（对应官方 `BGMId = 999`） |
 | BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 显式覆盖自定义循环区间（`reset` 恢复内置表循环点）或设为单次播放 |
 | Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`）；与 `load` 一致，须独立成行，不可置于 `beat:` 或 `at`/`delay` 内 |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
@@ -715,7 +719,7 @@ l2d hide aris_home restorebgm
 | `bg scale/scroll/reset`、`cam`、`curtain` | `1.000s` | Linear | 非阻塞 |
 | `filter` / `filter bg`（常驻滤镜） | `0.000s`（瞬时） | `>0` 时 SmoothStep | 非阻塞 |
 | `transition` 单段 / 完整转场（以下特例除外） | `1.000s` / `2.000s` | Hermite Smooth | 非阻塞 |
-| `transition CircleTransition`（完整） / `HorSwipe_M_In`、`HorSwipe_M_Out` | `3.000s` / `1.500s` | 按效果曲线播放 | 非阻塞，`HorSwipe_M_Out` 结束后保持遮罩 |
+| `transition CircleTransition`（完整） / `HorSwipe_M`、`HorSwipe_M_In`、`HorSwipe_M_Out` | `3.000s` / `1.500s` | 按效果曲线播放 | 非阻塞，裸名 `HorSwipe_M` 等同单段 `_In`（mode 100，揭开），`_Out` 合拢后保持遮罩 |
 | `label` 地点牌 | `3.500s` | TweenAlpha | 非阻塞 |
 | `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s` 进场 + `0.500s` 淡出 | Official 60fps | 阻塞（Auto 自动推进） |
 | `nextepisode`（`UIAni_Scenario_NextEpisode`） | `3.350s` | Official 60fps | 自动推进（可点击跳过） |
