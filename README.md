@@ -2,76 +2,101 @@
 
 <div align="center">
 
-<img src="./Logo.jpg" width="800">
+<img src="./Logo.jpg" width="720" alt="Aris Studio 爱丽丝工坊">
 
 做你自己的碧蓝档案故事 | Make your own BlueArchive story
 
 图标由 [無花果洋\_wzy](https://b23.tv/RbW7CyF) 制作
 
+<br>
+
+<img src="./demo.png" width="760" alt="Aris Studio 实机画面预览">
+
+<sub>实机画面预览</sub>
+
 </div>
 
-<img align="right" src="./demo.png" width="360">
+## 项目简介
 
-## 本分支使用说明
+本项目基于 [Tualin14](https://github.com/Tualin14) 原作 [ArisStudio](https://github.com/Tualin14/ArisStudio) 继续开发与重构。
 
-本项目基于 [Tualin14 的 ArisStudio](https://github.com/Tualin14/ArisStudio) 继续开发。感谢原作者及上游贡献者。上游的[发行版](https://github.com/Tualin14/ArisStudio/releases)和[文档](https://github.com/Tualin14/ArisStudio/wiki)对应原项目，功能和指令可能与本分支不同。
+完整介绍、快速上手指南与配套创作工具请访问 [官方网站](https://lumenmai.github.io/)。
 
-- 构建本分支请参阅[从源码构建 Windows 播放器](#从源码构建-windows-播放器)。
-- 剧本语法、素材目录和命令行参数见[指令与词表参考手册](Docs/COMMANDS.md)。将 UTF-8 剧本放入播放器旁的 `0Txt/`。
-- 源码不含完整的 `Data/` 素材库。运行[示例剧本](0Txt/)前，请按剧本的 `load` 指令准备有权使用的素材。
+## 获取与使用
 
-# 来看看一些使用播放器完成的作品吧ヾ(≧▽≦\*)o
+**加入 QQ 群获取**：[点击加入 QQ 群（群号：1027254136）](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)
 
-- [老师，一起来过年吧！](https://b23.tv/9UdXBxk)
-- [游戏开发部要做 H-game？！](https://b23.tv/QaqP4Ew)
-- [诺亚与优香与老师 1](https://b23.tv/rkZMNXg)
-- [“最伟大的游戏”](https://b23.tv/z18G8Fs)
-- [才羽绿的新年礼物 Part.1](https://b23.tv/V9oeqd5)
+- **使用手册（`使用手册.pdf`）**：图形化入门与操作指南，随群内文件附带。
+- **完整指令手册（[Docs/COMMANDS.md](Docs/COMMANDS.md)）**：完整剧本语法、官方词表、素材目录结构与命令行参数参考。
 
-## 问题反馈
+如需从源码自行构建，见下方[「从源码构建 Windows 播放器」](#从源码构建-windows-播放器)。
 
-- 本分支的问题请在本仓库反馈，并注明使用的版本和复现步骤。
-- 加入新效果，表情等内容请 **提供游戏内出现位置**
-- 无法播放等问题请尽量提供 **相关文本**
+> 本仓库 Releases 不提供安装包下载。
 
-# 从源码构建 Windows 播放器
+## 使用播放器完成的作品
 
-公开源码仓库不包含 Spine 商业运行库源码或预编译二进制文件。开发者需自行确认符合 [Esoteric Software 的 Spine Runtimes 许可](https://esotericsoftware.com/spine-runtimes-license)，并按许可获取和使用运行库。
+> 圣诞首发示例作品将于 12 月 25 日上线，敬请期待。
 
-1. 安装 Unity `2022.3.62f3c1` 和 Windows 构建支持模块。
-2. 用该版本的 Unity 打开仓库根目录。按 [spine-unity 官方指南](https://esotericsoftware.com/spine-unity-download) 将 `spine-unity 4.2.121`（含 spine-csharp 依赖）导入 `Assets/Spine/`，等待脚本编译完成。
-3. 打开 **File → Build Settings**，确认已按顺序勾选 `Assets/Scenes/ArisStudio.unity` 和 `Assets/Scenes/Preview.unity`。选择 Windows、x86_64，点击 **Build**，输出到独立的空目录。
-4. 将整个 [Public/](Public/) 目录复制到 `ArisStudio.exe` 旁，保留其目录结构。界面与气泡贴图依次查找 `Extra/`、`Data/`、`Public/`。另行取得的素材按[指令手册](Docs/COMMANDS.md)放入同级的 `Data/`。请勿将已有素材的目录用作构建输出目录。
-5. 中、日文默认字体及参考字体包放入 `Data/Fonts/`。缺少可用的外置字体时，播放器回退到内置资源圆体。用户自定义字体放入 `Extra/Fonts/`。
+## 问题反馈与交流
+
+- **ArisStudio 播放器 Bug / 演出还原建议**：请在本仓库 **Issues** 提交（注明版本号、复现步骤或最小脚本文本；申请新官方效果请附游戏内出现位置）。
+- **使用咨询与社区交流**：请直接 [加入 QQ 群（群号：1027254136）](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)。
+
+---
+
+## 主要演进
+
+- **引擎与渲染底座升级**：相较原作升级至新版 Unity LTS 与 Spine 4.2 运行时，支持 L2D 记忆大厅、SpineBG 动态背景、官方 8 槽位立绘队列与 20 种官方情绪气泡。
+- **官方演出语义对齐**：逐项对齐官方排版、转场动画、BGM 循环与压低、选项分支以及结尾淡出表现。
+- **独立编译器与热试播**：新增独立 NativeAOT 脚本编译器与 `PreviewBridge` 实时热试播桥接，提升预览与校验效率。
+- **离线视频导出**：内置虚拟定帧离线 MP4 导出与离线混音管线，保证高分辨率下音画同步与零掉帧。
+
+## 从源码构建 Windows 播放器
+
+> [!WARNING]
+> **Spine 运行库许可提醒**：公开源码仓库不包含 Spine 商业运行库源码或预编译二进制文件。开发者需自行确认符合 [Esoteric Software 的 Spine Runtimes 许可](https://esotericsoftware.com/spine-runtimes-license)，并按许可获取和使用运行库。
+
+1. 安装 Unity `2022.3.62f3c1` 和 Windows Build Support 模块。
+2. 使用该版本 Unity 打开仓库根目录，按 [spine-unity 官方指南](https://esotericsoftware.com/spine-unity-download) 将 `spine-unity 4.2.121`（含 `spine-csharp` 依赖）导入 `Assets/Spine/`，等待脚本编译完成。
+3. 打开 **File → Build Settings**，确认已按顺序勾选 `Assets/Scenes/ArisStudio.unity` 和 `Assets/Scenes/Preview.unity`，目标平台选择 Windows / x86_64，点击 **Build** 输出到独立的空目录。
+4. 将整个 [Public/](Public/) 目录复制到 `ArisStudio.exe` 旁并保留目录结构。界面与气泡贴图依次查找 `Extra/`、`Data/`、`Public/`。另行取得的素材按[指令手册](Docs/COMMANDS.md)放入同级的 `Data/`，切勿将已有素材的目录用作构建输出目录。
+5. 中、日文默认字体及参考字体包放入 `Data/Fonts/`；缺少外置字体时播放器会回退到内置资源圆体。用户自定义字体放入 `Extra/Fonts/`。
 
 ## 独立编译器测试
 
-安装 .NET 10 SDK，在仓库根目录运行 `dotnet run --project CompilerTools/Aris.Compiler.Tests`。基础测试无需安装 Unity 或准备素材。
+安装 .NET 10 SDK 后，在仓库根目录运行以下命令即可执行基础测试（无需安装 Unity 或准备素材）：
 
-- 追加 `-- --runtime <播放器根目录>` 可检查参考表和素材索引，需提供 `Data/Tables/` 与 `AssetIndex/`。再加 `--asset-index` 可使用索引代替本地媒体扫描。
-- 设置环境变量 `ARIS_GOLDEN_DIR` 可启用快照比对。该目录应包含 `manifest.json`、`golden_output.json`、`missing_tables_output.json` 及清单列出的输入文件。输入路径默认相对于此目录，也可用 `ARIS_TEST_WORKSPACE` 指定输入根目录。省略 `--runtime` 时，参考表和索引也从 `ARIS_GOLDEN_DIR` 下读取。
+```bash
+dotnet run --project CompilerTools/Aris.Compiler.Tests
+```
 
-# 贡献
+- 追加 `-- --runtime <播放器根目录>` 可检查参考表和素材索引（需提供 `Data/Tables/` 与 `AssetIndex/`）；再加 `--asset-index` 可使用索引代替本地媒体扫描。
+- 设置环境变量 `ARIS_GOLDEN_DIR` 可启用快照比对。
 
-- 需要: 更好的 UI，更好的还原动画
+## 贡献
 
-# Credits
+如需提交 Pull Request，请先新建 Issue 询问确认，或直接加入 QQ 群沟通后再开始开发，并请遵循 [CONTRIBUTING.md](CONTRIBUTING.md) 贡献指南。
 
+## Credits
+
+- [Tualin14](https://github.com/Tualin14)（原项目作者）
+- [sanmusen214/arisstudio-blockly](https://github.com/sanmusen214/arisstudio-blockly)（三木森，配套积木可视化编排生态参考）
 - [spine-unity](http://zh.esotericsoftware.com/spine-unity)
 - [UnitySkipSplash](https://github.com/psygames/UnitySkipSplash)
 - [Unity3dRichTextHelper](https://github.com/majecty/Unity3dRichTextHelper)
 
-# Licence
+## 免责与版权说明
 
-GPL-3.0 © [Tualin14](https://github.com/Tualin14/ArisStudio)
+本项目为非官方同人创作工具，与 NEXON Games / Yostar 无任何官方关联。本仓库不包含且不分发任何第三方游戏原始美术、音频或数据资源，请确保仅使用您有权访问和使用的素材。
 
-- ArisStudio 主程序（除下方单独声明的组件外）衍生自原项目，沿用 GPL-3.0（见根目录 `LICENSE`）。
-- 独立脚本编译器模块（`CompilerTools/`、`Assets/ArisStudio/Compiler/` 及 `Assets/ArisStudio/CompilerFingerprint.cs`）由 `lumenmai` 独立开发，采用 Apache License 2.0 许可（见 `CompilerTools/LICENSE` 与 `CompilerTools/NOTICE`）。
-  版权归属为 © 2026 lumenmai。
+## License
 
-## 第三方许可
+- **ArisStudio 主程序**：GPL-3.0 © [Tualin14](https://github.com/Tualin14)（除下方单独声明的组件外，衍生自原项目，沿用 GPL-3.0，见根目录 `LICENSE`）。
+- **独立脚本编译器模块**（`CompilerTools/`、`Assets/ArisStudio/Compiler/` 及 `Assets/ArisStudio/CompilerFingerprint.cs`）：Apache-2.0 © 2026 lumenmai（见 `CompilerTools/LICENSE` 与 `CompilerTools/NOTICE`）。
 
-- [RichText.cs](Assets/ArisStudio/RichText.cs) 中源自 Unity3dRichTextHelper 的代码采用 MIT 许可，© 2018 Park Juhyung。完整许可见文件头。
+### 第三方许可
+
+- [RichText.cs](Assets/ArisStudio/RichText.cs) 中源自 Unity3dRichTextHelper 的代码采用 MIT 许可，© 2018 Park Juhyung，完整许可见文件头。
 - `Defeat.otf`（Noto Sans TC Medium）采用 [SIL OFL-1.1](Docs/licenses/OFL-1.1-Noto-Sans-TC.txt)，© 2014-2020 Adobe。
 - `ResourceHanRoundedCN-Medium.ttf`（资源圆体）采用 [SIL OFL-1.1](Assets/ArisStudio/Components/TextArea/Resources/OFL-1.1-Resource-Han-Rounded.txt)，© 2018-2019 Cyano Hao，部分字形 © 2014、2015、2018 Adobe。
-- Spine 运行库受 [Spine Runtimes 许可](https://esotericsoftware.com/spine-runtimes-license) 约束。构建或分发包含该运行库的程序前，需另行确认相应授权。
+- Spine 运行库受 [Spine Runtimes 许可](https://esotericsoftware.com/spine-runtimes-license) 约束；构建或分发包含该运行库的程序前，需另行确认相应授权。
