@@ -92,6 +92,8 @@ namespace ArisStudio
         public static float ScenarioScaledDelta => frameClock == null ? Time.deltaTime : ScenarioRenderDelta;
 
         public static bool IsActive { get; private set; }
+        private static VideoExportConfig activeConfig;
+        public static bool ActiveHideUiMenu => activeConfig != null && activeConfig.hideUiMenu;
 
         private const float MinPreloadSettleSeconds = 0.2f;
         private const float MaxPreloadWaitSeconds = 15f;
@@ -211,6 +213,11 @@ namespace ArisStudio
 
         public void BeginExport(MainControl control, string configPath)
         {
+            finished = false;
+            enteringTail = false;
+            frameCount = 0;
+            lastStatusWriteMs = 0;
+            activeConfig = config = null;
             mainControl = control;
             IsActive = true;
             LockUiEventSystemForExport();
@@ -224,7 +231,7 @@ namespace ArisStudio
                 }
 
                 var rawJson = File.ReadAllText(configPath, Encoding.UTF8);
-                config = JsonUtility.FromJson<VideoExportConfig>(rawJson);
+                activeConfig = config = JsonUtility.FromJson<VideoExportConfig>(rawJson);
                 if (config == null)
                 {
                     FailAndQuit("无法解析导出配置 JSON。");
@@ -521,6 +528,7 @@ namespace ArisStudio
                     var exhaustedLines =
                         mainControl.RunLineNumber >= mainControl.TextsLength &&
                         !mainControl.HasActiveScenarioLine &&
+                        !mainControl.IsVoiceBusy &&
                         !OfflineAudioMixer.IsNonLoopingVoicePlaying;
 
                     if (reachedEndCmd || exhaustedLines)
@@ -601,6 +609,7 @@ namespace ArisStudio
             yield return null;
 
             IsActive = false;
+            activeConfig = null;
             Application.Quit(0);
         }
 
@@ -1359,6 +1368,7 @@ namespace ArisStudio
             CleanupTempMedia();
             WriteStatus("error", 0.0, "视频导出失败", error);
             IsActive = false;
+            activeConfig = null;
             Application.Quit(1);
         }
 
@@ -1483,6 +1493,7 @@ namespace ArisStudio
         private void OnDestroy()
         {
             IsActive = false;
+            activeConfig = null;
             StopScenarioCapture();
             OfflineAudioMixer.Abort();
             DisposeVideoEncoder();

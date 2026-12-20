@@ -397,7 +397,7 @@ namespace ArisStudio
 
         private bool ShouldKeepMenuHiddenAfterBanner()
         {
-            if (VideoExportController.IsActive) return true;
+            if (VideoExportController.IsActive && VideoExportController.ActiveHideUiMenu) return true;
             var mc = ResolveMainControl();
             return mc != null && (mc.IsUiMenuHiddenByScript || mc.IsFrontUiHidden);
         }
