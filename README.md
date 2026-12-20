@@ -24,7 +24,7 @@
 
 ## 获取与使用
 
-**加入 QQ 群获取**：[点击加入 QQ 群（群号：1027254136）](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)
+**加入 QQ 群获取**：[点击加入 QQ 群](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)
 
 - **使用手册（`使用手册.pdf`）**：图形化入门与操作指南，随群内文件附带。
 - **完整指令手册（[Docs/COMMANDS.md](Docs/COMMANDS.md)）**：完整剧本语法、官方词表、素材目录结构与命令行参数参考。
@@ -40,7 +40,7 @@
 ## 问题反馈与交流
 
 - **ArisStudio 播放器 Bug / 演出还原建议**：请在本仓库 **Issues** 提交（注明版本号、复现步骤或最小脚本文本；申请新官方效果请附游戏内出现位置）。
-- **使用咨询与社区交流**：请直接 [加入 QQ 群（群号：1027254136）](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)。
+- **使用咨询与社区交流**：请直接 [加入 QQ 群](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)。
 
 ---
 

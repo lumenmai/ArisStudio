@@ -4,7 +4,7 @@
 
 ## 1. 提交前先沟通
 
-如需提交 Pull Request，请**先新建 Issue 询问确认**，或直接 [加入 QQ 群（群号：1027254136）](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4) 沟通后再开始开发，以免与现有计划冲突或出现方向偏差。
+如需提交 Pull Request，请**先新建 Issue 询问确认**，或直接 [加入 QQ 群](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4) 沟通后再开始开发，以免与现有计划冲突或出现方向偏差。
 
 ## 2. 开发环境
 
