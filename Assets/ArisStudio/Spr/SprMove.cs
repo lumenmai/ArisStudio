@@ -14,6 +14,7 @@ namespace ArisStudio.Spr
         private float initialLocalBaseX, initialLocalBaseY, initialLocalBaseZ;
         private float moveX, moveY;
         private float moveXStart, moveXDuration, moveXElapsed;
+        private float moveSlotYStart, moveSlotY;
         private float moveYSpeed;
         private bool xMoving, yMoving;
 
@@ -42,7 +43,6 @@ namespace ArisStudio.Spr
         //Slide (官方 Slot TweenPosition：0.6s 定长二次 Ease-Out，全部 8 槽位起终点像素值来自 UIScenarioNew.prefab)
         public const float OfficialSlideDuration = 0.6f;
         private const float DefaultSlideEndpointPx = 3000f;
-        private const float SlotMatchToleranceWorld = 0.5f;
 
         private readonly struct OfficialSlotSlideSpec
         {
@@ -87,7 +87,7 @@ namespace ArisStudio.Spr
         public bool IsCloseUp => isCloseUp;
         public float SlotOffsetY => slotOffsetY;
         public float SlotScale => slotScale;
-        public bool IsBackRow => slotScale < 0.999f || Mathf.Abs(slotOffsetY) > 1e-4f;
+        public bool IsBackRow => slotScale < 0.999f;
         public bool HasActiveTransition =>
             xMoving || yMoving || xShaking || yShaking || slideCoroutine != null;
 
@@ -148,6 +148,7 @@ namespace ArisStudio.Spr
             if (xMoving)
             {
                 logicalBaseX = moveX;
+                slotOffsetY = moveSlotY;
                 xMoving = false;
                 dirty = true;
             }
@@ -206,6 +207,7 @@ namespace ArisStudio.Spr
             if (xMoving)
             {
                 logicalBaseX = moveX;
+                slotOffsetY = moveSlotY;
                 xMoving = false;
                 dirty = true;
             }
@@ -268,16 +270,18 @@ namespace ArisStudio.Spr
             if (xMoving)
             {
                 EnsureBaseStateInitialized();
-                moveXElapsed += Time.deltaTime;
+                moveXElapsed += VideoExportController.ScenarioRenderDelta;
                 if (moveXDuration <= 0f || moveXElapsed >= moveXDuration)
                 {
                     logicalBaseX = moveX;
+                    slotOffsetY = moveSlotY;
                     xMoving = false;
                 }
                 else
                 {
                     var eased = OfficialScenarioSpace.EaseOutQuad(moveXElapsed / moveXDuration);
                     logicalBaseX = Mathf.LerpUnclamped(moveXStart, moveX, eased);
+                    slotOffsetY = Mathf.LerpUnclamped(moveSlotYStart, moveSlotY, eased);
                 }
                 dirty = true;
             }
@@ -292,7 +296,7 @@ namespace ArisStudio.Spr
                 }
                 else
                 {
-                    logicalBaseY = Mathf.MoveTowards(logicalBaseY, moveY, moveYSpeed * Time.deltaTime);
+                    logicalBaseY = Mathf.MoveTowards(logicalBaseY, moveY, moveYSpeed * VideoExportController.ScenarioRenderDelta);
                     if (Mathf.Abs(moveY - logicalBaseY) <= 1e-4f)
                     {
                         logicalBaseY = moveY;
@@ -304,7 +308,7 @@ namespace ArisStudio.Spr
 
             if (xShaking)
             {
-                shakeTimeX += Time.deltaTime;
+                shakeTimeX += VideoExportController.ScenarioRenderDelta;
                 if (shakeTimeX * shakeXa > shakeXt)
                 {
                     shakeOffsetX = 0f;
@@ -322,7 +326,7 @@ namespace ArisStudio.Spr
 
             if (yShaking)
             {
-                shakeTimeY += Time.deltaTime;
+                shakeTimeY += VideoExportController.ScenarioRenderDelta;
                 if (shakeTimeY * shakeYa > shakeYt)
                 {
                     shakeOffsetY = 0f;
@@ -412,17 +416,27 @@ namespace ArisStudio.Spr
         /// <summary>
         /// 槽位间水平移动：默认走官方 0.6s 帧率无关二次 Ease-Out；若指定正数 speed 则按 distance/speed 计算时长同样走 Ease-Out。
         /// </summary>
-        public void Move2X(float x, float speed = 0f)
+        public void Move2X(float x, float speed = 0f, float? targetSlotY = null)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
+            // MoveToTarget redirects from the active tween's 'to', not its sampled position.
+            if (xMoving && speed <= 0f)
+            {
+                logicalBaseX = moveX;
+                slotOffsetY = moveSlotY;
+                ApplySynthesizedTransform();
+            }
             var startX = logicalBaseX;
-            var dist = Mathf.Abs(x - startX);
+            moveSlotYStart = slotOffsetY;
+            moveSlotY = targetSlotY ?? slotOffsetY;
+            var dist = new Vector2(x - startX, moveSlotY - moveSlotYStart).magnitude;
             moveX = x;
 
             if (dist <= 1e-4f || !gameObject.activeInHierarchy)
             {
                 logicalBaseX = x;
+                slotOffsetY = moveSlotY;
                 xMoving = false;
                 ApplySynthesizedTransform();
                 return;
@@ -436,54 +450,58 @@ namespace ArisStudio.Spr
             xMoving = true;
         }
 
-        private float ResolveSlideEndpointX(bool isSlideIn, bool isRightDirection, float referenceX)
+        private static bool SourceSlot(int mask, out OfficialSlotSlideSpec spec)
         {
-            var wuPerPx = OfficialScenarioSpace.WorldUnitsPerPixel;
-            var specs = IsBackRow ? BackSlotSlideSpecs : FrontSlotSlideSpecs;
-            var bestIndex = -1;
-            var bestDist = float.MaxValue;
-            for (var i = 0; i < specs.Length; i++)
+            var slots = mask >= 32 ? BackSlotSlideSpecs : FrontSlotSlideSpecs;
+            int bit = mask >= 32 ? 32 : 1;
+            for (int i = 0; i < slots.Length; i++, bit <<= 1)
             {
-                var dist = Mathf.Abs(referenceX - specs[i].SlotPx * wuPerPx);
-                if (dist < bestDist)
-                {
-                    bestDist = dist;
-                    bestIndex = i;
-                }
+                if (mask != bit) continue;
+                spec = slots[i];
+                return true;
             }
+            spec = default;
+            return false;
+        }
 
-            float endpointPx;
-            if (bestIndex >= 0 && bestDist <= SlotMatchToleranceWorld)
-            {
-                var spec = specs[bestIndex];
-                if (isSlideIn)
-                {
-                    endpointPx = isRightDirection ? spec.AppearFromRightPx : spec.AppearFromLeftPx;
-                }
-                else
-                {
-                    endpointPx = isRightDirection ? spec.DisappearRightPx : spec.DisappearLeftPx;
-                }
-            }
-            else
-            {
-                endpointPx = isRightDirection ? DefaultSlideEndpointPx : -DefaultSlideEndpointPx;
-            }
+        public void ResetToSourceSlot(int source)
+        {
+            if (!SourceSlot(source, out var slot)) return;
+            EnsureBaseStateInitialized();
+            StopSlideCoroutine();
+            xMoving = yMoving = false;
+            logicalBaseX = slot.SlotPx * OfficialScenarioSpace.WorldUnitsPerPixel;
+            logicalBaseY = initialLocalBaseY;
+            slotOffsetY = (source >= 32 ? 190f : 0f) * OfficialScenarioSpace.WorldUnitsPerPixel;
+            ApplySynthesizedTransform();
+        }
 
-            return endpointPx * wuPerPx;
+        private float SlideEndpoint(int source, bool entering, bool right, ref float restX)
+        {
+            const float unit = OfficialScenarioSpace.WorldUnitsPerPixel;
+            if (!SourceSlot(source, out var slot))
+                return (right ? DefaultSlideEndpointPx : -DefaultSlideEndpointPx) * unit;
+            restX = slot.SlotPx * unit;
+            yMoving = false;
+            logicalBaseY = initialLocalBaseY;
+            slotOffsetY = (source >= 32 ? 185f : 0f) * unit;
+            float endpoint = entering
+                ? (right ? slot.AppearFromRightPx : slot.AppearFromLeftPx)
+                : (right ? slot.DisappearRightPx : slot.DisappearLeftPx);
+            return endpoint * unit;
         }
 
         /// <summary>
         /// 侧滑入场 (ar/al)：官方 0.6s 定长二次 Ease-Out，起点按官方 UIScenarioNew 8 槽位像素值换算。
         /// speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
         /// </summary>
-        public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f)
+        public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f, int source = 0)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
             xMoving = false;
 
-            var startX = ResolveSlideEndpointX(true, fromRight, targetX);
+            var startX = SlideEndpoint(source, true, fromRight, ref targetX);
             logicalBaseX = startX;
             ApplySynthesizedTransform();
 
@@ -505,15 +523,17 @@ namespace ArisStudio.Spr
         /// 退场隐藏后将 logicalBaseX 恢复为退场前槽位 restX，避免后续无显式槽位重入停留在画外。
         /// speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
         /// </summary>
-        public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f)
+        public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f, int source = 0)
         {
             EnsureBaseStateInitialized();
             var restX = isSlideOutActive ? slideOutRestX : logicalBaseX;
             StopSlideCoroutine();
             xMoving = false;
 
-            var currentX = logicalBaseX;
-            var endX = ResolveSlideEndpointX(false, toRight, restX);
+            var endX = SlideEndpoint(source, false, toRight, ref restX);
+            var currentX = source == 0 ? logicalBaseX : restX;
+            logicalBaseX = currentX;
+            ApplySynthesizedTransform();
 
             if (!gameObject.activeInHierarchy || speed <= 0f)
             {
@@ -536,7 +556,7 @@ namespace ArisStudio.Spr
             do
             {
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 var eased = OfficialScenarioSpace.EaseOutQuad(duration > 0f ? elapsed / duration : 1f);
                 logicalBaseX = Mathf.LerpUnclamped(startX, targetX, eased);
                 ApplySynthesizedTransform();

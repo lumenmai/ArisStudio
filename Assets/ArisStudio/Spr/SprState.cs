@@ -20,7 +20,7 @@ namespace ArisStudio.Spr
 
         public void Begin(bool show, Color current, bool visible)
         {
-            start = show && (!visible || !IsActive) ? Color.black : current;
+            start = show ? Color.black : current;
             elapsed = 0f;
             IsShowing = show;
             IsActive = visible || show;
@@ -288,7 +288,8 @@ namespace ArisStudio.Spr
         private void FinishFade()
         {
             portraitFade.Stop();
-            if (!portraitFade.IsShowing) (sa != null ? sa.gameObject : gameObject).SetActive(false);
+            if (portraitFade.IsShowing) ApplyCurrentVisualState();
+            else (sa != null ? sa.gameObject : gameObject).SetActive(false);
         }
 
         private void ResetBlinkTimer()
@@ -623,11 +624,12 @@ namespace ArisStudio.Spr
             }
         }
 
+        private Color VisibleColor => isSilhouette ? Color.black :
+            new Color(currentHighlight, currentHighlight, currentHighlight, 1f);
+
         private void ApplyCurrentVisualState()
         {
-            var brightness = isGlitch ? (isWhiteSilhouette ? 1f : isSilhouette ? 0f : currentHighlight)
-                : IsComm && isSilhouette ? 0f : 1f;
-            displayColor = portraitFade.Evaluate(new Color(brightness, brightness, brightness, 1f));
+            displayColor = portraitFade.Evaluate(VisibleColor);
             if (md == null) return;
             if (isGlitch)
             {
@@ -656,8 +658,7 @@ namespace ArisStudio.Spr
                 else
                 {
                     mpb.SetColor(FillColorId, GetDefaultFillColor(defaultTemplateMaterial));
-                    var fillPhase = isSilhouette ? 1f : Mathf.Clamp01(1f - currentHighlight);
-                    mpb.SetFloat(FillPhase, fillPhase);
+                    mpb.SetFloat(FillPhase, 0f);
                 }
                 md.SetPropertyBlock(mpb);
             }
@@ -746,11 +747,10 @@ namespace ArisStudio.Spr
             }
         }
 
-        /// <summary>官方 ScenarioCharacterShapes.BlackSilhouette：纯黑剪影 (与 WhiteSilhouette 互斥，不被 HighLight 冲掉)。</summary>
+        // Black controls _Color independently of White's fill.
         public void SetSilhouette(bool enabled)
         {
             isSilhouette = enabled;
-            if (enabled) isWhiteSilhouette = false;
             if (isSpr)
             {
                 ApplyCurrentVisualState();
@@ -761,14 +761,10 @@ namespace ArisStudio.Spr
             }
         }
 
-        /// <summary>
-        /// 官方 ScenarioCharacterShapes.WhiteSilhouette：纯白剪影 (SFill: _FillColor = white, _FillPhase = 1；
-        /// Comm: 黑点 _Black = white)。与黑色剪影互斥，同样不被 HighLight 冲掉。
-        /// </summary>
+        // White controls the black point (_Black) or SFill coverage.
         public void SetWhiteSilhouette(bool enabled)
         {
             isWhiteSilhouette = enabled;
-            if (enabled) isSilhouette = false;
             if (isSpr)
             {
                 ApplyCurrentVisualState();
@@ -926,7 +922,7 @@ namespace ArisStudio.Spr
             currentHighlight = Mathf.Clamp01(f);
             if (isSpr)
             {
-                if (IsAnySilhouette || IsComm) return;
+                if (isSilhouette) return;
                 ApplyCurrentVisualState();
             }
             else if (cs != null)

@@ -122,7 +122,7 @@ Shader "SFill"
                 float opacity = saturate(_Color.a);
                 float coverage = texel.a * saturate(pixel.tint.a * opacity);
                 float3 ink = texel.rgb * pixel.tint.rgb * (_Color.rgb * opacity);
-                float3 painted = lerp(ink, _FillColor.rgb * coverage, _FillPhase);
+                float3 painted = lerp(ink, _FillColor.rgb * _Color.rgb * coverage, _FillPhase);
                 return float4(GradeCharacter(painted), coverage);
             }
             ENDCG

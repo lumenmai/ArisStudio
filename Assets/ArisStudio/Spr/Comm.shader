@@ -19,7 +19,7 @@
 		[HideInInspector] _PortraitNoiseTexOn("Noise Tex Bound", Float) = 0
 		_GlitchOffset("Glitch Offset", Float) = 0.005
 		_GlitchThickness("Glitch Thickness", Float) = 900
-		_GlitchFreq("Glitch Freq", Range(1, 0.5)) = 0.98
+		_GlitchFreq("Glitch Freq", Range(1, 0.5)) = 0.95
 		_ScanLineSpeed("Scan Line Speed", Float) = 0.15
 
 		[HideInInspector] _StencilComp("Stencil Comparison", Float) = 8

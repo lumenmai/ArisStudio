@@ -36,7 +36,6 @@ namespace ArisStudio.Spr
         private static readonly int ColorFilterModeId = Shader.PropertyToID("_ColorFilterMode");
         private static readonly int ColorFilterAmountId = Shader.PropertyToID("_ColorFilterAmount");
 
-        private bool IsAnySilhouette => isSilhouette || isWhiteSilhouette;
         public bool HasActiveTransition => portraitFade.IsActive;
 
         private void Update()
@@ -51,7 +50,8 @@ namespace ArisStudio.Spr
         private void FinishFade()
         {
             portraitFade.Stop();
-            if (!portraitFade.IsShowing) gameObject.SetActive(false);
+            if (portraitFade.IsShowing) ApplyCurrentVisualState();
+            else gameObject.SetActive(false);
         }
 
         private void OnDestroy()
@@ -219,11 +219,12 @@ namespace ArisStudio.Spr
             ApplyColorFilterToMaterial(glitchMaterialInstance);
         }
 
+        private Color VisibleColor => isSilhouette ? Color.black :
+            new Color(currentHighlight, currentHighlight, currentHighlight, 1f);
+
         private void ApplyCurrentVisualState()
         {
-            var brightness = isGlitch ? (isWhiteSilhouette ? 1f : isSilhouette ? 0f : currentHighlight)
-                : isComm && isSilhouette ? 0f : 1f;
-            displayColor = portraitFade.Evaluate(new Color(brightness, brightness, brightness, 1f));
+            displayColor = portraitFade.Evaluate(VisibleColor);
             if (sd == null) return;
             var mat = sd.sharedMaterial;
             if (isGlitch)
@@ -256,7 +257,7 @@ namespace ArisStudio.Spr
                     else
                     {
                         SetFillColor(SprState.GetDefaultFillColor(defTemplateMaterial));
-                        mat.SetFloat(FillPhase, isSilhouette ? 1f : Mathf.Clamp01(1f - currentHighlight));
+                        mat.SetFloat(FillPhase, 0f);
                     }
 
                     ApplyColorFilterToMaterial(mat);
@@ -354,15 +355,13 @@ namespace ArisStudio.Spr
         public void SetSilhouette(bool enabled)
         {
             isSilhouette = enabled;
-            if (enabled) isWhiteSilhouette = false;
             ApplyCurrentVisualState();
         }
 
-        /// <summary>官方 WhiteSilhouette：纯白剪影，与黑色剪影互斥。</summary>
+        // Independent from the black silhouette bit.
         public void SetWhiteSilhouette(bool enabled)
         {
             isWhiteSilhouette = enabled;
-            if (enabled) isSilhouette = false;
             ApplyCurrentVisualState();
         }
 
@@ -416,7 +415,7 @@ namespace ArisStudio.Spr
         public void HighLight(float f)
         {
             currentHighlight = Mathf.Clamp01(f);
-            if (IsAnySilhouette || isComm) return;
+            if (isSilhouette) return;
             ApplyCurrentVisualState();
         }
 

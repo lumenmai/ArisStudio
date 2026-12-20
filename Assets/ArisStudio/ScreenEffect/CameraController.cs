@@ -20,8 +20,15 @@ namespace ArisStudio.ScreenEffect
         private bool cameraCaptured;
 
         private RectTransform bgPivot;
+        private RectTransform bgScale;
+        internal const float ZoomDesignWidth = 3160f;
+        private const float ZoomDesignHeight = 2220f;
         private RectTransform backSideRect;
 
+        // Scenario zoom belongs to the background control, independent of author cam.
+        private float backgroundZoom = 1f, targetBackgroundZoom = 1f;
+        private Vector2 backgroundPosition, targetBackgroundPosition;
+        private Coroutine backgroundTween;
         private float currentZoom = 1f;
         private Vector2 currentOffset = Vector2.zero;
         private Vector2 shakeOffset = Vector2.zero;
@@ -62,6 +69,9 @@ namespace ArisStudio.ScreenEffect
         public void Initialize()
         {
             StopAllCameraCoroutines();
+            StopCoroutineSafe(ref backgroundTween);
+            backgroundZoom = targetBackgroundZoom = 1f;
+            backgroundPosition = targetBackgroundPosition = Vector2.zero;
             currentZoom = 1f;
             currentOffset = Vector2.zero;
             shakeOffset = Vector2.zero;
@@ -72,6 +82,7 @@ namespace ArisStudio.ScreenEffect
         }
 
         public bool HasActiveTransition =>
+            backgroundTween != null ||
             zoomCoroutine != null ||
             moveCoroutine != null ||
             shakeCoroutine != null ||
@@ -81,6 +92,12 @@ namespace ArisStudio.ScreenEffect
         {
             if (!HasActiveTransition) return;
 
+            if (backgroundTween != null)
+            {
+                StopCoroutineSafe(ref backgroundTween);
+                backgroundZoom = targetBackgroundZoom;
+                backgroundPosition = targetBackgroundPosition;
+            }
             var hadReset = resetCoroutine != null;
             var hadZoom = zoomCoroutine != null;
             var hadMove = moveCoroutine != null;
@@ -126,11 +143,19 @@ namespace ArisStudio.ScreenEffect
             }
         }
 
+        internal void ResetScenarioZoom()
+        {
+            StopCoroutineSafe(ref backgroundTween);
+            backgroundZoom = targetBackgroundZoom = 1f;
+            backgroundPosition = targetBackgroundPosition = Vector2.zero;
+            ApplyLockstepTransform();
+        }
+
         /// <summary>
         /// 官方 5 锚点 ZMC (Zoom/Move Camera)：
         /// anchor 支持 Center (zmc/#zmc) / LeftTop (zmlt/#zmlt) / LeftBottom (zmlb/#zmlb) /
         /// RightTop (zmrt/#zmrt) / RightBottom (zmrb/#zmrb)；
-        /// sizeX1440 相对官方基准宽 2960 计算缩放 zoom = 2960 / sizeX1440；
+        /// 背景按 ScenarioBgZoomInfo 的 3160 × 2220 计算，作者 cam 保留舞台坐标；
         /// posX1440 / posY1440 以官方 1440p 像素为单位换算为世界坐标偏移；
         /// slide 默认使用官方 UIScenarioBgControl 的 Linear 缓动，smooth=true 时使用 EaseOutQuad。
         /// </summary>
@@ -140,20 +165,26 @@ namespace ArisStudio.ScreenEffect
             float duration,
             float posX1440,
             float posY1440,
-            float sizeX1440 = OfficialScenarioSpace.ReferenceDesignWidth,
-            bool smooth = false)
+            float sizeX1440 = ZoomDesignWidth,
+            bool smooth = false, bool wholeStage = false)
         {
             EnsureCameraAndStage();
             SyncAspectOrthoSize();
 
-            var targetZoom = sizeX1440 > 0.001f
-                ? Mathf.Clamp(OfficialScenarioSpace.ReferenceDesignWidth / sizeX1440, MinZoom, MaxZoom)
-                : 1f;
-
-            var aspect = ResolveCurrentAspect();
-            var halfH = baseOrthoSize;
-            var halfW = halfH * aspect;
-            var spanFactor = 1f - 1f / targetZoom;
+            // ScenarioBgZoomInfo.Destination is local to BGScale. Apply its scale once,
+            // after interpolating local position independently of the scale tween.
+            var width = sizeX1440 > 0f ? sizeX1440 : ZoomDesignWidth;
+            var targetZoom = ZoomDesignWidth / width;
+            var halfW = width * 0.5f;
+            var halfH = width * ZoomDesignHeight / ZoomDesignWidth * 0.5f;
+            if (wholeStage)
+            {
+                targetZoom = sizeX1440 > 0.001f
+                    ? Mathf.Clamp(OfficialScenarioSpace.ReferenceDesignWidth / sizeX1440, MinZoom, MaxZoom)
+                    : 1f;
+                halfH = baseOrthoSize * (1f - 1f / targetZoom);
+                halfW = halfH * ResolveCurrentAspect();
+            }
 
             var anchorOffsetX = 0f;
             var anchorOffsetY = 0f;
@@ -167,32 +198,32 @@ namespace ArisStudio.ScreenEffect
                     case "lefttop":
                     case "topleft":
                     case "lt":
-                        anchorOffsetX = -halfW * spanFactor;
-                        anchorOffsetY = halfH * spanFactor;
+                        anchorOffsetX = -halfW;
+                        anchorOffsetY = halfH;
                         break;
                     case "zmlb":
                     case "#zmlb":
                     case "leftbottom":
                     case "bottomleft":
                     case "lb":
-                        anchorOffsetX = -halfW * spanFactor;
-                        anchorOffsetY = -halfH * spanFactor;
+                        anchorOffsetX = -halfW;
+                        anchorOffsetY = -halfH;
                         break;
                     case "zmrt":
                     case "#zmrt":
                     case "righttop":
                     case "topright":
                     case "rt":
-                        anchorOffsetX = halfW * spanFactor;
-                        anchorOffsetY = halfH * spanFactor;
+                        anchorOffsetX = halfW;
+                        anchorOffsetY = halfH;
                         break;
                     case "zmrb":
                     case "#zmrb":
                     case "rightbottom":
                     case "bottomright":
                     case "rb":
-                        anchorOffsetX = halfW * spanFactor;
-                        anchorOffsetY = -halfH * spanFactor;
+                        anchorOffsetX = halfW;
+                        anchorOffsetY = -halfH;
                         break;
                     case "zmc":
                     case "#zmc":
@@ -202,14 +233,49 @@ namespace ArisStudio.ScreenEffect
                 }
             }
 
-            var targetOffset = new Vector2(
-                anchorOffsetX + posX1440 * OfficialScenarioSpace.WorldUnitsPerPixel,
-                anchorOffsetY + posY1440 * OfficialScenarioSpace.WorldUnitsPerPixel);
-
+            var point = new Vector2(posX1440, posY1440);
+            var anchorOffset = new Vector2(anchorOffsetX, anchorOffsetY);
             var effectiveDuration = instant ? 0f : Mathf.Max(0f, duration);
             var easeMode = smooth ? EaseMode.EaseOutQuad : EaseMode.Linear;
-            ZoomTo(targetZoom, effectiveDuration, easeMode);
-            MoveTo(targetOffset, effectiveDuration, easeMode);
+            if (wholeStage)
+            {
+                ZoomTo(targetZoom, effectiveDuration, easeMode);
+                MoveTo(anchorOffset + point * OfficialScenarioSpace.WorldUnitsPerPixel, effectiveDuration, easeMode);
+                return;
+            }
+
+            StopCoroutineSafe(ref backgroundTween);
+            backgroundPosition = targetBackgroundPosition;
+            targetBackgroundZoom = targetZoom;
+            targetBackgroundPosition = anchorOffset - point;
+            if (effectiveDuration > 0f)
+            {
+                ApplyLockstepTransform();
+                backgroundTween = StartCoroutine(TweenBackground(effectiveDuration, easeMode));
+            }
+            else
+            {
+                backgroundZoom = targetZoom;
+                backgroundPosition = targetBackgroundPosition;
+                ApplyLockstepTransform();
+            }
+        }
+
+        private IEnumerator TweenBackground(float duration, EaseMode ease)
+        {
+            var scale = backgroundZoom;
+            var position = backgroundPosition;
+            var elapsed = 0f;
+            while (elapsed < duration)
+            {
+                yield return null;
+                elapsed += VideoExportController.ScenarioRenderDelta;
+                var t = EvaluateEase(Mathf.Clamp01(elapsed / duration), ease);
+                backgroundZoom = Mathf.LerpUnclamped(scale, targetBackgroundZoom, t);
+                backgroundPosition = Vector2.LerpUnclamped(position, targetBackgroundPosition, t);
+                needsIdentitySync = true;
+            }
+            backgroundTween = null;
         }
 
         public void ShakeOfficial(float intensity = 1f, float duration = ImageShake.OfficialDuration)
@@ -297,7 +363,7 @@ namespace ArisStudio.ScreenEffect
                                 zmcSizeX = parsedSizeX;
                             }
                         }
-                        ApplyZmc(zmcAnchor, zmcInstant, zmcDur, zmcX, zmcY, zmcSizeX, zmcSmooth);
+                        ApplyZmc(zmcAnchor, zmcInstant, zmcDur, zmcX, zmcY, zmcSizeX, zmcSmooth, wholeStage: true);
                     }
                     break;
 
@@ -580,9 +646,13 @@ namespace ArisStudio.ScreenEffect
 
             if (bgPivot != null && backSideRect != null)
             {
-                bgPivot.localScale = Vector3.one * safeZoom;
                 var ppu = backSideRect.rect.height / (2f * baseOrthoSize);
-                bgPivot.anchoredPosition = new Vector2(-totalOffset.x * ppu * safeZoom, -totalOffset.y * ppu * safeZoom);
+                bgPivot.localScale = Vector3.one * safeZoom;
+                bgPivot.anchoredPosition = -totalOffset * (ppu * safeZoom);
+                var offset = backgroundPosition * (OfficialScenarioSpace.WorldUnitsPerPixel * backgroundZoom);
+                bgScale.localScale = new Vector3(backgroundZoom, backgroundZoom, 1f);
+                bgScale.anchoredPosition = offset * ppu;
+                imageFactory.SetScenarioZoom(offset, backgroundZoom);
             }
         }
 
@@ -603,8 +673,20 @@ namespace ArisStudio.ScreenEffect
 
             if (bgPivot == null && imageFactory != null && imageFactory.backgroundImage != null)
             {
-                var bgTransform = imageFactory.backgroundImage.transform.parent;
+                var image = imageFactory.backgroundImage.transform;
+                var bgTransform = imageFactory.bgShake != null ? imageFactory.bgShake.transform : image.parent;
                 if (bgTransform == null) return;
+
+                // BackSide -> author camera -> BgShake -> BGScale -> scrolling images.
+                bgScale = bgTransform.Find("BGScale") as RectTransform;
+                if (bgScale == null)
+                {
+                    var scaleGo = new GameObject("BGScale", typeof(RectTransform));
+                    scaleGo.layer = image.gameObject.layer;
+                    bgScale = scaleGo.GetComponent<RectTransform>();
+                    bgScale.SetParent(bgTransform, false);
+                    image.SetParent(bgScale, false);
+                }
 
                 if (bgTransform.parent != null && bgTransform.parent.name == "CamStageBgPivot")
                 {

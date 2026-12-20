@@ -81,6 +81,13 @@ namespace ArisStudio.Spr
         private Coroutine activeAnimCoroutine;
         private ActionClip activeClip;
         private Action activeOnComplete;
+        private object actionRecord;
+
+        internal void BeginEntrance(object record)
+        {
+            // A delayed or repeated entrance can follow a new action in this same record.
+            if (record == null || !ReferenceEquals(record, actionRecord)) ResetProceduralPose();
+        }
         private bool activeRestoreBaselineOnComplete = true;
         private Vector2 activePivotToBase;
         private float activeSlotScale = 1f;
@@ -104,16 +111,16 @@ namespace ArisStudio.Spr
             if (sprAnimator != null) sprAnimator.Play("Empty");
         }
 
-        public void Jump() => PlayClip("Jump");
-        public void HopHop() => PlayClip("Hophop");
-        public void Greeting() => PlayClip("Greeting");
-        public void Stiff() => PlayClip("Stiff");
-        public void Shake() => PlayClip("Shake");
+        public void Jump(object record = null) => PlayClip("Jump", record: record);
+        public void HopHop(object record = null) => PlayClip("Hophop", record: record);
+        public void Greeting(object record = null) => PlayClip("Greeting", record: record);
+        public void Stiff(object record = null) => PlayClip("Stiff", record: record);
+        public void Shake(object record = null) => PlayClip("Shake", record: record);
 
         // A held fall keeps its final pose until the next explicit pose reset.
-        public void FallDown(bool toRight, Action onHidden = null, bool restoreBaselineOnComplete = true)
+        public void FallDown(bool toRight, Action onHidden = null, bool restoreBaselineOnComplete = true, object record = null)
         {
-            PlayClip(toRight ? "FalldownRight" : "FalldownLeft", onHidden, restoreBaselineOnComplete);
+            PlayClip(toRight ? "FalldownRight" : "FalldownLeft", onHidden, restoreBaselineOnComplete, record);
         }
 
         private void EnsureAnimator()
@@ -135,6 +142,11 @@ namespace ArisStudio.Spr
             return transform.parent != null ? transform.parent : transform;
         }
 
+        internal void ReleaseHeldPose()
+        {
+            if (activeAnimCoroutine == null && hasSavedBaseRotation) RestoreProceduralBaseline();
+        }
+
         public void ResetProceduralPose()
         {
             if (activeAnimCoroutine != null)
@@ -143,6 +155,7 @@ namespace ArisStudio.Spr
                 activeAnimCoroutine = null;
             }
 
+            actionRecord = null;
             activeClip = null;
             activeOnComplete = null;
             activeRestoreBaselineOnComplete = true;
@@ -222,7 +235,7 @@ namespace ArisStudio.Spr
             hasSavedBaseRotation = false;
         }
 
-        private void PlayClip(string name, Action onComplete = null, bool restoreBaselineOnComplete = true)
+        private void PlayClip(string name, Action onComplete = null, bool restoreBaselineOnComplete = true, object record = null)
         {
             ResetProceduralPose();
             if (!gameObject.activeInHierarchy)
@@ -232,6 +245,7 @@ namespace ArisStudio.Spr
             }
 
             var clip = new ActionClip(name, ScenarioAnimationLibrary.GetAction(name));
+            actionRecord = record;
             activeClip = clip;
             activeOnComplete = onComplete;
             activeRestoreBaselineOnComplete = restoreBaselineOnComplete;
@@ -261,10 +275,12 @@ namespace ArisStudio.Spr
 
             var elapsed = 0f;
             ApplyFrame(clip, 0f, baseTf, sprMove, pivotToBase, slotScale);
-            while (elapsed < clip.Duration)
+            // Falldown AutoHide observes the Animator exit transition (92/107 frames).
+            var exitTime = onComplete == null ? clip.Duration : clip.Duration - 0.25f;
+            while (elapsed < exitTime)
             {
                 yield return null;
-                elapsed += Time.deltaTime;
+                elapsed += VideoExportController.ScenarioRenderDelta;
                 ApplyFrame(clip, Mathf.Min(elapsed, clip.Duration), baseTf, sprMove, pivotToBase, slotScale);
             }
 

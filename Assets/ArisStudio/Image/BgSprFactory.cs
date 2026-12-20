@@ -33,6 +33,10 @@ namespace ArisStudio.Image
         public float start;
         public float duration;
         public bool loop;
+        public float clipIn;
+        public float timeScale = 1f;
+        public bool customDuration;
+        public float mixDuration;
     }
 
     [Serializable]
@@ -274,6 +278,17 @@ namespace ArisStudio.Image
             public float patMotionElapsed;
             public int patBodyTrack = -1;
             public int patFaceTrack = -1;
+            // A TrackEntry can be pooled. Forget interaction overlays when Spine disposes them.
+            public readonly HashSet<Spine.TrackEntry> interactionOverlays = new HashSet<Spine.TrackEntry>();
+
+            public Spine.TrackEntry InteractionOverlay(Spine.TrackEntry track)
+            {
+                if (track != null && interactionOverlays.Add(track))
+                    track.Dispose += ForgetOverlay;
+                return track;
+            }
+
+            private void ForgetOverlay(Spine.TrackEntry track) => interactionOverlays.Remove(track);
         }
 
         private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>(StringComparer.OrdinalIgnoreCase);
@@ -3734,7 +3749,7 @@ namespace ArisStudio.Image
             if (shouldPreserveIdleOnTrackZero)
             {
                 EnsureDefaultIdleOnTrackZero(state, entry);
-                var overlayTrack = state.SetAnimation(1, targetAnim, true);
+                var overlayTrack = entry.InteractionOverlay(state.SetAnimation(1, targetAnim, true));
                 if (overlayTrack != null)
                 {
                     overlayTrack.MixDuration = PatOverlayMixDuration;
@@ -3747,6 +3762,9 @@ namespace ArisStudio.Image
             }
 
             var playedTrack = state.SetAnimation(track, targetAnim, loop);
+            // Explicit overlay tracks are interaction-owned even for arbitrary looping clips.
+            // Idle sync entries installed by PlaySyncClips retain their own lifetimes.
+            if (track > 0) entry.InteractionOverlay(playedTrack);
             if (!loop)
             {
                 if (track == 0 && !string.IsNullOrEmpty(entry.defaultIdleAnim))
@@ -3790,10 +3808,17 @@ namespace ArisStudio.Image
         private static void SetIdleFromTalk(Spine.AnimationState state, BgSprEntry entry)
         {
             if (state == null || entry == null || string.IsNullOrEmpty(entry.defaultIdleAnim)) return;
-            var idleEntry = state.SetAnimation(0, entry.defaultIdleAnim, true);
-            if (idleEntry != null)
+            var current = state.GetCurrent(0);
+            if (current?.Animation?.Name != entry.defaultIdleAnim || !current.Loop)
             {
-                idleEntry.MixDuration = TalkToIdleMixDuration;
+                var idleEntry = state.SetAnimation(0, entry.defaultIdleAnim, true);
+                if (idleEntry != null) idleEntry.MixDuration = TalkToIdleMixDuration;
+            }
+            // ReturnToIdle(keepIdleSyncClips: true). Only release masks installed by the interaction.
+            for (var t = 1; t < state.Tracks.Count; t++)
+            {
+                if (entry.interactionOverlays.Contains(state.GetCurrent(t)))
+                    state.SetEmptyAnimation(t, t == 1 ? TalkToIdleMixDuration : PatOverlayMixDuration);
             }
         }
 
@@ -3811,11 +3836,6 @@ namespace ArisStudio.Image
             if (state == null) return;
 
             SetIdleFromTalk(state, entry);
-
-            for (var t = 1; t <= 4; t++)
-            {
-                state.SetEmptyAnimation(t, t == 1 ? TalkToIdleMixDuration : 0.2f);
-            }
         }
 
         private void HandleTalk(string[] tokens, string verb)
@@ -3966,7 +3986,7 @@ namespace ArisStudio.Image
 
                     if (faceAnim != null)
                     {
-                        evState.SetAnimation(1, faceAnim, false);
+                        entry.InteractionOverlay(evState.SetAnimation(1, faceAnim, false));
                         evState.AddEmptyAnimation(1, TalkToIdleMixDuration, 0f);
                     }
                     else
@@ -4024,7 +4044,7 @@ namespace ArisStudio.Image
                 {
                     if (bodyAnim != null)
                     {
-                        var bodyTrack = state.SetAnimation(1, bodyAnim, loop);
+                        var bodyTrack = entry.InteractionOverlay(state.SetAnimation(1, bodyAnim, loop));
                         if (bodyTrack != null)
                         {
                             bodyTrack.MixDuration = PatOverlayMixDuration;
@@ -4055,7 +4075,7 @@ namespace ArisStudio.Image
                     if (faceAnim != null)
                     {
                         // Play faceAnim non-looping so it mixes into its final closed-eyes pose and holds cleanly.
-                        var faceTrack = state.SetAnimation(2, faceAnim, false);
+                        var faceTrack = entry.InteractionOverlay(state.SetAnimation(2, faceAnim, false));
                         if (faceTrack != null)
                         {
                             faceTrack.MixDuration = PatOverlayMixDuration;
@@ -4072,7 +4092,7 @@ namespace ArisStudio.Image
                 }
                 else
                 {
-                    var exactTrack = state.SetAnimation(1, exactAnim, loop);
+                    var exactTrack = entry.InteractionOverlay(state.SetAnimation(1, exactAnim, loop));
                     if (exactTrack != null)
                     {
                         exactTrack.MixDuration = PatOverlayMixDuration;
@@ -4117,7 +4137,7 @@ namespace ArisStudio.Image
 
                 if (faceAnim != null)
                 {
-                    state.SetAnimation(1, faceAnim, loop);
+                    entry.InteractionOverlay(state.SetAnimation(1, faceAnim, loop));
                     if (!loop)
                     {
                         state.AddEmptyAnimation(1, TalkToIdleMixDuration, 0f);
@@ -5523,7 +5543,7 @@ namespace ArisStudio.Image
                                 var animName = FindAnimationExactIgnoreCase(sceneData, clip.anim) ?? scene.defaultAnim;
                                 if (!string.IsNullOrEmpty(animName))
                                 {
-                                    sceneState.SetAnimation(0, animName, clip.loop);
+                                    StartTimelineClip(sceneState, animName, clip, t);
                                 }
                                 scene.skeletonAnimation.Update(0f);
                                 scene.skeletonAnimation.LateUpdate();
@@ -5552,7 +5572,7 @@ namespace ArisStudio.Image
                                 var animName = FindAnimationExactIgnoreCase(bgData, clip.anim) ?? bg.defaultAnim;
                                 if (!string.IsNullOrEmpty(animName))
                                 {
-                                    bgState.SetAnimation(0, animName, clip.loop);
+                                    StartTimelineClip(bgState, animName, clip, t);
                                     if (!clip.loop && i == lastBgClipIndex && !string.IsNullOrEmpty(bg.defaultAnim))
                                     {
                                         bgState.AddAnimation(0, bg.defaultAnim, true, 0f);
@@ -5583,7 +5603,7 @@ namespace ArisStudio.Image
                                 }
                                 if (!string.IsNullOrEmpty(animName))
                                 {
-                                    homeState.SetAnimation(0, animName, clip.loop);
+                                    StartTimelineClip(homeState, animName, clip, t);
                                     if (!clip.loop && i == lastHomeClipIndex && !string.IsNullOrEmpty(entry.defaultIdleAnim))
                                     {
                                         homeState.AddAnimation(0, entry.defaultIdleAnim, true, 0f);
@@ -6107,6 +6127,24 @@ namespace ArisStudio.Image
             }
         }
 
+        private static void StartTimelineClip(Spine.AnimationState state, string name, L2dSpineClipData clip, float time)
+        {
+            // SpineAnimationStateMixerBehaviour.ProcessFrame samples the playable before display.
+            var speed = clip.timeScale > 0f ? clip.timeScale : 1f;
+            var localTime = clip.clipIn + (time - clip.start) * speed;
+            var mix = clip.customDuration ? clip.mixDuration / speed : 0f;
+            Spine.TrackEntry track;
+            if (mix > 0f && state.GetCurrent(0) == null)
+            {
+                state.SetEmptyAnimation(0, 0f);
+                track = state.AddAnimation(0, name, clip.loop, 0f);
+            }
+            else track = state.SetAnimation(0, name, clip.loop);
+            track.TrackTime = localTime;
+            track.TimeScale = speed;
+            if (clip.customDuration) track.SetMixDuration(mix, 0f);
+        }
+
         private L2dTimelineData TryParseTimelineJson(string json, string id, string sourceLabel)
         {
             try
@@ -6139,8 +6177,6 @@ namespace ArisStudio.Image
             if (state == null) return;
 
             SetIdleFromTalk(state, entry);
-            state.SetEmptyAnimation(1, TalkToIdleMixDuration);
-            state.SetEmptyAnimation(2, PatOverlayMixDuration);
         }
 
         private void InterruptIntroAndActivateMain(BgSprEntry entry, bool activateMain)

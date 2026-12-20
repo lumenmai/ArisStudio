@@ -43,9 +43,17 @@ namespace ArisStudio.Spr
         // AS addresses an instance by ID. A named entrance can rebind that ID to a new
         // controller; showing one asset in two slots therefore requires two instance IDs.
         private readonly Dictionary<string, int> controllerTargets = new Dictionary<string, int>();
+        // A hidden preset is not a claim on the live controller.
+        private readonly Dictionary<string, string> presetSlots = new Dictionary<string, string>();
         private static readonly bool TraceQueues = Array.IndexOf(Environment.GetCommandLineArgs(), "--trace-portrait-queues") >= 0;
         private sealed class PortraitLoad
         {
+            internal bool Showing;
+            internal void Cancel()
+            {
+                Showing = false;
+                Commands.Clear();
+            }
             internal readonly List<Action<GameObject>> Commands = new List<Action<GameObject>>();
         }
 
@@ -118,6 +126,19 @@ namespace ArisStudio.Spr
 
                 return false;
             }
+        }
+
+        internal void SnapPreviewMove(string id)
+        {
+            if (TryResolveBatchTargets(id, out var group, out _))
+            {
+                foreach (var member in group) SnapPreviewMove(member);
+                return;
+            }
+            if (ssList.TryGetValue(id, out var go) && go != null)
+                go.GetComponent<SprMove>()?.SnapTransitionsToEnd();
+            else if (loading.TryGetValue(id, out var request))
+                request.Commands.Add(sprite => sprite.GetComponent<SprMove>()?.SnapTransitionsToEnd());
         }
 
         public void SnapActiveTransitionsToEnd()
@@ -198,6 +219,7 @@ namespace ArisStudio.Spr
             idToAssetName.Clear();
             extraCharacterFolders.Clear();
             controllerTargets.Clear();
+            presetSlots.Clear();
             loading.Clear();
             showList.Clear();
             positionedSprites.Clear();
@@ -236,18 +258,6 @@ namespace ArisStudio.Spr
             }
         }
 
-        private static int SlotMask(string token)
-        {
-            if (token.Length != 2) return 0;
-            var slot = token[1] - '1';
-            switch (char.ToLowerInvariant(token[0]))
-            {
-                case 'f' when slot >= 0 && slot < 5: return 1 << slot;
-                case 'b' when slot >= 0 && slot < 3: return 32 << slot;
-                default: return 0;
-            }
-        }
-
         private static int GroupMask(string token)
         {
             switch (token.ToLowerInvariant())
@@ -264,10 +274,12 @@ namespace ArisStudio.Spr
 
         // Reserve all valid target keys before dispatch (including actions skipped by seek,
         // group hide on empty slots, and delayed cues). Never enumerate the dictionary for order.
-        internal PortraitEntry[] PlanPortraitEntries(string[] commands, ScenarioLineInfo line)
+        internal PortraitEntry[] PlanPortraitEntries(string[] commands, ScenarioLineInfo line, out int[] order)
         {
+            List<(int index, string id, string verb, int mask, bool group)> immediate = null;
             List<(int index, string id, int group, int slot, bool entrance)> targets = null;
             Dictionary<string, int> firstSlots = null;
+            Dictionary<string, int> plannedSlots = null;
             for (var i = line.Start; i < line.End; i++)
             {
                 var command = commands[i].Trim();
@@ -293,14 +305,40 @@ namespace ArisStudio.Spr
                 var knownId = HasLoadedSpr(id) || loading.ContainsKey(id);
                 var group = knownId ? 0 : GroupMask(id);
                 if (!knownId && group == 0) continue;
-                var entrance = IsEntrance(verb.ToLowerInvariant());
-                var slot = group == 0 && entrance && t.Length > arg ? SlotMask(t[arg]) : 0;
+                var normalized = verb.ToLowerInvariant();
+                var entrance = IsEntrance(normalized) || normalized == "slot";
+                var slot = group == 0 && entrance && t.Length > arg ? ScenarioAdvanceRules.SlotMask(t[arg]) : 0;
+                if (group == 0 && entrance && t.Length == arg && !autoLayoutEnabled &&
+                    presetSlots.TryGetValue(id, out var preset)) slot = ScenarioAdvanceRules.SlotMask(preset);
+                if (leaf == command && head != "th")
+                {
+                    immediate ??= new List<(int, string, string, int, bool)>();
+                    // Account for a binding changed earlier in this beat, including a
+                    // front -> back change across a group hide. Free positions are front.
+                    int scope = group | ((group & 31) != 0 ? 256 : 0);
+                    if (group == 0)
+                    {
+                        if (plannedSlots == null || !plannedSlots.TryGetValue(id, out var source))
+                            controllerTargets.TryGetValue(id, out source);
+                        if (source == 0 && showList.Contains(id)) source = 256;
+                        var destination = slot != 0 ? slot :
+                            t.Length > arg || autoLayoutEnabled ? 256 : source;
+                        scope = source | (entrance ? destination : 0);
+                        if (entrance)
+                        {
+                            plannedSlots ??= new Dictionary<string, int>();
+                            plannedSlots[id] = destination;
+                        }
+                    }
+                    immediate.Add((i, id, normalized, scope == 0 ? 256 : scope, group != 0));
+                }
                 targets ??= new List<(int, string, int, int, bool)>();
                 targets.Add((i, id, group, slot, entrance));
                 if (!entrance || group != 0) continue;
                 firstSlots ??= new Dictionary<string, int>();
                 if (!firstSlots.ContainsKey(id)) firstSlots.Add(id, slot);
             }
+            order = ScenarioAdvanceRules.PortraitOrder(line.Start, line.End, immediate);
             if (targets == null) return null;
 
             var result = new PortraitEntry[line.End - line.Start];
@@ -340,43 +378,54 @@ namespace ArisStudio.Spr
             return result;
         }
 
+        private static string SlotName(int mask)
+        {
+            for (int index = 0; index < 8; index++)
+                if (mask == (1 << index)) return index < 5 ? "f" + (index + 1) : "b" + (index - 4);
+            return null;
+        }
+
         private void BindControllerTarget(string id, int target)
         {
             if (target == 0) return;
-            // Evict any previously hidden sprite bound to this exact named slot so group commands
-            // (e.g. `front show`) do not revive an old displaced occupant onto the same slot.
-            List<string> stale = null;
+            // A named controller owns one active prefab. Keep displaced assets cached.
+            string previous = null;
             foreach (var pair in controllerTargets)
             {
-                if (pair.Value == target && pair.Key != id && !showList.Contains(pair.Key))
-                {
-                    stale ??= new List<string>(2);
-                    stale.Add(pair.Key);
-                }
+                if (pair.Value != target || pair.Key == id) continue;
+                previous = pair.Key;
+                break;
             }
-            if (stale != null)
+            if (previous != null)
             {
-                for (var i = 0; i < stale.Count; i++) controllerTargets.Remove(stale[i]);
+                if (!showList.Contains(previous) && (!loading.TryGetValue(previous, out var load) || !load.Showing))
+                    presetSlots[previous] = SlotName(target);
+                controllerTargets.Remove(previous);
+                if (ssList.TryGetValue(previous, out var old) && old != null && old.activeSelf)
+                    SetSpriteVisibilityDirect(old, false);
+                if (loading.TryGetValue(previous, out var pending)) pending.Cancel();
+                RemoveFromShowList(previous);
             }
             controllerTargets[id] = target;
         }
 
-        private void ApplyPortraitQueue(string id, GameObject go, string[] tokens, PortraitEntry entry, bool group)
+        // Claim once, in command order. Replaying queued transforms after IO must
+        // never claim an earlier slot that another portrait has since occupied.
+        private int ResolvePortraitTarget(string id, string[] tokens, bool group)
         {
-            var hasExplicitSlotArg = !group && tokens.Length >= 4;
-            var target = hasExplicitSlotArg ? SlotMask(tokens[3]) : 0;
-            if (target != 0) BindControllerTarget(id, target);
-            else if (hasExplicitSlotArg && TryParseFloat(tokens[3], out _))
+            if (!group)
             {
-                // Explicit free-coordinate entrance detaches any prior named slot (such as b1..b3).
-                controllerTargets.Remove(id);
+                var target = tokens.Length >= 4 ? ScenarioAdvanceRules.SlotMask(tokens[3]) : 0;
+                if (target != 0) BindControllerTarget(id, target);
+                else if (tokens.Length >= 4 ? TryParseFloat(tokens[3], out _) : autoLayoutEnabled)
+                    controllerTargets.Remove(id);
             }
-            else if (!group && !hasExplicitSlotArg && autoLayoutEnabled)
-                target = 0;
-            else if (!group && entry != null)
-                target = entry.Mask;
-            else controllerTargets.TryGetValue(id, out target);
+            controllerTargets.TryGetValue(id, out var source);
+            return source;
+        }
 
+        private void ApplyPortraitQueue(string id, GameObject go, int target, PortraitEntry entry)
+        {
             var order = entry?.Order ?? 0; // Console commands are independent records.
             if (entry != null)
             {
@@ -394,7 +443,8 @@ namespace ArisStudio.Spr
         {
             portraitIndex = null;
             controllerTargets.Clear();
-            foreach (var request in loading.Values) request.Commands.Clear();
+            presetSlots.Clear();
+            foreach (var request in loading.Values) request.Cancel();
 
             // Reset per-character visual/transform modifiers on reused instances so jumping backwards
             // in hot preview never leaks silhouettes, glitch, close-up, slot scaling, or filters.
@@ -447,6 +497,7 @@ namespace ArisStudio.Spr
             showList.Remove(id);
             positionedSprites.Remove(id);
             controllerTargets.Remove(id);
+            presetSlots.Remove(id);
             idToAssetName.Remove(id);
             extraCharacterFolders.Remove(id);
             if (ssList.TryGetValue(id, out var existingGo))
@@ -1474,7 +1525,7 @@ namespace ArisStudio.Spr
                 var s = showList[i];
                 if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
                 var sprState = sprGo.GetComponent<SprState>();
-                if (sprState == null || sprState.IsComm || sprState.IsAnySilhouette) continue;
+                if (sprState == null) continue;
                 sprState.HighLight(NonSpeakerBrightness);
             }
         }
@@ -1501,7 +1552,7 @@ namespace ArisStudio.Spr
                     || (multiSpeakers != null ? multiSpeakers.Contains(s) : s == nameId);
 
                 var sprState = sprGo.GetComponent<SprState>();
-                if (sprState == null || sprState.IsComm) continue;
+                if (sprState == null) continue;
                 if (isSpeaker)
                 {
                     sprState.HighLight(1);
@@ -1688,7 +1739,6 @@ namespace ArisStudio.Spr
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove == null) return;
 
-            // Position/scale are visual; only a named entrance changes logical binding.
             sprMove.SetX(targetX);
             sprMove.ApplySlotTransform(slotY, slotScale);
             ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
@@ -1713,12 +1763,12 @@ namespace ArisStudio.Spr
             }
         }
 
-        private void SlideSpriteIn(string id, GameObject sprGo, bool fromRight, string[] l, PortraitEntry entry, bool group)
+        private void SlideSpriteIn(string id, GameObject sprGo, bool fromRight, string[] l, PortraitEntry entry, bool group, int source)
         {
             var sprMove = sprGo.GetComponent<SprMove>();
             if (sprMove == null) return;
 
-            sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
+            sprGo.GetComponent<SprAnimation>()?.BeginEntrance(entry?.Applied);
 
             var targetX = sprMove.GetX();
             var hasExplicitPos = false;
@@ -1733,19 +1783,18 @@ namespace ArisStudio.Spr
             }
             else if (!group && autoLayoutEnabled)
             {
-                controllerTargets.Remove(id);
                 sprMove.ApplySlotTransform(0f, 1f);
             }
 
             AddToShowList(id);
-            ApplyPortraitQueue(id, sprGo, l, entry, group);
+            ApplyPortraitQueue(id, sprGo, source, entry);
             if (!group && !hasExplicitPos && autoLayoutEnabled)
             {
                 ApplyLayout(autoLayoutSpeed);
                 targetX = sprMove.GetEffectiveX();
             }
             SetSpriteVisibilityDirect(sprGo, true);
-            sprMove.SlideInFromSide(fromRight, targetX);
+            sprMove.SlideInFromSide(fromRight, targetX, source: source);
         }
 
         private void SlideSpriteOut(string id, GameObject sprGo, bool toRight)
@@ -1758,39 +1807,21 @@ namespace ArisStudio.Spr
             RemoveFromShowList(id);
             if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
 
+            controllerTargets.TryGetValue(id, out var source);
             sprMove.SlideOutToSide(toRight, () =>
             {
                 SetSpriteVisibilityDirect(sprGo, false);
-            });
+            }, source: source);
         }
 
-        internal static bool TryParseFallDownAutoHideArg(string token, out bool autoHide)
+        private void HideImmediate(string id, GameObject go)
         {
-            autoHide = true;
-            if (string.IsNullOrWhiteSpace(token)) return false;
-
-            switch (token.Trim().ToLowerInvariant())
-            {
-                case "keep":
-                case "nohide":
-                case "stay":
-                case "false":
-                case "0":
-                    autoHide = false;
-                    return true;
-                case "auto":
-                case "autohide":
-                case "hide":
-                case "true":
-                case "1":
-                    autoHide = true;
-                    return true;
-                default:
-                    return false;
-            }
+            if (controllerTargets.TryGetValue(id, out var source))
+                go.GetComponent<SprMove>()?.ResetToSourceSlot(source);
+            SetSpriteVisibilityDirect(go, false);
         }
 
-        private void FallDownSprite(string id, GameObject sprGo, bool toRight, bool autoHide)
+        private void FallDownSprite(string id, GameObject sprGo, bool toRight, bool autoHide, PortraitEntry entry)
         {
             var sprAnim = sprGo.GetComponent<SprAnimation>();
             if (sprAnim == null) return;
@@ -1799,14 +1830,14 @@ namespace ArisStudio.Spr
             {
                 sprAnim.FallDown(toRight, () =>
                 {
-                    SetSpriteVisibilityDirect(sprGo, false);
+                    HideImmediate(id, sprGo);
                     RemoveFromShowList(id);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
-                }, restoreBaselineOnComplete: true);
+                }, restoreBaselineOnComplete: true, record: entry?.Applied);
             }
             else
             {
-                sprAnim.FallDown(toRight, null, restoreBaselineOnComplete: false);
+                sprAnim.FallDown(toRight, null, restoreBaselineOnComplete: false, record: entry?.Applied);
             }
         }
 
@@ -1941,7 +1972,7 @@ namespace ArisStudio.Spr
 
                 if (direct)
                 {
-                    SetSpriteVisibilityDirect(kv.Value, false);
+                    HideImmediate(kv.Key, kv.Value);
                 }
                 else
                 {
@@ -1950,7 +1981,7 @@ namespace ArisStudio.Spr
                 }
             }
 
-            foreach (var request in loading.Values) request.Commands.Clear();
+            foreach (var request in loading.Values) request.Cancel();
             showList.Clear();
             positionedSprites.Clear();
         }
@@ -2074,6 +2105,24 @@ namespace ArisStudio.Spr
                 return;
             }
 
+            // Resolve before queueing IO so the controller is claimed in script order.
+            if (normalizedVerb == "slot" && l.Length >= 4 && !showList.Contains(id) &&
+                (!loading.TryGetValue(id, out var pending) || !pending.Showing))
+            {
+                if ((HasLoadedSpr(id) || loading.ContainsKey(id)) &&
+                    TryParseTargetX(l[3], true, out _, out _, out _))
+                {
+                    controllerTargets.Remove(id);
+                    presetSlots[id] = l[3];
+                    return;
+                }
+            }
+            if (IsEntrance(normalizedVerb) && presetSlots.TryGetValue(id, out var preset))
+            {
+                if (l.Length == 3 && !autoLayoutEnabled) l = new[] { l[0], l[1], l[2], preset };
+                presetSlots.Remove(id);
+            }
+
             if (!ssList.TryGetValue(id, out var sprGo) || sprGo == null)
             {
                 if (DeferPortraitCommand(id, normalizedVerb, l, entry, group: false)) return;
@@ -2092,16 +2141,13 @@ namespace ArisStudio.Spr
         private bool DeferPortraitCommand(string id, string verb, string[] args, PortraitEntry entry, bool group)
         {
             if (!loading.TryGetValue(id, out var request)) return false;
-            if (verb == "hide" || verb == "hided") request.Commands.Clear();
+            if (verb == "hide" || verb == "hided") request.Cancel();
             else
             {
-                if (!group && IsEntrance(verb) && args.Length >= 4)
-                {
-                    var target = SlotMask(args[3]);
-                    if (target != 0) BindControllerTarget(id, target);
-                    else if (TryParseFloat(args[3], out _)) controllerTargets.Remove(id);
-                }
-                request.Commands.Add(go => ExecuteSingleSpriteCommand(id, go, verb, args, entry, group));
+                if (IsEntrance(verb)) request.Showing = true;
+                int? target = IsEntrance(verb) || (verb == "slot" && request.Showing)
+                    ? ResolvePortraitTarget(id, args, group) : (int?)null;
+                request.Commands.Add(go => ExecuteSingleSpriteCommand(id, go, verb, args, entry, group, target));
             }
             return true;
         }
@@ -2112,7 +2158,8 @@ namespace ArisStudio.Spr
             string normalizedVerb,
             string[] l,
             PortraitEntry entry,
-            bool group)
+            bool group,
+            int? deferredTarget = null)
         {
             switch (normalizedVerb)
             {
@@ -2120,7 +2167,7 @@ namespace ArisStudio.Spr
                 case "show":
                 case "showd":
                 {
-                    sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
+                    sprGo.GetComponent<SprAnimation>()?.BeginEntrance(entry?.Applied);
 
                     var hasExplicitPos = false;
                     if (l.Length >= 4 &&
@@ -2137,13 +2184,12 @@ namespace ArisStudio.Spr
                         {
                             // Unpositioned entrance under autolayout brings a previously back-row sprite
                             // back into the front-row auto-layout pool.
-                            controllerTargets.Remove(id);
                             sprMove.ApplySlotTransform(0f, 1f);
                         }
                         sprMove.SetX(sprMove.GetX());
                     }
 
-                    ApplyPortraitQueue(id, sprGo, l, entry, group);
+                    ApplyPortraitQueue(id, sprGo, deferredTarget ?? ResolvePortraitTarget(id, l, group), entry);
 
                     if (normalizedVerb == "showd")
                     {
@@ -2171,7 +2217,7 @@ namespace ArisStudio.Spr
                 }
                 case "hided":
                 {
-                    SetSpriteVisibilityDirect(sprGo, false);
+                    HideImmediate(id, sprGo);
                     RemoveFromShowList(id);
                     if (!group && autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
@@ -2216,17 +2262,17 @@ namespace ArisStudio.Spr
                 }
                 case "jump":
                 {
-                    sprGo.GetComponent<SprAnimation>().Jump();
+                    sprGo.GetComponent<SprAnimation>().Jump(entry?.Applied);
                     break;
                 }
                 case "hophop":
                 {
-                    sprGo.GetComponent<SprAnimation>().HopHop();
+                    sprGo.GetComponent<SprAnimation>().HopHop(entry?.Applied);
                     break;
                 }
                 case "greeting":
                 {
-                    sprGo.GetComponent<SprAnimation>().Greeting();
+                    sprGo.GetComponent<SprAnimation>().Greeting(entry?.Applied);
                     break;
                 }
 
@@ -2237,7 +2283,9 @@ namespace ArisStudio.Spr
                     if (l.Length >= 4 &&
                         TryParseTargetX(l[3], true, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
                     {
-                        sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
+                        sprGo.GetComponent<SprAnimation>()?.ReleaseHeldPose();
+                        if (!group && normalizedVerb == "slot")
+                            ApplyPortraitQueue(id, sprGo, deferredTarget ?? ResolvePortraitTarget(id, l, false), entry);
                         ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
                     }
                     break;
@@ -2294,12 +2342,7 @@ namespace ArisStudio.Spr
                         var sprMove = sprGo.GetComponent<SprMove>();
                         if (sprMove != null)
                         {
-                            if (isNamedSlot)
-                            {
-                                sprMove.ApplySlotTransform(slotY, slotScale);
-                                ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
-                            }
-                            sprMove.Move2X(targetX, speed);
+                            sprMove.Move2X(targetX, speed, isNamedSlot ? slotY : (float?)null);
                         }
                         positionedSprites.Add(id);
                     }
@@ -2352,10 +2395,10 @@ namespace ArisStudio.Spr
                     switch (normalizedVerb)
                     {
                         case "al":
-                            SlideSpriteIn(id, sprGo, true, l, entry, group);
+                            SlideSpriteIn(id, sprGo, true, l, entry, group, deferredTarget ?? ResolvePortraitTarget(id, l, group));
                             break;
                         case "ar":
-                            SlideSpriteIn(id, sprGo, false, l, entry, group);
+                            SlideSpriteIn(id, sprGo, false, l, entry, group, deferredTarget ?? ResolvePortraitTarget(id, l, group));
                             break;
                         case "dl":
                             SlideSpriteOut(id, sprGo, false);
@@ -2366,38 +2409,38 @@ namespace ArisStudio.Spr
                         case "falldownl":
                         case "falldownleft":
                         {
-                            var autoHide = l.Length < 4 || !TryParseFallDownAutoHideArg(l[3], out var parsedAutoHide) || parsedAutoHide;
-                            FallDownSprite(id, sprGo, false, autoHide);
+                            var autoHide = Aris.Compiler.ScriptPreprocessorCore.IsDisappearingSpriteVerb(normalizedVerb, l.Length >= 4 ? l[3] : null);
+                            FallDownSprite(id, sprGo, false, autoHide, entry);
                             break;
                         }
                         case "falldownr":
                         case "falldownright":
                         {
-                            var autoHide = l.Length < 4 || !TryParseFallDownAutoHideArg(l[3], out var parsedAutoHide) || parsedAutoHide;
-                            FallDownSprite(id, sprGo, true, autoHide);
+                            var autoHide = Aris.Compiler.ScriptPreprocessorCore.IsDisappearingSpriteVerb(normalizedVerb, l.Length >= 4 ? l[3] : null);
+                            FallDownSprite(id, sprGo, true, autoHide, entry);
                             break;
                         }
                         case "falldownlauto":
                         case "falldownleftauto":
-                            FallDownSprite(id, sprGo, false, true);
+                            FallDownSprite(id, sprGo, false, true, entry);
                             break;
                         case "falldownrauto":
                         case "falldownrightauto":
-                            FallDownSprite(id, sprGo, true, true);
+                            FallDownSprite(id, sprGo, true, true, entry);
                             break;
                         case "falldownlkeep":
                         case "falldownleftkeep":
-                            FallDownSprite(id, sprGo, false, false);
+                            FallDownSprite(id, sprGo, false, false, entry);
                             break;
                         case "falldownrkeep":
                         case "falldownrightkeep":
-                            FallDownSprite(id, sprGo, true, false);
+                            FallDownSprite(id, sprGo, true, false, entry);
                             break;
                         case "stiff":
-                            sprGo.GetComponent<SprAnimation>()?.Stiff();
+                            sprGo.GetComponent<SprAnimation>()?.Stiff(entry?.Applied);
                             break;
                         case "shake":
-                            sprGo.GetComponent<SprAnimation>()?.Shake();
+                            sprGo.GetComponent<SprAnimation>()?.Shake(entry?.Applied);
                             break;
                         case "signal":
                         case "comm":
