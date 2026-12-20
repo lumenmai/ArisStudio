@@ -27,6 +27,8 @@ namespace ArisStudio
 
     public static class ScenarioAdvanceRules
     {
+        public const float WorldUnitsPerPixel = 20f / 1665f;
+
         public static int SlotMask(string token)
         {
             if (token == null || token.Length != 2) return 0;
@@ -36,6 +38,22 @@ namespace ArisStudio
                 case 'f' when slot >= 0 && slot < 5: return 1 << slot;
                 case 'b' when slot >= 0 && slot < 3: return 32 << slot;
                 default: return 0;
+            }
+        }
+
+        public static bool TryGetSlotX(int mask, out float x)
+        {
+            switch (mask)
+            {
+                case 1: x = -925f * WorldUnitsPerPixel; return true;
+                case 2: x = -435f * WorldUnitsPerPixel; return true;
+                case 4: x = 0f; return true;
+                case 8: x = 435f * WorldUnitsPerPixel; return true;
+                case 16: x = 925f * WorldUnitsPerPixel; return true;
+                case 32: x = -535f * WorldUnitsPerPixel; return true;
+                case 64: x = 0f; return true;
+                case 128: x = 535f * WorldUnitsPerPixel; return true;
+                default: x = 0f; return false;
             }
         }
 
@@ -55,7 +73,7 @@ namespace ArisStudio
                 {
                     var prior = commands[j];
                     bool same = prior.id == entrance.id;
-                    if (IsBinding(prior.verb) || prior.verb == "hide" || prior.verb == "hided" ||
+                    if (IsBinding(prior.verb) || IsPositioning(prior.verb) || prior.verb == "hide" || prior.verb == "hided" ||
                         prior.verb == "dl" || prior.verb == "dr")
                     {
                         // Crossing an affected group or slot changes which prefab survives.
@@ -78,6 +96,9 @@ namespace ArisStudio
 
         private static bool IsBinding(string verb) =>
             verb == "show" || verb == "showd" || verb == "ar" || verb == "al" || verb == "slot";
+
+        private static bool IsPositioning(string verb) =>
+            verb == "move" || verb == "movex" || verb == "pos" || verb == "x";
 
         private static bool IsPortraitControl(string verb) =>
             ScenarioVocabulary.KnownActionVerbs.Contains(verb) ||

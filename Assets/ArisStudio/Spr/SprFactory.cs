@@ -43,6 +43,12 @@ namespace ArisStudio.Spr
         // AS addresses an instance by ID. A named entrance can rebind that ID to a new
         // controller; showing one asset in two slots therefore requires two instance IDs.
         private readonly Dictionary<string, int> controllerTargets = new Dictionary<string, int>();
+        // Characters that moved off their bound source slot via move/movex/pos/x.
+        // If another character later enters that vacated slot, ownership transfers without evicting them.
+        private readonly HashSet<string> movedAwayFromSlot = new HashSet<string>();
+        // Preserves logical row (1 = front, 32 = back) after a vacated slot's ownership transfers,
+        // so group hides (`hideD front`/`hideD back`) and same-beat planning keep matching the original row.
+        private readonly Dictionary<string, int> displacedRows = new Dictionary<string, int>();
         // A hidden preset is not a claim on the live controller.
         private readonly Dictionary<string, string> presetSlots = new Dictionary<string, string>();
         private static readonly bool TraceQueues = Array.IndexOf(Environment.GetCommandLineArgs(), "--trace-portrait-queues") >= 0;
@@ -219,6 +225,8 @@ namespace ArisStudio.Spr
             idToAssetName.Clear();
             extraCharacterFolders.Clear();
             controllerTargets.Clear();
+            movedAwayFromSlot.Clear();
+            displacedRows.Clear();
             presetSlots.Clear();
             loading.Clear();
             showList.Clear();
@@ -320,7 +328,8 @@ namespace ArisStudio.Spr
                     {
                         if (plannedSlots == null || !plannedSlots.TryGetValue(id, out var source))
                             controllerTargets.TryGetValue(id, out source);
-                        if (source == 0 && showList.Contains(id)) source = 256;
+                        if (source == 0 && showList.Contains(id))
+                            source = displacedRows.TryGetValue(id, out var row) ? (row == 32 ? 32 : 256) : 256;
                         var destination = slot != 0 ? slot :
                             t.Length > arg || autoLayoutEnabled ? 256 : source;
                         scope = source | (entrance ? destination : 0);
@@ -385,6 +394,22 @@ namespace ArisStudio.Spr
             return null;
         }
 
+        private void UpdateMovedAwayState(string id, float targetX, int targetSlotMask)
+        {
+            if (!controllerTargets.TryGetValue(id, out var sourceSlot) || sourceSlot == 0) return;
+            if (targetSlotMask != 0)
+            {
+                if (targetSlotMask != sourceSlot) movedAwayFromSlot.Add(id);
+                else movedAwayFromSlot.Remove(id);
+                return;
+            }
+            if (ScenarioAdvanceRules.TryGetSlotX(sourceSlot, out var sourceX) &&
+                Mathf.Abs(targetX - sourceX) > 0.01f)
+                movedAwayFromSlot.Add(id);
+            else
+                movedAwayFromSlot.Remove(id);
+        }
+
         private void BindControllerTarget(string id, int target)
         {
             if (target == 0) return;
@@ -398,14 +423,30 @@ namespace ArisStudio.Spr
             }
             if (previous != null)
             {
-                if (!showList.Contains(previous) && (!loading.TryGetValue(previous, out var load) || !load.Showing))
-                    presetSlots[previous] = SlotName(target);
-                controllerTargets.Remove(previous);
-                if (ssList.TryGetValue(previous, out var old) && old != null && old.activeSelf)
-                    SetSpriteVisibilityDirect(old, false);
-                if (loading.TryGetValue(previous, out var pending)) pending.Cancel();
-                RemoveFromShowList(previous);
+                if (movedAwayFromSlot.Contains(previous))
+                {
+                    var isLive = showList.Contains(previous) ||
+                                 (loading.TryGetValue(previous, out var pendingLoad) && pendingLoad.Showing);
+                    if (isLive)
+                        displacedRows[previous] = target < 32 ? 1 : 32;
+                    else
+                        presetSlots[previous] = SlotName(target);
+                    movedAwayFromSlot.Remove(previous);
+                    controllerTargets.Remove(previous);
+                }
+                else
+                {
+                    if (!showList.Contains(previous) && (!loading.TryGetValue(previous, out var load) || !load.Showing))
+                        presetSlots[previous] = SlotName(target);
+                    controllerTargets.Remove(previous);
+                    if (ssList.TryGetValue(previous, out var old) && old != null && old.activeSelf)
+                        SetSpriteVisibilityDirect(old, false);
+                    if (loading.TryGetValue(previous, out var pending)) pending.Cancel();
+                    RemoveFromShowList(previous);
+                }
             }
+            movedAwayFromSlot.Remove(id);
+            displacedRows.Remove(id);
             controllerTargets[id] = target;
         }
 
@@ -418,7 +459,11 @@ namespace ArisStudio.Spr
                 var target = tokens.Length >= 4 ? ScenarioAdvanceRules.SlotMask(tokens[3]) : 0;
                 if (target != 0) BindControllerTarget(id, target);
                 else if (tokens.Length >= 4 ? TryParseFloat(tokens[3], out _) : autoLayoutEnabled)
+                {
                     controllerTargets.Remove(id);
+                    movedAwayFromSlot.Remove(id);
+                    displacedRows.Remove(id);
+                }
             }
             controllerTargets.TryGetValue(id, out var source);
             return source;
@@ -443,6 +488,8 @@ namespace ArisStudio.Spr
         {
             portraitIndex = null;
             controllerTargets.Clear();
+            movedAwayFromSlot.Clear();
+            displacedRows.Clear();
             presetSlots.Clear();
             foreach (var request in loading.Values) request.Cancel();
 
@@ -497,6 +544,8 @@ namespace ArisStudio.Spr
             showList.Remove(id);
             positionedSprites.Remove(id);
             controllerTargets.Remove(id);
+            movedAwayFromSlot.Remove(id);
+            displacedRows.Remove(id);
             presetSlots.Remove(id);
             idToAssetName.Remove(id);
             extraCharacterFolders.Remove(id);
@@ -543,6 +592,8 @@ namespace ArisStudio.Spr
                 showList.Remove(nameId);
                 positionedSprites.Remove(nameId);
                 controllerTargets.Remove(nameId);
+                movedAwayFromSlot.Remove(nameId);
+                displacedRows.Remove(nameId);
             }
 
             RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(AssetRegistryScope, nameId, assetHandle);
@@ -658,7 +709,12 @@ namespace ArisStudio.Spr
                 if (loading.TryGetValue(id, out var current) && current == request)
                 {
                     loading.Remove(id);
-                    if (!HasLoadedSpr(id)) controllerTargets.Remove(id);
+                    if (!HasLoadedSpr(id))
+                    {
+                        controllerTargets.Remove(id);
+                        movedAwayFromSlot.Remove(id);
+                        displacedRows.Remove(id);
+                    }
                 }
             }
         }
@@ -1749,6 +1805,8 @@ namespace ArisStudio.Spr
         {
             showList.Remove(id);
             positionedSprites.Remove(id);
+            movedAwayFromSlot.Remove(id);
+            displacedRows.Remove(id);
             if (controllerTargets.TryGetValue(id, out var slot))
             {
                 for (var i = 0; i < showList.Count; i++)
@@ -1984,6 +2042,8 @@ namespace ArisStudio.Spr
             foreach (var request in loading.Values) request.Cancel();
             showList.Clear();
             positionedSprites.Clear();
+            movedAwayFromSlot.Clear();
+            displacedRows.Clear();
         }
 
         private bool TryHandleLayoutCommand(string[] l)
@@ -2065,12 +2125,22 @@ namespace ArisStudio.Spr
             targets = new List<string>(showList.Count);
             foreach (var visible in showList)
             {
-                var target = controllerTargets.TryGetValue(visible, out var bound) ? bound : 1;
+                var target = controllerTargets.TryGetValue(visible, out var bound)
+                    ? bound
+                    : (displacedRows.TryGetValue(visible, out var row) ? row : 1);
                 if ((mask & target) == target) targets.Add(visible);
             }
             foreach (var pair in controllerTargets)
             {
                 if ((mask & pair.Value) == pair.Value && !showList.Contains(pair.Key)) targets.Add(pair.Key);
+            }
+            foreach (var pair in displacedRows)
+            {
+                if ((mask & pair.Value) == pair.Value && !showList.Contains(pair.Key) &&
+                    loading.ContainsKey(pair.Key) && !targets.Contains(pair.Key))
+                {
+                    targets.Add(pair.Key);
+                }
             }
 
             return true;
@@ -2113,6 +2183,8 @@ namespace ArisStudio.Spr
                     TryParseTargetX(l[3], true, out _, out _, out _))
                 {
                     controllerTargets.Remove(id);
+                    movedAwayFromSlot.Remove(id);
+                    displacedRows.Remove(id);
                     presetSlots[id] = l[3];
                     return;
                 }
@@ -2141,12 +2213,23 @@ namespace ArisStudio.Spr
         private bool DeferPortraitCommand(string id, string verb, string[] args, PortraitEntry entry, bool group)
         {
             if (!loading.TryGetValue(id, out var request)) return false;
-            if (verb == "hide" || verb == "hided") request.Cancel();
+            if (verb == "hide" || verb == "hided")
+            {
+                request.Cancel();
+                movedAwayFromSlot.Remove(id);
+                displacedRows.Remove(id);
+            }
             else
             {
                 if (IsEntrance(verb)) request.Showing = true;
                 int? target = IsEntrance(verb) || (verb == "slot" && request.Showing)
                     ? ResolvePortraitTarget(id, args, group) : (int?)null;
+                if (!group && request.Showing && args.Length >= 4 &&
+                    (verb == "move" || verb == "movex" || verb == "pos" || verb == "x"))
+                {
+                    if (TryParseTargetX(args[3], verb == "pos", out var targetX, out _, out var isNamedSlot, out _, out _))
+                        UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(args[3]) : 0);
+                }
                 request.Commands.Add(go => ExecuteSingleSpriteCommand(id, go, verb, args, entry, group, target));
             }
             return true;
@@ -2286,6 +2369,8 @@ namespace ArisStudio.Spr
                         sprGo.GetComponent<SprAnimation>()?.ReleaseHeldPose();
                         if (!group && normalizedVerb == "slot")
                             ApplyPortraitQueue(id, sprGo, deferredTarget ?? ResolvePortraitTarget(id, l, false), entry);
+                        else if (!group)
+                            UpdateMovedAwayState(id, targetX, hasDefaultZ ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
                         ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
                     }
                     break;
@@ -2305,6 +2390,8 @@ namespace ArisStudio.Spr
                                 ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
                             }
                         }
+                        if (!group)
+                            UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
                         positionedSprites.Add(id);
                     }
                     break;
@@ -2344,6 +2431,8 @@ namespace ArisStudio.Spr
                         {
                             sprMove.Move2X(targetX, speed, isNamedSlot ? slotY : (float?)null);
                         }
+                        if (!group)
+                            UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
                         positionedSprites.Add(id);
                     }
                     break;

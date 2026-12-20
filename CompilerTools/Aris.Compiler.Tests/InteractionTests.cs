@@ -452,6 +452,26 @@ internal static class InteractionTests
         CheckVisibility("choice:\n  - \"A\":\n    s a slot f2\n  - \"B\":\n    s a slot b1\nend choice\ns a showD\ns b showD f2", false);
         CheckVisibility("s a showD b1\ns a hideD\nquestion \"Q\":\n  [1] \"one\":\n    s a slot f2\n  [2] \"two\":\n    wait 1\nend question\ns a showD\ns b showD b1", false);
 
+        // Option 2: moving away from a bound source slot releases slot ownership without evicting the moved character.
+        CheckVisibility("s a show f3\ns b show f3", false);
+        CheckVisibility("s a show f3\ns a move f5 25\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a move f5 25\ns b ar f3\ns hideD back", true);
+        CheckVisibility("s a show f3\ns a move f5 25\ns b ar f3\ns hideD front", false);
+        CheckVisibility("s a show b2\ns a move f3 25\ns b ar b2", true);
+        CheckVisibility("s a show b2\ns a move f3 25\ns b ar b2\ns hideD front", true);
+        CheckVisibility("s a show b2\ns a move f3 25\ns b ar b2\ns hideD back", false);
+        CheckVisibility("s a show f3\ns a move f5 25\ns a move f3 25\ns b ar f3", false);
+        CheckVisibility("s a show f3\ns a movex 11.11 25\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a movex 11.11 25\ns a movex 0 25\ns b ar f3", false);
+        CheckVisibility("s a show f3\ns a pos f5\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a x 5\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a move b2 25\ns b ar f3", true);
+        CheckVisibility("s a show f3\nchoice:\n- \"A\"\n  s a move f5 25\n- \"B\"\n  s a move f4 25\nend choice\ns b ar f3", true);
+        CheckVisibility("s a show f3\nchoice:\n- \"A\"\n  s a move f5 25\n- \"B\"\n  wait 1\nend choice\ns b ar f3", false);
+        Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 3, new()
+            { (0, "b", "emo", 4, false), (1, "a", "move", 4, false), (2, "b", "ar", 4, false) }) == null,
+            "same-beat entrance must not jump ahead of prior move vacating that slot");
+
         // AS-P1-01: FalldownLeftKeep / FalldownRightKeep in colon dialogue compile as actions, not expressions.
         var keepActions = Compile("""
             char aris "爱丽丝" "游戏开发部" spr=aris_spr
