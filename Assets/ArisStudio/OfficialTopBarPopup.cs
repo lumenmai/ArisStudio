@@ -399,7 +399,7 @@ namespace ArisStudio
             if (menuTransform != null && menuPopupRoot.transform.parent == menuTransform.parent)
             {
                 // Keep MenuPopupBackdrop immediately behind Menu so MenuButton stays directly clickable,
-                // even when Menu has been moved above End or reordered dynamically.
+                // even when Menu is reordered dynamically.
                 var menuIdx = menuTransform.GetSiblingIndex();
                 var popupIdx = menuPopupRoot.transform.GetSiblingIndex();
                 if (popupIdx > menuIdx)
@@ -409,16 +409,6 @@ namespace ArisStudio
                 else if (popupIdx < menuIdx - 1)
                 {
                     menuPopupRoot.transform.SetSiblingIndex(menuIdx - 1);
-                }
-
-                if (mainControl != null && mainControl.IsEndingOverlayActive)
-                {
-                    var endContainer = mainControl.EndingOverlayContainer;
-                    if (endContainer != null && endContainer.parent == menuPopupRoot.transform.parent &&
-                        menuPopupRoot.transform.GetSiblingIndex() < endContainer.GetSiblingIndex())
-                    {
-                        menuPopupRoot.transform.SetSiblingIndex(endContainer.GetSiblingIndex());
-                    }
                 }
             }
 

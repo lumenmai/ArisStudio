@@ -167,6 +167,7 @@ namespace ArisStudio
         public bool IsBanner => isBanner;
         public bool IsBannerActive => isBanner || isBannerClosing;
         public bool IsEndingSequenceActive => end != null && end.IsPlayingSequence;
+        public bool IsVoiceBusy => soundFactory != null && soundFactory.IsVoiceBusy;
         public bool IsEndingOverlayActive => end != null && end.IsOverlayActive;
         internal Transform EndingOverlayContainer => end != null ? end.OverlayContainer : null;
         public bool IsMenuAvailableForUser => menuGo == null || menuGo.activeSelf;

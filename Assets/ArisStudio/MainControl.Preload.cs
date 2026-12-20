@@ -81,7 +81,7 @@ namespace ArisStudio
             RecordFailedPreloadSignatures();
         }
 
-        private readonly HashSet<string> currentScriptPreloadKeys = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> currentScriptPreloadKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private void RecordFailedPreloadSignatures()
         {
@@ -105,38 +105,45 @@ namespace ArisStudio
 
         public bool AreAllPreloadedAssetsReady()
         {
-            if (currentScriptPreloadKeys.Count == 0)
+            if (currentScriptPreloadKeys.Count == 0) return true;
+            if (!(sprFactory != null && sprFactory.HasPendingPreloads) &&
+                !(imageFactory != null && imageFactory.HasPendingPreloads) &&
+                !(soundFactory != null && soundFactory.HasPendingPreloads) &&
+                !(bgSprFactory != null && bgSprFactory.HasPendingPreloads)) return true;
+
+            foreach (var key in currentScriptPreloadKeys)
             {
-                return true;
+                var sep = key.IndexOf(':');
+                if (sep > 0 && IsPreloadPending(key.Substring(0, sep), key.Substring(sep + 1))) return false;
             }
-
-            // If no factory has an active preload coroutine running, all loads have settled
-            // (either succeeded or failed), so do not stall until timeout on a missing asset.
-            var anyFactoryPending =
-                (sprFactory != null && sprFactory.HasPendingPreloads) ||
-                (imageFactory != null && imageFactory.HasPendingPreloads) ||
-                (soundFactory != null && soundFactory.HasPendingPreloads) ||
-                (bgSprFactory != null && bgSprFactory.HasPendingPreloads);
-            if (!anyFactoryPending)
-            {
-                return true;
-            }
-
-            foreach (var sigKey in currentScriptPreloadKeys)
-            {
-                if (string.IsNullOrEmpty(sigKey)) continue;
-                var sep = sigKey.IndexOf(':');
-                if (sep <= 0 || sep >= sigKey.Length - 1) continue;
-
-                var typeKey = sigKey.Substring(0, sep);
-                var assetId = sigKey.Substring(sep + 1);
-                if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
-                {
-                    return false;
-                }
-            }
-
             return true;
+        }
+
+        // A factory owns its request until completion, failure or invalidation. Keep only
+        // the asset signature here so a cancelled preview cannot leave a pending copy.
+        private bool IsPreloadPending(string type, string id)
+        {
+            switch (type)
+            {
+                case "spr":
+                case "sprc":
+                case "custom":
+                case "customc":
+                case "char":
+                case "charc":
+                    return sprFactory != null && sprFactory.IsSprLoading(id);
+                case "bg":
+                    return imageFactory != null && imageFactory.IsBackgroundLoading(id);
+                case "cover":
+                    return imageFactory != null && imageFactory.IsCoverLoading(id);
+                case "bgs":
+                case "bgspr":
+                case "l2d":
+                case "spinebg":
+                    return bgSprFactory != null && bgSprFactory.IsBgSprLoading(id);
+                default:
+                    return soundFactory != null && soundFactory.IsSoundLoading(type, id);
+            }
         }
 
         private bool IsPreloadAssetAlreadyLoaded(string loadType, string assetId)
@@ -257,8 +264,9 @@ namespace ArisStudio
 
                 if (skipIfLoaded && !string.IsNullOrEmpty(sigKey))
                 {
+                    var pending = IsPreloadPending(loadType, assetId);
                     var alreadyLoaded = IsPreloadAssetAlreadyLoaded(loadType, assetId);
-                    if (alreadyLoaded &&
+                    if ((pending || alreadyLoaded) &&
                         loadedAssetSignatures.TryGetValue(sigKey, out var existingSignature) &&
                         string.Equals(existingSignature, normalizedSignature, StringComparison.Ordinal))
                     {
@@ -267,7 +275,7 @@ namespace ArisStudio
                         return false;
                     }
 
-                    if (!alreadyLoaded &&
+                    if (!pending && !alreadyLoaded &&
                         failedPreloadSignatures.TryGetValue(sigKey, out var failedSignature) &&
                         string.Equals(failedSignature, normalizedSignature, StringComparison.Ordinal))
                     {
@@ -280,14 +288,10 @@ namespace ArisStudio
                     // WaitForPreloadedAssetsRoutine actually waits for the replacement load and
                     // a failed replacement cannot silently fall back to the stale asset.
                     failedPreloadSignatures.Remove(sigKey);
-                    if (alreadyLoaded)
+                    loadedAssetSignatures.Remove(sigKey);
+                    if (pending || alreadyLoaded)
                     {
-                        loadedAssetSignatures.Remove(sigKey);
                         InvalidateLoadedAsset(loadType, assetId);
-                    }
-                    else
-                    {
-                        loadedAssetSignatures.Remove(sigKey);
                     }
                 }
 
@@ -501,13 +505,17 @@ namespace ArisStudio
                     var assetId = sigKey.Substring(sep + 1);
                     if (!IsPreloadAssetAlreadyLoaded(typeKey, assetId))
                     {
+                        if (IsPreloadPending(typeKey, assetId)) InvalidateLoadedAsset(typeKey, assetId);
                         staleLoaded ??= new List<string>(4);
                         staleLoaded.Add(sigKey);
                     }
                 }
                 if (staleLoaded != null)
                 {
-                    for (var i = 0; i < staleLoaded.Count; i++) loadedAssetSignatures.Remove(staleLoaded[i]);
+                    for (var i = 0; i < staleLoaded.Count; i++)
+                    {
+                        loadedAssetSignatures.Remove(staleLoaded[i]);
+                    }
                 }
             }
 

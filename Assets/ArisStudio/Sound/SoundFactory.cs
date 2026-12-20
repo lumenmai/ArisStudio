@@ -173,6 +173,7 @@ namespace ArisStudio.Sound
         private Coroutine ambienceFadeCoroutine;
         private Coroutine ambienceVolCoroutine;
         private Coroutine ambienceLoadCoroutine;
+        private string activeAmbienceLoadId;
         private int ambienceRequestVersion;
         private int ambienceVolVersion;
         private int ambienceSessionVersion;
@@ -323,6 +324,7 @@ namespace ArisStudio.Sound
             if (bgm != null) bgm.ReleaseClips();
             if (se != null) se.ResetState();
             if (voice != null) voice.ResetState();
+            soundLoadTokens.Clear();
             bgmList.Clear();
             uiClickClip = null;
             soundEffectList.Clear();
@@ -521,6 +523,7 @@ namespace ArisStudio.Sound
             bgm?.SetDuckScale(1f);
             OfflineAudioMixer.SetBgmDucking(false, bgmDuckFactor, immediateReset: true);
 
+            soundLoadTokens.Clear();
             bgmList.Clear();
             bgmRequestedNames.Clear();
             customBgmFiles.Clear();
@@ -967,6 +970,7 @@ namespace ArisStudio.Sound
         public void InvalidateLoadedBgm(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
+            soundLoadTokens.Invalidate(ScopeBgm + ":" + id);
             if (bgmList.TryGetValue(id, out var clip))
             {
                 bgmList.Remove(id);
@@ -981,6 +985,7 @@ namespace ArisStudio.Sound
         public void InvalidateLoadedSe(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
+            soundLoadTokens.Invalidate(ScopeSe + ":" + id);
             if (soundEffectList.TryGetValue(id, out var clip))
             {
                 soundEffectList.Remove(id);
@@ -992,6 +997,7 @@ namespace ArisStudio.Sound
         public void InvalidateLoadedVoice(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
+            soundLoadTokens.Invalidate(ScopeVoice + ":" + id);
             if (voiceList.TryGetValue(id, out var clip))
             {
                 voiceList.Remove(id);
@@ -1003,6 +1009,8 @@ namespace ArisStudio.Sound
         public void InvalidateLoadedAmbience(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
+            CancelConflictingAmbiencePlayback(id);
+            ambienceLoadTokens.Invalidate(id);
             if (ambienceList.TryGetValue(id, out var clip))
             {
                 ambienceList.Remove(id);
@@ -1011,12 +1019,28 @@ namespace ArisStudio.Sound
             RuntimeAssetRegistry.Shared.ReleaseKey(ScopeAmb, id);
         }
 
+        private readonly InFlightAssetLoads soundLoadTokens = new InFlightAssetLoads();
+        private readonly InFlightAssetLoads ambienceLoadTokens = new InFlightAssetLoads();
+
+        internal bool IsSoundLoading(string type, string id)
+        {
+            switch (type)
+            {
+                case "bgm": return soundLoadTokens.Contains(ScopeBgm + ":" + id);
+                case "se": return soundLoadTokens.Contains(ScopeSe + ":" + id);
+                case "voice": return soundLoadTokens.Contains(ScopeVoice + ":" + id);
+                case "amb":
+                case "ambience": return ambienceLoadTokens.Contains(id);
+                default: return false;
+            }
+        }
+
         private int preloadSessionVersion;
         private readonly Dictionary<int, int> activePreloadsBySession = new Dictionary<int, int>();
         public bool HasPendingPreloads =>
             activePreloadsBySession.TryGetValue(preloadSessionVersion, out var count) && count > 0;
 
-        private IEnumerator TrackPreloadSession(int session, IEnumerator routine)
+        private IEnumerator TrackPreloadSession(int session, InFlightAssetLoads loads, string key, long token, IEnumerator routine)
         {
             activePreloadsBySession.TryGetValue(session, out var count);
             activePreloadsBySession[session] = count + 1;
@@ -1026,6 +1050,7 @@ namespace ArisStudio.Sound
             }
             finally
             {
+                loads.Finish(key, token);
                 if (activePreloadsBySession.TryGetValue(session, out var current))
                 {
                     if (current <= 1) activePreloadsBySession.Remove(session);
@@ -1036,17 +1061,20 @@ namespace ArisStudio.Sound
 
         public void LoadBgm(string nameId, string bgmName)
         {
-            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadBgmRoutine(nameId, bgmName)));
+            var key = ScopeBgm + ":" + nameId;
+            var token = soundLoadTokens.Begin(key);
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, soundLoadTokens, key, token,
+                LoadBgmRoutine(nameId, bgmName, token)));
         }
 
-        private IEnumerator LoadBgmRoutine(string nameId, string bgmName)
+        private IEnumerator LoadBgmRoutine(string nameId, string bgmName, long token)
         {
             var key = (nameId, RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeBgm));
             pendingBgmLoads.TryGetValue(key, out var count);
             pendingBgmLoads[key] = count + 1;
             try
             {
-                yield return LoadSound(nameId, bgmName, "Bgm");
+                yield return LoadSound(nameId, bgmName, "Bgm", token);
             }
             finally
             {
@@ -1065,18 +1093,27 @@ namespace ArisStudio.Sound
 
         public void LoadSoundEffect(string nameId, string soundEffectName)
         {
-            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadSound(nameId, soundEffectName, "SoundEffect")));
+            var key = ScopeSe + ":" + nameId;
+            var token = soundLoadTokens.Begin(key);
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, soundLoadTokens, key, token,
+                LoadSound(nameId, soundEffectName, "SoundEffect", token)));
         }
 
         public void LoadVoice(string nameId, string voiceName)
         {
-            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadSound(nameId, voiceName, "Voice")));
+            var key = ScopeVoice + ":" + nameId;
+            var token = soundLoadTokens.Begin(key);
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, soundLoadTokens, key, token,
+                LoadSound(nameId, voiceName, "Voice", token)));
         }
 
         public void LoadAmbience(string nameId, string fileName)
         {
             if (string.IsNullOrEmpty(nameId) || string.IsNullOrEmpty(fileName)) return;
-            StartCoroutine(TrackPreloadSession(preloadSessionVersion, LoadAmbienceClipCoroutine(nameId, fileName, ambienceSessionVersion, null)));
+            CancelConflictingAmbiencePlayback(nameId);
+            var token = ambienceLoadTokens.Begin(nameId);
+            StartCoroutine(TrackPreloadSession(preloadSessionVersion, ambienceLoadTokens, nameId, token,
+                LoadAmbienceClipCoroutine(nameId, fileName, ambienceSessionVersion, token, null)));
         }
 
         private AudioType SelectAudioType(string soundName)
@@ -1385,7 +1422,7 @@ namespace ArisStudio.Sound
             return false;
         }
 
-        private IEnumerator LoadSound(string nameId, string soundName, string soundType)
+        private IEnumerator LoadSound(string nameId, string soundName, string soundType, long token)
         {
             string basePath;
             string scope;
@@ -1442,7 +1479,8 @@ namespace ArisStudio.Sound
                     }
 
                     var clip = DownloadHandlerAudioClip.GetContent(www);
-                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion))
+                    if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, scopeVersion) ||
+                        !soundLoadTokens.IsCurrent(scope + ":" + nameId, token))
                     {
                         RuntimeAssetRegistry.DestroyUnityObject(clip);
                         yield break;
@@ -1552,16 +1590,16 @@ namespace ArisStudio.Sound
                         }
                         CancelEndingBgmFade();
                         CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
-                        if (bgm.IsVolumeFading || bgm.CurrentVolume <= 0.0001f)
+                        if (bgm.IsVolumeFading || bgm.IsMutedByFade)
                         {
                             bgm.RestoreBaselineVolume();
                         }
                         break;
                     }
-                    CancelBgmCommandFade(restoreFadeScale: true);
+                    CancelBgmCommandFade(restoreFadeScale: !bgm.IsFadingIn);
                     CancelEndingBgmFade();
                     CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
-                    if (bgm.CurrentVolume <= 0.0001f)
+                    if (bgm.IsMutedByFade)
                     {
                         bgm.RestoreBaselineVolume();
                     }
@@ -1600,7 +1638,8 @@ namespace ArisStudio.Sound
                         pendingBgmLoopCommands.Add(l);
                         break;
                     }
-                    CancelBgmCommandFade(restoreFadeScale: true);
+                    // A paused fade-in keeps its gain and resumes on the same curve.
+                    CancelBgmCommandFade(restoreFadeScale: !bgm.IsFadingIn);
                     bgm.Pause();
                     break;
 
@@ -1695,9 +1734,14 @@ namespace ArisStudio.Sound
             {
                 if (bgmCommandFadeCoroutine != null)
                 {
-                    CancelBgmCommandFade(restoreFadeScale: true);
+                    var currentScale = bgm.FadeScale;
+                    CancelBgmCommandFade(restoreFadeScale: false);
+                    if (fadeIn.HasValue && fadeIn.Value > 0f && currentScale < 0.999f)
+                        bgm.StartFadeIn(fadeIn.Value, fromCurrentScale: true);
+                    else
+                        bgm.SetFadeScale(1f);
                 }
-                var wasMutedByFade = bgm.CurrentVolume <= 0.0001f;
+                var wasMutedByFade = bgm.IsMutedByFade;
                 if (bgm.IsVolumeFading || wasMutedByFade)
                 {
                     bgm.RestoreBaselineVolume();
@@ -1740,7 +1784,9 @@ namespace ArisStudio.Sound
             pendingScenarioBgm = null;
             bgmCommandFadeCoroutine = null;
             PlayScenarioBgm(id, clip, fadeIn);
-            foreach (var command in pendingBgmLoopCommands)
+            var queuedCommands = pendingBgmLoopCommands.ToArray();
+            pendingBgmLoopCommands.Clear();
+            foreach (var command in queuedCommands)
             {
                 if (command == null || command.Length < 2) continue;
                 switch (command[1].ToLowerInvariant())
@@ -1768,12 +1814,11 @@ namespace ArisStudio.Sound
                         break;
                 }
             }
-            pendingBgmLoopCommands.Clear();
         }
 
         private void PlayScenarioBgm(string id, AudioClip clip, float? fadeIn)
         {
-            if (bgm.CurrentVolume <= 0.0001f)
+            if (bgm.IsMutedByFade)
             {
                 bgm.RestoreBaselineVolume();
             }
@@ -1804,6 +1849,7 @@ namespace ArisStudio.Sound
             CancelEndingBgmFade();
             CancelL2dBgmState(restoreBaselineVolumeIfFading: true);
             if (!bgm.IsPlaying || bgm.CurrentClip != clip) PlayScenarioBgm(id, clip, 0f);
+            else if (bgm.IsVolumeFading || bgm.IsMutedByFade) bgm.RestoreBaselineVolume();
         }
 
         public void ResetBgmForReplay()
@@ -1851,12 +1897,7 @@ namespace ArisStudio.Sound
                 ambienceVolCoroutine = null;
             }
 
-            if (ambienceLoadCoroutine != null)
-            {
-                CancelActiveAmbienceLoad();
-                StopCoroutine(ambienceLoadCoroutine);
-                ambienceLoadCoroutine = null;
-            }
+            CancelActiveAmbienceLoad();
 
             StopAmbienceImmediate();
             ambienceVolume = 1f;
@@ -1936,6 +1977,7 @@ namespace ArisStudio.Sound
 
         private void StartBgmStopFade(float duration)
         {
+            bgm?.StopFade();
             CancelBgmCommandFade(restoreFadeScale: false);
             bgmCommandFadeVersion++;
             bgmCommandFadeCoroutine = StartCoroutine(
@@ -2907,14 +2949,23 @@ namespace ArisStudio.Sound
             AbortAndDisposeRequest(ref activeL2dBgmRequest);
         }
 
+        private void CancelConflictingAmbiencePlayback(string id)
+        {
+            if (string.Equals(activeAmbienceLoadId, id, StringComparison.OrdinalIgnoreCase))
+                CancelActiveAmbienceLoad();
+        }
+
         private void CancelActiveAmbienceLoad()
         {
+            activeAmbienceLoadId = null;
             if (activeAmbienceLoadToken != null)
             {
                 EndDynamicAudioLoad(activeAmbienceLoadToken);
                 activeAmbienceLoadToken = null;
             }
             AbortAndDisposeRequest(ref activeAmbienceRequest);
+            if (ambienceLoadCoroutine != null) StopCoroutine(ambienceLoadCoroutine);
+            ambienceLoadCoroutine = null;
         }
 
         private void ClearAllDynamicAudioLoads()
@@ -3655,12 +3706,7 @@ namespace ArisStudio.Sound
                 ambienceVolCoroutine = null;
             }
 
-            if (ambienceLoadCoroutine != null)
-            {
-                CancelActiveAmbienceLoad();
-                StopCoroutine(ambienceLoadCoroutine);
-                ambienceLoadCoroutine = null;
-            }
+            CancelActiveAmbienceLoad();
 
             ambienceIsFadingOut = false;
             ambiencePaused = false;
@@ -3684,6 +3730,7 @@ namespace ArisStudio.Sound
                 ambienceSecondarySource.clip = null;
             }
 
+            ambienceLoadTokens.Clear();
             ambienceList.Clear();
             OfflineAudioMixer.StopAmbience(0f);
         }
@@ -3788,33 +3835,26 @@ namespace ArisStudio.Sound
 
             ambienceRequestVersion++;
             var version = ambienceRequestVersion;
-            if (ambienceLoadCoroutine != null)
-            {
-                CancelActiveAmbienceLoad();
-                StopCoroutine(ambienceLoadCoroutine);
-                ambienceLoadCoroutine = null;
-            }
+            CancelActiveAmbienceLoad();
 
-            if (TryGetCachedAmbienceClip(idOrFile, out var clip))
+            if (!ambienceLoadTokens.Contains(idOrFile) && TryGetCachedAmbienceClip(idOrFile, out var clip))
             {
                 StartAmbiencePlayback(idOrFile, clip, fadeSec, clipVol, version);
                 return;
             }
 
             var session = ambienceSessionVersion;
+            activeAmbienceLoadId = idOrFile;
             ambienceLoadCoroutine = StartCoroutine(LoadAmbienceClipCoroutine(
-                idOrFile,
-                idOrFile,
-                session,
+                idOrFile, idOrFile, session, 0,
                 loadedClip =>
                 {
-                    ambienceLoadCoroutine = null;
                     if (version != ambienceRequestVersion || session != ambienceSessionVersion || loadedClip == null)
                     {
                         return;
                     }
                     StartAmbiencePlayback(idOrFile, loadedClip, fadeSec, clipVol, version);
-                }));
+                }, version));
         }
 
         public void StopAmbience(float fadeSec = 0.5f)
@@ -3822,12 +3862,7 @@ namespace ArisStudio.Sound
             ambienceRequestVersion++;
             var version = ambienceRequestVersion;
 
-            if (ambienceLoadCoroutine != null)
-            {
-                CancelActiveAmbienceLoad();
-                StopCoroutine(ambienceLoadCoroutine);
-                ambienceLoadCoroutine = null;
-            }
+            CancelActiveAmbienceLoad();
 
             if (ambienceFadeCoroutine != null)
             {
@@ -4159,21 +4194,39 @@ namespace ArisStudio.Sound
             return TryResolveAudio(fileName, "Ambience", out resolvedFileName, out requestUri, out error, ambienceDataPath, soundEffectDataPath, bgmDataPath);
         }
 
-        private IEnumerator LoadAmbienceClipCoroutine(string nameId, string fileName, int sessionVersion, Action<AudioClip> onLoaded)
+        private IEnumerator LoadAmbienceClipCoroutine(string nameId, string fileName, int sessionVersion,
+            long token, Action<AudioClip> onLoaded, int requestVersion = 0)
         {
-            if (!TryResolveAmbienceRequest(fileName, out var resolvedName, out var requestUri, out var pathError))
-            {
-                debugConsole?.PrintLog($"<color=red>Rejected Ambience path: {fileName} ({pathError})</color>");
-                onLoaded?.Invoke(null);
-                yield break;
-            }
-
-            var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeAmb);
             var isPlaybackLoad = onLoaded != null;
             var loadToken = isPlaybackLoad ? BeginDynamicAudioLoad() : null;
             if (isPlaybackLoad) activeAmbienceLoadToken = loadToken;
             try
             {
+                // A declared alias is not a file path. Let its owner finish, keeping the
+                // offline render clock blocked just as for a dynamic audio request.
+                if (isPlaybackLoad && ambienceLoadTokens.Contains(nameId))
+                {
+                    ambienceList.TryGetValue(nameId, out var previous);
+                    while (ambienceLoadTokens.Contains(nameId))
+                    {
+                        if (sessionVersion != ambienceSessionVersion || requestVersion != ambienceRequestVersion) yield break;
+                        yield return null;
+                    }
+                    if (sessionVersion == ambienceSessionVersion && requestVersion == ambienceRequestVersion &&
+                        ambienceList.TryGetValue(nameId, out var loaded) && !ReferenceEquals(previous, loaded))
+                    {
+                        onLoaded(loaded);
+                    }
+                    yield break;
+                }
+
+                if (!TryResolveAmbienceRequest(fileName, out var resolvedName, out var requestUri, out var pathError))
+                {
+                    debugConsole?.PrintLog($"<color=red>Rejected Ambience path: {fileName} ({pathError})</color>");
+                    yield break;
+                }
+
+                var scopeVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(ScopeAmb);
                 using (var www = UnityWebRequestMultimedia.GetAudioClip(requestUri, SelectAudioType(resolvedName)))
                 {
                     if (isPlaybackLoad) activeAmbienceRequest = www;
@@ -4198,7 +4251,10 @@ namespace ArisStudio.Sound
 
                     var clip = DownloadHandlerAudioClip.GetContent(www);
                     if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeAmb, scopeVersion) ||
-                        sessionVersion != ambienceSessionVersion)
+                        sessionVersion != ambienceSessionVersion ||
+                        (isPlaybackLoad
+                            ? requestVersion != ambienceRequestVersion || ambienceLoadTokens.Contains(nameId)
+                            : !ambienceLoadTokens.IsCurrent(nameId, token)))
                     {
                         RuntimeAssetRegistry.DestroyUnityObject(clip);
                         yield break;
@@ -4228,7 +4284,12 @@ namespace ArisStudio.Sound
             {
                 if (isPlaybackLoad)
                 {
-                    if (ReferenceEquals(activeAmbienceLoadToken, loadToken)) activeAmbienceLoadToken = null;
+                    if (ReferenceEquals(activeAmbienceLoadToken, loadToken))
+                    {
+                        activeAmbienceLoadToken = null;
+                        activeAmbienceLoadId = null;
+                        ambienceLoadCoroutine = null;
+                    }
                     EndDynamicAudioLoad(loadToken);
                 }
             }

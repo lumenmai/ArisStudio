@@ -74,7 +74,9 @@ namespace ArisStudio.Image
         }
 
         Dictionary<string, Texture2D> backgroundList = new Dictionary<string, Texture2D>();
-        Dictionary<string, Texture2D> coverList = new Dictionary<string, Texture2D>();
+        Dictionary<string, Texture2D> coverList = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        private readonly InFlightAssetLoads coverLoadTokens = new InFlightAssetLoads();
+        internal bool IsCoverLoading(string id) => coverLoadTokens.Contains(id);
         readonly Dictionary<string, RawImage> activeCovers = new Dictionary<string, RawImage>();
         readonly Dictionary<RawImage, Coroutine> coverFadeCoroutines = new Dictionary<RawImage, Coroutine>();
         readonly Dictionary<RawImage, Coroutine> coverMoveCoroutines = new Dictionary<RawImage, Coroutine>();
@@ -251,6 +253,7 @@ namespace ArisStudio.Image
             }
 
             backgroundList.Clear();
+            coverLoadTokens.Clear();
             coverList.Clear();
             RuntimeAssetRegistry.Shared.ClearScope(BgAssetScope);
             RuntimeAssetRegistry.Shared.ClearScope(CoverAssetScope);
@@ -352,6 +355,7 @@ namespace ArisStudio.Image
             }
 
             backgroundList.Clear();
+            coverLoadTokens.Clear();
             coverList.Clear();
             RuntimeAssetRegistry.Shared.ClearScope(BgAssetScope);
             RuntimeAssetRegistry.Shared.ClearScope(CoverAssetScope);
@@ -490,6 +494,7 @@ namespace ArisStudio.Image
         public void InvalidateLoadedCover(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
+            coverLoadTokens.Invalidate(id);
             if (coverList.TryGetValue(id, out var tex))
             {
                 coverList.Remove(id);
@@ -542,25 +547,28 @@ namespace ArisStudio.Image
 
         public void LoadCover(string nameId, string coverName)
         {
-            StartCoroutine(LoadCoverRequest(nameId, coverName));
+            if (string.IsNullOrEmpty(nameId)) return;
+            var token = coverLoadTokens.Begin(nameId);
+            StartCoroutine(LoadCoverRequest(nameId, coverName, token));
         }
 
-        private IEnumerator LoadCoverRequest(string nameId, string coverName)
+        private IEnumerator LoadCoverRequest(string nameId, string coverName, long token)
         {
             activePreloadCount++;
             try
             {
-                var routine = LoadImage(nameId, coverName, "Cover");
+                var routine = LoadImage(nameId, coverName, "Cover", coverToken: token);
                 while (routine.MoveNext()) yield return routine.Current;
             }
             finally
             {
+                coverLoadTokens.Finish(nameId, token);
                 activePreloadCount = Math.Max(0, activePreloadCount - 1);
             }
         }
 
 
-        private IEnumerator LoadImage(string nameId, string imageName, string imageType, object request = null)
+        private IEnumerator LoadImage(string nameId, string imageName, string imageType, object request = null, long coverToken = 0)
         {
             if (string.IsNullOrWhiteSpace(nameId) || string.IsNullOrWhiteSpace(imageName))
             {
@@ -634,7 +642,8 @@ namespace ArisStudio.Image
                 texture.Apply(true, false);
             }
 
-            if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion))
+            if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion) ||
+                (isCover && !coverLoadTokens.IsCurrent(nameId, coverToken)))
             {
                 RuntimeAssetRegistry.DestroyUnityObject(texture);
                 yield break;

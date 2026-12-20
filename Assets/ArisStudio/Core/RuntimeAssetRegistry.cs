@@ -5,6 +5,24 @@ using Object = UnityEngine.Object;
 
 namespace ArisStudio.Core
 {
+    // Only active requests own a key. Never reuse a token, even across preview resets.
+    internal sealed class InFlightAssetLoads
+    {
+        private readonly Dictionary<string, long> tokens = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private long nextToken;
+
+        public long Begin(string id) => tokens[id] = ++nextToken;
+        public bool Contains(string id) => tokens.ContainsKey(id);
+        public bool IsCurrent(string id, long token) => tokens.TryGetValue(id, out var current) && current == token;
+        public void Invalidate(string id) => tokens.Remove(id);
+        public void Clear() => tokens.Clear();
+
+        public void Finish(string id, long token)
+        {
+            if (IsCurrent(id, token)) tokens.Remove(id);
+        }
+    }
+
     /// <summary>
     /// Composite ownership handle for runtime-instantiated Spine 4.2 assets
     /// (Root GameObject, SkeletonDataAsset, SpineAtlasAsset, TextAsset, Materials, Textures).

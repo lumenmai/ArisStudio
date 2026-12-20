@@ -584,6 +584,7 @@ namespace ArisStudio.Spr
         }
 
         public bool HasPendingPreloads => loading.Count > 0;
+        internal bool IsSprLoading(string id) => loading.ContainsKey(id);
 
         private void StartPortraitLoad(string id, string assetName, Func<PortraitLoad, IEnumerator> create)
         {
@@ -1763,7 +1764,7 @@ namespace ArisStudio.Spr
             });
         }
 
-        private static bool TryParseFallDownAutoHideArg(string token, out bool autoHide)
+        internal static bool TryParseFallDownAutoHideArg(string token, out bool autoHide)
         {
             autoHide = true;
             if (string.IsNullOrWhiteSpace(token)) return false;
@@ -2238,16 +2239,6 @@ namespace ArisStudio.Spr
                     {
                         sprGo.GetComponent<SprAnimation>()?.ResetProceduralPose();
                         ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
-                        var slotMask = SlotMask(l[3]);
-                        if (slotMask != 0)
-                        {
-                            BindControllerTarget(id, slotMask);
-                        }
-                        else if (TryParseFloat(l[3], out _))
-                        {
-                            controllerTargets.Remove(id);
-                        }
-                        ApplyPortraitQueue(id, sprGo, l, entry, group);
                     }
                     break;
                 }
@@ -2265,15 +2256,6 @@ namespace ArisStudio.Spr
                                 sprMove.ApplySlotTransform(slotY, slotScale);
                                 ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
                             }
-                        }
-                        if (isNamedSlot)
-                        {
-                            var slotMask = SlotMask(l[3]);
-                            if (slotMask != 0)
-                            {
-                                BindControllerTarget(id, slotMask);
-                            }
-                            ApplyPortraitQueue(id, sprGo, l, entry, group);
                         }
                         positionedSprites.Add(id);
                     }
@@ -2318,15 +2300,6 @@ namespace ArisStudio.Spr
                                 ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
                             }
                             sprMove.Move2X(targetX, speed);
-                        }
-                        if (isNamedSlot)
-                        {
-                            var slotMask = SlotMask(l[3]);
-                            if (slotMask != 0)
-                            {
-                                BindControllerTarget(id, slotMask);
-                            }
-                            ApplyPortraitQueue(id, sprGo, l, entry, group);
                         }
                         positionedSprites.Add(id);
                     }

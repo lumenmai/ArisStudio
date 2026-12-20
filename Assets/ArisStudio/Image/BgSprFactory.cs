@@ -276,7 +276,9 @@ namespace ArisStudio.Image
             public int patFaceTrack = -1;
         }
 
-        private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>();
+        private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>(StringComparer.OrdinalIgnoreCase);
+        private readonly InFlightAssetLoads bgSprLoadTokens = new InFlightAssetLoads();
+        internal bool IsBgSprLoading(string id) => bgSprLoadTokens.Contains(id);
         private readonly Dictionary<string, string> bgmMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private string activeL2dId;
 
@@ -395,6 +397,7 @@ namespace ArisStudio.Image
                 }
             }
 
+            bgSprLoadTokens.Clear();
             bgSprList.Clear();
             RuntimeAssetRegistry.Shared.ClearScope(BgSprAssetScope);
             SetBgTransformOffset(Vector2.zero, 1f);
@@ -409,10 +412,11 @@ namespace ArisStudio.Image
         public void InvalidateLoadedBgSpr(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
+            bgSprLoadTokens.Invalidate(id);
             if (bgSprList.TryGetValue(id, out var entry))
             {
                 bgSprList.Remove(id);
-                if (string.Equals(activeL2dId, id, StringComparison.Ordinal))
+                if (string.Equals(activeL2dId, id, StringComparison.OrdinalIgnoreCase))
                 {
                     activeL2dId = null;
                 }
@@ -507,7 +511,7 @@ namespace ArisStudio.Image
             bgSprTransformPivot.transform.localScale = new Vector3(bgTransformScaleMul, bgTransformScaleMul, 1f);
         }
 
-        private IEnumerator TrackPreloadSession(int loadSession, IEnumerator routine)
+        private IEnumerator TrackPreloadSession(int loadSession, string id, long token, IEnumerator routine)
         {
             activePreloadsBySession.TryGetValue(loadSession, out var count);
             activePreloadsBySession[loadSession] = count + 1;
@@ -517,6 +521,7 @@ namespace ArisStudio.Image
             }
             finally
             {
+                bgSprLoadTokens.Finish(id, token);
                 if (activePreloadsBySession.TryGetValue(loadSession, out var current))
                 {
                     if (current <= 1) activePreloadsBySession.Remove(loadSession);
@@ -529,22 +534,31 @@ namespace ArisStudio.Image
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
             var s = sessionVersion;
-            StartCoroutine(TrackPreloadSession(s, LoadAndCreateBgSprCoroutine(id, name, scale, anim, boundBgm, s)));
+            var token = bgSprLoadTokens.Begin(id);
+            StartCoroutine(TrackPreloadSession(s, id, token, LoadAndCreateBgSprCoroutine(id, name, scale, anim, boundBgm, s, token)));
         }
 
         public void LoadSpineBg(string id, string name, float scale = 0f, string anim = null)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) return;
             var s = sessionVersion;
-            StartCoroutine(TrackPreloadSession(s, LoadAndCreateSpineBgCoroutine(id, name, scale, anim, s)));
+            var token = bgSprLoadTokens.Begin(id);
+            StartCoroutine(TrackPreloadSession(s, id, token, LoadAndCreateSpineBgCoroutine(id, name, scale, anim, s, token)));
+        }
+
+        private static float GetViewport(out int width, out int height, out Rect safe)
+        {
+            var cam = Camera.main;
+            var target = cam != null ? cam.targetTexture : null;
+            width = Mathf.Max(1, target != null ? target.width : Screen.width);
+            height = Mathf.Max(1, target != null ? target.height : Screen.height);
+            safe = target != null || VideoExportController.HasFrameClock ? default : Screen.safeArea;
+            return target == null && cam != null && cam.aspect > 0.001f ? cam.aspect : (float)width / height;
         }
 
         private static void GetLiveCameraViewSize(out float viewW, out float viewH)
         {
-            var cam = Camera.main;
-            var aspect = cam != null && cam.aspect > 0.001f
-                ? cam.aspect
-                : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+            var aspect = GetViewport(out _, out _, out _);
             var fitOrtho = Spr.OfficialScenarioSpace.ComputeFitOrthoSize(aspect);
             if (fitOrtho > 0.001f && aspect > 0.001f)
             {
@@ -1001,10 +1015,8 @@ namespace ArisStudio.Image
 
         private static void RefreshPrefabAspect(BgSprEntry entry)
         {
-            var width = Mathf.Max(1, Screen.width);
-            var height = Mathf.Max(1, Screen.height);
+            GetViewport(out var width, out var height, out var safe);
             var aspect = (float)width / height;
-            var safe = Screen.safeArea;
             // ScreenService.txt:631-800,1509-1512. AS exposes Screen.safeArea and renders
             // the full viewport. Use the larger side inset twice, plus half the lost height.
             var safeFactor = 1f;
@@ -1355,15 +1367,8 @@ namespace ArisStudio.Image
 
         private void CheckViewportChange()
         {
-            var cam = Camera.main;
-            var camAspect = cam != null && cam.aspect > 0.001f
-                ? cam.aspect
-                : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
+            var camAspect = GetViewport(out var w, out var h, out var safeArea);
             var fitOrtho = Spr.OfficialScenarioSpace.ComputeFitOrthoSize(camAspect);
-            var w = Screen.width;
-            var h = Screen.height;
-
-            var safeArea = Screen.safeArea;
             if (safeArea != lastViewportSafeArea || w != lastViewportWidth ||
                 h != lastViewportHeight ||
                 Mathf.Abs(camAspect - lastCamAspect) > 0.0001f ||
@@ -1504,6 +1509,7 @@ namespace ArisStudio.Image
                     UnbindEntrySpineEvents(kv.Value);
                 }
             }
+            bgSprLoadTokens.Clear();
             bgSprList.Clear();
             RuntimeAssetRegistry.Shared.ClearScope(BgSprAssetScope);
 
@@ -1779,13 +1785,14 @@ namespace ArisStudio.Image
             onLoaded?.Invoke(skeletonDataAsset, handle, atlasTextAsset);
         }
 
-        private bool IsLoadStillValid(int loadVersion, int capturedScopeVersion)
+        private bool IsLoadStillValid(string id, long token, int loadVersion, int capturedScopeVersion)
         {
             return loadVersion == sessionVersion &&
+                   bgSprLoadTokens.IsCurrent(id, token) &&
                    RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(BgSprAssetScope, capturedScopeVersion);
         }
 
-        private IEnumerator LoadAndCreateBgSprCoroutine(string id, string name, float requestedScale, string requestedAnim, string boundBgm, int loadVersion)
+        private IEnumerator LoadAndCreateBgSprCoroutine(string id, string name, float requestedScale, string requestedAnim, string boundBgm, int loadVersion, long token)
         {
             if (sprFactory == null)
             {
@@ -1825,7 +1832,7 @@ namespace ArisStudio.Image
                 },
                 SafePathResolver.IsHttpRoot(resolvedBaseDir) ? null : debugConsole);
 
-            if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
             {
                 compositeHandle.Dispose();
                 yield break;
@@ -1860,7 +1867,7 @@ namespace ArisStudio.Image
                 }
             }
 
-            if (!IsLoadStillValid(loadVersion, capturedScopeVersion) || skeletonDataAsset == null || mainHandle == null)
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion) || skeletonDataAsset == null || mainHandle == null)
             {
                 compositeHandle.Dispose();
                 yield break;
@@ -1898,7 +1905,7 @@ namespace ArisStudio.Image
                     },
                     debugConsole);
 
-                if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+                if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
                 {
                     compositeHandle.Dispose();
                     yield break;
@@ -1928,7 +1935,7 @@ namespace ArisStudio.Image
                     },
                     debugConsole);
 
-                if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+                if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
                 {
                     compositeHandle.Dispose();
                     yield break;
@@ -1948,7 +1955,7 @@ namespace ArisStudio.Image
                 id,
                 tl => loadedTimeline = tl);
 
-            if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
             {
                 compositeHandle.Dispose();
                 yield break;
@@ -2199,6 +2206,11 @@ namespace ArisStudio.Image
                 }
             }
 
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
+            {
+                compositeHandle.Dispose();
+                yield break;
+            }
             RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(BgSprAssetScope, id, compositeHandle);
             bgSprList[id] = entry;
             go.SetActive(false);
@@ -2206,7 +2218,7 @@ namespace ArisStudio.Image
             debugConsole?.PrintLog($"Load BgSpr: <color=lime>{id}</color>");
         }
 
-        private IEnumerator LoadAndCreateSpineBgCoroutine(string id, string name, float requestedScale, string requestedAnim, int loadVersion)
+        private IEnumerator LoadAndCreateSpineBgCoroutine(string id, string name, float requestedScale, string requestedAnim, int loadVersion, long token)
         {
             if (sprFactory == null)
             {
@@ -2246,7 +2258,7 @@ namespace ArisStudio.Image
                 },
                 SafePathResolver.IsHttpRoot(resolvedBaseDir) ? null : debugConsole);
 
-            if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
             {
                 compositeHandle.Dispose();
                 yield break;
@@ -2275,7 +2287,7 @@ namespace ArisStudio.Image
                         SafePathResolver.IsHttpRoot(l2dDataPath) ? null : debugConsole);
                 }
 
-                if (!IsLoadStillValid(loadVersion, capturedScopeVersion))
+                if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
                 {
                     compositeHandle.Dispose();
                     yield break;
@@ -2303,7 +2315,7 @@ namespace ArisStudio.Image
                 }
             }
 
-            if (!IsLoadStillValid(loadVersion, capturedScopeVersion) || skeletonDataAsset == null || mainHandle == null)
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion) || skeletonDataAsset == null || mainHandle == null)
             {
                 compositeHandle.Dispose();
                 yield break;
@@ -2438,7 +2450,8 @@ namespace ArisStudio.Image
             if (isSc11000) BindSc11000Effects(entry, loadScale);
             if (framing != null)
             {
-                Debug.Log($"[SpineBG] {assetKey} at {Screen.width}x{Screen.height}: {aspectRoot.name} scale {aspectRoot.localScale.x:F6}");
+                GetViewport(out var viewportWidth, out var viewportHeight, out _);
+                Debug.Log($"[SpineBG] {assetKey} at {viewportWidth}x{viewportHeight}: {aspectRoot.name} scale {aspectRoot.localScale.x:F6}");
             }
 
             entry.spineEventHandler = (trackEntry, e) => OnSpineEvent(entry, trackEntry, e);
@@ -2448,6 +2461,11 @@ namespace ArisStudio.Image
                 skeletonAnimation.AnimationState.Event += entry.spineEventHandler;
             }
 
+            if (!IsLoadStillValid(id, token, loadVersion, capturedScopeVersion))
+            {
+                compositeHandle.Dispose();
+                yield break;
+            }
             RuntimeAssetRegistry.Shared.RegisterOrReplaceHandle(BgSprAssetScope, id, compositeHandle);
             ApplyScenarioColorFilter(compositeHandle);
             bgSprList[id] = entry;

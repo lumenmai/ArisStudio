@@ -102,7 +102,7 @@ namespace ArisStudio.Image
                 FlushPendingExportVideoAudio();
                 firstFrameWaitDeadline = now + FirstFrameRevealTimeoutSeconds;
                 playbackDeadline = now + PlaybackTimeoutSeconds;
-                videoPlayer.Play();
+                if (!isPaused) videoPlayer.Play();
                 return;
             }
 

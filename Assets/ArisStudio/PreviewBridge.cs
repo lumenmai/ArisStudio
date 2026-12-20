@@ -804,7 +804,9 @@ namespace ArisStudio
                 }
                 else if (key == "workspaceRoot" || key == "sessionId")
                 {
-                    if (!TryParseJsonString(json, ref index, out var identity)) return false;
+                    string identity = null;
+                    if (!TryConsumeLiteral(json, ref index, "null") &&
+                        !TryParseJsonString(json, ref index, out identity)) return false;
                     if (key == "workspaceRoot")
                     {
                         if (meta.workspaceRoot != null) return false;

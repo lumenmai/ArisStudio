@@ -8,7 +8,6 @@ namespace ArisStudio.Sound
     public class Bgm : MonoBehaviour
     {
         private const string BgmVolumePrefKey = "ArisStudio.BgmVolume";
-        private const float ChangeDownTime = 1f;
         private const double LoopScheduleLeadTime = 0.15;
         private const double DspStartSafetyDelay = 0.04;
         private const float DefaultLoopTransitionSec = 0.2f;
@@ -57,11 +56,7 @@ namespace ArisStudio.Sound
         private double primaryPlayStartDsp;
         private float primaryPlayStartOffsetSec;
 
-        // Overlapping fade-out source state (for default 0.5s switch & true crossfade)
-
-        private bool down;
-        private float downTime;
-        private float ov;
+        private bool mutedByFade;
         private float logicalVolume = 0.3f;
         private float userBaselineVolume = 0.3f;
         private float fadeScale = 1f;
@@ -71,9 +66,10 @@ namespace ArisStudio.Sound
         private Coroutine fadeCoroutine;
         private bool isStartFadeIn;
 
-        public bool IsFading => fadeCoroutine != null || down;
+        public bool IsMutedByFade => mutedByFade;
+        public bool IsFading => fadeCoroutine != null;
         public bool IsFadingIn => fadeCoroutine != null && isStartFadeIn;
-        public bool IsVolumeFading => (fadeCoroutine != null && !isStartFadeIn) || down;
+        public bool IsVolumeFading => fadeCoroutine != null && !isStartFadeIn;
 
         private AudioSource ActiveSource
         {
@@ -458,22 +454,6 @@ namespace ArisStudio.Sound
                     StartDspLoopFromTime(loopStartSec);
                 }
             }
-
-            if (!down) return;
-            downTime += VideoExportController.ScenarioScaledDelta;
-
-            if (downTime >= ChangeDownTime || downTime / ChangeDownTime >= 0.95f)
-            {
-                downTime = 0;
-                logicalVolume = 0f;
-                ApplyEffectiveVolume();
-                down = false;
-            }
-            else
-            {
-                logicalVolume = (1f - Mathf.Clamp01(downTime / ChangeDownTime)) * ov;
-                ApplyEffectiveVolume();
-            }
         }
 
         // Schedule the intro once. Unity loops the exact PCM region natively, including
@@ -547,7 +527,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            mutedByFade = false;
             isPaused = false;
 
 
@@ -584,21 +564,28 @@ namespace ArisStudio.Sound
             if (customLoop.Valid) OfflineAudioMixer.SetCustomBgmLoop(customLoop);
         }
 
-        public void StartFadeIn(float duration)
+        public void StartFadeIn(float duration, bool fromCurrentScale = false)
         {
             StopFade();
+            if (duration <= 0f)
+            {
+                SetFadeScale(1f);
+                return;
+            }
             isStartFadeIn = true;
-            fadeCoroutine = StartCoroutine(FadeInRoutine(duration));
+            fadeCoroutine = StartCoroutine(FadeInRoutine(duration, fromCurrentScale ? fadeScale : 0f));
         }
 
-        private IEnumerator FadeInRoutine(float duration)
+        private IEnumerator FadeInRoutine(float duration, float startScale)
         {
+            SetFadeScale(startScale);
             var elapsed = 0d;
             while (elapsed < duration)
             {
                 yield return null;
+                if (isPaused) continue;
                 elapsed += VideoExportController.ScenarioRenderDelta;
-                fadeScale = Mathf.Clamp01((float)(elapsed / duration));
+                fadeScale = Mathf.Lerp(startScale, 1f, (float)(elapsed / duration));
                 ApplyEffectiveVolume();
             }
 
@@ -613,7 +600,7 @@ namespace ArisStudio.Sound
             EnsureSources();
             if (bgm == null || clip == null) return;
             StopFade();
-            down = false;
+            mutedByFade = false;
             isPaused = false;
             fadeScale = 1f;
             ClearLoopIntervalInternal(notifyOffline: false, resumeWithoutInterval: false);
@@ -728,7 +715,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            // Keep the reason for a zero logical volume until the next playback request.
             isPaused = false;
             pausedTimeSec = 0f;
             StopPrimarySources();
@@ -863,7 +850,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            mutedByFade = false;
             fadeScale = 1f;
             logicalVolume = Mathf.Clamp01(v);
             ApplyEffectiveVolume();
@@ -921,7 +908,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            mutedByFade = false;
             fadeScale = 1f;
             logicalVolume = userBaselineVolume;
             ApplyVolumeUI(logicalVolume);
@@ -932,7 +919,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            mutedByFade = false;
             fadeScale = 1f;
             logicalVolume = Mathf.Clamp01(defaultVolume);
             userBaselineVolume = logicalVolume;
@@ -944,7 +931,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            mutedByFade = false;
             fadeScale = 1f;
             logicalVolume = vSlider != null ? Mathf.Clamp01(vSlider.value / 10f) : logicalVolume;
             if (vText != null) vText.text = $"{logicalVolume:F1} v";
@@ -989,12 +976,13 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             StopFade();
-            down = false;
+            mutedByFade = false;
             targetVol = Mathf.Clamp01(targetVol);
 
             if (duration <= 0f)
             {
                 SetVolume(targetVol);
+                mutedByFade = targetVol <= 0.0001f;
                 return;
             }
 
@@ -1017,14 +1005,13 @@ namespace ArisStudio.Sound
             }
 
             logicalVolume = targetVol;
+            mutedByFade = targetVol <= 0.0001f;
             ApplyEffectiveVolume();
             fadeCoroutine = null;
         }
 
         public void StopFade()
         {
-            down = false;
-            downTime = 0f;
             isStartFadeIn = false;
             if (fadeCoroutine == null) return;
             StopCoroutine(fadeCoroutine);
@@ -1036,16 +1023,6 @@ namespace ArisStudio.Sound
             // BgmSetting slider uses WholeNumbers=1 (0..10); avoid OnValueChanged overwriting exact volume.
             if (vSlider != null) vSlider.SetValueWithoutNotify(Mathf.Round(v * 10f));
             if (vText != null) vText.text = $"{v:F1} v";
-        }
-
-        public void Down()
-        {
-            EnsureSources();
-            StopFade();
-            ov = logicalVolume * fadeScale;
-            fadeScale = 1f;
-            downTime = 0f;
-            down = true;
         }
     }
 }

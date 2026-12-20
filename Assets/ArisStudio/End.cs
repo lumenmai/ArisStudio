@@ -87,8 +87,6 @@ namespace ArisStudio
 
         private readonly List<GameObject> runtimeObjects = new List<GameObject>();
         private readonly List<FadedForegroundGroup> fadedForegroundGroups = new List<FadedForegroundGroup>();
-        private Transform elevatedMenuTransform;
-        private int elevatedMenuOriginalSiblingIndex = -1;
         private readonly Dictionary<RectTransform, Vector2> savedAnchoredPositions = new Dictionary<RectTransform, Vector2>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
         private readonly EffectPng frameBlack = new EffectPng(EffectPng.Asset.Scenario_Frame_Black);
@@ -995,82 +993,8 @@ namespace ArisStudio
             }
         }
 
-        public void RestoreMenuAfterEnding()
-        {
-            if (VideoExportController.IsActive) return;
-
-            var frontSide = ResolveFrontSideRoot();
-            var menuGo = ResolveCachedChildObject(ref cachedMenuGo, frontSide, "Menu");
-            if (menuGo == null) return;
-
-            var menuCg = menuGo.GetComponent<CanvasGroup>();
-            var restoredFromList = false;
-            if (menuCg != null)
-            {
-                for (var i = fadedForegroundGroups.Count - 1; i >= 0; i--)
-                {
-                    if (fadedForegroundGroups[i].Group == menuCg)
-                    {
-                        menuCg.alpha = 1f;
-                        menuCg.interactable = fadedForegroundGroups[i].OriginalInteractable;
-                        menuCg.blocksRaycasts = fadedForegroundGroups[i].OriginalBlocksRaycasts;
-                        fadedForegroundGroups.RemoveAt(i);
-                        restoredFromList = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!restoredFromList && menuGo.activeInHierarchy && menuCg != null)
-            {
-                menuCg.alpha = 1f;
-                menuCg.interactable = true;
-                menuCg.blocksRaycasts = true;
-            }
-            else if (!menuGo.activeSelf)
-            {
-                menuGo.SetActive(true);
-                if (menuCg != null)
-                {
-                    menuCg.alpha = 1f;
-                    menuCg.interactable = true;
-                    menuCg.blocksRaycasts = true;
-                }
-            }
-
-            // Ensure Menu sits above the End black shutters so mouse-only users always have a visible exit.
-            var endContainer = endFinish != null ? endFinish.transform.parent
-                : (endContinue != null ? endContinue.transform.parent : null);
-            if (endContainer != null && menuGo.transform.parent == endContainer.parent)
-            {
-                var menuIdx = menuGo.transform.GetSiblingIndex();
-                var endIdx = endContainer.GetSiblingIndex();
-                if (menuIdx < endIdx)
-                {
-                    if (elevatedMenuTransform == null)
-                    {
-                        elevatedMenuTransform = menuGo.transform;
-                        elevatedMenuOriginalSiblingIndex = menuIdx;
-                    }
-                    menuGo.transform.SetSiblingIndex(endIdx);
-                }
-            }
-        }
-
         private void RestoreForegroundUi()
         {
-            if (elevatedMenuTransform != null && elevatedMenuOriginalSiblingIndex >= 0)
-            {
-                var parent = elevatedMenuTransform.parent;
-                if (parent != null)
-                {
-                    var clamped = Mathf.Clamp(elevatedMenuOriginalSiblingIndex, 0, Math.Max(0, parent.childCount - 1));
-                    elevatedMenuTransform.SetSiblingIndex(clamped);
-                }
-            }
-            elevatedMenuTransform = null;
-            elevatedMenuOriginalSiblingIndex = -1;
-
             for (var i = 0; i < fadedForegroundGroups.Count; i++)
             {
                 var entry = fadedForegroundGroups[i];

@@ -61,6 +61,7 @@ namespace ArisStudio.ScreenEffect
         private float activeMode;
         private string activeDirection;
         private bool activeHideOnEnd;
+        private bool activeOwnedByBridge;
 
         private Transform frontSideTransform;
         private Transform menuTransform;
@@ -79,7 +80,9 @@ namespace ArisStudio.ScreenEffect
 
             var callback = onCompleted;
             DetachCompletion();
+            var ownedByBridge = activeOwnedByBridge;
             StopActiveTransition();
+            activeOwnedByBridge = ownedByBridge;
             EnsureOverlayAndMaterial();
             if (transitionMaterial != null)
             {
@@ -300,12 +303,13 @@ namespace ArisStudio.ScreenEffect
         /// </summary>
         public void ApplyMode(float mode, string direction)
         {
-            Play(mode, string.IsNullOrEmpty(direction) ? "in" : direction.ToLowerInvariant(), -1f, Color.black);
+            Play(mode, string.IsNullOrEmpty(direction) ? "in" : direction.ToLowerInvariant(), -1f, Color.black, ownedByBridge: true);
         }
 
         /// <summary>Hides the overlay when an `fx hide` removed a transition-bridged effect.</summary>
         public void ClearBridge()
         {
+            if (!activeOwnedByBridge) return;
             StopActiveTransition();
             if (transitionMaterial != null)
             {
@@ -320,7 +324,8 @@ namespace ArisStudio.ScreenEffect
         // ------------------------------------------------------------------ playback
 
         /// <param name="duration">Negative = the official default for this mode/direction.</param>
-        private void Play(float mode, string direction, float duration, Color color, Action<Result> completed = null)
+        private void Play(float mode, string direction, float duration, Color color, Action<Result> completed = null,
+            bool ownedByBridge = false)
         {
             EnsureOverlayAndMaterial();
             if (transitionOverlay == null || transitionMaterial == null)
@@ -347,6 +352,7 @@ namespace ArisStudio.ScreenEffect
             }
 
             StopActiveTransition();
+            activeOwnedByBridge = ownedByBridge;
             PositionBeforeMenu(transitionOverlay);
 
             transitionMaterial.SetFloat(ModeProp, mode);
@@ -860,6 +866,7 @@ namespace ArisStudio.ScreenEffect
 
         private void StopActiveTransition()
         {
+            activeOwnedByBridge = false;
             if (activeCoroutine != null)
             {
                 StopCoroutine(activeCoroutine);

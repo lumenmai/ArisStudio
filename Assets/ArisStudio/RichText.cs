@@ -402,7 +402,7 @@ namespace RichText
             }
         }
 
-        private static string GetCloseTagString(UguiTagKind kind)
+        internal static string GetCloseTagString(UguiTagKind kind)
         {
             switch (kind)
             {
@@ -526,16 +526,18 @@ namespace RichText
             var sb = new StringBuilder(text.Length + 16);
             var visibleIndex = 0;
 
-            // Track whether each open tag originated from NGUI BBCode (true) or HTML (false)
-            // so mixing [RRGGBB] with </color> (or [b] with </b>, etc.) decrements BBCode depth accurately.
-            var colorOriginStack = new Stack<bool>();
-            var boldOriginStack = new Stack<bool>();
-            var italicOriginStack = new Stack<bool>();
-            var sizeOriginStack = new Stack<bool>();
-            var openBbColorTags = 0;
-            var openBbBoldTags = 0;
-            var openBbItalicTags = 0;
-            var openBbSizeTags = 0;
+            // UGUI and BBCode can close one another. Keep a single nesting order.
+            var tags = new List<(UguiTagKind kind, bool fromBbCode)>();
+            void CloseTag(UguiTagKind kind)
+            {
+                var match = tags.Count - 1;
+                while (match >= 0 && tags[match].kind != kind) match--;
+                if (match < 0) return;
+                for (var j = tags.Count - 1; j >= match; j--)
+                    sb.Append(PreparsedRichText.GetCloseTagString(tags[j].kind));
+                tags.RemoveRange(match, tags.Count - match);
+            }
+
             var rubyStack = new Stack<RubyOpenEntry>();
 
             var len = text.Length;
@@ -579,20 +581,15 @@ namespace RichText
 
                     if (TryParseSupportedUguiTag(text, i, out var closeIdx, out var kind, out var isClosing))
                     {
-                        var tagLen = closeIdx - i + 1;
-                        sb.Append(text, i, tagLen);
-                        UpdateTagOriginStack(
-                            kind,
-                            isClosing,
-                            fromBbCode: false,
-                            colorOriginStack,
-                            boldOriginStack,
-                            italicOriginStack,
-                            sizeOriginStack,
-                            ref openBbColorTags,
-                            ref openBbBoldTags,
-                            ref openBbItalicTags,
-                            ref openBbSizeTags);
+                        if (isClosing)
+                        {
+                            CloseTag(kind);
+                        }
+                        else
+                        {
+                            sb.Append(text, i, closeIdx - i + 1);
+                            tags.Add((kind, false));
+                        }
                         i = closeIdx + 1;
                         continue;
                     }
@@ -610,14 +607,7 @@ namespace RichText
 
                         if (inner == "-")
                         {
-                            if (colorOriginStack.Count > 0)
-                            {
-                                sb.Append("</color>");
-                                if (colorOriginStack.Pop() && openBbColorTags > 0)
-                                {
-                                    openBbColorTags--;
-                                }
-                            }
+                            CloseTag(UguiTagKind.Color);
                             i = closeBracket + 1;
                             continue;
                         }
@@ -625,26 +615,14 @@ namespace RichText
                         if (string.Equals(inner, "b", StringComparison.OrdinalIgnoreCase))
                         {
                             sb.Append("<b>");
-                            boldOriginStack.Push(true);
-                            openBbBoldTags++;
+                            tags.Add((UguiTagKind.Bold, true));
                             i = closeBracket + 1;
                             continue;
                         }
 
                         if (string.Equals(inner, "/b", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (boldOriginStack.Count > 0)
-                            {
-                                sb.Append("</b>");
-                                if (boldOriginStack.Pop() && openBbBoldTags > 0)
-                                {
-                                    openBbBoldTags--;
-                                }
-                            }
-                            else
-                            {
-                                sb.Append("</b>");
-                            }
+                            CloseTag(UguiTagKind.Bold);
                             i = closeBracket + 1;
                             continue;
                         }
@@ -652,26 +630,14 @@ namespace RichText
                         if (string.Equals(inner, "i", StringComparison.OrdinalIgnoreCase))
                         {
                             sb.Append("<i>");
-                            italicOriginStack.Push(true);
-                            openBbItalicTags++;
+                            tags.Add((UguiTagKind.Italic, true));
                             i = closeBracket + 1;
                             continue;
                         }
 
                         if (string.Equals(inner, "/i", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (italicOriginStack.Count > 0)
-                            {
-                                sb.Append("</i>");
-                                if (italicOriginStack.Pop() && openBbItalicTags > 0)
-                                {
-                                    openBbItalicTags--;
-                                }
-                            }
-                            else
-                            {
-                                sb.Append("</i>");
-                            }
+                            CloseTag(UguiTagKind.Italic);
                             i = closeBracket + 1;
                             continue;
                         }
@@ -681,22 +647,14 @@ namespace RichText
                             sb.Append("<size=");
                             sb.Append(parsedSize.ToString(CultureInfo.InvariantCulture));
                             sb.Append('>');
-                            sizeOriginStack.Push(true);
-                            openBbSizeTags++;
+                            tags.Add((UguiTagKind.Size, true));
                             i = closeBracket + 1;
                             continue;
                         }
 
                         if (string.Equals(inner, "/size", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (sizeOriginStack.Count > 0)
-                            {
-                                sb.Append("</size>");
-                                if (sizeOriginStack.Pop() && openBbSizeTags > 0)
-                                {
-                                    openBbSizeTags--;
-                                }
-                            }
+                            CloseTag(UguiTagKind.Size);
                             i = closeBracket + 1;
                             continue;
                         }
@@ -706,8 +664,7 @@ namespace RichText
                             sb.Append("<color=#");
                             sb.Append(inner);
                             sb.Append('>');
-                            colorOriginStack.Push(true);
-                            openBbColorTags++;
+                            tags.Add((UguiTagKind.Color, true));
                             i = closeBracket + 1;
                             continue;
                         }
@@ -775,28 +732,12 @@ namespace RichText
                 i++;
             }
 
-            while (openBbSizeTags > 0)
+            // Complete BBCode and any inner UGUI tags without modifying outer UGUI markup.
+            var firstBb = tags.FindIndex(tag => tag.fromBbCode);
+            if (firstBb >= 0)
             {
-                sb.Append("</size>");
-                openBbSizeTags--;
-            }
-
-            while (openBbItalicTags > 0)
-            {
-                sb.Append("</i>");
-                openBbItalicTags--;
-            }
-
-            while (openBbBoldTags > 0)
-            {
-                sb.Append("</b>");
-                openBbBoldTags--;
-            }
-
-            while (openBbColorTags > 0)
-            {
-                sb.Append("</color>");
-                openBbColorTags--;
+                for (var j = tags.Count - 1; j >= firstBb; j--)
+                    sb.Append(PreparsedRichText.GetCloseTagString(tags[j].kind));
             }
 
             return sb.ToString();
@@ -1152,83 +1093,6 @@ namespace RichText
             }
 
             return false;
-        }
-
-        private static void UpdateTagOriginStack(
-            UguiTagKind kind,
-            bool isClosing,
-            bool fromBbCode,
-            Stack<bool> colorStack,
-            Stack<bool> boldStack,
-            Stack<bool> italicStack,
-            Stack<bool> sizeStack,
-            ref int openBbColorTags,
-            ref int openBbBoldTags,
-            ref int openBbItalicTags,
-            ref int openBbSizeTags)
-        {
-            switch (kind)
-            {
-                case UguiTagKind.Color:
-                    if (isClosing)
-                    {
-                        if (colorStack.Count > 0 && colorStack.Pop() && openBbColorTags > 0)
-                        {
-                            openBbColorTags--;
-                        }
-                    }
-                    else
-                    {
-                        colorStack.Push(fromBbCode);
-                        if (fromBbCode) openBbColorTags++;
-                    }
-                    break;
-
-                case UguiTagKind.Bold:
-                    if (isClosing)
-                    {
-                        if (boldStack.Count > 0 && boldStack.Pop() && openBbBoldTags > 0)
-                        {
-                            openBbBoldTags--;
-                        }
-                    }
-                    else
-                    {
-                        boldStack.Push(fromBbCode);
-                        if (fromBbCode) openBbBoldTags++;
-                    }
-                    break;
-
-                case UguiTagKind.Italic:
-                    if (isClosing)
-                    {
-                        if (italicStack.Count > 0 && italicStack.Pop() && openBbItalicTags > 0)
-                        {
-                            openBbItalicTags--;
-                        }
-                    }
-                    else
-                    {
-                        italicStack.Push(fromBbCode);
-                        if (fromBbCode) openBbItalicTags++;
-                    }
-                    break;
-
-                case UguiTagKind.Size:
-                    if (isClosing)
-                    {
-                        if (sizeStack.Count > 0 && sizeStack.Pop() && openBbSizeTags > 0)
-                        {
-                            openBbSizeTags--;
-                        }
-                    }
-                    else
-                    {
-                        sizeStack.Push(fromBbCode);
-                        if (fromBbCode) openBbSizeTags++;
-                    }
-                    break;
-            }
         }
 
         public static int MapVisibleIndexToRawIndex(string richText, int targetVisibleIndex)

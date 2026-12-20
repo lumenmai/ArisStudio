@@ -326,6 +326,8 @@ namespace ArisStudio.Sound
             if (!resumedAny && lastUsedChannel != null && lastUsedChannel.source.clip != null && !lastUsedChannel.source.isPlaying)
             {
                 lastUsedChannel.source.Play();
+                OfflineAudioMixer.PlaySeChannel(lastUsedChannel.activeId, lastUsedChannel.source.clip,
+                    lastUsedChannel.source.loop, lastUsedChannel.channelVolume, lastUsedChannel.source.pitch);
             }
             OfflineAudioMixer.ResumeSe();
         }

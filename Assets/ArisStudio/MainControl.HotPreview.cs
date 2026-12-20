@@ -128,7 +128,7 @@ namespace ArisStudio
             int fallbackLine,
             int newLoadsStarted)
         {
-            if (newLoadsStarted > 0)
+            if (newLoadsStarted > 0 || !AreAllPreloadedAssetsReady())
             {
                 yield return WaitForPreloadedAssetsRoutine(expectedSessionVersion, 5.0f);
             }
@@ -371,12 +371,7 @@ namespace ArisStudio
                     if (tokens.Length >= 2)
                     {
                         var sub = tokens[1].ToLowerInvariant();
-                        if (sub == "curtain")
-                        {
-                            screenEffectFactory?.ScreenEffectCommand(trimmed);
-                            screenEffectFactory?.curtain?.SnapActiveTransitionsToEnd();
-                        }
-                        else if (sub == "smoke" || sub == "dust" || sub == "snow" || sub == "rain")
+                        if (sub == "smoke" || sub == "dust" || sub == "snow" || sub == "rain")
                         {
                             if (tokens.Length >= 3 &&
                                 (tokens[2].Equals("show", StringComparison.OrdinalIgnoreCase) ||
@@ -485,7 +480,7 @@ namespace ArisStudio
                 var cmd = tokens[0].ToLowerInvariant();
                 if (cmd == "filter")
                 {
-                    ReplayFilterCommand(tokens);
+                    ReplayFilterCommand(raw, tokens);
                     continue;
                 }
 
@@ -494,7 +489,9 @@ namespace ArisStudio
                 {
                     var key = tokens[2].Trim().ToLowerInvariant();
                     // One-shot presets are skipped on replay; only persistent FX state is rebuilt.
-                    if (key == "waveshort" || key == "flash" || key == "flash_sound") continue;
+                    if (key.StartsWith("ui_fx_", StringComparison.Ordinal)) key = key.Substring(6);
+                    if (key.StartsWith("bg_", StringComparison.Ordinal)) key = key.Substring(3);
+                    if (key == "waveshort" || key == "waveshort_f" || key == "flash" || key == "flash_sound") continue;
                 }
 
                 bgFxFactory?.FxCommand(raw);
@@ -606,49 +603,14 @@ namespace ArisStudio
             }
         }
 
-        private void ReplayFilterCommand(string[] tokens)
+        private void ReplayFilterCommand(string raw, string[] tokens)
         {
             if (tokens.Length < 2 || screenFilterEffect == null) return;
             var sub = tokens[1].ToLowerInvariant();
             if (sub == "flash" || sub == "waveshort") return;
 
-            if (sub == "clear" || sub == "reset")
-            {
-                screenFilterEffect.FilterCommand("filter clear 0");
-                return;
-            }
-
-            if (sub == "bg" || sub == "back")
-            {
-                if (tokens.Length < 3) return;
-                var bgSub = tokens[2].ToLowerInvariant();
-                if (bgSub == "clear" || bgSub == "reset")
-                {
-                    screenFilterEffect.FilterCommand("filter bg clear 0");
-                    return;
-                }
-                if (bgSub == "tint")
-                {
-                    var colorTok = tokens.Length >= 4 ? tokens[3] : "red";
-                    var intTok = tokens.Length >= 5 ? tokens[4] : "0.7";
-                    screenFilterEffect.FilterCommand($"filter bg tint {colorTok} {intTok} 0");
-                    return;
-                }
-                var bgVal = tokens.Length >= 4 ? tokens[3] : (bgSub == "red" ? "0.7" : "1");
-                screenFilterEffect.FilterCommand($"filter bg {bgSub} {bgVal} 0");
-                return;
-            }
-
-            if (sub == "tint")
-            {
-                var colorTok = tokens.Length >= 3 ? tokens[2] : "red";
-                var intTok = tokens.Length >= 4 ? tokens[3] : "0.7";
-                screenFilterEffect.FilterCommand($"filter tint {colorTok} {intTok} 0");
-                return;
-            }
-
-            var val = tokens.Length >= 3 ? tokens[2] : (sub == "red" || sub == "wave" ? "0.7" : "1");
-            screenFilterEffect.FilterCommand($"filter {sub} {val} 0");
+            screenFilterEffect.FilterCommand(raw);
+            screenFilterEffect.SnapActiveTransitionsToEnd();
         }
 
         private void ReplayL2dCommand(string trimmed, string[] tokens)
@@ -742,7 +704,7 @@ namespace ArisStudio
                 case "fade":
                     if (tokens.Length >= 3)
                     {
-                        soundFactory.SoundCommand($"bgm vol {tokens[2]}");
+                        soundFactory.SoundCommand($"bgm fade {tokens[2]} 0");
                     }
                     break;
 
@@ -751,7 +713,7 @@ namespace ArisStudio
                     break;
 
                 case "down":
-                    soundFactory.SoundCommand("bgm vol 0");
+                    soundFactory.SoundCommand("bgm stop");
                     break;
 
                 default:
@@ -781,6 +743,12 @@ namespace ArisStudio
                     soundFactory.AmbienceCommand("amb stop 0");
                     break;
 
+                case "pause":
+                case "resume":
+                    soundFactory.AmbienceCommand($"amb {action}");
+                    break;
+
+                case "fade":
                 case "v":
                 case "vol":
                     if (tokens.Length >= 3)
@@ -839,14 +807,36 @@ namespace ArisStudio
                         : $"spr showD {id}", portrait);
                     break;
 
-                case "hide":
-                case "hided":
-                case "dl":
-                case "dr":
+                case "empty":
+                case "idle":
+                    sprFactory.SprCommand($"s {id} empty");
+                    break;
+
+                case "falldownlkeep":
+                case "falldownrkeep":
+                case "falldownleftkeep":
+                case "falldownrightkeep":
+                    sprFactory.SprCommand($"s {id} {verb}");
+                    sprFactory.SnapActiveTransitionsToEnd();
+                    break;
+
                 case "falldownl":
                 case "falldownr":
                 case "falldownleft":
                 case "falldownright":
+                    if (tokens.Length > argStart &&
+                        SprFactory.TryParseFallDownAutoHideArg(tokens[argStart], out var autoHide) && !autoHide)
+                    {
+                        sprFactory.SprCommand($"s {id} {verb} {tokens[argStart]}");
+                        sprFactory.SnapActiveTransitionsToEnd();
+                    }
+                    else sprFactory.SprCommand($"spr hideD {id}");
+                    break;
+
+                case "hide":
+                case "hided":
+                case "dl":
+                case "dr":
                 case "falldownlauto":
                 case "falldownrauto":
                 case "falldownleftauto":
