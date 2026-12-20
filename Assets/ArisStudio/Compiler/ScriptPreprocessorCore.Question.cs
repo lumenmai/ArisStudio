@@ -156,13 +156,13 @@ namespace Aris.Compiler
             int endSource = entries[index].SourceLine;
             return () =>
             {
-                var entryShown = ctx.ShownSprBackRow;
-                // Revisit fallthrough bypasses inline branches via `jump endTarget`, preserving entryShown.
-                var mergedShown = new Dictionary<string, bool?>(entryShown, StringComparer.OrdinalIgnoreCase);
+                var entryStage = ctx.Stage;
+                // Revisit fallthrough bypasses inline branches via `jump endTarget`, preserving entryStage.
+                var mergedStage = entryStage.Clone();
                 ctx.EmitLine("jump " + endTarget, opener.SourceLine);
                 foreach (var branch in branches)
                 {
-                    ctx.ShownSprBackRow = new Dictionary<string, bool?>(entryShown, StringComparer.OrdinalIgnoreCase);
+                    ctx.Stage = entryStage.Clone();
                     ctx.EmitLine("target " + branch.Target, branch.Source);
                     int start = ctx.Result.ExpandedLines.Count;
                     ProcessLineSequence(ctx, branch.Body, nestingDepth + 1);
@@ -170,10 +170,10 @@ namespace Aris.Compiler
                     if (!IsTerminalBranchCommand(last))
                     {
                         ctx.EmitLine("jump " + endTarget, branch.Body[branch.Body.Count - 1].SourceLine);
-                        MergeShownRows(ref mergedShown, ctx.ShownSprBackRow);
+                        MergeStage(ref mergedStage, ctx.Stage);
                     }
                 }
-                ctx.ShownSprBackRow = mergedShown;
+                ctx.Stage = mergedStage;
                 ctx.EmitLine("target " + endTarget, endSource);
             };
         }

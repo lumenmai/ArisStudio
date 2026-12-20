@@ -379,6 +379,79 @@ internal static class InteractionTests
         Test.Require(neNoTitle.ExpandedLines.Any(s => s.Contains("bg=\"My Room.jpg\"")),
             "titleless nextepisode bg= with spaces must stay quoted: " + string.Join(" | ", neNoTitle.ExpandedLines));
 
+        foreach (var entrance in new[] { "s b show f2", "spr showD b F2", "b al f2", "s b show b1\ns b slot f2" })
+        {
+            var swap = Compile(pair + $"s a show f2\n{entrance}\na(pos=f3): \"Back\"");
+            Test.Require(swap.ExpandedLines.Contains("spr show a f3"), "same-slot swap: " + entrance);
+        }
+        var overlap = Compile(pair + "s a show 0\ns b show 0\na(pos=f3): \"Still here\"");
+        Test.Require(overlap.ExpandedLines.Contains("s a pos f3"), "free positions permit overlap");
+
+        foreach (var side in new[] { "L", "R", "Left", "Right" })
+        foreach (var suffix in new[] { "", "Keep", "Auto", " auto", " keep" })
+        {
+            var action = "falldown" + side + suffix;
+            var fall = Compile(pair + $"s a show f2\ns a {action}\na(pos=f3): \"Back\"");
+            var disappears = suffix.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase);
+            Test.Require(fall.ExpandedLines.Contains(disappears ? "spr show a f3" : "s a pos f3"),
+                action + " stage state: " + string.Join(" | ", fall.ExpandedLines));
+        }
+        Test.Equal(0.5f, ScriptPreprocessorCore.BgmDownSeconds(new[] { "bgm", "down" }), "default mute fade");
+        Test.Equal(0.15f, ScriptPreprocessorCore.BgmDownSeconds(new[] { "bgm", "down", "0.15" }), "custom mute fade");
+        Test.Equal(0f, ScriptPreprocessorCore.BgmDownSeconds(new[] { "bgm", "down", "0" }), "instant mute");
+        Test.Equal(0.015f, ScenarioAdvanceRules.NormalizeZmcDuration(15, true), "short semicolon move");
+        Test.Equal(0.03f, ScenarioAdvanceRules.NormalizeZmcDuration(30, true), "30 ms move");
+        Test.Equal(60f, ScenarioAdvanceRules.NormalizeZmcDuration(60, false), "space duration in seconds");
+        foreach (var entrance in new[] { "show", "showd", "ar", "al", "slot" })
+        {
+            var order = ScenarioAdvanceRules.PortraitOrder(10, 16, new()
+            {
+                (10, "a", "jump", 2, false), (11, "b", "emo", 2, false), (12, "a", "state", 2, false),
+                (13, "a", "signal", 2, false), (15, "a", entrance, 2, false)
+            });
+            Test.Require(order.SequenceEqual(new[] { 15, 11, 10, 12, 14, 13 }), entrance + " before same-beat controls");
+        }
+        Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 3, new()
+        {
+            (0, "a", "jump", 2, false), (1, "a", "hide", 2, false), (2, "a", "show", 2, false)
+        }) == null, "do not reorder across removal");
+
+        foreach (var barrier in new[] { (1, "all", "hided", 255, true), (1, "front", "hide", 31, true),
+                                          (1, "b", "showd", 2, false), (1, "b", "slot", 2, false) })
+            Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 3, new()
+                { (0, "a", "jump", 2, false), barrier, (2, "a", "showd", 2, false) }) == null,
+                "respect portrait barrier " + barrier);
+        Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 4, new()
+            { (0, "a", "jump", 2, false), (1, "back", "hide", 224, true),
+              (2, "b", "show", 4, false), (3, "a", "showd", 2, false) })
+            .SequenceEqual(new[] { 3, 1, 2, 0 }), "unrelated slots and groups do not block ordering");
+
+        Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 4, new()
+            { (0, "a", "showd", 2, false), (1, "a", "jump", 2, false),
+              (2, "front", "hided", 287, true), (3, "a", "showd", 2 | 32, false) }) == null,
+            "the previous row is also affected by a group hide during a rebind");
+
+        void CheckVisibility(string commands, bool visible)
+        {
+            var result = Compile(pair + commands + "\na(pos=f3): \"After\"");
+            Test.Require(result.Diagnostics.Count == 0 &&
+                result.ExpandedLines.Contains(visible ? "s a pos f3" : "spr show a f3"),
+                commands + " -> " + string.Join(" | ", result.ExpandedLines) + string.Join(" | ", result.Diagnostics));
+        }
+        CheckVisibility("s a showD f2\ns b slot f2", true);
+        CheckVisibility("s b showD b1\ns a showD f2\ns b hideD\ns b slot f2", true);
+        CheckVisibility("s a showD f2\ns a hideD\ns b showD f2\ns a showD", true);
+        CheckVisibility("s a showD f2\ns a hideD\ns a showD 0\ns b showD f2", true);
+        CheckVisibility("s a showD f2\ns a hideD\ns a showD\ns b slot f2\ns b ar", false);
+        CheckVisibility("s a showD f2\ns b slot f2\ns b showD", false);
+        CheckVisibility("s a showD f2\ns b slot f2\ns b showD b1", true);
+        CheckVisibility("s a showD f2\ns a hideD\ns a showD\ns b showD f2", false);
+        CheckVisibility("s a showD b1\nspr hideD all\ns a ar\nspr hideD back", false);
+        CheckVisibility("s a showD b1\ns a hideD\nspr autolayout on\ns a showD\ns b showD b1", true);
+        CheckVisibility("s a showD b1\ns a hideD\ns autolayout on\ns autolayout off\ns a showD\ns b showD b1", false);
+        CheckVisibility("choice:\n  - \"A\":\n    s a slot f2\n  - \"B\":\n    s a slot b1\nend choice\ns a showD\ns b showD f2", false);
+        CheckVisibility("s a showD b1\ns a hideD\nquestion \"Q\":\n  [1] \"one\":\n    s a slot f2\n  [2] \"two\":\n    wait 1\nend question\ns a showD\ns b showD b1", false);
+
         // AS-P1-01: FalldownLeftKeep / FalldownRightKeep in colon dialogue compile as actions, not expressions.
         var keepActions = Compile("""
             char aris "爱丽丝" "游戏开发部" spr=aris_spr

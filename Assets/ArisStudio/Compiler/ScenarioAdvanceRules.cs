@@ -1,5 +1,7 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
+using ArisStudio.Core;
 
 namespace ArisStudio
 {
@@ -25,6 +27,68 @@ namespace ArisStudio
 
     public static class ScenarioAdvanceRules
     {
+        public static int SlotMask(string token)
+        {
+            if (token == null || token.Length != 2) return 0;
+            int slot = token[1] - '1';
+            switch (char.ToLowerInvariant(token[0]))
+            {
+                case 'f' when slot >= 0 && slot < 5: return 1 << slot;
+                case 'b' when slot >= 0 && slot < 3: return 32 << slot;
+                default: return 0;
+            }
+        }
+
+        // ControlInfo initializes the slot before applying its action and expression.
+        // Permute only this actor's command indices. Keep source mappings and Q ordinals intact.
+        public static int[] PortraitOrder(int start, int end,
+            List<(int index, string id, string verb, int mask, bool group)> commands)
+        {
+            if (commands == null || commands.Count < 2) return null;
+            int[] order = null;
+            for (int i = 1; i < commands.Count; i++)
+            {
+                var entrance = commands[i];
+                if (entrance.group || !IsBinding(entrance.verb)) continue;
+                int insert = entrance.index;
+                for (int j = i - 1; j >= 0; j--)
+                {
+                    var prior = commands[j];
+                    bool same = prior.id == entrance.id;
+                    if (IsBinding(prior.verb) || prior.verb == "hide" || prior.verb == "hided" ||
+                        prior.verb == "dl" || prior.verb == "dr")
+                    {
+                        // Crossing an affected group or slot changes which prefab survives.
+                        if (same || (prior.mask & entrance.mask) != 0) break;
+                        continue;
+                    }
+                    if (!same || !IsPortraitControl(prior.verb)) continue;
+                    if (order == null)
+                    {
+                        order = new int[end - start];
+                        for (int k = start; k < end; ++k) order[k - start] = k;
+                    }
+                    order[insert - start] = prior.index;
+                    insert = prior.index;
+                    order[insert - start] = entrance.index;
+                }
+            }
+            return order;
+        }
+
+        private static bool IsBinding(string verb) =>
+            verb == "show" || verb == "showd" || verb == "ar" || verb == "al" || verb == "slot";
+
+        private static bool IsPortraitControl(string verb) =>
+            ScenarioVocabulary.KnownActionVerbs.Contains(verb) ||
+            verb == "emo" || verb == "emoinit" || verb == "state" || verb == "skin" ||
+            verb == "signal" || verb == "comm" || verb == "hologram" || verb == "silhouette" ||
+            verb == "black" || verb == "white" || verb == "whitesilhouette" || verb == "glitch" ||
+            verb == "filter" || verb == "hl";
+
+        public static float NormalizeZmcDuration(float duration, bool semicolon) =>
+            duration <= 0f ? 0f : semicolon ? duration / 1000f : duration;
+
         public static string Keyword(string command)
         {
             var words = (command ?? string.Empty).TrimStart();

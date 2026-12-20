@@ -76,6 +76,103 @@ namespace Aris.Compiler
             public readonly List<string> Actions = new List<string>();
         }
 
+        // A join can have both visible and hidden paths for one ID. Keep their
+        // controller masks separate so a hidden preset never displaces a visible ID.
+        private sealed class PortraitStage
+        {
+            private const int Free = 1 << 8;
+            private readonly Dictionary<string, int> shown = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, int> hidden = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            private bool? autoLayout = false;
+
+            public bool IsVisible(string id) => shown.ContainsKey(id) && !hidden.ContainsKey(id);
+            private int Active(string id) => shown.TryGetValue(id, out var mask) ? mask : 0;
+            private int Retained(string id) => hidden.TryGetValue(id, out var mask) ? mask : 0;
+
+            public PortraitStage Clone()
+            {
+                var result = new PortraitStage { autoLayout = autoLayout };
+                foreach (var pair in shown) result.shown.Add(pair.Key, pair.Value);
+                foreach (var pair in hidden) result.hidden.Add(pair.Key, pair.Value);
+                return result;
+            }
+
+            public void Merge(PortraitStage branch)
+            {
+                if (autoLayout != branch.autoLayout) autoLayout = null;
+                var ids = new HashSet<string>(shown.Keys, StringComparer.OrdinalIgnoreCase);
+                ids.UnionWith(hidden.Keys);
+                ids.UnionWith(branch.shown.Keys);
+                ids.UnionWith(branch.hidden.Keys);
+                foreach (var id in ids)
+                {
+                    var visible = Active(id) | branch.Active(id);
+                    var absent = Retained(id) | branch.Retained(id);
+                    if ((Active(id) | Retained(id)) == 0 || (branch.Active(id) | branch.Retained(id)) == 0)
+                        absent |= Free;
+                    if (visible != 0) shown[id] = visible;
+                    if (absent != 0) hidden[id] = absent;
+                }
+            }
+
+            public void SetLayout(string token)
+            {
+                switch (token.ToLowerInvariant())
+                {
+                    case "on": case "true": case "1": autoLayout = true; break;
+                    case "off": case "false": case "0": autoLayout = false; break;
+                }
+            }
+
+            public void ShowSprite(string id, string slot = null, bool preset = false)
+            {
+                int mask = ScenarioAdvanceRules.SlotMask(slot);
+                if (slot == null && autoLayout != true)
+                    mask = Active(id) | Retained(id) | (autoLayout.HasValue ? 0 : Free);
+                if (mask == 0) mask = Free;
+                if (preset && !IsVisible(id))
+                {
+                    hidden[id] = mask;
+                    if (!shown.ContainsKey(id)) return;
+                }
+                if ((mask & 255) != 0)
+                {
+                    var definite = (!preset || IsVisible(id)) && (mask & (mask - 1)) == 0;
+                    foreach (var other in new List<string>(shown.Keys))
+                    {
+                        if (StringComparer.OrdinalIgnoreCase.Equals(id, other) || (shown[other] & mask & 255) == 0) continue;
+                        hidden[other] = Retained(other) | Free;
+                        if (definite) RemoveActive(other, mask);
+                    }
+                }
+                if (!preset) hidden.Remove(id);
+                shown[id] = mask;
+            }
+
+            private void RemoveActive(string id, int mask)
+            {
+                if ((shown[id] &= ~mask) == 0) shown.Remove(id);
+            }
+
+            public void Hide(string id, int mask = 511)
+            {
+                var removed = Active(id) & mask;
+                if (removed == 0) return;
+                hidden[id] = Retained(id) | removed;
+                RemoveActive(id, removed);
+            }
+
+            public void HideGroup(string group)
+            {
+                var all = group.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                          group.Equals("#all", StringComparison.OrdinalIgnoreCase);
+                var back = group.Equals("back", StringComparison.OrdinalIgnoreCase) ||
+                           group.Equals("all_back", StringComparison.OrdinalIgnoreCase);
+                foreach (var id in new List<string>(shown.Keys))
+                    Hide(id, all ? 511 : back ? 224 : 31 | Free);
+            }
+        }
+
         private sealed class PreprocessContext
         {
             public readonly IEngineCapabilities Capabilities;
@@ -119,33 +216,7 @@ namespace Aris.Compiler
             public readonly Dictionary<string, CharProfile> CharProfiles =
                 new Dictionary<string, CharProfile>(StringComparer.OrdinalIgnoreCase);
 
-            // Keys are definitely visible. A null row means branches agree on visibility
-            // but disagree on the entrance row. Position changes do not rebind the row.
-            public Dictionary<string, bool?> ShownSprBackRow =
-                new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
-
-            public void ShowSprite(string id, string slot = null)
-            {
-                ShownSprBackRow[id] = slot != null && slot.Length == 2 &&
-                    (slot[0] == 'b' || slot[0] == 'B') && slot[1] >= '1' && slot[1] <= '3';
-            }
-
-            public void HideGroup(string group)
-            {
-                if (group.Equals("all", StringComparison.OrdinalIgnoreCase) ||
-                    group.Equals("#all", StringComparison.OrdinalIgnoreCase))
-                {
-                    ShownSprBackRow.Clear();
-                    return;
-                }
-
-                var back = group.Equals("back", StringComparison.OrdinalIgnoreCase) ||
-                           group.Equals("all_back", StringComparison.OrdinalIgnoreCase);
-                foreach (var pair in new List<KeyValuePair<string, bool?>>(ShownSprBackRow))
-                {
-                    if (pair.Value == null || pair.Value == back) ShownSprBackRow.Remove(pair.Key);
-                }
-            }
+            public PortraitStage Stage = new PortraitStage();
 
             public readonly HashSet<string> KnownTargetNames =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1497,14 +1568,14 @@ namespace Aris.Compiler
                 if (!string.IsNullOrEmpty(mods.Pos))
                 {
                     var normalizedSlot = NormalizeSlotName(mods.Pos);
-                    if (ctx.ShownSprBackRow.ContainsKey(canonicalCharId))
+                    if (ctx.Stage.IsVisible(canonicalCharId))
                     {
                         outLines.Add("s " + canonicalCharId + " pos " + normalizedSlot);
                     }
                     else
                     {
                         outLines.Add("spr show " + canonicalCharId + " " + normalizedSlot);
-                        ctx.ShowSprite(canonicalCharId, normalizedSlot);
+                        ctx.Stage.ShowSprite(canonicalCharId, normalizedSlot);
                     }
                 }
 
@@ -1566,30 +1637,32 @@ namespace Aris.Compiler
             if (trimmed.Equals("al", StringComparison.OrdinalIgnoreCase) ||
                 trimmed.Equals("ar", StringComparison.OrdinalIgnoreCase))
             {
-                ctx.ShowSprite(canonicalCharId);
+                ctx.Stage.ShowSprite(canonicalCharId);
             }
             else if (IsDisappearingSpriteVerb(trimmed))
             {
-                ctx.ShownSprBackRow.Remove(canonicalCharId);
+                ctx.Stage.Hide(canonicalCharId);
             }
 
             outLines.Add("s " + canonicalCharId + " " + trimmed);
         }
 
-        private static bool IsDisappearingSpriteVerb(string verb)
+        public static bool IsDisappearingSpriteVerb(string verb, string argument = null)
         {
-            return verb.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("hideD", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("dl", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("dr", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownl", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownr", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownleft", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownright", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownlauto", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownrauto", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownleftauto", StringComparison.OrdinalIgnoreCase) ||
-                   verb.Equals("falldownrightauto", StringComparison.OrdinalIgnoreCase);
+            switch (verb.ToLowerInvariant())
+            {
+                case "hide": case "hided": case "dl": case "dr":
+                case "falldownlauto": case "falldownrauto":
+                case "falldownleftauto": case "falldownrightauto":
+                    return true;
+                case "falldownl": case "falldownr": case "falldownleft": case "falldownright":
+                    switch (argument?.Trim().ToLowerInvariant())
+                    {
+                        case "auto": case "autohide": case "hide": case "true": case "1": return true;
+                    }
+                    break;
+            }
+            return false;
         }
 
         private static void ParseModifiersFromList(string spec, DialogueModifiers mods)
@@ -1812,7 +1885,7 @@ namespace Aris.Compiler
                 var id = ResolveCanonicalSprId(ctx, tokens[1]);
                 var slot = NormalizeSlotName(tokens[2]);
                 outLines.Add("spr show " + id + " " + slot);
-                ctx.ShowSprite(id, slot);
+                ctx.Stage.ShowSprite(id, slot);
                 return;
             }
 
@@ -1827,13 +1900,13 @@ namespace Aris.Compiler
                     var slot = NormalizeSlotName(spec.Substring(atIdx + 1));
                     var id = ResolveCanonicalSprId(ctx, rawId);
                     outLines.Add("spr show " + id + " " + slot);
-                    ctx.ShowSprite(id, slot);
+                    ctx.Stage.ShowSprite(id, slot);
                 }
                 else
                 {
                     var id = ResolveCanonicalSprId(ctx, spec);
                     outLines.Add("spr show " + id);
-                    ctx.ShowSprite(id);
+                    ctx.Stage.ShowSprite(id);
                     withoutSlotCount++;
                 }
             }
@@ -1856,7 +1929,7 @@ namespace Aris.Compiler
             if (tokens.Length == 2 && tokens[1].Equals("all", StringComparison.OrdinalIgnoreCase))
             {
                 outLines.Add("s hide all");
-                ctx.ShownSprBackRow.Clear();
+                ctx.Stage.HideGroup("all");
                 return;
             }
 
@@ -1868,12 +1941,12 @@ namespace Aris.Compiler
                 if (IsSpriteGroupOperand(ctx, token))
                 {
                     outLines.Add("s " + token + " hide");
-                    ctx.HideGroup(token);
+                    ctx.Stage.HideGroup(token);
                     continue;
                 }
                 var id = ResolveCanonicalSprId(ctx, token);
                 outLines.Add("s " + id + " hide");
-                ctx.ShownSprBackRow.Remove(id);
+                ctx.Stage.Hide(id);
             }
         }
 
@@ -2053,8 +2126,8 @@ namespace Aris.Compiler
 
             ctx.EmitLine(btnSb.ToString(), block.OpenSourceLine);
 
-            var entryShown = ctx.ShownSprBackRow;
-            Dictionary<string, bool?> mergedShown = null;
+            var entryStage = ctx.Stage;
+            PortraitStage mergedStage = null;
             var lastEmittedLine = block.OpenSourceLine;
             for (var i = 0; i < block.Options.Count; i++)
             {
@@ -2064,11 +2137,11 @@ namespace Aris.Compiler
 
                 if (!optHasBody[i])
                 {
-                    MergeShownRows(ref mergedShown, entryShown);
+                    MergeStage(ref mergedStage, entryStage);
                     continue;
                 }
 
-                ctx.ShownSprBackRow = new Dictionary<string, bool?>(entryShown, StringComparer.OrdinalIgnoreCase);
+                ctx.Stage = entryStage.Clone();
 
                 ctx.EmitLine("target " + optTargets[i], optHeaderLine);
                 var startIdx = ctx.Result.ExpandedLines.Count;
@@ -2089,29 +2162,20 @@ namespace Aris.Compiler
                 if (!IsTerminalBranchCommand(lastCmd))
                 {
                     ctx.EmitLine("jump " + endTarget, optEndLine);
-                    MergeShownRows(ref mergedShown, ctx.ShownSprBackRow);
+                    MergeStage(ref mergedStage, ctx.Stage);
                 }
             }
 
-            ctx.ShownSprBackRow = mergedShown ?? new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
+            ctx.Stage = mergedStage ?? new PortraitStage();
 
             var endSourceLine = block.CloseSourceLine > 0 ? block.CloseSourceLine : lastEmittedLine;
             ctx.EmitLine("target " + endTarget, endSourceLine);
         }
 
-        private static void MergeShownRows(ref Dictionary<string, bool?> merged, Dictionary<string, bool?> branch)
+        private static void MergeStage(ref PortraitStage merged, PortraitStage branch)
         {
-            if (merged == null)
-            {
-                merged = new Dictionary<string, bool?>(branch, StringComparer.OrdinalIgnoreCase);
-                return;
-            }
-
-            foreach (var id in new List<string>(merged.Keys))
-            {
-                if (!branch.TryGetValue(id, out var row)) merged.Remove(id);
-                else if (merged[id] != row) merged[id] = null;
-            }
+            if (merged == null) merged = branch.Clone();
+            else merged.Merge(branch);
         }
 
         private static bool IsTerminalBranchCommand(string cmd)
@@ -2561,6 +2625,8 @@ namespace Aris.Compiler
             if (action.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
                 action.Equals("autolayout", StringComparison.OrdinalIgnoreCase))
             {
+                if (tokens.Length > 2 && action.Equals("autolayout", StringComparison.OrdinalIgnoreCase))
+                    ctx.Stage.SetLayout(UnwrapBackticks(tokens[2]));
                 return line;
             }
 
@@ -2571,7 +2637,7 @@ namespace Aris.Compiler
                  action.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
                 IsSpriteGroupOperand(ctx, targetArg))
             {
-                ctx.HideGroup(targetArg);
+                ctx.Stage.HideGroup(targetArg);
                 return line;
             }
 
@@ -2595,6 +2661,8 @@ namespace Aris.Compiler
             if (second.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
                 second.Equals("autolayout", StringComparison.OrdinalIgnoreCase))
             {
+                if (tokens.Length > 2 && second.Equals("autolayout", StringComparison.OrdinalIgnoreCase))
+                    ctx.Stage.SetLayout(UnwrapBackticks(tokens[2]));
                 return line;
             }
 
@@ -2605,7 +2673,7 @@ namespace Aris.Compiler
                  second.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
                 IsSpriteGroupOperand(ctx, third))
             {
-                ctx.HideGroup(third);
+                ctx.Stage.HideGroup(third);
                 return line;
             }
 
@@ -2645,18 +2713,22 @@ namespace Aris.Compiler
             {
                 if (!IsSpriteGroupOperand(ctx, id))
                 {
-                    ctx.ShowSprite(id, slot);
+                    ctx.Stage.ShowSprite(id, slot);
                 }
             }
-            else if (IsDisappearingSpriteVerb(verb))
+            else if (verb.Equals("slot", StringComparison.OrdinalIgnoreCase) && slot != null && !IsSpriteGroupOperand(ctx, id))
+            {
+                ctx.Stage.ShowSprite(id, slot, preset: true);
+            }
+            else if (IsDisappearingSpriteVerb(verb, slot))
             {
                 if (IsSpriteGroupOperand(ctx, id))
                 {
-                    ctx.HideGroup(id);
+                    ctx.Stage.HideGroup(id);
                 }
                 else
                 {
-                    ctx.ShownSprBackRow.Remove(id);
+                    ctx.Stage.Hide(id);
                 }
             }
         }
@@ -2789,6 +2861,10 @@ namespace Aris.Compiler
 
             return line;
         }
+
+        public static float BgmDownSeconds(string[] tokens) =>
+            tokens.Length >= 3 && float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+                ? Math.Max(0f, seconds) : 0.5f;
 
         private static string ProcessBgmCommand(PreprocessContext ctx, string line, string[] tokens, int sourceLine)
         {
@@ -2968,7 +3044,7 @@ namespace Aris.Compiler
                 if (!HasL2dBgPresetArg(tokens, 3))
                 {
                     // Runtime hides all standing sprites when entering foreground L2D.
-                    ctx.ShownSprBackRow.Clear();
+                    ctx.Stage.HideGroup("all");
                 }
                 if (tokens.Length >= 3)
                 {
@@ -2982,7 +3058,7 @@ namespace Aris.Compiler
             {
                 if (!HasL2dBgPresetArg(tokens, 2))
                 {
-                    ctx.ShownSprBackRow.Clear();
+                    ctx.Stage.HideGroup("all");
                 }
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitL2d(ctx, action));
                 return "l2d show " + string.Join(" ", tokens, 1, tokens.Length - 1);
