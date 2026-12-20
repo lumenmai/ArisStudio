@@ -44,6 +44,7 @@ namespace ArisStudio.Sound
             public float LastGain;
             public bool DirectEffectiveGain;
             public bool IsFx;
+            public bool IsUiSound;
             public int StartOrder;
         }
 
@@ -665,7 +666,7 @@ namespace ArisStudio.Sound
             seGlobalVolume = SanitizeGain(globalVol);
         }
 
-        public static void PlaySeChannel(string id, AudioClip clip, bool loop, float channelVolume, float pitch)
+        public static void PlaySeChannel(string id, AudioClip clip, bool loop, float channelVolume, float pitch, bool isUiSound = false)
         {
             if (!isRecording || clip == null) return;
             var cached = GetOrDecodeClip(clip);
@@ -697,6 +698,7 @@ namespace ArisStudio.Sound
                 Pitch = SanitizePitch(pitch),
                 LastGain = gain,
                 DirectEffectiveGain = false,
+                IsUiSound = isUiSound,
                 StartOrder = ++nextSeOrder
             });
         }
@@ -879,14 +881,15 @@ namespace ArisStudio.Sound
             }
         }
 
-        public static void StopSe(string id = null)
+        public static void StopSe(string id = null, bool scenarioOnly = false)
         {
             if (!isRecording) return;
             if (id == null)
             {
                 for (var i = SeVoices.Count - 1; i >= 0; i--)
                 {
-                    if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx)
+                    if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsFx &&
+                        (!scenarioOnly || !SeVoices[i].IsUiSound))
                     {
                         SeVoices.RemoveAt(i);
                     }

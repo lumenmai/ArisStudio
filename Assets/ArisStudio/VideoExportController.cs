@@ -38,7 +38,7 @@ namespace ArisStudio
         public string videoCodec = "h264";
         public int audioBitrateKbps = 192;
         public float autoSeconds = 1.5f;
-        public float choiceDelaySeconds = 2.0f;
+        public float choiceDelaySeconds; // Positive values override the per-option wait.
         public int[] choices;
         public int[] choiceLines;
         public int[] choiceOptions;
@@ -266,7 +266,7 @@ namespace ArisStudio
                     : "h264";
                 config.audioBitrateKbps = Mathf.Clamp(config.audioBitrateKbps > 0 ? config.audioBitrateKbps : 192, 64, 320);
                 config.autoSeconds = Mathf.Clamp(config.autoSeconds > 0f ? config.autoSeconds : 1.5f, 0.2f, 15f);
-                config.choiceDelaySeconds = Mathf.Clamp(config.choiceDelaySeconds > 0f ? config.choiceDelaySeconds : 2.0f, 0.2f, 10f);
+                config.choiceDelaySeconds = config.choiceDelaySeconds > 0f ? Mathf.Clamp(config.choiceDelaySeconds, 0.2f, 10f) : 0f;
                 config.tailSeconds = Mathf.Clamp(config.tailSeconds >= 0f ? config.tailSeconds : 4.3f, 0f, 15f);
                 config.maxDurationSeconds = Mathf.Clamp(config.maxDurationSeconds > 0 ? config.maxDurationSeconds : 1800, 30, 7200);
 
@@ -659,18 +659,19 @@ namespace ArisStudio
             }
 
             var elapsedSeconds = (float)(frameCount - choiceReadyFrame) / config.fps;
-            if (elapsedSeconds < config.choiceDelaySeconds)
+            var optionCount = Math.Max(1, mainControl.selectButton.OptionCount);
+            var delay = config.choiceDelaySeconds > 0f ? config.choiceDelaySeconds : optionCount * 2f;
+            if (elapsedSeconds < delay)
             {
-                if (config.showChoiceCountdown && config.choiceDelaySeconds > 0f)
+                if (config.showChoiceCountdown)
                 {
-                    var remainingRatio = Mathf.Clamp01(1f - elapsedSeconds / config.choiceDelaySeconds);
+                    var remainingRatio = Mathf.Clamp01(1f - elapsedSeconds / delay);
                     mainControl.selectButton.ShowExportAutoCountdown(resolvedTimedChoiceOption, remainingRatio, showAutoLabel: true);
                 }
                 return;
             }
 
             mainControl.selectButton.HideExportAutoCountdown();
-            var optionCount = Math.Max(1, mainControl.selectButton.OptionCount);
             var desired = Mathf.Clamp(resolvedTimedChoiceOption, 1, optionCount);
             Debug.Log($"[VideoExportController] Auto-selecting option {desired}/{optionCount} at L{line.SourceLine} " +
                       $"script={line.ScriptVersion} session={line.Session} entry={line.Sequence} frame={frameCount}");

@@ -131,6 +131,9 @@ namespace ArisStudio.Sound
         public float CurrentVolume => logicalVolume;
         public float UserBaselineVolume => userBaselineVolume;
         public float FadeScale => fadeScale;
+        // Official AudioSource volume is clamped before the user/mixer gain.
+        internal float TrackGain { get; private set; } = 1f;
+        internal float ProductionGain => TrackGain * fadeScale;
         public float DuckScale => duckScale;
         public bool HasLoopInterval => hasLoopInterval;
         internal bool HasCustomLoop => customLoop.Valid;
@@ -172,7 +175,7 @@ namespace ArisStudio.Sound
 
         private float ComputeBaseEffectiveVolume()
         {
-            return SoundFactory.ComputeEffectiveBgmGain(logicalVolume * fadeScale);
+            return SoundFactory.ComputeEffectiveBgmGain(logicalVolume * ProductionGain);
         }
 
         private float ComputeRealtimeEffectiveVolume()
@@ -410,7 +413,7 @@ namespace ArisStudio.Sound
                 }
                 else if (tailFadeDuration > 0f)
                 {
-                    tailFadeElapsed += VideoExportController.ScenarioScaledDelta;
+                    tailFadeElapsed += VideoExportController.ScenarioRenderDelta;
                     if (tailFadeElapsed >= tailFadeDuration)
                     {
                         tailSrc.Stop();
@@ -523,9 +526,10 @@ namespace ArisStudio.Sound
 
         public void SetBgm(AudioClip ac, float initialFadeScale = 1f) => SetBgm(ac, initialFadeScale, default);
 
-        internal void SetBgm(AudioClip ac, float initialFadeScale, CustomBgmLoop range)
+        internal void SetBgm(AudioClip ac, float initialFadeScale, CustomBgmLoop range, float trackGain = 1f)
         {
             EnsureSources();
+            TrackGain = Mathf.Clamp01(trackGain);
             StopFade();
             mutedByFade = false;
             isPaused = false;
@@ -595,7 +599,7 @@ namespace ArisStudio.Sound
             fadeCoroutine = null;
         }
 
-        public void PlayClipAtTime(AudioClip clip, float startTime, float volume)
+        public void PlayClipAtTime(AudioClip clip, float startTime, float volume, float trackGain = 1f)
         {
             EnsureSources();
             if (bgm == null || clip == null) return;
@@ -615,6 +619,7 @@ namespace ArisStudio.Sound
             src.loop = true;
             src.time = clampedTime;
 
+            TrackGain = Mathf.Clamp01(trackGain);
             logicalVolume = Mathf.Clamp01(volume);
             var baseGain = ComputeBaseEffectiveVolume();
             ApplyRealtimeVolumesOnly();

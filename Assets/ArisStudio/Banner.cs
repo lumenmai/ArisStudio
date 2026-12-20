@@ -523,7 +523,7 @@ namespace ArisStudio
             }
 
             // Activate full-stage blur (or UI Blur.shader fallback) at 0.000s
-            ActivateBlurVisual(0.18f);
+            ActivateBlurVisual(0f);
 
             var dimSibling = blur != null && blur.transform.parent == transform
                 ? blur.transform.GetSiblingIndex() + 1
@@ -560,10 +560,7 @@ namespace ArisStudio
 
             snapActiveSequenceAction = () =>
             {
-                if (bannerActivatedScreenBlur)
-                {
-                    SetScreenBlur(ResolveScreenFilterEffect(), 1.0f, 0f);
-                }
+                DeactivateBlurVisual(0f);
 
                 ApplyTitleFrame(
                     TitleIntroDuration,
@@ -642,6 +639,7 @@ namespace ArisStudio
                 titleText,
                 titleRubyItems);
 
+            DeactivateBlurVisual(0f);
             snapActiveSequenceAction = null;
             IsIntroFinished = true;
             sequenceCoroutine = null;
@@ -939,13 +937,13 @@ namespace ArisStudio
                 if (!blurActivated && t >= 0.100f)
                 {
                     blurActivated = true;
-                    ActivateBlurVisual(0.08f);
+                    ActivateBlurVisual(0f);
                 }
 
-                if (!blurDeactivated && t >= 0.4667f)
+                if (!blurDeactivated && t >= 28f / 60f)
                 {
                     blurDeactivated = true;
-                    DeactivateBlurVisual(0.10f);
+                    DeactivateBlurVisual(0f);
                 }
 
                 ApplyNextEpisodeFrame(
@@ -1306,10 +1304,7 @@ namespace ArisStudio
             var cg = EnsureCanvasGroup();
             var startAlpha = cg.alpha;
 
-            if (bannerActivatedScreenBlur)
-            {
-                SetScreenBlur(ResolveScreenFilterEffect(), 0f, TitleFadeOutDuration);
-            }
+            DeactivateBlurVisual(0f);
 
             var elapsed = 0f;
             while (elapsed < TitleFadeOutDuration)

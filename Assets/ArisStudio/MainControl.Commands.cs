@@ -960,7 +960,7 @@ namespace ArisStudio
             var duration = 1.0f;
             var posX = 0f;
             var posY = 0f;
-            var sizeX = OfficialScenarioSpace.ReferenceDesignWidth;
+            var sizeX = ScreenEffect.CameraController.ZoomDesignWidth;
 
             var idx = 1;
             if (idx < rawParts.Length)
@@ -999,16 +999,16 @@ namespace ArisStudio
                         }
                         else if (float.TryParse(rTok, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedResetDur))
                         {
-                            resetDur = NormalizeZmcDuration(parsedResetDur, isSemicolonFormat);
+                            resetDur = ScenarioAdvanceRules.NormalizeZmcDuration(parsedResetDur, isSemicolonFormat);
                         }
                     }
                     if (forceInstant || resetDur <= 0f)
                     {
-                        cameraController.ApplyZmc("zmc", true, 0f, 0f, 0f, OfficialScenarioSpace.ReferenceDesignWidth, resetSmooth);
+                        cameraController.ApplyZmc("zmc", true, 0f, 0f, 0f, ScreenEffect.CameraController.ZoomDesignWidth, resetSmooth);
                     }
                     else
                     {
-                        cameraController.ApplyZmc("zmc", false, resetDur, 0f, 0f, OfficialScenarioSpace.ReferenceDesignWidth, resetSmooth);
+                        cameraController.ApplyZmc("zmc", false, resetDur, 0f, 0f, ScreenEffect.CameraController.ZoomDesignWidth, resetSmooth);
                     }
                     return;
                 }
@@ -1054,7 +1054,7 @@ namespace ArisStudio
             }
             if (nums.Count >= 4)
             {
-                duration = NormalizeZmcDuration(nums[3], isSemicolonFormat);
+                duration = ScenarioAdvanceRules.NormalizeZmcDuration(nums[3], isSemicolonFormat);
                 if (duration <= 0f) instant = true;
             }
             else if (instant)
@@ -1069,17 +1069,6 @@ namespace ArisStudio
             }
 
             cameraController.ApplyZmc(anchor, instant, duration, posX, posY, sizeX, smooth);
-        }
-
-        private static float NormalizeZmcDuration(float rawDuration, bool isSemicolonFormat)
-        {
-            if (rawDuration <= 0f) return 0f;
-            // Official semicolon syntax sometimes specifies duration in milliseconds (e.g. 500, 1000).
-            if (isSemicolonFormat && rawDuration > 30f)
-            {
-                return rawDuration / 1000f;
-            }
-            return rawDuration;
         }
 
         private void HandleUserCommand(string trimmed)
@@ -1231,6 +1220,7 @@ namespace ArisStudio
 
             subtitleOverlay?.Clear();
             StopPreviousBeatVoice();
+            soundFactory?.se?.StopScenarioSounds();
             RestoreFrontUiForDialogueBeat();
 
             if (TryFindSkipTargetLine(out var skipTargetLine))

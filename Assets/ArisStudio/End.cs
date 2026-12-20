@@ -22,15 +22,10 @@ namespace ArisStudio
         private const float OfficialFinishTotalDuration = 3.667f; // Official default: 0.667s + 3.000s (1.200s stamp hold)
         private const float ExtendedFinishTotalDuration = 5.80f; // Extended/slow mode: 1.000s + 4.800s (3.000s stamp hold)
 
-        private const float OfficialFinishStampPhaseOffset = 0.667f;
-        private const float ExtendedFinishStampPhaseOffset = 1.000f;
+        private const int OfficialFinishStampPhaseFrame = 40;
+        private const int ExtendedFinishStampPhaseFrame = 60;
         private const float OfficialFinishStampHoldDuration = 1.200f;
         private const float ExtendedFinishStampHoldDuration = 3.000f;
-        private const float StampAfterimageStartOffset = 0.483f;
-        private const float StampAlphaStartOffset = 0.550f;
-        private const float StampScaleStartOffset = 0.633f;
-        private const float StampImpactOffset = 0.817f; // Exact impact/rebound frame when stamp hits 0.9x
-        private const float StampSettleOffset = 0.900f; // Rebound settles to 1.0x
         private const float FinishFadeOutDuration = 0.400f;
         private const float FinishBarsCloseLead = 0.067f;
         private const float FinishBarsCloseMidOffset = 0.250f;
@@ -498,18 +493,19 @@ namespace ArisStudio
 
         private IEnumerator PlayFinishSequence(string finishTitle, bool mute, bool useExtended)
         {
-            var stampPhaseOffset = useExtended ? ExtendedFinishStampPhaseOffset : OfficialFinishStampPhaseOffset;
+            int phaseFrame = useExtended ? ExtendedFinishStampPhaseFrame : OfficialFinishStampPhaseFrame;
+            float StampTime(int frame) => (phaseFrame + frame) / 60f;
             var stampHoldDuration = useExtended ? ExtendedFinishStampHoldDuration : OfficialFinishStampHoldDuration;
             var totalDuration = useExtended ? ExtendedFinishTotalDuration : OfficialFinishTotalDuration;
 
-            var afterimageStart = stampPhaseOffset + StampAfterimageStartOffset;
-            var stampAlphaStart = stampPhaseOffset + StampAlphaStartOffset;
-            var stampScaleStart = stampPhaseOffset + StampScaleStartOffset;
-            var stampImpactTime = stampPhaseOffset + StampImpactOffset;
-            var stampSettleTime = stampPhaseOffset + StampSettleOffset;
+            var afterimageStart = StampTime(29);
+            var stampAlphaStart = StampTime(33);
+            var stampScaleStart = StampTime(38);
+            var stampImpactTime = StampTime(49);
+            var stampSettleTime = StampTime(54);
 
-            var afterimageKey1 = afterimageStart + 0.167f;
-            var afterimageKey2 = afterimageStart + 0.250f;
+            var afterimageKey1 = StampTime(39);
+            var afterimageKey2 = StampTime(44);
             var fadeOutStart = stampSettleTime + stampHoldDuration;
             var fadeOutEnd = fadeOutStart + FinishFadeOutDuration;
             var barsCloseStart = fadeOutStart + FinishBarsCloseLead;
@@ -632,6 +628,10 @@ namespace ArisStudio
             var blurTriggered = false;
             var blurClearedAtBlack = false;
             var stampSfxPlayed = false;
+            // Convert the accumulated clock only after summing frame offsets. Adding
+            // two rounded float times moves the 49/55 events by one frame at 60 Hz.
+            double seconds = 0;
+            int renderedFrames = 0;
             var elapsed = 0f;
             while (elapsed < totalDuration)
             {
@@ -758,17 +758,17 @@ namespace ArisStudio
                     SetGraphicAlpha(stampImage, stampAlpha);
                 }
 
-                // Soft stamp afterimage clone (afterimageStart..stampSettleTime): pre-impact ghost + brief expanding fade on impact
-                if (afterimage != null)
+                // Sprite_Stamp_Effect is inactive from frame 49.
+                if (afterimage != null && (elapsed < afterimageStart || elapsed >= stampImpactTime))
                 {
+                    afterimage.gameObject.SetActive(false);
+                }
+                else if (afterimage != null)
+                {
+                    afterimage.gameObject.SetActive(true);
                     float afterScale;
                     float afterAlpha;
-                    if (elapsed < afterimageStart || elapsed >= stampSettleTime)
-                    {
-                        afterScale = 1.25f;
-                        afterAlpha = 0f;
-                    }
-                    else if (elapsed < afterimageKey1)
+                    if (elapsed < afterimageKey1)
                     {
                         var u = (elapsed - afterimageStart) / (afterimageKey1 - afterimageStart);
                         afterScale = Mathf.Lerp(2.7f, 2.367f, u);
@@ -780,25 +780,19 @@ namespace ArisStudio
                         afterScale = Mathf.Lerp(2.367f, 2.2f, u);
                         afterAlpha = Mathf.Lerp(0.30f, 0.20f, u);
                     }
-                    else if (elapsed < stampImpactTime)
+                    else
                     {
                         var u = (elapsed - afterimageKey2) / (stampImpactTime - afterimageKey2);
                         afterScale = Mathf.Lerp(2.2f, 1.1f, u);
-                        afterAlpha = Mathf.Lerp(0.20f, 0.24f, u);
-                    }
-                    else
-                    {
-                        var u = (elapsed - stampImpactTime) / (stampSettleTime - stampImpactTime);
-                        afterScale = Mathf.Lerp(1.1f, 1.28f, u);
-                        afterAlpha = Mathf.Lerp(0.24f, 0f, u);
+                        afterAlpha = 0.20f;
                     }
 
                     afterimage.transform.localScale = baseStampScale * afterScale;
                     SetGraphicAlpha(afterimage, afterAlpha);
                 }
 
-                // Trigger stamp SFX at exact 0.9x impact/rebound frame (1.484s official default / 1.817s extended)
-                if (!mute && !stampSfxPlayed && elapsed >= stampImpactTime)
+                // PlayAudio is a separate event on the stamp clip.
+                if (!mute && !stampSfxPlayed && elapsed >= StampTime(55))
                 {
                     stampSfxPlayed = true;
                     sf?.PlayOneShotSeFromData(StampSfxFileName, 1f);
@@ -831,7 +825,13 @@ namespace ArisStudio
                 }
 
                 yield return null;
-                elapsed += GetDeltaTime();
+                var delta = GetDeltaTime();
+                if (VideoExportController.HasFrameClock)
+                {
+                    if (delta > 0f) ++renderedFrames;
+                    elapsed = (float)renderedFrames / VideoExportController.ExportFrameRate;
+                }
+                else elapsed = (float)(seconds += delta);
             }
 
             SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);

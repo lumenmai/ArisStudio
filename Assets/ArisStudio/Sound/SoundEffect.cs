@@ -19,6 +19,7 @@ namespace ArisStudio.Sound
             public string activeId;
             public float channelVolume = 1f;
             public bool isPaused;
+            public bool isUiSound;
             public int startOrder;
         }
 
@@ -197,6 +198,7 @@ namespace ArisStudio.Sound
             }
 
             target.activeId = id;
+            target.isUiSound = false;
             target.channelVolume = GetIdVolume(id);
             target.source.clip = ac;
             target.source.loop = loop;
@@ -218,6 +220,7 @@ namespace ArisStudio.Sound
 
             var target = AcquireChannel();
             target.activeId = id;
+            target.isUiSound = true;
             target.channelVolume = Mathf.Clamp01(volume);
             target.source.clip = clip;
             target.source.loop = false;
@@ -226,7 +229,7 @@ namespace ArisStudio.Sound
             target.isPaused = false;
             target.startOrder = ++nextStartOrder;
             target.source.Play();
-            OfflineAudioMixer.PlaySeChannel(id, clip, false, target.channelVolume, target.source.pitch);
+            OfflineAudioMixer.PlaySeChannel(id, clip, false, target.channelVolume, target.source.pitch, isUiSound: true);
 
             lastUsedChannel = target;
         }
@@ -327,7 +330,7 @@ namespace ArisStudio.Sound
             {
                 lastUsedChannel.source.Play();
                 OfflineAudioMixer.PlaySeChannel(lastUsedChannel.activeId, lastUsedChannel.source.clip,
-                    lastUsedChannel.source.loop, lastUsedChannel.channelVolume, lastUsedChannel.source.pitch);
+                    lastUsedChannel.source.loop, lastUsedChannel.channelVolume, lastUsedChannel.source.pitch, lastUsedChannel.isUiSound);
             }
             OfflineAudioMixer.ResumeSe();
         }
@@ -360,6 +363,17 @@ namespace ArisStudio.Sound
                 }
             }
             OfflineAudioMixer.PauseSe(id);
+        }
+
+        internal void StopScenarioSounds()
+        {
+            foreach (var channel in channels)
+            {
+                if (channel.isUiSound || channel.activeId == null) continue;
+                StopChannel(channel);
+                if (lastUsedChannel == channel) lastUsedChannel = null;
+            }
+            OfflineAudioMixer.StopSe(scenarioOnly: true);
         }
 
         public void Stop()

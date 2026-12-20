@@ -190,10 +190,13 @@ namespace ArisStudio
                 if (index < 0 || index >= limit) continue;
                 var row = GetScenarioLine(index);
                 if (!visitedRows.Add(row.Start)) continue;
-                var portraits = sprFactory?.PlanPortraitEntries(textsData, row);
+                int[] order = null;
+                PrepareBackgroundRecord(row);
+                var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
                 var phaseCommands = row.Transition.HasValue ? 1 : 0;
-                for (var i = row.Start + phaseCommands; i < row.End - phaseCommands && i < limit; i++)
+                for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
                 {
+                    var i = order?[cursor - row.Start] ?? cursor;
                     var trimmed = textsData[i].Trim();
                     if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
                     if (trimmed.StartsWith("=", StringComparison.Ordinal))
@@ -563,6 +566,8 @@ namespace ArisStudio
                     break;
                 case "add":
                 case "addd":
+                    if (tokens.Length >= 3) imageFactory?.ImageCommand($"cover addD {string.Join(" ", tokens, 2, tokens.Length - 2)}");
+                    break;
                 case "show":
                 case "showd":
                     if (tokens.Length >= 3)
@@ -798,10 +803,16 @@ namespace ArisStudio
                 case "shakey":
                     break;
 
-                case "show":
-                case "showd":
                 case "ar":
                 case "al":
+                    sprFactory.SprCommand(tokens.Length > argStart
+                        ? $"s {id} {verb} {tokens[argStart]}"
+                        : $"s {id} {verb}", portrait);
+                    sprFactory.SnapPreviewMove(id);
+                    break;
+
+                case "show":
+                case "showd":
                     sprFactory.SprCommand(tokens.Length > argStart
                         ? $"spr showD {id} {tokens[argStart]}"
                         : $"spr showD {id}", portrait);
@@ -824,13 +835,14 @@ namespace ArisStudio
                 case "falldownr":
                 case "falldownleft":
                 case "falldownright":
-                    if (tokens.Length > argStart &&
-                        SprFactory.TryParseFallDownAutoHideArg(tokens[argStart], out var autoHide) && !autoHide)
+                    if (Aris.Compiler.ScriptPreprocessorCore.IsDisappearingSpriteVerb(verb,
+                            tokens.Length > argStart ? tokens[argStart] : null))
+                        sprFactory.SprCommand($"spr hideD {id}");
+                    else
                     {
-                        sprFactory.SprCommand($"s {id} {verb} {tokens[argStart]}");
+                        sprFactory.SprCommand($"s {id} {verb}");
                         sprFactory.SnapActiveTransitionsToEnd();
                     }
-                    else sprFactory.SprCommand($"spr hideD {id}");
                     break;
 
                 case "hide":
@@ -848,7 +860,8 @@ namespace ArisStudio
                 case "movex":
                     if (tokens.Length > argStart)
                     {
-                        sprFactory.SprCommand($"s {id} x {tokens[argStart]}");
+                        sprFactory.SprCommand($"s {id} move {tokens[argStart]}");
+                        sprFactory.SnapPreviewMove(id);
                     }
                     break;
 
@@ -889,7 +902,7 @@ namespace ArisStudio
                 case "filter":
                     sprFactory.SprCommand(tokens.Length > argStart
                         ? $"s {id} {verb} {string.Join(" ", tokens, argStart, tokens.Length - argStart)}"
-                        : $"s {id} {verb}");
+                        : $"s {id} {verb}", portrait);
                     break;
             }
         }

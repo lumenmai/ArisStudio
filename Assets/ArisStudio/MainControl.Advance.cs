@@ -39,6 +39,8 @@ namespace ArisStudio
         private sealed class ActiveScenarioLine
         {
             internal ScenarioLineInfo Info;
+            internal int[] CommandOrder;
+            internal int CommandAt(int index) => CommandOrder?[index - Info.Start] ?? index;
             internal SprFactory.PortraitEntry[] PortraitEntries;
             internal SprFactory.PortraitEntry PortraitAt(int index) => PortraitEntries?[index - Info.Start];
             internal ScenarioLineToken Token;
@@ -122,13 +124,25 @@ namespace ArisStudio
             return bestStart;
         }
 
+        // Only a compiled beat spans several source lines. Standalone author cues
+        // (including a ZMC followed by a wait or dialogue) retain explicit reset semantics.
+        private void PrepareBackgroundRecord(ScenarioLineInfo info)
+        {
+            if (info.SourceStart == info.SourceEnd || cameraController == null) return;
+            for (int i = info.Start; i < info.End; i++)
+            {
+                if (ScenarioAdvanceRules.TryGetDelayedLeaf(textsData[i], out var command) &&
+                    TryExtractZmcAnchor(ScenarioAdvanceRules.Keyword(command), out _)) return;
+            }
+            cameraController.ResetScenarioZoom();
+        }
+
         private void BeginScenarioLine(bool standalonePreview = false)
         {
             var info = GetScenarioLine(runLineNumber);
             var line = new ActiveScenarioLine
             {
                 Info = info,
-                PortraitEntries = sprFactory?.PlanPortraitEntries(textsData, info),
                 Token = new ScenarioLineToken(scheduleSessionVersion, ++scenarioEntrySequence, ScenarioScriptVersion, info.SourceStart),
                 Owner = info.Owner,
                 EnteredAt = ScenarioClock,
@@ -137,6 +151,8 @@ namespace ArisStudio
                 NextCommand = info.Start,
                 StandalonePreview = standalonePreview
             };
+            if (!info.Transition.HasValue) PrepareBackgroundRecord(info);
+            line.PortraitEntries = sprFactory?.PlanPortraitEntries(textsData, info, out line.CommandOrder);
             line.CoverStartedAt = line.EnteredAt;
             if (info.Transition is ScenarioTransitionTiming phases &&
                 (TransitionController.IsBackgroundOverlap(phases.CoverType) || TransitionController.IsBackgroundOverlap(phases.RevealType)))
@@ -160,7 +176,7 @@ namespace ArisStudio
             var executed = 0;
             while (line.NextCommand < limit && activeScenarioLine == line)
             {
-                var command = textsData[line.NextCommand].Trim();
+                var command = textsData[line.CommandAt(line.NextCommand)].Trim();
                 if (waitForSkippedScenarioBgm && soundFactory != null &&
                     ScenarioAdvanceRules.TryGetDelayedLeaf(command, out var leaf) &&
                     soundFactory.IsBgmCommandWaitingForLoad(leaf))
@@ -168,7 +184,7 @@ namespace ArisStudio
                     // Leave the command at the head of the line until the independent audio request finishes.
                     break;
                 }
-                runLineNumber = line.NextCommand++;
+                runLineNumber = line.CommandAt(line.NextCommand++);
                 ExecuteScenarioCommand(command, portrait: line.PortraitAt(runLineNumber));
                 executed++;
             }
@@ -277,12 +293,14 @@ namespace ArisStudio
                         if (soundFactory.IsBgmCommandWaitingForLoad(textsData[i])) return 0;
                 }
 
+                // The outgoing background retains its framing until the covered handover.
+                PrepareBackgroundRecord(line.Info);
                 line.CoveredAt = now;
                 line.CoveredFrame = frame;
                 line.NextCommand++;
                 while (line.NextCommand < revealIndex && activeScenarioLine == line)
                 {
-                    runLineNumber = line.NextCommand++;
+                    runLineNumber = line.CommandAt(line.NextCommand++);
                     var command = runLineNumber == line.OverlapStaticCommand
                         ? $"bg set `{line.OverlapId}` 0" : textsData[runLineNumber].Trim();
                     ExecuteScenarioCommand(command, portrait: line.PortraitAt(runLineNumber));
@@ -448,6 +466,7 @@ namespace ArisStudio
                 StopPreviousBeatVoice();
 
             runLineNumber = line.Owner == ScenarioAdvanceOwner.End ? textsLength : destination;
+            if (runLineNumber >= textsLength && !line.StandalonePreview) soundFactory?.se?.StopScenarioSounds();
             var shouldContinueStandalone =
                 cause == ScenarioAdvanceCause.Input ||
                 cause == ScenarioAdvanceCause.FastForward ||
@@ -525,7 +544,7 @@ namespace ArisStudio
                 case ScenarioAdvanceOwner.Title:
                     if (banner == null || (isBannerClosing && !banner.HasActiveTransition))
                         TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.TitleComplete);
-                    else if (isAuto && banner.IsIntroFinished && !banner.IsAutoClosing && !isBannerClosing)
+                    else if (banner.IsIntroFinished && !banner.IsAutoClosing && !isBannerClosing)
                         CloseScenarioTitle(line.Token, false);
                     break;
                 case ScenarioAdvanceOwner.Video:

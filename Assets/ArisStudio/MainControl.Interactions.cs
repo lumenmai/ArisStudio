@@ -237,14 +237,13 @@ namespace ArisStudio
             GameObject timer = null;
             void Select(QuestionAnswer answer, bool automatic)
             {
-                if ((!automatic && !groupCanvas.interactable) || selected != null ||
+                if (selected != null ||
                     !TryGetActiveScenarioLine(line.Token, out _) || line.PendingCause.HasValue) return;
                 selected = answer;
                 selectedAt = ScenarioClock;
                 timer.SetActive(false);
                 used.Add(answer.Group);
                 answer.SetUsed(false);
-                groupCanvas.interactable = false;
                 Debug.Log($"[QuestionSelection] id={id} selected={answer.Group} auto={automatic} frame={ScenarioFrame} elapsed={selectedAt - openedAt:F6}");
             }
 
@@ -306,11 +305,10 @@ namespace ArisStudio
             timerRect.localScale = Vector3.one * 1.12f;
             timerRect.anchoredPosition = new Vector2(12, -2);
             double wait = available * 2.0;
-            bool AutoActive() => isAuto || VideoExportController.HasFrameClock;
+            bool AutoActive() => (isAuto && autoSelectEnabled) || VideoExportController.HasFrameClock;
             double? timerStart = AutoActive() ? openedAt : (double?)null;
             timer.SetActive(timerStart.HasValue);
             AnimateOpening(0);
-            groupCanvas.interactable = false;
             Debug.Log($"[QuestionSelection] id={id} available={available} first={first.Group} wait={wait} used={string.Join(",", used)} frame={ScenarioFrame}");
             line.TickInteraction = () =>
             {
@@ -327,7 +325,6 @@ namespace ArisStudio
                     return;
                 }
 
-                groupCanvas.interactable = openingTime >= 1f;
                 bool auto = AutoActive();
                 timer.SetActive(auto);
                 if (!auto) { timerStart = null; return; }
