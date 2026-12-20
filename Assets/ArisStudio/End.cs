@@ -857,7 +857,7 @@ namespace ArisStudio
                 var cg = targets[i].Key;
                 if (cg != null)
                 {
-                    cg.interactable = false;
+                    // Disable pointer hits immediately, then defer interactable to after the alpha fade.
                     cg.blocksRaycasts = false;
                 }
             }
@@ -885,6 +885,8 @@ namespace ArisStudio
                 if (targets[i].Key != null)
                 {
                     targets[i].Key.alpha = 0f;
+                    targets[i].Key.interactable = false;
+                    targets[i].Key.blocksRaycasts = false;
                 }
             }
         }
