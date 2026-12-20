@@ -180,11 +180,11 @@ internal sealed class MediaDirectory
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         for (var current = subdir; current != null; current = current.Parent)
         {
-            if (current.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                return true;
             var currentFull = current.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (string.Equals(currentFull, normalizedRoot, StringComparison.OrdinalIgnoreCase))
                 break;
+            if (current.LinkTarget != null)
+                return true;
         }
         return false;
     }

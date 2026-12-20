@@ -81,7 +81,7 @@ namespace ArisStudio
             seconds = 0f;
             return Aris.Compiler.ScriptPreprocessorCore.TrySplitDelayedCommand(command, out _, out var duration, out inner) &&
                    float.TryParse(duration, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) &&
-                   !float.IsNaN(seconds) && !float.IsInfinity(seconds);
+                   !float.IsNaN(seconds) && !float.IsInfinity(seconds) && seconds >= 0f;
         }
 
         public static bool TryGetDelayedLeaf(string command, out string leaf)

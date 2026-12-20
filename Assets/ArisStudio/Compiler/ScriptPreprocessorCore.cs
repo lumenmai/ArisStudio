@@ -119,8 +119,33 @@ namespace Aris.Compiler
             public readonly Dictionary<string, CharProfile> CharProfiles =
                 new Dictionary<string, CharProfile>(StringComparer.OrdinalIgnoreCase);
 
-            public readonly HashSet<string> ShownSprIds =
-                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Keys are definitely visible. A null row means branches agree on visibility
+            // but disagree on the entrance row. Position changes do not rebind the row.
+            public Dictionary<string, bool?> ShownSprBackRow =
+                new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
+
+            public void ShowSprite(string id, string slot = null)
+            {
+                ShownSprBackRow[id] = slot != null && slot.Length == 2 &&
+                    (slot[0] == 'b' || slot[0] == 'B') && slot[1] >= '1' && slot[1] <= '3';
+            }
+
+            public void HideGroup(string group)
+            {
+                if (group.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                    group.Equals("#all", StringComparison.OrdinalIgnoreCase))
+                {
+                    ShownSprBackRow.Clear();
+                    return;
+                }
+
+                var back = group.Equals("back", StringComparison.OrdinalIgnoreCase) ||
+                           group.Equals("all_back", StringComparison.OrdinalIgnoreCase);
+                foreach (var pair in new List<KeyValuePair<string, bool?>>(ShownSprBackRow))
+                {
+                    if (pair.Value == null || pair.Value == back) ShownSprBackRow.Remove(pair.Key);
+                }
+            }
 
             public readonly HashSet<string> KnownTargetNames =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -242,13 +267,16 @@ namespace Aris.Compiler
                 }
                 if (IsEndBeat(line))
                 {
-                    if (blockStack.Count > 0 && blockStack.Peek() == "beat")
+                    if (beatDepth > 0)
                     {
-                        blockStack.Pop();
-                        beatDepth--;
-                    }
-                    else if (beatDepth > 0)
-                    {
+                        while (blockStack.Count > 0 && blockStack.Peek() != "beat")
+                        {
+                            blockStack.Pop();
+                        }
+                        if (blockStack.Count > 0 && blockStack.Peek() == "beat")
+                        {
+                            blockStack.Pop();
+                        }
                         beatDepth--;
                     }
                     continue;
@@ -502,6 +530,7 @@ namespace Aris.Compiler
             var hasMedia = false;
             var hasTransition = false;
             var seconds = 0f;
+            var maxBeatSource = sourceStart;
             Action questionBranches = null;
             var transitionIndex = FindStagedTransition(entries, opener);
             ScenarioTransitionTiming? transition = null;
@@ -543,6 +572,7 @@ namespace Aris.Compiler
                 }
                 if (StartsWithKeyword(line, "wait"))
                 {
+                    if (entry.SourceLine > maxBeatSource) maxBeatSource = entry.SourceLine;
                     if (hasWait)
                         ctx.AddDiagnostic(entry.SourceLine, "Error", "DuplicateBeatWait", "A beat can declare wait only once.");
                     else if (TryReadWait(line, out var parsed))
@@ -669,8 +699,9 @@ namespace Aris.Compiler
             if (questionBranches != null)
             {
                 // Keep outer beat SourceEnd tight to lines actually emitted in [start, end)
-                // so deferred question branch lines remain directly addressable by targetLine.
-                var maxEmittedSource = sourceStart;
+                // plus non-emitting direct beat directives (such as wait) so deferred question
+                // branch lines remain directly addressable by targetLine.
+                var maxEmittedSource = maxBeatSource;
                 for (var emittedIdx = start; emittedIdx < ctx.Result.ExpandedToSourceLine.Count; emittedIdx++)
                 {
                     if (ctx.Result.ExpandedToSourceLine[emittedIdx] > maxEmittedSource)
@@ -1404,7 +1435,7 @@ namespace Aris.Compiler
                 else if (!string.IsNullOrEmpty(mods.Voice))
                 {
                     var voiceId = RegisterImplicitVoice(ctx, mods.Voice);
-                    outLines.Add("voice play " + voiceId);
+                    outLines.Add("voice play " + voiceId + " once");
                 }
 
                 var chorusSafeName = SanitizeBackticks(chorusName);
@@ -1466,14 +1497,14 @@ namespace Aris.Compiler
                 if (!string.IsNullOrEmpty(mods.Pos))
                 {
                     var normalizedSlot = NormalizeSlotName(mods.Pos);
-                    if (ctx.ShownSprIds.Contains(canonicalCharId))
+                    if (ctx.ShownSprBackRow.ContainsKey(canonicalCharId))
                     {
                         outLines.Add("s " + canonicalCharId + " pos " + normalizedSlot);
                     }
                     else
                     {
                         outLines.Add("spr show " + canonicalCharId + " " + normalizedSlot);
-                        ctx.ShownSprIds.Add(canonicalCharId);
+                        ctx.ShowSprite(canonicalCharId, normalizedSlot);
                     }
                 }
 
@@ -1510,7 +1541,7 @@ namespace Aris.Compiler
             else if (!string.IsNullOrEmpty(mods.Voice))
             {
                 var voiceId = RegisterImplicitVoice(ctx, mods.Voice);
-                outLines.Add("voice play " + voiceId);
+                outLines.Add("voice play " + voiceId + " once");
             }
 
             var safeName = SanitizeBackticks(displayName);
@@ -1535,11 +1566,11 @@ namespace Aris.Compiler
             if (trimmed.Equals("al", StringComparison.OrdinalIgnoreCase) ||
                 trimmed.Equals("ar", StringComparison.OrdinalIgnoreCase))
             {
-                ctx.ShownSprIds.Add(canonicalCharId);
+                ctx.ShowSprite(canonicalCharId);
             }
             else if (IsDisappearingSpriteVerb(trimmed))
             {
-                ctx.ShownSprIds.Remove(canonicalCharId);
+                ctx.ShownSprBackRow.Remove(canonicalCharId);
             }
 
             outLines.Add("s " + canonicalCharId + " " + trimmed);
@@ -1781,7 +1812,7 @@ namespace Aris.Compiler
                 var id = ResolveCanonicalSprId(ctx, tokens[1]);
                 var slot = NormalizeSlotName(tokens[2]);
                 outLines.Add("spr show " + id + " " + slot);
-                ctx.ShownSprIds.Add(id);
+                ctx.ShowSprite(id, slot);
                 return;
             }
 
@@ -1796,13 +1827,13 @@ namespace Aris.Compiler
                     var slot = NormalizeSlotName(spec.Substring(atIdx + 1));
                     var id = ResolveCanonicalSprId(ctx, rawId);
                     outLines.Add("spr show " + id + " " + slot);
-                    ctx.ShownSprIds.Add(id);
+                    ctx.ShowSprite(id, slot);
                 }
                 else
                 {
                     var id = ResolveCanonicalSprId(ctx, spec);
                     outLines.Add("spr show " + id);
-                    ctx.ShownSprIds.Add(id);
+                    ctx.ShowSprite(id);
                     withoutSlotCount++;
                 }
             }
@@ -1825,7 +1856,7 @@ namespace Aris.Compiler
             if (tokens.Length == 2 && tokens[1].Equals("all", StringComparison.OrdinalIgnoreCase))
             {
                 outLines.Add("s hide all");
-                ctx.ShownSprIds.Clear();
+                ctx.ShownSprBackRow.Clear();
                 return;
             }
 
@@ -1834,9 +1865,15 @@ namespace Aris.Compiler
                 var token = tokens[i];
                 var at = token.IndexOf('@');
                 if (at > 0) token = token.Substring(0, at);
+                if (IsSpriteGroupOperand(ctx, token))
+                {
+                    outLines.Add("s " + token + " hide");
+                    ctx.HideGroup(token);
+                    continue;
+                }
                 var id = ResolveCanonicalSprId(ctx, token);
                 outLines.Add("s " + id + " hide");
-                ctx.ShownSprIds.Remove(id);
+                ctx.ShownSprBackRow.Remove(id);
             }
         }
 
@@ -2016,8 +2053,8 @@ namespace Aris.Compiler
 
             ctx.EmitLine(btnSb.ToString(), block.OpenSourceLine);
 
-            var entryShown = new HashSet<string>(ctx.ShownSprIds, StringComparer.OrdinalIgnoreCase);
-            HashSet<string> mergedShown = null;
+            var entryShown = ctx.ShownSprBackRow;
+            Dictionary<string, bool?> mergedShown = null;
             var lastEmittedLine = block.OpenSourceLine;
             for (var i = 0; i < block.Options.Count; i++)
             {
@@ -2027,19 +2064,11 @@ namespace Aris.Compiler
 
                 if (!optHasBody[i])
                 {
-                    if (mergedShown == null)
-                    {
-                        mergedShown = new HashSet<string>(entryShown, StringComparer.OrdinalIgnoreCase);
-                    }
-                    else
-                    {
-                        mergedShown.IntersectWith(entryShown);
-                    }
+                    MergeShownRows(ref mergedShown, entryShown);
                     continue;
                 }
 
-                ctx.ShownSprIds.Clear();
-                ctx.ShownSprIds.UnionWith(entryShown);
+                ctx.ShownSprBackRow = new Dictionary<string, bool?>(entryShown, StringComparer.OrdinalIgnoreCase);
 
                 ctx.EmitLine("target " + optTargets[i], optHeaderLine);
                 var startIdx = ctx.Result.ExpandedLines.Count;
@@ -2060,25 +2089,29 @@ namespace Aris.Compiler
                 if (!IsTerminalBranchCommand(lastCmd))
                 {
                     ctx.EmitLine("jump " + endTarget, optEndLine);
-                    if (mergedShown == null)
-                    {
-                        mergedShown = new HashSet<string>(ctx.ShownSprIds, StringComparer.OrdinalIgnoreCase);
-                    }
-                    else
-                    {
-                        mergedShown.IntersectWith(ctx.ShownSprIds);
-                    }
+                    MergeShownRows(ref mergedShown, ctx.ShownSprBackRow);
                 }
             }
 
-            ctx.ShownSprIds.Clear();
-            if (mergedShown != null)
-            {
-                ctx.ShownSprIds.UnionWith(mergedShown);
-            }
+            ctx.ShownSprBackRow = mergedShown ?? new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
 
             var endSourceLine = block.CloseSourceLine > 0 ? block.CloseSourceLine : lastEmittedLine;
             ctx.EmitLine("target " + endTarget, endSourceLine);
+        }
+
+        private static void MergeShownRows(ref Dictionary<string, bool?> merged, Dictionary<string, bool?> branch)
+        {
+            if (merged == null)
+            {
+                merged = new Dictionary<string, bool?>(branch, StringComparer.OrdinalIgnoreCase);
+                return;
+            }
+
+            foreach (var id in new List<string>(merged.Keys))
+            {
+                if (!branch.TryGetValue(id, out var row)) merged.Remove(id);
+                else if (merged[id] != row) merged[id] = null;
+            }
         }
 
         private static bool IsTerminalBranchCommand(string cmd)
@@ -2086,7 +2119,11 @@ namespace Aris.Compiler
             if (string.IsNullOrEmpty(cmd)) return false;
             if (StartsWithKeyword(cmd, "jump") ||
                 StartsWithKeyword(cmd, "loop") ||
-                StartsWithKeyword(cmd, "changetxt")) return true;
+                StartsWithKeyword(cmd, "changetxt"))
+            {
+                var parts = cmd.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                return parts.Length >= 2 && !string.IsNullOrWhiteSpace(parts[1]);
+            }
             if (!StartsWithKeyword(cmd, "end")) return false;
             var rest = cmd.Length > 3 ? cmd.Substring(3).Trim() : string.Empty;
             return !StartsWithKeyword(rest, "clear");
@@ -2262,7 +2299,7 @@ namespace Aris.Compiler
                         var rawHead = parsedTokens[0].Value;
                         var hasCanonical = ctx.KnownSprIds.TryGetValue(rawHead, out var canonicalSprId);
                         var targetId = hasCanonical ? canonicalSprId : rawHead;
-                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId);
+                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId, parsedTokens.Count > 2 ? parsedTokens[2].Value : null);
                         if (hasCanonical && !string.Equals(rawHead, canonicalSprId, StringComparison.Ordinal))
                         {
                             return ReplaceTokenIfChanged(line, tokens, 0, canonicalSprId);
@@ -2532,15 +2569,9 @@ namespace Aris.Compiler
             var targetArg = UnwrapBackticks(tokens[2]);
             if ((action.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
                  action.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
-                targetArg.Equals("all", StringComparison.OrdinalIgnoreCase))
+                IsSpriteGroupOperand(ctx, targetArg))
             {
-                if (ctx.KnownSprIds.TryGetValue(targetArg, out var allCanonicalId))
-                {
-                    ctx.ShownSprIds.Remove(allCanonicalId);
-                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(allCanonicalId));
-                }
-
-                ctx.ShownSprIds.Clear();
+                ctx.HideGroup(targetArg);
                 return line;
             }
 
@@ -2548,7 +2579,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(targetArg, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : targetArg;
-                TrackSpriteVisibility(ctx, action, targetId);
+                TrackSpriteVisibility(ctx, action, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
@@ -2572,15 +2603,9 @@ namespace Aris.Compiler
             var third = UnwrapBackticks(tokens[2]);
             if ((second.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
                  second.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
-                third.Equals("all", StringComparison.OrdinalIgnoreCase))
+                IsSpriteGroupOperand(ctx, third))
             {
-                if (ctx.KnownSprIds.TryGetValue(third, out var allCanonicalId))
-                {
-                    ctx.ShownSprIds.Remove(allCanonicalId);
-                    return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(allCanonicalId));
-                }
-
-                ctx.ShownSprIds.Clear();
+                ctx.HideGroup(third);
                 return line;
             }
 
@@ -2588,7 +2613,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(second, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : second;
-                TrackSpriteVisibility(ctx, third, targetId);
+                TrackSpriteVisibility(ctx, third, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 1, FormatPreloadPathArg(canonicalId));
@@ -2598,7 +2623,18 @@ namespace Aris.Compiler
             return line;
         }
 
-        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id)
+        private static bool IsSpriteGroupOperand(PreprocessContext ctx, string id)
+        {
+            if (string.IsNullOrEmpty(id) || ctx.KnownSprIds.ContainsKey(id)) return false;
+            return id.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                   id.Equals("#all", StringComparison.OrdinalIgnoreCase) ||
+                   id.Equals("front", StringComparison.OrdinalIgnoreCase) ||
+                   id.Equals("all_front", StringComparison.OrdinalIgnoreCase) ||
+                   id.Equals("back", StringComparison.OrdinalIgnoreCase) ||
+                   id.Equals("all_back", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id, string slot)
         {
             if (string.IsNullOrEmpty(verb) || string.IsNullOrEmpty(id)) return;
 
@@ -2607,17 +2643,20 @@ namespace Aris.Compiler
                 verb.Equals("al", StringComparison.OrdinalIgnoreCase) ||
                 verb.Equals("ar", StringComparison.OrdinalIgnoreCase))
             {
-                ctx.ShownSprIds.Add(id);
+                if (!IsSpriteGroupOperand(ctx, id))
+                {
+                    ctx.ShowSprite(id, slot);
+                }
             }
             else if (IsDisappearingSpriteVerb(verb))
             {
-                if (id.Equals("all", StringComparison.OrdinalIgnoreCase) && !ctx.KnownSprIds.ContainsKey("all"))
+                if (IsSpriteGroupOperand(ctx, id))
                 {
-                    ctx.ShownSprIds.Clear();
+                    ctx.HideGroup(id);
                 }
                 else
                 {
-                    ctx.ShownSprIds.Remove(id);
+                    ctx.ShownSprBackRow.Remove(id);
                 }
             }
         }
@@ -2929,7 +2968,7 @@ namespace Aris.Compiler
                 if (!HasL2dBgPresetArg(tokens, 3))
                 {
                     // Runtime hides all standing sprites when entering foreground L2D.
-                    ctx.ShownSprIds.Clear();
+                    ctx.ShownSprBackRow.Clear();
                 }
                 if (tokens.Length >= 3)
                 {
@@ -2943,7 +2982,7 @@ namespace Aris.Compiler
             {
                 if (!HasL2dBgPresetArg(tokens, 2))
                 {
-                    ctx.ShownSprIds.Clear();
+                    ctx.ShownSprBackRow.Clear();
                 }
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitL2d(ctx, action));
                 return "l2d show " + string.Join(" ", tokens, 1, tokens.Length - 1);

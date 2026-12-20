@@ -231,12 +231,14 @@ namespace Aris.Compiler
                 var normalized = LookupKey(name);
                 if (normalized == null) return null;
                 var relative = AssetPaths.Relative(normalized, "L2D");
+                var allowNested = relative.IndexOf('/') < 0;
                 if (kind == AssetKind.SpineBackground && !relative.StartsWith("SpineBG/", StringComparison.OrdinalIgnoreCase))
                 {
-                    var scenario = FindSkeleton(folder, "SpineBG/" + relative, extra);
+                    var scenario = FindSkeleton(folder, "SpineBG/" + relative, extra, allowNested);
                     if (scenario != null) return scenario;
                 }
-                return FindSkeleton(folder, relative, extra) ?? FindSkeleton(AssetFolder.Spr, AssetPaths.Relative(normalized, "Spr"), extra);
+                return FindSkeleton(folder, relative, extra, allowNested)
+                    ?? FindSkeleton(AssetFolder.Spr, AssetPaths.Relative(normalized, "Spr"), extra, AssetPaths.Relative(normalized, "Spr").IndexOf('/') < 0);
             }
             var match = FindFile(folder, AssetPaths.Key(folder, name, extra), extensions);
             if (match == null && kind == AssetKind.Ambience)
@@ -245,13 +247,14 @@ namespace Aris.Compiler
             return match;
         }
 
-        private string FindSkeleton(AssetFolder folder, string name, bool extra)
+        private string FindSkeleton(AssetFolder folder, string name, bool extra, bool allowNested)
         {
             var key = AssetPaths.Key(folder, name, extra);
             if (key.EndsWith(".atlas", StringComparison.OrdinalIgnoreCase)) key = key.Substring(0, key.Length - 6);
             if (!key.EndsWith(".skel", StringComparison.OrdinalIgnoreCase)) key += ".skel";
             var index = folders[folder].Value;
             if (index.ContainsKey(key)) return key;
+            if (!allowNested) return null;
             var nested = key.Substring(0, key.Length - 5) + "/" + key.Substring(key.LastIndexOf('/') + 1);
             return index.ContainsKey(nested) ? nested : null;
         }

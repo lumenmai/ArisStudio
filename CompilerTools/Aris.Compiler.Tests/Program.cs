@@ -29,7 +29,7 @@ internal static class Test
             InteractionTests.Run(standalone);
 
             var golden = Environment.GetEnvironmentVariable("ARIS_GOLDEN_DIR");
-            string? runtime = null, native = null;
+            string? runtime = null, native = null, indexDir = null;
             bool indexOnly = false;
             for (int i = 0; i < args.Length; i++)
             {
@@ -37,10 +37,15 @@ internal static class Test
                 {
                     case "--runtime" when i + 1 < args.Length: runtime = args[++i]; break;
                     case "--native" when i + 1 < args.Length: native = args[++i]; break;
-                    case "--asset-index": indexOnly = true; break;
-                    default: throw new ArgumentException("Usage: Aris.Compiler.Tests [--runtime <dir>] [--asset-index] [--native <aris-compiler.exe>] | --tables <transition.json> <bgm.json>");
+                    case "--asset-index":
+                        indexOnly = true;
+                        if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                            indexDir = Path.GetFullPath(args[++i]);
+                        break;
+                    default: throw new ArgumentException("Usage: Aris.Compiler.Tests [--runtime <dir>] [--asset-index [dir]] [--native <aris-compiler.exe>] | --tables <transition.json> <bgm.json>");
                 }
             }
+            if (indexDir != null) runtime ??= Directory.GetParent(indexDir)?.FullName;
             if (string.IsNullOrWhiteSpace(golden))
                 Console.WriteLine("Skipping golden snapshots. Set ARIS_GOLDEN_DIR to the directory containing manifest.json to enable them.");
             else runtime ??= golden;
@@ -55,7 +60,7 @@ internal static class Test
             var transition = Path.Combine(data, "Tables", "scenario_transition_table.json");
             var bgm = Path.Combine(data, "Tables", "bgm_official_table.json");
             TableTests.Reference(transition, bgm);
-            var config = new Configuration(indexOnly ? null : data, indexOnly ? Path.Combine(runtime, "AssetIndex") : null,
+            var config = new Configuration(indexOnly ? null : data, indexOnly ? indexDir ?? Path.Combine(runtime, "AssetIndex") : null,
                 transition, bgm);
             var generation = Generation.Load(config);
             CatalogTests.Run(runtime, generation);

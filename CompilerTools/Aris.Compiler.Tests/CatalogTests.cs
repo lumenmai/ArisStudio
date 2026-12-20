@@ -80,6 +80,9 @@ internal static class CatalogTests
             Add("Data/Image/Background/city.jpg");
             Add("Data/Image/Background/old.png");
             Add("Data/L2D/SpineBG/data_scene.skel");
+            Add("Data/L2D/sub/home/home.skel");
+            Add("Data/L2D/SpineBG/sub/scene/scene.skel");
+            Add("Data/L2D/SpineBG/plain/plain.skel");
             var host = config with { DataRoot = Path.Combine(temp.FullName, "Data"), AssetIndexDir = null };
             var original = Generation.Load(host);
             foreach (var path in new[] { "Spr/oc/02.png", "Spr/oc/01.png", "Spr/rig/other.skel", "Spr/rig/other.atlas",
@@ -106,6 +109,13 @@ internal static class CatalogTests
             Check(AssetKind.L2d, "home", "Extra/L2D/home/home.skel");
             Check(AssetKind.SpineBackground, "scene", "Extra/L2D/SpineBG/scene.skel");
             Check(AssetKind.SpineBackground, @"SpineBG\data_scene", "SpineBG/data_scene.skel");
+            Check(AssetKind.SpineBackground, "plain", "SpineBG/plain/plain.skel");
+            foreach (var (kind, key) in new[] { (AssetKind.L2d, "sub/home"), (AssetKind.SpineBackground, "sub/scene"),
+                         (AssetKind.SpineBackground, "SpineBG/sub/scene") })
+            {
+                g.Resolver.ResolveFile(kind, key, out var found);
+                Test.Require(!found, $"unexpected nested skeleton fallback for {key}");
+            }
             Check(AssetKind.Video, "clip", "Extra/Video/clip.mp4");
             Check(AssetKind.Sprite, "oc/02.png", "Extra/Spr/oc/02.png");
             Check(AssetKind.Sprite, "rig", "Extra/Spr/rig/other");

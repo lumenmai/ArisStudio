@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Aris.Compiler.Cli;
 
@@ -21,11 +22,66 @@ internal static class TableTests
         Console.WriteLine($"Reference tables passed (76/427). Profile {g.Ids.ProfileId}, snapshot {g.Ids.SnapshotId}");
     }
 
+    private static void CheckJunctions(string temp)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        static void Junction(string link, string target)
+        {
+            var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+            start.Environment["ARIS_TEST_LINK"] = link;
+            start.Environment["ARIS_TEST_TARGET"] = target;
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-NonInteractive");
+            start.ArgumentList.Add("-Command");
+            start.ArgumentList.Add("New-Item -ItemType Junction -Path $env:ARIS_TEST_LINK -Target $env:ARIS_TEST_TARGET -ErrorAction Stop | Out-Null");
+            using var process = Process.Start(start)!;
+            process.WaitForExit();
+            Test.Equal(0, process.ExitCode, "create fixture junction");
+            Test.Require(new DirectoryInfo(link).LinkTarget != null, "expected a real junction");
+        }
+
+        var host = Directory.CreateDirectory(Path.Combine(temp, "physical")).FullName;
+        var tables = Directory.CreateDirectory(Path.Combine(host, "Data", "Tables")).FullName;
+        File.WriteAllText(Path.Combine(tables, Music), JsonSerializer.Serialize(new BgmTable(1, [Song])));
+        File.WriteAllText(Path.Combine(tables, Transitions), JsonSerializer.Serialize(new TransitionTable([Fade])));
+        var alias = Path.Combine(temp, "alias");
+        var extra = Directory.CreateDirectory(Path.Combine(host, "Extra")).FullName;
+        var inner = Path.Combine(extra, "Tables");
+        try
+        {
+            Junction(alias, host);
+            var config = Configuration.Default with { DataRoot = Path.Combine(alias, "Data") };
+            var generation = Generation.Load(config);
+            Test.Equal(Song.Id, generation.Catalog.Rows.Single().Id, "BGM below a host junction");
+            Test.Equal(Fade.Name, generation.Capabilities.Rows.Single().Name, "transition below a host junction");
+            var reader = new ConfigurationReader();
+            reader.Read(Path.Combine(alias, "Data", "Tables", Music), HostJson.Default.BgmTable);
+            reader.Verify();
+
+            Junction(inner, tables);
+            try
+            {
+                Generation.Load(config);
+                throw new Exception("Accepted a junction inside Extra.");
+            }
+            catch (UnauthorizedAccessException ex) when (ex.Message.Contains("junction")) { }
+        }
+        finally
+        {
+            // Unlink the junctions before the fixture's recursive cleanup.
+            if (new DirectoryInfo(inner).LinkTarget != null) Directory.Delete(inner);
+            if (new DirectoryInfo(alias).LinkTarget != null) Directory.Delete(alias);
+        }
+        Console.WriteLine("Host junction reads and nested junction rejection passed.");
+    }
+
     public static void Run()
     {
         var temp = Directory.CreateTempSubdirectory("aris-tables-");
         try
         {
+            CheckJunctions(temp.FullName);
             string Dir(string path) => Directory.CreateDirectory(Path.Combine(temp.FullName, path)).FullName;
             var config = Configuration.Default with { ExecutableDirectory = Dir("bin"), DataRoot = Dir("Data") };
             var data = Dir("Data/Tables");

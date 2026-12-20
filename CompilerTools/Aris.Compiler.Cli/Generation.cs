@@ -37,18 +37,32 @@ internal sealed record Configuration(string? DataRoot, string? AssetIndexDir, st
             yield return (Path.Combine(ExecutableDirectory, "Extra"), Path.Combine(ExecutableDirectory, "Data"));
     }
 
-    internal (string? Transition, string? Bgm) ResolveTables(string? scriptPath)
+    internal ((string? Path, string? LogicalRoot) Transition, (string? Path, string? LogicalRoot) Bgm) ResolveTablesWithRoots(string? scriptPath)
     {
         var roots = TableRoots(scriptPath).ToArray();
-        var directories = roots.Select(r => Path.Combine(r.Extra, "Tables"))
-            .Concat(roots.Select(r => Path.Combine(r.Data, "Tables"))).Append(ExecutableDirectory);
-        string? Find(string? path, string name)
+        var directories = roots
+            .Select(r => (Dir: Path.Combine(r.Extra, "Tables"), Root: r.Extra))
+            .Concat(roots.Select(r => (Dir: Path.Combine(r.Data, "Tables"), Root: r.Data)))
+            .Append((Dir: ExecutableDirectory, Root: ExecutableDirectory))
+            .ToArray();
+        (string? Path, string? LogicalRoot) Find(string? path, string name)
         {
             if (!string.IsNullOrWhiteSpace(path))
-                return File.Exists(path) ? path : throw new FileNotFoundException($"Table file not found: '{path}'.", path);
-            return directories.Select(dir => Path.Combine(dir, name)).FirstOrDefault(File.Exists);
+                return File.Exists(path) ? (path, null) : throw new FileNotFoundException($"Table file not found: '{path}'.", path);
+            foreach (var entry in directories)
+            {
+                var candidate = Path.Combine(entry.Dir, name);
+                if (File.Exists(candidate)) return (candidate, entry.Root);
+            }
+            return (null, null);
         }
         return (Find(TransitionTablePath, "scenario_transition_table.json"), Find(BgmTablePath, "bgm_official_table.json"));
+    }
+
+    internal (string? Transition, string? Bgm) ResolveTables(string? scriptPath)
+    {
+        var resolved = ResolveTablesWithRoots(scriptPath);
+        return (resolved.Transition.Path, resolved.Bgm.Path);
     }
 }
 
@@ -58,7 +72,7 @@ internal sealed class ConfigurationReader
 {
     private const long MaxConfigBytes = 64L * 1024 * 1024;
     private readonly Dictionary<string, byte[]> hashes = new();
-    public T Read<T>(string path, JsonTypeInfo<T> type) where T : class
+    public T Read<T>(string path, JsonTypeInfo<T> type, string? logicalRoot = null) where T : class
     {
         try
         {
@@ -66,7 +80,7 @@ internal sealed class ConfigurationReader
             var info = new FileInfo(full);
             if (!info.Exists)
                 throw new FileNotFoundException($"File not found: '{full}'.", full);
-            Artifacts.EnsureNoReparsePointInPath(full, requireExistingLeaf: true);
+            Artifacts.EnsureNoReparsePointInPath(full, requireExistingLeaf: true, logicalRoot: logicalRoot);
             if (info.Length > MaxConfigBytes)
                 throw new InvalidDataException($"Configuration file exceeds maximum size ({MaxConfigBytes} bytes): '{full}'.");
             var bytes = File.ReadAllBytes(full);
@@ -105,9 +119,9 @@ internal sealed class Generation(Configuration configuration, CliEngineCapabilit
     public static Generation Load(Configuration configuration, string? scriptPath = null)
     {
         var reader = new ConfigurationReader();
-        var paths = configuration.ResolveTables(scriptPath);
-        var caps = new CliEngineCapabilities(paths.Transition == null ? null : reader.Read(paths.Transition, HostJson.Default.TransitionTable));
-        var music = paths.Bgm == null ? null : reader.Read(paths.Bgm, HostJson.Default.BgmTable);
+        var paths = configuration.ResolveTablesWithRoots(scriptPath);
+        var caps = new CliEngineCapabilities(paths.Transition.Path == null ? null : reader.Read(paths.Transition.Path, HostJson.Default.TransitionTable, paths.Transition.LogicalRoot));
+        var music = paths.Bgm.Path == null ? null : reader.Read(paths.Bgm.Path, HostJson.Default.BgmTable, paths.Bgm.LogicalRoot);
         var files = new MediaDirectory();
         var disk = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         foreach (var (folder, names) in disk)
@@ -119,7 +133,7 @@ internal sealed class Generation(Configuration configuration, CliEngineCapabilit
         var verify = MediaDirectory.Scan(configuration.DataRoot, configuration.AssetIndexDir);
         if (disk.Any(entry => !entry.Value.SequenceEqual(verify[entry.Key], StringComparer.Ordinal)))
             throw new InvalidDataException("Media directory changed during load.");
-        if (paths != configuration.ResolveTables(scriptPath))
+        if (paths != configuration.ResolveTablesWithRoots(scriptPath))
             throw new InvalidDataException("Official table paths changed during load.");
         reader.Verify();
         return new(configuration, caps, catalog, warnings);

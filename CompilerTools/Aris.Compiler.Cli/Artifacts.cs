@@ -28,25 +28,43 @@ internal static class Artifacts
 {
     private const long MaxArtifactReadBytes = 128L * 1024 * 1024;
 
-    internal static void EnsureNoReparsePointInPath(string fullPath, bool requireExistingLeaf)
+    private static bool IsSymlinkOrMountPoint(FileSystemInfo info)
     {
-        if (File.Exists(fullPath) && File.GetAttributes(fullPath).HasFlag(FileAttributes.ReparsePoint))
+        if (!info.Exists) return false;
+        // LinkTarget is non-null for symlinks and Windows NTFS junctions/mount points,
+        // while staying null for OneDrive Files On-Demand and WOF-compressed reparse points.
+        return info.LinkTarget != null;
+    }
+
+    internal static void EnsureNoReparsePointInPath(string fullPath, bool requireExistingLeaf, string? logicalRoot = null)
+    {
+        var fileLeaf = new FileInfo(fullPath);
+        if (fileLeaf.Exists && IsSymlinkOrMountPoint(fileLeaf))
             throw new UnauthorizedAccessException($"Refusing to access symlink/reparse point '{fullPath}'.");
-        if (requireExistingLeaf && Directory.Exists(fullPath) &&
-            new DirectoryInfo(fullPath).Attributes.HasFlag(FileAttributes.ReparsePoint))
+        var dirLeaf = new DirectoryInfo(fullPath);
+        if (requireExistingLeaf && dirLeaf.Exists && IsSymlinkOrMountPoint(dirLeaf))
             throw new UnauthorizedAccessException($"Refusing to access symlink/reparse point '{fullPath}'.");
 
-        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrWhiteSpace(logicalRoot))
+            return;
+
+        var normalizedRoot = Path.GetFullPath(logicalRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullNormalized = Path.GetFullPath(fullPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!fullNormalized.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, comparison))
+            return;
+
+        // Only reject symlinks/junctions inside logicalRoot so outer host junctions/mounts remain supported.
         for (var dir = new DirectoryInfo(Path.GetDirectoryName(fullPath) ?? string.Empty);
              dir != null;
              dir = dir.Parent)
         {
-            if (!string.IsNullOrEmpty(root) &&
-                string.Equals(dir.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    StringComparison.OrdinalIgnoreCase))
+            var dirNormalized = dir.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(dirNormalized, normalizedRoot, comparison))
                 break;
-            if (dir.Exists && dir.LinkTarget != null)
+            if (dir.Exists && IsSymlinkOrMountPoint(dir))
                 throw new UnauthorizedAccessException($"Refusing to traverse symlink/junction directory '{dir.FullName}'.");
         }
     }
@@ -191,7 +209,7 @@ internal static class Artifacts
         var paths = new[] { args[1], output, map }.Where(s => s != null).Select(s => Path.GetFullPath(s!)).ToArray();
         if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
             throw new ArgumentException("Source, artifact and map paths must be distinct.");
-        var bytes = File.ReadAllBytes(args[1]);
+        var bytes = ReadBoundedArtifactBytes(args[1]);
         if (export)
         {
             var table = AsstStringTableCodec.Export(AsbBinaryCodec.Read(bytes), lang ?? "und");

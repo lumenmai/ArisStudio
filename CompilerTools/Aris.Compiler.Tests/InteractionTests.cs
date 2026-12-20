@@ -23,6 +23,98 @@ internal static class InteractionTests
         Test.Require(hide.ExpandedLines.Contains("s aris hide"), "hide strips the slot inside a beat");
         Test.Require(hide.ExpandedLines.Contains("spr show aris f2"), "hidden sprite re-enters on positioned dialogue");
 
+        foreach (var hideGroup in new[] { "s hideD #all", "s front hideD", "s back hide" })
+        {
+            var slot = hideGroup == "s back hide" ? "b2" : "f2";
+            var group = Compile($"load spr a hero\nload end\ns a show {slot}\n{hideGroup}\na(pos=f3): \"Back\"");
+            Test.Require(group.ExpandedLines.Contains("spr show a f3") && !group.ExpandedLines.Contains("s a pos f3"),
+                $"{hideGroup} must permit re-entry: {string.Join(" | ", group.ExpandedLines)}");
+        }
+
+        const string pair = "load spr a hero\nload spr b friend\nload end\n";
+        foreach (var (show, hideRow, hidesBack) in new[]
+        {
+            ("s a show f2\ns b show b2", "s front hideD", false),
+            ("s a show f2\ns b show b2", "s back hideD", true),
+            ("show a@f2 b@B2", "hide all_front", false),
+            ("spr show a -2\nspr showD b b1", "spr hide all_back", true),
+            ("show a\nb al b3", "s hideD FRONT", false),
+            ("a(pos=f2): \"A\"\nb(pos=b2): \"B\"\nb(pos=f4): \"Move\"", "hide front", false),
+            ("s b show b2\nchoice:\n- \"A\"\n  s a show f1\n- \"B\"\n  s a show f2\nend choice", "s front hide", false),
+            ("s a show f2\ns b show b2\nquestion \"Q\":\n- \"A\":\n  s b pos f1\nend question", "s back hide", true)
+        })
+        {
+            var rows = Compile($"{pair}{show}\n{hideRow}\nb(pos=f3): \"B\"\na(pos=f1): \"A\"");
+            var stay = hidesBack ? "a" : "b";
+            var slot = hidesBack ? "f1" : "f3";
+            Test.Require(rows.Diagnostics.Count == 0 && rows.ExpandedLines.Contains($"s {stay} pos {slot}") &&
+                !rows.ExpandedLines.Contains($"spr show {stay} {slot}") &&
+                rows.ExpandedLines.Contains(hidesBack ? "spr show b f3" : "spr show a f1"),
+                $"{show} / {hideRow}: {string.Join(" | ", rows.ExpandedLines)} {string.Join(" | ", rows.Diagnostics)}");
+        }
+
+        var splitRows = Compile(pair + """
+            choice:
+            - "A"
+              s b show b2
+            - "B"
+              s b show f2
+            end choice
+            b(pos=f4): "Visible in both"
+            hide back
+            b(pos=f3): "No longer certain"
+            """);
+        Test.Require(splitRows.ExpandedLines.Contains("s b pos f4") && splitRows.ExpandedLines.Contains("spr show b f3"),
+            "retain visibility across different entrance rows only until a selective hide");
+
+        var speech = Compile("""
+            load spr a hero
+            load spr b friend
+            load voice line line.ogg
+            load end
+            voice loop
+            a(voice=line): "First"
+            narrator(voice=line): "Next"
+            a+b(voice=line): "Together"
+            """);
+        Test.Require(speech.ExpandedLines.Where(cmd => cmd.StartsWith("voice play ")).SequenceEqual(
+            Enumerable.Repeat("voice play line once", 3)), "dialogue, narration and chorus override voice loop");
+        Test.Require(Compile("at -1 bg hide").DiagnosticDetails.Any(d =>
+            d.Code == "InvalidDelay" && d.Severity == "Error" && d.SourceLine == 1), "negative at delay");
+        var recovered = Compile("""
+            beat:
+              question "Q":
+                - "A"
+            end beat
+            load spr late hero
+            late(pos=f1): "Here"
+            jump done
+            target done
+            """);
+        Test.Require(recovered.DiagnosticDetails.Any(d => d.Code == "UnclosedQuestion") &&
+            !recovered.DiagnosticDetails.Any(d => d.Code is "UnknownCharacter" or "MissingTarget") &&
+            recovered.ExpandedLines.Contains("spr show late f1"), "recover declarations after an unterminated beat question");
+
+        var waited = Compile("""
+            beat:
+              question "Q":
+                - "A":
+                  "Answer"
+              end question
+              wait 1
+            end beat
+            """);
+        Test.Equal(0, waited.Diagnostics.Count, "question and wait");
+        Test.Equal(6, waited.ScenarioLines[0].SourceEnd, "direct wait belongs to the question beat");
+        foreach (var verb in new[] { "loop", "changetxt" })
+        {
+            var branch = Compile($"choice:\n- \"A\"\n  {verb}\n- \"B\"\n  \"Other\"\nend choice");
+            int pos = branch.ExpandedLines.IndexOf(verb);
+            Test.Require(pos >= 0 && pos + 1 < branch.ExpandedLines.Count &&
+                branch.ExpandedLines[pos + 1].StartsWith("jump __choice_"), $"bare {verb} must still join");
+        }
+        Console.WriteLine("Group hide, voice once, negative delay, beat recovery, wait range and choice joins passed.");
+
         const string source = """
             beat:
               text lang ja

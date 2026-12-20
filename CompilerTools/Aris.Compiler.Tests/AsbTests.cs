@@ -38,6 +38,23 @@ internal static class AsbTests
 
     internal static void Edges(Generation g)
     {
+        var temp = Directory.CreateTempSubdirectory("aris-export-str-");
+        try
+        {
+            var source = Path.Combine(temp.FullName, "oversize.asb");
+            var output = Path.Combine(temp.FullName, "strings.str");
+            using (var file = File.Create(source)) file.SetLength(128L * 1024 * 1024 + 1);
+            try
+            {
+                Artifacts.Run(["export-str", source, "-o", output]);
+                throw new Exception("export-str accepted an oversized ASB.");
+            }
+            catch (InvalidDataException ex) when (ex.Message.Contains("Artifact file exceeds maximum size")) { }
+            Test.Require(!File.Exists(output), "oversized ASB must fail before export");
+            Console.WriteLine("Bounded export-str input passed.");
+        }
+        finally { temp.Delete(true); }
+
         ulong Id(string s) => AsbText.Id(AsbText.Canonical(s));
         foreach (var s in new[] { "<b>A</b>", "[ruby=えー]A[/ruby]" })
             Test.Equal(0x559AEAD08264D579UL, Id(s), "gold vector A");

@@ -156,14 +156,13 @@ namespace Aris.Compiler
             int endSource = entries[index].SourceLine;
             return () =>
             {
-                var entryShown = new HashSet<string>(ctx.ShownSprIds, StringComparer.OrdinalIgnoreCase);
+                var entryShown = ctx.ShownSprBackRow;
                 // Revisit fallthrough bypasses inline branches via `jump endTarget`, preserving entryShown.
-                var mergedShown = new HashSet<string>(entryShown, StringComparer.OrdinalIgnoreCase);
+                var mergedShown = new Dictionary<string, bool?>(entryShown, StringComparer.OrdinalIgnoreCase);
                 ctx.EmitLine("jump " + endTarget, opener.SourceLine);
                 foreach (var branch in branches)
                 {
-                    ctx.ShownSprIds.Clear();
-                    ctx.ShownSprIds.UnionWith(entryShown);
+                    ctx.ShownSprBackRow = new Dictionary<string, bool?>(entryShown, StringComparer.OrdinalIgnoreCase);
                     ctx.EmitLine("target " + branch.Target, branch.Source);
                     int start = ctx.Result.ExpandedLines.Count;
                     ProcessLineSequence(ctx, branch.Body, nestingDepth + 1);
@@ -171,11 +170,10 @@ namespace Aris.Compiler
                     if (!IsTerminalBranchCommand(last))
                     {
                         ctx.EmitLine("jump " + endTarget, branch.Body[branch.Body.Count - 1].SourceLine);
-                        mergedShown.IntersectWith(ctx.ShownSprIds);
+                        MergeShownRows(ref mergedShown, ctx.ShownSprBackRow);
                     }
                 }
-                ctx.ShownSprIds.Clear();
-                ctx.ShownSprIds.UnionWith(mergedShown);
+                ctx.ShownSprBackRow = mergedShown;
                 ctx.EmitLine("target " + endTarget, endSource);
             };
         }
