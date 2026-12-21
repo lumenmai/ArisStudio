@@ -16,7 +16,7 @@ namespace ArisStudio.Spr
         private float moveXStart, moveXDuration, moveXElapsed;
         private float moveSlotYStart, moveSlotY;
         private float? moveYSpeed;
-        private float moveYStart, moveYElapsed;
+        private float moveYStart, moveYElapsed, moveYDuration;
         private bool xMoving, yMoving;
 
         //Shake
@@ -294,9 +294,9 @@ namespace ArisStudio.Spr
                 if (!moveYSpeed.HasValue)
                 {
                     moveYElapsed += delta;
-                    yMoving = moveYElapsed < OfficialSlideDuration;
+                    yMoving = moveYElapsed < moveYDuration;
                     logicalBaseY = yMoving
-                        ? Mathf.LerpUnclamped(moveYStart, moveY, OfficialScenarioSpace.EaseOutQuad(moveYElapsed / OfficialSlideDuration))
+                        ? Mathf.LerpUnclamped(moveYStart, moveY, OfficialScenarioSpace.EaseOutQuad(moveYElapsed / moveYDuration))
                         : moveY;
                 }
                 else
@@ -421,12 +421,12 @@ namespace ArisStudio.Spr
         /// <summary>
         /// 槽位间水平移动：默认走官方 0.6s 帧率无关二次 Ease-Out；若指定正数 speed 则按 distance/speed 计算时长同样走 Ease-Out。
         /// </summary>
-        public void Move2X(float x, float speed = 0f, float? targetSlotY = null)
+        public void Move2X(float x, float speed = 0f, float? targetSlotY = null, float? duration = null)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
             // MoveToTarget redirects from the active tween's 'to', not its sampled position.
-            if (xMoving && speed <= 0f)
+            if (xMoving && speed <= 0f && duration != 0f)
             {
                 logicalBaseX = moveX;
                 slotOffsetY = moveSlotY;
@@ -438,7 +438,7 @@ namespace ArisStudio.Spr
             var dist = new Vector2(x - startX, moveSlotY - moveSlotYStart).magnitude;
             moveX = x;
 
-            if (dist <= 1e-4f || !gameObject.activeInHierarchy)
+            if (duration == 0f || dist <= 1e-4f || !gameObject.activeInHierarchy)
             {
                 logicalBaseX = x;
                 slotOffsetY = moveSlotY;
@@ -449,9 +449,9 @@ namespace ArisStudio.Spr
 
             moveXStart = startX;
             moveXElapsed = 0f;
-            moveXDuration = speed > 0f
+            moveXDuration = duration ?? (speed > 0f
                 ? Mathf.Max(0.05f, dist / speed)
-                : OfficialSlideDuration;
+                : OfficialSlideDuration);
             xMoving = true;
         }
 
@@ -580,12 +580,13 @@ namespace ArisStudio.Spr
             }
         }
 
-        public void Move2Y(float y, float? speed)
+        public void Move2Y(float y, float? speed, float? duration)
         {
             EnsureBaseStateInitialized();
             moveY = y;
             moveYSpeed = speed;
-            if (speed <= 0f || !gameObject.activeInHierarchy || Mathf.Abs(y - logicalBaseY) <= 1e-4f)
+            moveYDuration = duration ?? OfficialSlideDuration;
+            if (moveYDuration == 0f || speed <= 0f || !gameObject.activeInHierarchy || Mathf.Abs(y - logicalBaseY) <= 1e-4f)
             {
                 logicalBaseY = y;
                 yMoving = false;

@@ -2410,19 +2410,28 @@ namespace Aris.Compiler
             return speakerSpec.Length > 0;
         }
 
-        // A missing speed requests the standard tween. An explicit zero still means snap.
-        public static bool TryReadMoveY(string[] tokens, int start, out float y, out float? speed)
+        // A bare number keeps the legacy axis-specific speed rules. Only a suffix denotes seconds.
+        public static bool TryReadMoveTiming(string token, out float? speed, out float? duration)
+        {
+            speed = duration = null;
+            if (token == null) return true;
+            bool seconds = token.EndsWith("s", StringComparison.OrdinalIgnoreCase);
+            string number = seconds ? token.Substring(0, token.Length - 1) : token;
+            if (!float.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                float.IsNaN(value) || float.IsInfinity(value) || (seconds && value < 0f)) return false;
+            if (seconds) duration = value;
+            else speed = value;
+            return true;
+        }
+
+        public static bool TryReadMoveY(string[] tokens, int start, out float y, out float? speed, out float? duration)
         {
             y = 0f;
-            speed = null;
-            if (tokens.Length <= start ||
-                !float.TryParse(tokens[start], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
-                float.IsNaN(y) || float.IsInfinity(y)) return false;
-            if (tokens.Length == start + 1) return true;
-            if (!float.TryParse(tokens[start + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
-                float.IsNaN(value) || float.IsInfinity(value)) return false;
-            speed = value;
-            return true;
+            speed = duration = null;
+            return tokens.Length > start &&
+                float.TryParse(tokens[start], NumberStyles.Float, CultureInfo.InvariantCulture, out y) &&
+                !float.IsNaN(y) && !float.IsInfinity(y) &&
+                TryReadMoveTiming(tokens.Length > start + 1 ? tokens[start + 1] : null, out speed, out duration);
         }
 
         private static string ProcessCommandLine(PreprocessContext ctx, string line, int sourceLine)
@@ -2493,7 +2502,7 @@ namespace Aris.Compiler
                         var rawHead = parsedTokens[0].Value;
                         var hasCanonical = ctx.KnownSprIds.TryGetValue(rawHead, out var canonicalSprId);
                         var targetId = hasCanonical ? canonicalSprId : rawHead;
-                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId, parsedTokens.Count > 2 ? parsedTokens[2].Value : null);
+                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId, parsedTokens.Count > 2 ? parsedTokens[2].Value : null, tokens.Length > 3 ? tokens[3] : null);
                         if (hasCanonical && !string.Equals(rawHead, canonicalSprId, StringComparison.Ordinal))
                         {
                             return ReplaceTokenIfChanged(line, tokens, 0, canonicalSprId);
@@ -2775,7 +2784,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(targetArg, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : targetArg;
-                TrackSpriteVisibility(ctx, action, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null);
+                TrackSpriteVisibility(ctx, action, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null, tokens.Length > 4 ? tokens[4] : null);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
@@ -2811,7 +2820,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(second, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : second;
-                TrackSpriteVisibility(ctx, third, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null);
+                TrackSpriteVisibility(ctx, third, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null, tokens.Length > 4 ? tokens[4] : null);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 1, FormatPreloadPathArg(canonicalId));
@@ -2832,7 +2841,7 @@ namespace Aris.Compiler
                    id.Equals("all_back", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id, string slot)
+        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id, string slot, string timing)
         {
             if (string.IsNullOrEmpty(verb) || string.IsNullOrEmpty(id)) return;
 
@@ -2859,8 +2868,10 @@ namespace Aris.Compiler
             {
                 if (slot != null && !IsSpriteGroupOperand(ctx, id))
                 {
+                    var moving = verb.Equals("move", StringComparison.OrdinalIgnoreCase) || verb.Equals("movex", StringComparison.OrdinalIgnoreCase);
+                    if (moving && !TryReadMoveTiming(timing, out _, out _)) return;
                     ctx.Stage.MoveSprite(id, slot);
-                    if (verb.Equals("move", StringComparison.OrdinalIgnoreCase) || verb.Equals("movex", StringComparison.OrdinalIgnoreCase))
+                    if (moving)
                         ctx.Stage.RememberMotion(id, slot);
                 }
             }
@@ -3405,22 +3416,25 @@ namespace Aris.Compiler
                 ctx.AddDiagnostic(sourceLine, "Warning", "UnknownCharacter", $"Unknown character '{id}'.", id);
         }
 
-        private static void CheckMoveY(PreprocessContext ctx, string line, int sourceLine)
+        private static void CheckMovement(PreprocessContext ctx, string line, int sourceLine)
         {
             // Validate after expansion so dialogue actions and delayed commands follow SprFactory too.
-            if (string.IsNullOrEmpty(line) || line.IndexOf("movey", StringComparison.OrdinalIgnoreCase) < 0 ||
+            if (string.IsNullOrEmpty(line) || line.IndexOf("move", StringComparison.OrdinalIgnoreCase) < 0 ||
                 line.StartsWith("//", StringComparison.Ordinal)) return;
             var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
             var cmd = tokens[0].ToLowerInvariant();
             var explicitSprite = cmd == "s" || cmd == "spr";
             var verbIndex = cmd == "s" ? 2 : 1;
-            if ((explicitSprite || !BuiltInCommandKeywords.Contains(cmd)) && tokens.Length > verbIndex &&
-                tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase) &&
-                !TryReadMoveY(tokens, explicitSprite ? 3 : 2, out _, out _))
-            {
+            if (tokens.Length <= verbIndex || (!explicitSprite && BuiltInCommandKeywords.Contains(cmd))) return;
+            var verb = tokens[verbIndex].ToLowerInvariant();
+            var start = explicitSprite ? 3 : 2;
+            if (verb == "movey" && !TryReadMoveY(tokens, start, out _, out _, out _))
                 ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveY",
-                    "Expected movey <Y> [speed] with finite numbers. Skipping this movement.");
-            }
+                    "Expected movey <Y> [seconds with s suffix, or legacy speed]. Skipping this movement.");
+            if ((verb == "movex" || verb == "move") &&
+                (tokens.Length <= start || (tokens.Length > start + 1 && !TryReadMoveTiming(tokens[start + 1], out _, out _))))
+                ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveX",
+                    "Expected movex <slot or X> [seconds with s suffix, or legacy speed]. Skipping this movement.");
         }
 
         private static void RunStaticDiagnostics(PreprocessContext ctx, bool validateReferences)
@@ -3466,7 +3480,7 @@ namespace Aris.Compiler
                 var srcLine = sourceMap[i];
 
                 if (validateReferences) CheckCommandReference(ctx, line, srcLine);
-                CheckMoveY(ctx, line, srcLine);
+                CheckMovement(ctx, line, srcLine);
                 if (StartsWithKeyword(line, "jump"))
                 {
                     var rest = line.Length > 4 ? line.Substring(4).Trim() : string.Empty;

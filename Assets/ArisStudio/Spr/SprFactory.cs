@@ -2437,8 +2437,7 @@ namespace ArisStudio.Spr
                     if (l.Length >= 4 &&
                         TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out var defaultZ, out var slotScale))
                     {
-                        var speed = 0f;
-                        if (l.Length >= 5 && !TryParseFloat(l[4], out speed))
+                        if (!ScriptPreprocessorCore.TryReadMoveTiming(l.Length >= 5 ? l[4] : null, out var speed, out var duration))
                         {
                             break;
                         }
@@ -2446,7 +2445,7 @@ namespace ArisStudio.Spr
                         var sprMove = sprGo.GetComponent<SprMove>();
                         if (sprMove != null)
                         {
-                            sprMove.Move2X(targetX, speed, isNamedSlot ? slotY : (float?)null);
+                            sprMove.Move2X(targetX, speed ?? 0f, isNamedSlot ? slotY : (float?)null, duration);
                         }
                         if (!group)
                             UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
@@ -2456,9 +2455,9 @@ namespace ArisStudio.Spr
                 }
                 case "movey":
                 {
-                    if (ScriptPreprocessorCore.TryReadMoveY(l, 3, out var yVal, out var speed))
+                    if (ScriptPreprocessorCore.TryReadMoveY(l, 3, out var yVal, out var speed, out var duration))
                     {
-                        sprGo.GetComponent<SprMove>().Move2Y(yVal, speed);
+                        sprGo.GetComponent<SprMove>().Move2Y(yVal, speed, duration);
                     }
                     break;
                 }

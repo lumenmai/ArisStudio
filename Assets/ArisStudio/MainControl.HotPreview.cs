@@ -815,7 +815,8 @@ namespace ArisStudio
             // SprFactory splits numeric operands literally. SplitValues would silently
             // turn an invalid quoted speed into a valid number only during jump replay.
             var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;
-            if (tokens.Length > verbIndex && tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase))
+            if (tokens.Length > verbIndex && (tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase) ||
+                tokens[verbIndex].Equals("movex", StringComparison.OrdinalIgnoreCase) || tokens[verbIndex].Equals("move", StringComparison.OrdinalIgnoreCase)))
                 tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
 
             if (!isImplicitSCommand)
@@ -911,7 +912,8 @@ namespace ArisStudio
 
                 case "move":
                 case "movex":
-                    if (tokens.Length > argStart)
+                    if (tokens.Length > argStart && Aris.Compiler.ScriptPreprocessorCore.TryReadMoveTiming(
+                        tokens.Length > argStart + 1 ? tokens[argStart + 1] : null, out _, out _))
                     {
                         sprFactory.SprCommand($"s {id} move {tokens[argStart]}");
                         sprFactory.SnapPreviewMove(id);
@@ -919,7 +921,7 @@ namespace ArisStudio
                     break;
 
                 case "movey":
-                    if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveY(tokens, argStart, out _, out _))
+                    if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveY(tokens, argStart, out _, out _, out _))
                     {
                         sprFactory.SprCommand($"s {id} y {tokens[argStart]}");
                     }

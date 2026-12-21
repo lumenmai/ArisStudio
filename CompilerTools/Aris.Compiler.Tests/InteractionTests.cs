@@ -55,10 +55,10 @@ internal static class InteractionTests
         }
 
         const string pair = "load spr a hero\nload spr b friend\nload end\n";
-        Test.Require(ScriptPreprocessorCore.TryReadMoveY(new[] { "-10" }, 0, out var y, out var speed) &&
+        Test.Require(ScriptPreprocessorCore.TryReadMoveY(new[] { "-10" }, 0, out var y, out var speed, out _) &&
             y == -10 && speed == null, "omitted movey speed requests the default tween");
         foreach (var value in new[] { 0, -1, 10 })
-            Test.Require(ScriptPreprocessorCore.TryReadMoveY(new[] { "-10", value.ToString() }, 0, out _, out speed) &&
+            Test.Require(ScriptPreprocessorCore.TryReadMoveY(new[] { "-10", value.ToString() }, 0, out _, out speed, out _) &&
                 speed == value, "preserve explicit movey speed " + value);
         foreach (var command in new[] { "s a movey -10", "spr movey a -10 0", "a moveY -10 10", "s all movey .5 -1",
             "s movey show", "bg movey", "s a y -10" })
@@ -69,6 +69,16 @@ internal static class InteractionTests
             Test.Require(Compile(pair + command).DiagnosticDetails.Count(d =>
                 d.Code == "InvalidMoveY" && d.Severity == "Warning" && d.SourceLine == (command.StartsWith("beat") ? 5 : 4)) == 1,
                 "warn once on invalid movey: " + command);
+        foreach (var time in new[] { "0s", "0.5s", ".3S", "2s" })
+        {
+            Test.Require(ScriptPreprocessorCore.TryReadMoveTiming(time, out speed, out var duration) &&
+                speed == null && duration == float.Parse(time.TrimEnd('s', 'S'), System.Globalization.CultureInfo.InvariantCulture), time);
+            foreach (var command in new[] { "s a movex f1 ", "spr moveY a -4 ", "a move 2 " })
+                Test.Require(!Compile(pair + command + time).DiagnosticDetails.Any(d => d.Code.StartsWith("InvalidMove")), command);
+        }
+        foreach (var time in new[] { "-1s", "s", "NaNs", "1e99s", "1ss", "\"0s\"" })
+            foreach (var command in new[] { "s a movex f1 ", "spr moveY a -4 ", "a move 2 " })
+                Test.Require(Compile(pair + command + time).DiagnosticDetails.Count(d => d.Code.StartsWith("InvalidMove")) == 1, command + time);
         var entrances = Compile(pair + "show a b");
         Test.Require(entrances.ExpandedLines.SequenceEqual(Compile(pair + "show a\nshow b").ExpandedLines),
             "grouped show must only show its targets, like separate show commands");
