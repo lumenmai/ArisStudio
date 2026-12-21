@@ -88,6 +88,22 @@ namespace Aris.Compiler
             private readonly HashSet<string> movedAway = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             private bool? autoLayout = false;
 
+            // A dialogue's slot can repeat an in-flight destination. Keep this separate
+            // from slot ownership, which stays at the source throughout a move.
+            private readonly Dictionary<string, string> motionSlots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            public void ClearMotionSlots() => motionSlots.Clear();
+
+            public void RememberMotion(string id, string target)
+            {
+                if (ScenarioVocabulary.TryNormalizeSlotName(target, false, out var slot))
+                    motionSlots[id] = slot;
+            }
+
+            public bool RepeatsMotion(string id, string target) =>
+                motionSlots.TryGetValue(id, out var slot) &&
+                ScenarioVocabulary.TryNormalizeSlotName(target, false, out var destination) && slot == destination;
+
             public bool IsVisible(string id) => shown.ContainsKey(id) && !hidden.ContainsKey(id);
             private int Active(string id) => shown.TryGetValue(id, out var mask) ? mask : 0;
             private int Retained(string id) => hidden.TryGetValue(id, out var mask) ? mask : 0;
@@ -142,6 +158,7 @@ namespace Aris.Compiler
 
             public void MoveSprite(string id, string target)
             {
+                motionSlots.Remove(id);
                 if (string.IsNullOrEmpty(target) || !shown.TryGetValue(id, out var current)) return;
                 var namedCurrent = current & 255;
                 if (namedCurrent == 0 || (namedCurrent & (namedCurrent - 1)) != 0) return;
@@ -164,6 +181,7 @@ namespace Aris.Compiler
 
             public void ShowSprite(string id, string slot = null, bool preset = false)
             {
+                motionSlots.Remove(id);
                 int mask = ScenarioAdvanceRules.SlotMask(slot);
                 if (slot == null && autoLayout != true)
                     mask = Active(id) | Retained(id) | (autoLayout.HasValue ? 0 : Free);
@@ -295,8 +313,12 @@ namespace Aris.Compiler
                 Result.ExpandedToSourceLine.Add(sourceLine);
                 var index = Result.ExpandedLines.Count - 1;
                 var seconds = TryReadWait(line, out var wait) ? wait : 0f;
+                var owner = ScenarioAdvanceRules.GetOwner(line);
+                if (owner != ScenarioAdvanceOwner.Immediate || StartsWithKeyword(line, "wait") ||
+                    StartsWithKeyword(line, "target") || StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay"))
+                    Stage.ClearMotionSlots();
                 Result.ScenarioLines.Add(new ScenarioLineInfo(index, index + 1, sourceLine, sourceLine, seconds,
-                    GetLineMarkers(line), ScenarioAdvanceRules.GetOwner(line),
+                    GetLineMarkers(line), owner,
                     ScenarioAdvanceRules.ReleasesVideo(line) ? index : -1));
             }
 
@@ -841,6 +863,7 @@ namespace Aris.Compiler
                 beatEndSource = maxEmittedSource;
             }
             SetScenarioLineRange(ctx, start, sourceStart, beatEndSource, seconds, transition);
+            if (hasWait) ctx.Stage.ClearMotionSlots();
             questionBranches?.Invoke();
             return i;
         }
@@ -1628,8 +1651,12 @@ namespace Aris.Compiler
                     var normalizedSlot = NormalizeSlotName(mods.Pos);
                     if (ctx.Stage.IsVisible(canonicalCharId))
                     {
-                        outLines.Add("s " + canonicalCharId + " pos " + normalizedSlot);
-                        ctx.Stage.MoveSprite(canonicalCharId, normalizedSlot);
+                        // An implicit pos would call SetX and cancel the slide or move.
+                        if (!ctx.Stage.RepeatsMotion(canonicalCharId, normalizedSlot))
+                        {
+                            outLines.Add("s " + canonicalCharId + " pos " + normalizedSlot);
+                            ctx.Stage.MoveSprite(canonicalCharId, normalizedSlot);
+                        }
                     }
                     else
                     {
@@ -2773,6 +2800,8 @@ namespace Aris.Compiler
                 if (!IsSpriteGroupOperand(ctx, id))
                 {
                     ctx.Stage.ShowSprite(id, slot);
+                    if (verb.Equals("al", StringComparison.OrdinalIgnoreCase) || verb.Equals("ar", StringComparison.OrdinalIgnoreCase))
+                        ctx.Stage.RememberMotion(id, slot);
                 }
             }
             else if (verb.Equals("slot", StringComparison.OrdinalIgnoreCase) && slot != null && !IsSpriteGroupOperand(ctx, id))
@@ -2787,6 +2816,8 @@ namespace Aris.Compiler
                 if (slot != null && !IsSpriteGroupOperand(ctx, id))
                 {
                     ctx.Stage.MoveSprite(id, slot);
+                    if (verb.Equals("move", StringComparison.OrdinalIgnoreCase) || verb.Equals("movex", StringComparison.OrdinalIgnoreCase))
+                        ctx.Stage.RememberMotion(id, slot);
                 }
             }
             else if (IsDisappearingSpriteVerb(verb, slot))

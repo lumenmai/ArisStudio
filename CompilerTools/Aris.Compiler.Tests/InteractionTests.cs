@@ -32,6 +32,21 @@ internal static class InteractionTests
         }
 
         const string pair = "load spr a hero\nload spr b friend\nload end\n";
+        foreach (var motion in new[] { "s a al f5", "spr ar a F5", "a move f5 25", "s a movex f5 25" })
+        {
+            var start = pair + "s a showD b2\n" + motion + "\n";
+            var same = Compile(start + "s b ar f1\na(03, Respond, f5): \"A\"");
+            Test.Require(!same.ExpandedLines.Contains("s a pos f5") && same.ExpandedLines.Contains("spr state a 03") &&
+                same.ExpandedLines.Contains("spr emo a Respond"), motion + " must survive a matching dialogue slot");
+            Test.Require(Compile(start + "a(f4): \"A\"").ExpandedLines.Contains("s a pos f4"), "different dialogue slot");
+            Test.Require(Compile(start + "s a pos f5\na: \"A\"").ExpandedLines.Contains("s a pos f5"), "explicit pos wins");
+            foreach (var barrier in new[] { "wait 1", "b: \"B\"", "s a pos f2", "s a showD f2", "target resume" })
+                Test.Require(Compile(start + barrier + "\na(f5): \"A\"").ExpandedLines.Contains("s a pos f5"),
+                    motion + " must not suppress positioning after " + barrier);
+        }
+        var slideBeat = Compile(pair + "beat:\n  s a al f5\n  a(fr): \"A\"\nend beat");
+        Test.Require(!slideBeat.ExpandedLines.Contains("s a pos fr") && slideBeat.Diagnostics.Count == 0,
+            "same-beat slide with a matching slot alias");
         foreach (var (show, hideRow, hidesBack) in new[]
         {
             ("s a show f2\ns b show b2", "s front hideD", false),
@@ -433,9 +448,10 @@ internal static class InteractionTests
 
         void CheckVisibility(string commands, bool visible)
         {
-            var result = Compile(pair + commands + "\na(pos=f3): \"After\"");
+            // Probe an unrelated slot so a matching move cannot elide the pos.
+            var result = Compile(pair + commands + "\na(pos=b3): \"After\"");
             Test.Require(result.Diagnostics.Count == 0 &&
-                result.ExpandedLines.Contains(visible ? "s a pos f3" : "spr show a f3"),
+                result.ExpandedLines.Contains(visible ? "s a pos b3" : "spr show a b3"),
                 commands + " -> " + string.Join(" | ", result.ExpandedLines) + string.Join(" | ", result.Diagnostics));
         }
         CheckVisibility("s a showD f2\ns b slot f2", true);
