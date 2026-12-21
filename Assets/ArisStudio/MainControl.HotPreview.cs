@@ -812,6 +812,12 @@ namespace ArisStudio
         {
             if (sprFactory == null) return;
 
+            // SprFactory splits numeric operands literally. SplitValues would silently
+            // turn an invalid quoted speed into a valid number only during jump replay.
+            var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;
+            if (tokens.Length > verbIndex && tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase))
+                tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+
             if (!isImplicitSCommand)
             {
                 if (tokens.Length < 2) return;
@@ -913,7 +919,7 @@ namespace ArisStudio
                     break;
 
                 case "movey":
-                    if (tokens.Length > argStart)
+                    if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveY(tokens, argStart, out _, out _))
                     {
                         sprFactory.SprCommand($"s {id} y {tokens[argStart]}");
                     }

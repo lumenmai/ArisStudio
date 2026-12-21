@@ -55,6 +55,20 @@ internal static class InteractionTests
         }
 
         const string pair = "load spr a hero\nload spr b friend\nload end\n";
+        Test.Require(ScriptPreprocessorCore.TryReadMoveY(new[] { "-10" }, 0, out var y, out var speed) &&
+            y == -10 && speed == null, "omitted movey speed requests the default tween");
+        foreach (var value in new[] { 0, -1, 10 })
+            Test.Require(ScriptPreprocessorCore.TryReadMoveY(new[] { "-10", value.ToString() }, 0, out _, out speed) &&
+                speed == value, "preserve explicit movey speed " + value);
+        foreach (var command in new[] { "s a movey -10", "spr movey a -10 0", "a moveY -10 10", "s all movey .5 -1",
+            "s movey show", "bg movey", "s a y -10" })
+            Test.Require(!Compile(pair + command).DiagnosticDetails.Any(d => d.Code == "InvalidMoveY"), command);
+        foreach (var command in new[] { "s a movey", "s a movey NaN", "spr moveY a -10 bad", "a movey 1 1e50",
+            "s front movey -10 Infinity", "at 0 s a movey 2 1x", "beat:\n  s a movey -10 NaN\nend beat",
+            "a(act=\"movey -10 bad\"): \"Test\"", "s a movey -10 \"10\"" })
+            Test.Require(Compile(pair + command).DiagnosticDetails.Count(d =>
+                d.Code == "InvalidMoveY" && d.Severity == "Warning" && d.SourceLine == (command.StartsWith("beat") ? 5 : 4)) == 1,
+                "warn once on invalid movey: " + command);
         var entrances = Compile(pair + "show a b");
         Test.Require(entrances.ExpandedLines.SequenceEqual(Compile(pair + "show a\nshow b").ExpandedLines),
             "grouped show must only show its targets, like separate show commands");

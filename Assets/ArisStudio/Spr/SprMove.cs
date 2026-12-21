@@ -15,7 +15,8 @@ namespace ArisStudio.Spr
         private float moveX, moveY;
         private float moveXStart, moveXDuration, moveXElapsed;
         private float moveSlotYStart, moveSlotY;
-        private float moveYSpeed;
+        private float? moveYSpeed;
+        private float moveYStart, moveYElapsed;
         private bool xMoving, yMoving;
 
         //Shake
@@ -289,14 +290,18 @@ namespace ArisStudio.Spr
             if (yMoving)
             {
                 EnsureBaseStateInitialized();
-                if (moveYSpeed <= 0f || Mathf.Abs(moveY - logicalBaseY) <= 1e-4f)
+                var delta = VideoExportController.ScenarioRenderDelta;
+                if (!moveYSpeed.HasValue)
                 {
-                    logicalBaseY = moveY;
-                    yMoving = false;
+                    moveYElapsed += delta;
+                    yMoving = moveYElapsed < OfficialSlideDuration;
+                    logicalBaseY = yMoving
+                        ? Mathf.LerpUnclamped(moveYStart, moveY, OfficialScenarioSpace.EaseOutQuad(moveYElapsed / OfficialSlideDuration))
+                        : moveY;
                 }
                 else
                 {
-                    logicalBaseY = Mathf.MoveTowards(logicalBaseY, moveY, moveYSpeed * VideoExportController.ScenarioRenderDelta);
+                    logicalBaseY = Mathf.MoveTowards(logicalBaseY, moveY, moveYSpeed.Value * delta);
                     if (Mathf.Abs(moveY - logicalBaseY) <= 1e-4f)
                     {
                         logicalBaseY = moveY;
@@ -575,18 +580,20 @@ namespace ArisStudio.Spr
             }
         }
 
-        public void Move2Y(float y, float speed)
+        public void Move2Y(float y, float? speed)
         {
             EnsureBaseStateInitialized();
             moveY = y;
             moveYSpeed = speed;
-            if (speed <= 0f || !gameObject.activeInHierarchy)
+            if (speed <= 0f || !gameObject.activeInHierarchy || Mathf.Abs(y - logicalBaseY) <= 1e-4f)
             {
                 logicalBaseY = y;
                 yMoving = false;
                 ApplySynthesizedTransform();
                 return;
             }
+            moveYStart = logicalBaseY;
+            moveYElapsed = 0f;
             yMoving = true;
         }
 

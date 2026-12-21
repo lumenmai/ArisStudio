@@ -2456,9 +2456,7 @@ namespace ArisStudio.Spr
                 }
                 case "movey":
                 {
-                    if (l.Length >= 5 &&
-                        TryParseFloat(l[3], out var yVal) &&
-                        TryParseFloat(l[4], out var speed))
+                    if (ScriptPreprocessorCore.TryReadMoveY(l, 3, out var yVal, out var speed))
                     {
                         sprGo.GetComponent<SprMove>().Move2Y(yVal, speed);
                     }

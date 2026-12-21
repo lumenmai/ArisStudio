@@ -2410,6 +2410,21 @@ namespace Aris.Compiler
             return speakerSpec.Length > 0;
         }
 
+        // A missing speed requests the standard tween. An explicit zero still means snap.
+        public static bool TryReadMoveY(string[] tokens, int start, out float y, out float? speed)
+        {
+            y = 0f;
+            speed = null;
+            if (tokens.Length <= start ||
+                !float.TryParse(tokens[start], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
+                float.IsNaN(y) || float.IsInfinity(y)) return false;
+            if (tokens.Length == start + 1) return true;
+            if (!float.TryParse(tokens[start + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                float.IsNaN(value) || float.IsInfinity(value)) return false;
+            speed = value;
+            return true;
+        }
+
         private static string ProcessCommandLine(PreprocessContext ctx, string line, int sourceLine)
         {
             if (string.IsNullOrEmpty(line)) return line;
@@ -3390,6 +3405,24 @@ namespace Aris.Compiler
                 ctx.AddDiagnostic(sourceLine, "Warning", "UnknownCharacter", $"Unknown character '{id}'.", id);
         }
 
+        private static void CheckMoveY(PreprocessContext ctx, string line, int sourceLine)
+        {
+            // Validate after expansion so dialogue actions and delayed commands follow SprFactory too.
+            if (string.IsNullOrEmpty(line) || line.IndexOf("movey", StringComparison.OrdinalIgnoreCase) < 0 ||
+                line.StartsWith("//", StringComparison.Ordinal)) return;
+            var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
+            var cmd = tokens[0].ToLowerInvariant();
+            var explicitSprite = cmd == "s" || cmd == "spr";
+            var verbIndex = cmd == "s" ? 2 : 1;
+            if ((explicitSprite || !BuiltInCommandKeywords.Contains(cmd)) && tokens.Length > verbIndex &&
+                tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase) &&
+                !TryReadMoveY(tokens, explicitSprite ? 3 : 2, out _, out _))
+            {
+                ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveY",
+                    "Expected movey <Y> [speed] with finite numbers. Skipping this movement.");
+            }
+        }
+
         private static void RunStaticDiagnostics(PreprocessContext ctx, bool validateReferences)
         {
             var definedTargets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -3433,6 +3466,7 @@ namespace Aris.Compiler
                 var srcLine = sourceMap[i];
 
                 if (validateReferences) CheckCommandReference(ctx, line, srcLine);
+                CheckMoveY(ctx, line, srcLine);
                 if (StartsWithKeyword(line, "jump"))
                 {
                     var rest = line.Length > 4 ? line.Substring(4).Trim() : string.Empty;
