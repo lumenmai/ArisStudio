@@ -514,8 +514,10 @@ wait 1.0
 | `` buttonS <1基序号> `<文案1>` `<目标1>` ... `` | 定时分支按钮，`2.0s` 后自动选中指定序号 |
 | `target <label>` / `jump <label>` | 定义跳转锚点 / 无条件跳转至锚点 |
 | `bookmark <id>` / `loop <id>` | 定义循环书签 / 回跳至指定书签（兼容跳回 `target` 锚点） |
-| `option showscript on\|off` | 选中选项后是否在对话框复述显示该选项文本（默认 `off`） |
+| `option showscript on\|off` | 显示老师回复或普通选项时，保留上一句可见对白（`on`，默认，对应 `[s]`）或隐藏它（`off`，对应 `[ns]`）。设置持续到再次切换或剧本重置 |
 | `auto select on\|off` | 同时控制实时 Auto 下的普通分支与提问自动选择。普通分支按 `2.0s × 选项数` 倒计时后选择首项（默认 `on`） |
+
+`sensei:`、`choice`、`button`、`buttonS` 的按钮同时出现并在 0.25 秒内同步放大。点击后只有选中项放大、闪烁淡出，其他按钮保留到剧情推进。要仅对一组选项隐藏对白，在该组前写 `option showscript off`，在汇合处写 `option showscript on`。开启后不会补显示已隐藏的对白或复述选项文字。
 
 #### 触摸热区与提问
 

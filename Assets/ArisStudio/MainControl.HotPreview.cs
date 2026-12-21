@@ -29,7 +29,7 @@ namespace ArisStudio
             isBannerClosing = false;
             autoAdvanceAt = null;
             autoSelectEnabled = true;
-            optionShowScriptOnSelection = false;
+            optionShowScriptOnSelection = DefaultShowScriptOnSelection;
             dialogueDisplayMode = DialogueDisplayMode.Auto;
             pendingSpeakerId = string.Empty;
             voiceTriggeredInCurrentBeat = false;
@@ -183,6 +183,10 @@ namespace ArisStudio
                 ? compiledScript.ComputeReplayPathBefore(limit)
                 : null;
             var stepCount = replayIndices != null ? replayIndices.Count : limit;
+            // A direct jump to a selection skips the dialogue that would still be on screen.
+            var replaySelection = limit < textsLength && GetScenarioLine(limit).Owner == ScenarioAdvanceOwner.Selection;
+            var dialogueIndex = -1;
+            var dialogueHidden = false;
             var visitedRows = new HashSet<int>();
             for (var step = 0; step < stepCount; step++)
             {
@@ -209,6 +213,34 @@ namespace ArisStudio
                     try
                     {
                         ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
+                        if (replaySelection)
+                        {
+                            switch (tokens[0].ToLowerInvariant())
+                            {
+                                case "t": case "txt": case "tc": case "th":
+                                    dialogueIndex = i;
+                                    dialogueHidden = false;
+                                    break;
+                                case "st": case "stm": case "str":
+                                case "banner": case "banner2": case "nextepisode": case "end":
+                                    dialogueIndex = -1;
+                                    break;
+                                case "text" when tokens.Length > 1 && tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase):
+                                case "button" when !optionShowScriptOnSelection:
+                                case "buttons" when !optionShowScriptOnSelection:
+                                    dialogueIndex = -1;
+                                    break;
+                                case "ui" when tokens.Length > 1:
+                                    var scope = tokens.Length > 2 ? tokens[2].ToLowerInvariant() : "all";
+                                    if (scope != "text" && scope != "all") break;
+                                    switch (tokens[1].ToLowerInvariant())
+                                    {
+                                        case "hided": case "hide": dialogueHidden = true; break;
+                                        case "showd": case "show": dialogueHidden = false; break;
+                                    }
+                                    break;
+                            }
+                        }
                     }
                     catch (Exception e)
                     {
@@ -218,6 +250,18 @@ namespace ArisStudio
             }
 
             ApplyDialogueDisplayMode();
+
+            if (dialogueIndex >= 0 && !dialogueHidden && optionShowScriptOnSelection && textArea != null)
+            {
+                var fields = localizedScriptFields != null && dialogueIndex < localizedScriptFields.Length
+                    ? localizedScriptFields[dialogueIndex] : null;
+                if (TrySplitDialogueTokens(textsData[dialogueIndex], fields, out var dialogue))
+                {
+                    RestoreTextAreaCanvasGroupForDialogue();
+                    textArea.SetText(dialogue[1], dialogue[3], dialogue[5], addToLog: false);
+                    textArea.PlayAllText();
+                }
+            }
 
             ReplayFxCommands(fxReplayCommands);
 

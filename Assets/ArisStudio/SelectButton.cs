@@ -91,17 +91,14 @@ namespace ArisStudio
 
         // Official Blue Archive client constants (1080p pixel-aligned UISelectionElement):
         // - ConstCommonExcel.SelectionWaitTime = 2000ms (2.0s)
-        // - UIAni_Scale_Select = 0.25s (0.80 -> 0.962 @ 0.067s -> 1.00 @ 0.25s) + 0.06s stagger
+        // - UIAni_Scale_Select = 0.25s (0.80 -> 0.962 @ 0.067s -> 1.00 @ 0.25s) (all buttons together)
         // - Selected feedback: TweenScale 0.35s Ease-Out (1.0 -> 1.12), TweenAlpha 0.55s exact 7-keyframe curve (from=1.0, to=0.0)
-        // - InactiveAlpha = 0.70 -> quick fade out (0.15s)
         private const float WaitSelectTime = 2.0f;
         private const float AppearDuration = 0.25f;
-        private const float AppearMidTime = 0.067f;
-        private const float StaggerTweenDelay = 0.06f;
+        private const float AppearMidTime = 4f / 60f;
+        private const float AppearMidScale = 0.961741f;
         private const float SelectScaleDuration = 0.35f;
         private const float SelectAlphaDuration = 0.55f;
-        private const float UnselectedFadeDuration = 0.15f;
-        private const float InactiveAlpha = 0.70f;
         private const float OfficialButtonSkewDegrees = 10f;
         private const float OfficialButtonWidth = 1539f;
         private const float OfficialButtonHeight = 123f;
@@ -346,8 +343,7 @@ namespace ArisStudio
             ResetPanelTransformAndAlpha();
             SetActiveButtonsClickAnimating(true);
 
-            // Standard centered options use official UIAni_Scale_Select (0.25s: 0.80 -> 0.962 -> 1.00) + 0.06s stagger,
-            // with full alpha (no spurious 0->1 fade) and no expand SFX.
+            // UIScenarioSelection enables every element in the same frame.
             for (var i = 0; i < activeButtons.Count; i++)
             {
                 var btn = activeButtons[i];
@@ -366,30 +362,17 @@ namespace ArisStudio
             // Refresh option Ruby positions once the activated buttons are laid out.
             RefreshActiveOptionRubyOverlays();
 
-            var maxDelay = activeButtons.Count > 1 ? (activeButtons.Count - 1) * StaggerTweenDelay : 0f;
-            var totalDuration = maxDelay + AppearDuration;
             var elapsed = 0f;
-            while (elapsed < totalDuration)
+            while (elapsed < AppearDuration)
             {
+                var scale = EvaluateScaleSelectFactor(elapsed);
                 for (var i = 0; i < activeButtons.Count; i++)
                 {
                     var btn = activeButtons[i];
                     if (btn == null) continue;
 
                     var baseScale = i < activeBaseScales.Count ? activeBaseScales[i] : Vector3.one;
-                    var localElapsed = elapsed - i * StaggerTweenDelay;
-                    if (localElapsed <= 0f)
-                    {
-                        btn.transform.localScale = baseScale * 0.80f;
-                    }
-                    else if (localElapsed < AppearDuration)
-                    {
-                        btn.transform.localScale = baseScale * EvaluateScaleSelectFactor(localElapsed);
-                    }
-                    else
-                    {
-                        btn.transform.localScale = baseScale;
-                    }
+                    btn.transform.localScale = baseScale * scale;
                 }
 
                 yield return null;
@@ -410,12 +393,12 @@ namespace ArisStudio
 
             if (localElapsed < AppearMidTime)
             {
-                return Mathf.Lerp(0.80f, 0.962f, Mathf.Clamp01(localElapsed / AppearMidTime));
+                return Mathf.Lerp(0.80f, AppearMidScale, Mathf.Clamp01(localElapsed / AppearMidTime));
             }
 
             if (localElapsed < AppearDuration)
             {
-                return Mathf.Lerp(0.962f, 1.00f, Mathf.Clamp01((localElapsed - AppearMidTime) / (AppearDuration - AppearMidTime)));
+                return Mathf.Lerp(AppearMidScale, 1.00f, Mathf.Clamp01((localElapsed - AppearMidTime) / (AppearDuration - AppearMidTime)));
             }
 
             return 1.00f;
@@ -485,16 +468,7 @@ namespace ArisStudio
             var clickedButton = index >= 0 && index < activeButtons.Count ? activeButtons[index] : null;
             var baseScale = index >= 0 && index < activeBaseScales.Count ? activeBaseScales[index] : Vector3.one;
 
-            var unselectedGroups = new List<CanvasGroup>();
-            for (var b = 0; b < activeButtons.Count; b++)
-            {
-                var btn = activeButtons[b];
-                if (btn == null || b == index) continue;
-                var cg = btn.GetComponent<CanvasGroup>() ?? btn.gameObject.AddComponent<CanvasGroup>();
-                cg.alpha = InactiveAlpha;
-                unselectedGroups.Add(cg);
-            }
-
+            // Only the selected element plays its tweens. Keep the other buttons visible until cleanup.
             if (clickedButton != null)
             {
                 var canvasGroup = clickedButton.GetComponent<CanvasGroup>() ?? clickedButton.gameObject.AddComponent<CanvasGroup>();
@@ -511,30 +485,16 @@ namespace ArisStudio
                     buttonTransform.localScale = Vector3.Lerp(baseScale, expandScale, scaleEaseOut);
                     canvasGroup.alpha = EvaluateSelectedFlashAlpha(elapsed);
 
-                    var unT = Mathf.Clamp01(elapsed / UnselectedFadeDuration);
-                    var unAlpha = InactiveAlpha * (1f - unT);
-                    for (var u = 0; u < unselectedGroups.Count; u++)
-                    {
-                        unselectedGroups[u].alpha = unAlpha;
-                    }
-
                     yield return null;
                     elapsed += VideoExportController.ScenarioRenderDelta;
                 }
 
-                buttonTransform.localScale = baseScale;
-                canvasGroup.alpha = 1f;
+                canvasGroup.alpha = EvaluateSelectedFlashAlpha(SelectAlphaDuration);
             }
 
-            for (var u = 0; u < unselectedGroups.Count; u++)
-            {
-                unselectedGroups[u].alpha = 1f;
-            }
-
-            ResetActiveButtonsInteractionState();
+            // SetSelect queues the advance. The registered line cleanup removes all buttons at commit.
             selectAnimationCoroutine = null;
             mainControl.SetSelect(token, targetName, choiceText);
-            Initialize();
         }
 
         public void SetFont(Font f)
@@ -1301,21 +1261,6 @@ namespace ArisStudio
                 if (hoverEffect != null)
                 {
                     hoverEffect.SetClickAnimating(active);
-                }
-            }
-        }
-
-        private void ResetActiveButtonsInteractionState()
-        {
-            for (var i = 0; i < activeButtons.Count; i++)
-            {
-                var btn = activeButtons[i];
-                if (btn == null) continue;
-
-                var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
-                if (hoverEffect != null)
-                {
-                    hoverEffect.ResetInteractionState();
                 }
             }
         }

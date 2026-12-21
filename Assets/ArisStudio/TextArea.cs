@@ -1854,6 +1854,9 @@ namespace ArisStudio
         }
 
         public void SetText(string sName, string sGroup, string sContent)
+            => SetText(sName, sGroup, sContent, addToLog: true);
+
+        internal void SetText(string sName, string sGroup, string sContent, bool addToLog)
         {
             FinishTypingIfActive();
             mainControl.SetTyping(true);
@@ -1919,7 +1922,7 @@ namespace ArisStudio
                 ResetBrBounce();
             }
 
-            OnDialogueDisplayed?.Invoke(resolvedName, resolvedGroup, logCleanContent);
+            if (addToLog) OnDialogueDisplayed?.Invoke(resolvedName, resolvedGroup, logCleanContent);
 
             if (visibleLen <= 0 || (typingInterval <= 0f && !currentPreparsed.HasPauseAtOrAfter(0)))
             {

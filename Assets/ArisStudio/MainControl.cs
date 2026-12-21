@@ -79,7 +79,8 @@ namespace ArisStudio
         private double? autoAdvanceAt;
         private float autoSeconds = 1.5f;
         private bool autoSelectEnabled = true;
-        private bool optionShowScriptOnSelection;
+        private const bool DefaultShowScriptOnSelection = true;
+        private bool optionShowScriptOnSelection = DefaultShowScriptOnSelection;
 
         private const int MaxCommandsPerFrame = 64;
         private const string PlayerUserNamePrefKey = "ArisStudio.PlayerUserName";
@@ -1582,7 +1583,7 @@ namespace ArisStudio
 
             autoAdvanceAt = null;
             autoSelectEnabled = true;
-            optionShowScriptOnSelection = false;
+            optionShowScriptOnSelection = DefaultShowScriptOnSelection;
             runLineNumber = 0;
             isPlaying = false;
             isTyping = false;
