@@ -1960,7 +1960,7 @@ namespace ArisStudio
                             {
                                 textArea.PlayAllText();
                             }
-                            if (!optionShowScriptOnSelection && textArea.gameObject.activeSelf)
+                            if (!ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection) && textArea.gameObject.activeSelf)
                             {
                                 SetTextAreaVisibleImmediate(false);
                             }
@@ -1992,7 +1992,7 @@ namespace ArisStudio
                             {
                                 textArea.PlayAllText();
                             }
-                            if (!optionShowScriptOnSelection && textArea.gameObject.activeSelf)
+                            if (!ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection) && textArea.gameObject.activeSelf)
                             {
                                 SetTextAreaVisibleImmediate(false);
                             }

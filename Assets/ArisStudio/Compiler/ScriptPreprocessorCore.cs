@@ -58,6 +58,7 @@ namespace Aris.Compiler
             public int CloseSourceLine;
             public bool HasHighlight;
             public int HighlightIndex;
+            public bool? ShowScript;
             public readonly List<ChoiceOptionState> Options = new List<ChoiceOptionState>();
             public int NestedDepth;
         }
@@ -571,13 +572,14 @@ namespace Aris.Compiler
                     continue;
                 }
 
-                if (TryParseChoiceOpener(line, out var hasHighlight, out var highlightIdx))
+                if (TryParseChoiceOpener(line, out var hasHighlight, out var highlightIdx, out var showScript))
                 {
                     activeChoice = new ChoiceBlockState
                     {
                         OpenSourceLine = sourceLine,
                         HasHighlight = hasHighlight,
-                        HighlightIndex = highlightIdx
+                        HighlightIndex = highlightIdx,
+                        ShowScript = showScript
                     };
                     continue;
                 }
@@ -1416,11 +1418,14 @@ namespace Aris.Compiler
             int sourceLine,
             List<string> outLines)
         {
-            ParseSpeakerToken(speakerSpec, out var speakerId, out _);
+            ParseSpeakerToken(speakerSpec, out var speakerId, out var senseiModifier);
 
             if (speakerId.Equals("sensei", StringComparison.OrdinalIgnoreCase))
             {
-                HandleSenseiCommand(ctx, rest, speakerSpec + ": " + rest, sourceLine, outLines);
+                var showScript = ParseShowScript(senseiModifier);
+                if (!showScript.HasValue && senseiModifier.StartsWith("showscript=", StringComparison.OrdinalIgnoreCase))
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidShowScript", "Expected showscript=on or showscript=off.", "sensei");
+                HandleSenseiCommand(ctx, rest, speakerSpec + ": " + rest, sourceLine, outLines, showScript);
                 return;
             }
 
@@ -1838,7 +1843,8 @@ namespace Aris.Compiler
             string rest,
             string rawLine,
             int sourceLine,
-            List<string> outLines)
+            List<string> outLines,
+            bool? showScript = null)
         {
             if (string.IsNullOrEmpty(rest))
             {
@@ -1878,7 +1884,7 @@ namespace Aris.Compiler
                 sb.Append(" `").Append(SanitizeBackticks(options[i])).Append("` `").Append(safeTarget).Append('`');
             }
 
-            outLines.Add(sb.ToString());
+            outLines.Add(SelectionCommand(sb, showScript));
             outLines.Add("target " + targetName);
         }
 
@@ -2053,8 +2059,33 @@ namespace Aris.Compiler
             return slot;
         }
 
-        internal static bool TryParseChoiceOpener(string line, out bool hasHighlight, out int highlightIndex)
+        private static bool? ParseShowScript(string modifier)
         {
+            if (modifier.Equals("showscript=on", StringComparison.OrdinalIgnoreCase)) return true;
+            if (modifier.Equals("showscript=off", StringComparison.OrdinalIgnoreCase)) return false;
+            return null;
+        }
+
+        // Keep the flag after the pairs so it cannot shift label, target or localization indices.
+        private static string SelectionCommand(StringBuilder command, bool? showScript)
+        {
+            if (showScript.HasValue) command.Append(showScript.Value ? " showscript=on" : " showscript=off");
+            return command.ToString();
+        }
+
+        public static bool SelectionShowsScript(string command, bool fallback)
+        {
+            var lastQuote = command.LastIndexOf('`');
+            return lastQuote < 0 || lastQuote == command.Length - 1 ? fallback
+                : ParseShowScript(command.Substring(lastQuote + 1).Trim()) ?? fallback;
+        }
+
+        internal static bool TryParseChoiceOpener(string line, out bool hasHighlight, out int highlightIndex)
+            => TryParseChoiceOpener(line, out hasHighlight, out highlightIndex, out _);
+
+        private static bool TryParseChoiceOpener(string line, out bool hasHighlight, out int highlightIndex, out bool? showScript)
+        {
+            showScript = null;
             hasHighlight = false;
             highlightIndex = 0;
 
@@ -2088,19 +2119,23 @@ namespace Aris.Compiler
                 rest = rest.Substring(1, rest.Length - 2).Trim();
             }
 
-            if (TryParseKeyValue(rest, "highlight", out var hlVal))
+            foreach (var part in rest.Split(','))
             {
-                rest = hlVal.Trim();
-            }
-
-            if (int.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
-            {
+                var value = part.Trim();
+                var visibility = ParseShowScript(value);
+                if (visibility.HasValue)
+                {
+                    if (showScript.HasValue) return false;
+                    showScript = visibility;
+                    continue;
+                }
+                if (TryParseKeyValue(value, "highlight", out var hlVal)) value = hlVal.Trim();
+                if (hasHighlight || !int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) || index <= 0)
+                    return false;
                 hasHighlight = true;
-                highlightIndex = parsed;
-                return true;
+                highlightIndex = index;
             }
-
-            return false;
+            return true;
         }
 
         internal static bool IsEndChoiceLine(string line)
@@ -2210,7 +2245,7 @@ namespace Aris.Compiler
                     .Append('`');
             }
 
-            ctx.EmitLine(btnSb.ToString(), block.OpenSourceLine);
+            ctx.EmitLine(SelectionCommand(btnSb, block.ShowScript), block.OpenSourceLine);
 
             var entryStage = ctx.Stage;
             PortraitStage mergedStage = null;

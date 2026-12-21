@@ -10,6 +10,29 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        var visibility = Compile("""
+            option showscript off
+            choice(2, showscript=on):
+            - "A"
+              sensei(showscript=off): "X" | "Y"
+            - "B"
+              wait 1
+            end choice
+            sensei: "showscript=on"
+            beat:
+              sensei(showscript=on): "Z"
+            end beat
+            choice(showscript=off):
+            - "Done"
+            end choice
+            """);
+        var buttons = visibility.ExpandedLines.Where(s => s.StartsWith("button")).ToArray();
+        Test.Require(visibility.Diagnostics.Count == 0 && buttons.Length == 5 &&
+            buttons[0].StartsWith("buttonS 2 ") && buttons[1].Contains("`Y`") &&
+            visibility.ExpandedLines.Count(s => s.StartsWith("option ")) == 1 &&
+            buttons.Select(s => ScriptPreprocessorCore.SelectionShowsScript(s, false)).SequenceEqual(new[] { true, false, false, true, false }) &&
+            buttons.Select(s => ScriptPreprocessorCore.SelectionShowsScript(s, true)).SequenceEqual(new[] { true, false, true, true, false }),
+            "per-selection visibility, timed choice, labels and beat: " + string.Join(" | ", visibility.ExpandedLines));
         var hide = Compile("""
             load spr aris aris_spr
             load end

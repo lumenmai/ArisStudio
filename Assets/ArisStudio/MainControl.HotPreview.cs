@@ -226,8 +226,8 @@ namespace ArisStudio
                                     dialogueIndex = -1;
                                     break;
                                 case "text" when tokens.Length > 1 && tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase):
-                                case "button" when !optionShowScriptOnSelection:
-                                case "buttons" when !optionShowScriptOnSelection:
+                                case "button" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
+                                case "buttons" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
                                     dialogueIndex = -1;
                                     break;
                                 case "ui" when tokens.Length > 1:
@@ -251,7 +251,8 @@ namespace ArisStudio
 
             ApplyDialogueDisplayMode();
 
-            if (dialogueIndex >= 0 && !dialogueHidden && optionShowScriptOnSelection && textArea != null)
+            // The target button resolves its own override when dispatched, including inside a beat.
+            if (dialogueIndex >= 0 && !dialogueHidden && textArea != null)
             {
                 var fields = localizedScriptFields != null && dialogueIndex < localizedScriptFields.Length
                     ? localizedScriptFields[dialogueIndex] : null;
