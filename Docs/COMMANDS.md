@@ -28,7 +28,7 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `load sprC <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
 | `load custom <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 加载自定义 Spine 立绘，可显式指定缩放、待机动画名与贴图列表 |
 | `load customC <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 同 `load custom`，启用 `signal` 全息扫描线材质 |
-| `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘角色（无需 Spine，可用 `s <id> state <文件名>` 切换差分） |
+| `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘。已加载的 `03.png` 可用 `s <id> state 03.png` 或 `s <id> state 03` 切换，对白表情同样支持两种写法 |
 | `load charC <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 同 `load char`，启用 `signal` 全息扫描线材质 |
 | `load bgm <id> <filename>` | `Data/Bgm/` | 预加载背景音乐（`.ogg` / `.wav` / `.mp3`） |
 | `load amb <id> <filename>` | `Data/Ambience/`（回退 `SoundEffect/`、`Bgm/`） | 预加载独立循环环境音轨（不受 `se stop` 影响） |

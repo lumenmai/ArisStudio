@@ -1445,7 +1445,7 @@ namespace ArisStudio.Spr
             Material stateMaterial, PortraitLoad request, string root = null)
         {
             var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
-            var charSpriteDic = new Dictionary<string, Sprite>();
+            var charSpriteDic = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
             var createdTextures = new List<Texture2D>();
             var createdSprites = new List<Sprite>();
             Sprite firstSprite = null;
@@ -1506,6 +1506,8 @@ namespace ArisStudio.Spr
                     sprite.name = spriteKey;
                     createdSprites.Add(sprite);
 
+                    // KeiEditor writes the full filename. Legacy scripts use its stem.
+                    charSpriteDic[Path.GetFileName(sImg)] = sprite;
                     charSpriteDic[spriteKey] = sprite;
                     if (firstSprite == null)
                     {
