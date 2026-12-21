@@ -358,7 +358,6 @@ namespace ArisStudio
                 case "txt":
                 case "t":
                 case "tc":
-                    sprFactory?.DimAllActiveCharacters();
                     pendingL2dTalk = null;
                     break;
 

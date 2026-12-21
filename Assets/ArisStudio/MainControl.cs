@@ -1844,7 +1844,6 @@ namespace ArisStudio
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
-                        sprFactory?.DimAllActiveCharacters();
                         isPlaying = false;
                         RestoreTextAreaCanvasGroupForDialogue();
                         ApplyDialogueDisplayMode();
@@ -1856,7 +1855,6 @@ namespace ArisStudio
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
-                        sprFactory?.DimAllActiveCharacters();
                         isPlaying = false;
                         RestoreTextAreaCanvasGroupForDialogue();
                         ApplyDialogueDisplayMode();
@@ -1868,7 +1866,6 @@ namespace ArisStudio
                         pendingSpeakerId = string.Empty;
                         if (!TrySplitDialogueTokens(trimmed, fields, out tt)) break;
                         OnEnterNewDialogueBeat();
-                        sprFactory?.DimAllActiveCharacters();
                         RestoreTextAreaCanvasGroupForDialogue();
                         ApplyDialogueDisplayMode();
                         textArea.SetText(tt[1], tt[3], tt[5]);
