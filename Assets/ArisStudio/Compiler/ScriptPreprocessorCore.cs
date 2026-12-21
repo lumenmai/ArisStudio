@@ -1981,7 +1981,7 @@ namespace Aris.Compiler
                 return;
             }
 
-            var withoutSlotCount = 0;
+            // Grouping entrances must not move the cast. Layout is an explicit command.
             for (var i = 1; i < tokens.Length; i++)
             {
                 var spec = tokens[i];
@@ -1999,13 +1999,7 @@ namespace Aris.Compiler
                     var id = ResolveCanonicalSprId(ctx, spec);
                     outLines.Add("spr show " + id);
                     ctx.Stage.ShowSprite(id);
-                    withoutSlotCount++;
                 }
-            }
-
-            if (withoutSlotCount >= 2)
-            {
-                outLines.Add("spr layout");
             }
         }
 

@@ -55,6 +55,19 @@ internal static class InteractionTests
         }
 
         const string pair = "load spr a hero\nload spr b friend\nload end\n";
+        var entrances = Compile(pair + "show a b");
+        Test.Require(entrances.ExpandedLines.SequenceEqual(Compile(pair + "show a\nshow b").ExpandedLines),
+            "grouped show must only show its targets, like separate show commands");
+        foreach (var command in new[] { "show a b", "show c@f5 b a", "at 0 show a b", "beat:\n  show a b\nend beat" })
+        {
+            var lines = Compile("load spr c third\n" + pair + command).ExpandedLines;
+            Test.Require(lines.Any(s => s.Contains("spr show b")) && !lines.Any(s => s.Contains("spr layout")),
+                $"no implicit layout for {command}: {string.Join(" | ", lines)}");
+        }
+        var layout = Compile(pair + "spr autolayout off\nshow a b\nspr layout 28\nspr autolayout on");
+        Test.Require(layout.ExpandedLines.Where(s => s.StartsWith("spr layout") || s.StartsWith("spr autolayout"))
+            .SequenceEqual(new[] { "spr autolayout off", "spr layout 28", "spr autolayout on" }),
+            "only requested layout commands should run");
         foreach (var motion in new[] { "s a al f5", "spr ar a F5", "a move f5 25", "s a movex f5 25" })
         {
             var start = pair + "s a showD b2\n" + motion + "\n";
