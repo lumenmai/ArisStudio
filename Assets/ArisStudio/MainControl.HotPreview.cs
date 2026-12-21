@@ -890,6 +890,9 @@ namespace ArisStudio
                     break;
 
                 case "hide":
+                    sprFactory.ReplayHide(id);
+                    break;
+
                 case "hided":
                 case "dl":
                 case "dr":

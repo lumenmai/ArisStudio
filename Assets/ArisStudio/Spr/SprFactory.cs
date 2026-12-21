@@ -147,6 +147,21 @@ namespace ArisStudio.Spr
                 request.Commands.Add(sprite => sprite.GetComponent<SprMove>()?.SnapTransitionsToEnd());
         }
 
+        internal void ReplayHide(string id)
+        {
+            // Capture group membership before hide removes it from the visible list.
+            // Finish only this fade. hideD would also reset the controller's position.
+            IEnumerable<string> members = new[] { id };
+            if (TryResolveBatchTargets(id, out var targets, out var all))
+                members = all ? ssList.Keys : targets;
+            SprCommand($"spr hide {id}");
+            foreach (var member in members)
+            {
+                if (ssList.TryGetValue(member, out var go) && go != null && go.activeSelf)
+                    go.GetComponent<SprState>()?.SnapTransitionToEnd();
+            }
+        }
+
         public void SnapActiveTransitionsToEnd()
         {
             var snapshot = new List<GameObject>(ssList.Count);
