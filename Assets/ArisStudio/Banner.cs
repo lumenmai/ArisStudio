@@ -9,9 +9,12 @@ using UnityEngine.UI;
 
 namespace ArisStudio
 {
-    // Centre the one-unit negative advance without scaling glyphs or annotation text.
+    // Default to centred title tracking. The right-aligned ending uses a two-unit negative advance.
     internal sealed class TitleTracking : BaseMeshEffect
     {
+        internal float Spacing = -1f;
+        internal float Alignment = .5f;
+
         public override void ModifyMesh(VertexHelper mesh)
         {
             var count = mesh.currentVertCount / 4;
@@ -19,7 +22,7 @@ namespace ArisStudio
             for (int i = 0; i < mesh.currentVertCount; i++)
             {
                 mesh.PopulateUIVertex(ref vertex, i);
-                vertex.position.x += (count - 1) * .5f - i / 4;
+                vertex.position.x += (i / 4 - (count - 1) * Alignment) * Spacing;
                 mesh.SetUIVertex(vertex, i);
             }
         }
@@ -431,7 +434,7 @@ namespace ArisStudio
             internal static readonly AnimationCurve Shutter = Curve((0, 0f, 0f), (11, 78.1047363f, 551.327576f), (34, 1410f, 0f));
         }
         // AnimationClip keys are authored at 60 Hz. Unity tangents are in units per second.
-        private static AnimationCurve Curve(params (int frame, float value, float slope)[] keys)
+        internal static AnimationCurve Curve(params (int frame, float value, float slope)[] keys)
         {
             return new AnimationCurve(Array.ConvertAll(keys,
                 k => new Keyframe(k.frame / 60f, k.value, k.slope, k.slope)));

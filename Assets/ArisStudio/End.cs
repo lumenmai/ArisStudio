@@ -31,10 +31,6 @@ namespace ArisStudio
         private const float FinishBarsCloseMidOffset = 0.250f;
         private const float FinishBlackHoldDuration = 0.500f;
 
-        // Official ToBeContinued text right slide-in scaled 1440p -> 1080p (0.75x):
-        // 2404 -> 1321.576 @ 0.4833s -> 1270 @ 0.650s  =>  +850.5px -> +38.68px -> 0px
-        private const float ContinueSlideStartOffsetX = 850.5f;
-        private const float ContinueSlideMidOffsetX = 38.68f;
         private const float BarMidCloseRatio = 0.9446f; // (1410 - 78.105) / 1410
         private const float DimTargetAlpha = 0.90f;
         private const float BorderInsetPx = 28f;
@@ -82,7 +78,6 @@ namespace ArisStudio
 
         private readonly List<GameObject> runtimeObjects = new List<GameObject>();
         private readonly List<FadedForegroundGroup> fadedForegroundGroups = new List<FadedForegroundGroup>();
-        private readonly Dictionary<RectTransform, Vector2> savedAnchoredPositions = new Dictionary<RectTransform, Vector2>();
         private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
         private readonly EffectPng frameBlack = new EffectPng(EffectPng.Asset.Scenario_Frame_Black);
         private Sprite frameBlackSprite;
@@ -254,6 +249,7 @@ namespace ArisStudio
             snapToEndAction = null;
             LastTriggeredTotalDurationSeconds = 0f;
 
+            ReleaseContinueCapture();
             ClearEndingScreenBlur(0f);
 
             activeFrameRoot = null;
@@ -278,6 +274,10 @@ namespace ArisStudio
 
         private void OnDestroy()
         {
+            ReleaseContinueCapture();
+            if (continueDim != null) Destroy(continueDim);
+            if (continueFrame != null) Destroy(continueFrame);
+            if (continueGlyph != null) Destroy(continueGlyph);
             ClearEndingScreenBlur(0f);
 
             if (activeFrameRoot != null) activeFrameRoot.gameObject.SetActive(false);
@@ -291,202 +291,137 @@ namespace ArisStudio
             }
         }
 
+        // UIAni_Scenario_ToBeContinued. Original 60 Hz keys and slopes per second.
+        private static class ContinueClip
+        {
+            internal static readonly AnimationCurve Dim = Banner.Curve((0, .002f, 0f), (20, .90196079f, 0f));
+            internal static readonly AnimationCurve Frame = Banner.Curve((20, .002f, 0f), (39, .8f, 0f), (89, .8f, 0f));
+            internal static readonly AnimationCurve Text = Banner.Curve((20, .002f, 0f), (29, 1f, 0f), (89, 1f, 0f), (104, .00392156886f, 0f));
+            internal static readonly AnimationCurve X = Banner.Curve((20, 2404f, 0f), (29, 1321.5760498f, -651.48712158f), (39, 1270f, 0f), (89, 1270f, 0f));
+            internal static readonly AnimationCurve Top = Banner.Curve((114, 3104f, 0f), (129, 78.10473633f, -525.36425781f), (150, -.7f, 0f));
+            internal static readonly AnimationCurve Bottom = Banner.Curve((114, -1410f, 0f), (129, -78.10473633f, 525.36407471f), (150, .7f, 0f));
+        }
+
+        private Material continueDim, continueFrame, continueGlyph;
+        private bool continueCaptured;
+        private bool useContinueReference = true;
+        private static readonly Color ContinueTint = new Color(.1047080755f, .1154681295f, .1226415038f);
+
+        private void ReleaseContinueCapture()
+        {
+            if (!continueCaptured) return;
+            if (screenFilterEffect != null) screenFilterEffect.SetTitleBlur(false);
+            continueCaptured = false;
+        }
+
         private IEnumerator PlayContinueSequence()
         {
-            UnityEngine.UI.Image dimImage = null;
-            Text continueText = null;
-            RectTransform textRect = null;
-            var baseTextPos = Vector2.zero;
-            CanvasGroup frameGroup = null;
-            RectTransform bgTop = null;
-            RectTransform bgBottom = null;
-
-            snapToEndAction = () =>
+            RectTransform top = null, bottom = null;
+            void Close()
             {
-                SnapForegroundUiHiddenImmediate();
-                if (endContinue == null)
+                if (endContinue != null)
                 {
-                    ClearEndingScreenBlur(0f);
-                    return;
+                    DisableAnimators(endContinue);
+                    endContinue.SetActive(true);
+                    if (top == null) CreateBlackBars(endContinue.transform, out top, out bottom);
+                    ApplyBlackBars(top, bottom, 1f);
                 }
+                ReleaseContinueCapture();
+            }
+            snapToEndAction = () => { SnapForegroundUiHiddenImmediate(); Close(); };
 
-                DisableAnimators(endContinue);
-                ApplyContinueTextContent();
-                endContinue.SetActive(true);
-
-                if (dimImage == null)
-                {
-                    dimImage = ResolveOrCreateDimImage(endContinue);
-                }
-                if (dimImage != null) dimImage.gameObject.SetActive(true);
-
-                if (continueText == null)
-                {
-                    continueText = ResolveContinueText();
-                }
-                if (continueText != null)
-                {
-                    continueText.gameObject.SetActive(true);
-                    textRect = continueText.rectTransform;
-                    baseTextPos = GetOrSaveAnchoredPosition(textRect);
-                }
-
-                if (frameGroup == null)
-                {
-                    frameGroup = CreateBorderFrame(endContinue.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
-                }
-
-                if (bgTop == null || bgBottom == null)
-                {
-                    CreateBlackBars(endContinue.transform, out bgTop, out bgBottom);
-                }
-
-                SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);
-                SetGraphicAlpha(continueText, 0f);
-                if (frameGroup != null) frameGroup.alpha = 0.80f;
-                if (textRect != null) textRect.anchoredPosition = baseTextPos;
-                ApplyBlackBars(bgTop, bgBottom, 1f);
-                ClearEndingScreenBlur(0f);
-            };
-
-            yield return FadeForegroundUiRoutine();
-
+            // One clock across both phases, including fractional ticks at odd export rates.
+            var elapsed = 0.0;
+            var targets = BeginForegroundFade();
+            while (elapsed + 1e-6 < FrontUiFadeDuration)
+            {
+                FadeForeground(targets, (float)elapsed);
+                yield return null;
+                elapsed += GetDeltaTime();
+            }
+            FinishForegroundFade(targets);
+            elapsed -= FrontUiFadeDuration;
             if (endContinue == null)
             {
-                snapToEndAction = null;
                 endingCoroutine = null;
+                snapToEndAction = null;
                 yield break;
             }
 
             DisableAnimators(endContinue);
-            ApplyContinueTextContent();
             endContinue.SetActive(true);
-
-            dimImage = ResolveOrCreateDimImage(endContinue);
-            if (dimImage != null) dimImage.gameObject.SetActive(true);
-            continueText = ResolveContinueText();
-            if (continueText != null) continueText.gameObject.SetActive(true);
-            textRect = continueText != null ? continueText.rectTransform : null;
-            baseTextPos = textRect != null ? GetOrSaveAnchoredPosition(textRect) : Vector2.zero;
-
-            frameGroup = CreateBorderFrame(endContinue.transform, dimImage != null ? dimImage.transform.GetSiblingIndex() + 1 : 0);
-            CreateBlackBars(endContinue.transform, out bgTop, out bgBottom);
-
-            SetImageAlpha(dimImage, DimBaseRgb, 0f);
-            SetGraphicAlpha(continueText, 0f);
-            if (frameGroup != null) frameGroup.alpha = 0f;
-            if (textRect != null) textRect.anchoredPosition = new Vector2(baseTextPos.x + ContinueSlideStartOffsetX, baseTextPos.y);
-            ApplyBlackBars(bgTop, bgBottom, 0f);
-
-            var blurTriggered = false;
-            var elapsed = 0f;
-            while (elapsed < ToBeContinuedTotalDuration)
+            var root = (RectTransform)endContinue.transform;
+            var dim = ResolveOrCreateDimImage(endContinue);
+            var label = ResolveContinueText();
+            var shader = Resources.Load<Shader>("DialogueGradient");
+            if (continueDim == null && shader != null)
             {
-                if (!blurTriggered)
-                {
-                    blurTriggered = true;
-                    ActivateBgBlur(0.333f);
-                }
+                continueDim = new Material(shader);
+                continueFrame = new Material(shader);
+                continueFrame.SetFloat("_TextureRGB", 1f);
+                continueGlyph = new Material(shader);
+                continueGlyph.SetFloat("_Glyph", 1f);
+            }
+            dim.material = continueDim;
+            dim.gameObject.SetActive(true);
+            var frame = CreateBorderFrame(root, dim.transform.GetSiblingIndex() + 1);
+            if (label != null)
+            {
+                label.gameObject.SetActive(true);
+                var face = useContinueReference ? RuntimeFontResolver.JapaneseBold : null;
+                if (face != null) TextArea.ApplyFont(label, face, FontStyle.Normal);
+                label.material = continueGlyph;
+                label.fontSize = 90;
+                label.alignment = TextAnchor.MiddleRight;
+                label.horizontalOverflow = HorizontalWrapMode.Overflow;
+                if (label.TryGetComponent<ContentSizeFitter>(out var fitter)) fitter.enabled = false;
+                label.rectTransform.sizeDelta = new Vector2(870f, 90f);
+                label.GetComponent<Shadow>().effectDistance = new Vector2(5, -5);
+            }
 
-                // 0.000..0.333s: Dim fade 0 -> 0.90
-                var dimAlpha = elapsed < 0.333f
-                    ? Mathf.Lerp(0f, DimTargetAlpha, Mathf.Clamp01(elapsed / 0.333f))
-                    : DimTargetAlpha;
-                SetImageAlpha(dimImage, DimBaseRgb, dimAlpha);
-
-                // 0.333..0.650s: text right slide-in + alpha 0 -> 1; 0.650..1.483s hold; 1.483..1.733s fade out
-                float slideOffsetX;
-                if (elapsed < 0.333f)
+            CreateBlackBars(root, out top, out bottom);
+            top.anchorMin = new Vector2(0, .5f);
+            top.anchorMax = Vector2.one;
+            bottom.anchorMin = Vector2.zero;
+            bottom.anchorMax = new Vector2(1, .5f);
+            var filter = ResolveScreenFilterEffect();
+            while (elapsed + 1e-6 < ToBeContinuedTotalDuration)
+            {
+                var t = (float)elapsed;
+                var fit = Mathf.Min(root.rect.width / 2960f, root.rect.height / 1440f);
+                var darkness = ContinueClip.Dim.Evaluate(t);
+                if (elapsed + 1e-6 >= 20.0 / 60)
                 {
-                    slideOffsetX = ContinueSlideStartOffsetX;
-                }
-                else if (elapsed < 0.4833f)
-                {
-                    slideOffsetX = Mathf.Lerp(ContinueSlideStartOffsetX, ContinueSlideMidOffsetX, (elapsed - 0.333f) / (0.4833f - 0.333f));
-                }
-                else if (elapsed < 0.650f)
-                {
-                    slideOffsetX = Mathf.Lerp(ContinueSlideMidOffsetX, 0f, (elapsed - 0.4833f) / (0.650f - 0.4833f));
-                }
-                else
-                {
-                    slideOffsetX = 0f;
-                }
-
-                if (textRect != null)
-                {
-                    textRect.anchoredPosition = new Vector2(baseTextPos.x + slideOffsetX, baseTextPos.y);
-                }
-
-                float textAlpha;
-                if (elapsed < 0.333f)
-                {
-                    textAlpha = 0f;
-                }
-                else if (elapsed < 0.4833f)
-                {
-                    textAlpha = Mathf.Lerp(0f, 1f, (elapsed - 0.333f) / (0.4833f - 0.333f));
-                }
-                else if (elapsed < 1.483f)
-                {
-                    textAlpha = 1f;
-                }
-                else if (elapsed < 1.733f)
-                {
-                    textAlpha = Mathf.Lerp(1f, 0f, (elapsed - 1.483f) / 0.250f);
-                }
-                else
-                {
-                    textAlpha = 0f;
-                }
-                SetGraphicAlpha(continueText, textAlpha);
-
-                // Official UIAni_Scenario_ToBeContinued: Target/Frame fades 0 -> 0.80 (0.333..0.650s)
-                // and holds 0.80 through text fade-out (1.483..1.733s) until black shutters cover it (1.900..2.500s).
-                if (frameGroup != null)
-                {
-                    float frameAlpha;
-                    if (elapsed < 0.333f)
+                    if (!continueCaptured && filter != null)
                     {
-                        frameAlpha = 0f;
+                        filter.SetTitleBlur(true);
+                        continueCaptured = true;
                     }
-                    else if (elapsed < 0.650f)
-                    {
-                        frameAlpha = Mathf.Lerp(0f, 0.80f, (elapsed - 0.333f) / (0.650f - 0.333f));
-                    }
-                    else
-                    {
-                        frameAlpha = 0.80f;
-                    }
-                    frameGroup.alpha = frameAlpha;
+                    // CaptureScreen includes Dim, then the UI draws Dim again.
+                    // A uniform linear blend commutes with the four blur passes.
+                    var a = Mathf.GammaToLinearSpace(darkness);
+                    darkness = Mathf.LinearToGammaSpace(1f - (1f - a) * (1f - a));
                 }
-
-                // 1.900..2.500s: top & bottom black bars close completely to black
-                float barClose;
-                if (elapsed < 1.900f)
+                SetImageAlpha(dim, ContinueTint, darkness);
+                if (continueDim != null) continueDim.SetFloat("_VertexAlpha", darkness);
+                frame.alpha = ContinueClip.Frame.Evaluate(t);
+                ((RectTransform)frame.transform).sizeDelta = new Vector2(0, 220f * fit);
+                if (label != null)
                 {
-                    barClose = 0f;
+                    var rt = label.rectTransform;
+                    var reference = useContinueReference && RuntimeFontResolver.JapaneseBold != null;
+                    rt.localScale = Vector3.one * ((reference ? .95f : 1f) * fit);
+                    // JP capture: compensate UGUI glyph bearings independently of the anchor.
+                    var bearing = reference ? new Vector2(3f, 4f) : Vector2.zero;
+                    rt.anchoredPosition = (new Vector2(ContinueClip.X.Evaluate(t) - 1480f, 720f - 530f) + bearing) * fit;
+                    SetGraphicAlpha(label, ContinueClip.Text.Evaluate(t));
                 }
-                else if (elapsed < 2.150f)
-                {
-                    barClose = Mathf.Lerp(0f, BarMidCloseRatio, (elapsed - 1.900f) / 0.250f);
-                }
-                else
-                {
-                    barClose = Mathf.Lerp(BarMidCloseRatio, 1f, Mathf.Clamp01((elapsed - 2.150f) / 0.350f));
-                }
-                ApplyBlackBars(bgTop, bgBottom, barClose);
-
+                top.offsetMin = Vector2.up * (ContinueClip.Top.Evaluate(t) * fit);
+                bottom.offsetMax = Vector2.up * (ContinueClip.Bottom.Evaluate(t) * fit);
                 yield return null;
                 elapsed += GetDeltaTime();
             }
-
-            SetImageAlpha(dimImage, DimBaseRgb, DimTargetAlpha);
-            SetGraphicAlpha(continueText, 0f);
-            if (frameGroup != null) frameGroup.alpha = 0.80f;
-            if (textRect != null) textRect.anchoredPosition = baseTextPos;
-            ApplyBlackBars(bgTop, bgBottom, 1f);
-            ClearEndingScreenBlur(0f);
+            Close();
             snapToEndAction = null;
             endingCoroutine = null;
         }
@@ -851,6 +786,19 @@ namespace ArisStudio
 
         private IEnumerator FadeForegroundUiRoutine()
         {
+            var targets = BeginForegroundFade();
+            var elapsed = 0f;
+            while (elapsed < FrontUiFadeDuration)
+            {
+                FadeForeground(targets, elapsed);
+                yield return null;
+                elapsed += GetDeltaTime();
+            }
+            FinishForegroundFade(targets);
+        }
+
+        private List<KeyValuePair<CanvasGroup, float>> BeginForegroundFade()
+        {
             var targets = CollectActiveForegroundTargets();
             for (var i = 0; i < targets.Count; i++)
             {
@@ -862,24 +810,25 @@ namespace ArisStudio
                 }
             }
 
-            var elapsed = 0f;
-            while (elapsed < FrontUiFadeDuration)
+            return targets;
+        }
+
+        private static void FadeForeground(List<KeyValuePair<CanvasGroup, float>> targets, float elapsed)
+        {
+            var u = Mathf.Clamp01(elapsed / FrontUiFadeDuration);
+            var eased = u * u; // Official frontUITween 0.50s Ease-In quadratic (1 -> 0)
+            for (var i = 0; i < targets.Count; i++)
             {
-                var u = Mathf.Clamp01(elapsed / FrontUiFadeDuration);
-                var eased = u * u; // Official frontUITween 0.50s Ease-In quadratic (1 -> 0)
-                for (var i = 0; i < targets.Count; i++)
+                var cg = targets[i].Key;
+                if (cg != null)
                 {
-                    var cg = targets[i].Key;
-                    if (cg != null)
-                    {
-                        cg.alpha = Mathf.Lerp(targets[i].Value, 0f, eased);
-                    }
+                    cg.alpha = Mathf.Lerp(targets[i].Value, 0f, eased);
                 }
-
-                yield return null;
-                elapsed += GetDeltaTime();
             }
+        }
 
+        private static void FinishForegroundFade(List<KeyValuePair<CanvasGroup, float>> targets)
+        {
             for (var i = 0; i < targets.Count; i++)
             {
                 if (targets[i].Key != null)
@@ -1108,13 +1057,23 @@ namespace ArisStudio
 
         internal void SetScenarioFont(Font font)
         {
+            // The English caption has its own JP bold face in both default languages.
+            // Keep an explicit script font instead of replacing it at playback.
+            useContinueReference = font == RuntimeFontResolver.Default || font == RuntimeFontResolver.JapaneseRegular;
             TextArea.ApplyFont(ResolveContinueText(), font, FontStyle.Bold);
             TextArea.ApplyFont(ResolveFinishText(), font, FontStyle.Bold);
         }
 
         private void ApplyOfficialEndTextStyles()
         {
-            ApplyOfficialEndTextStyle(ResolveContinueText());
+            var label = ResolveContinueText();
+            if (label != null)
+            {
+                var tracking = label.gameObject.AddComponent<TitleTracking>();
+                tracking.Spacing = -2f;
+                tracking.Alignment = 1f;
+            }
+            ApplyOfficialEndTextStyle(label);
             ApplyOfficialEndTextStyle(ResolveFinishText());
         }
 
@@ -1239,7 +1198,7 @@ namespace ArisStudio
             return cg;
         }
 
-        private static void ApplyFrameBlack(RectTransform frameRt, Sprite vignetteSprite)
+        private void ApplyFrameBlack(RectTransform frameRt, Sprite vignetteSprite)
         {
             // Keep the animated group and its current alpha when a web texture arrives or the root changes.
             foreach (Transform child in frameRt)
@@ -1256,17 +1215,20 @@ namespace ArisStudio
                 vignetteRt.SetParent(frameRt, false);
                 vignetteRt.anchorMin = Vector2.zero;
                 vignetteRt.anchorMax = Vector2.one;
-                vignetteRt.offsetMin = new Vector2(-FrameBlackOverscanPx, -FrameBlackOverscanPx);
-                vignetteRt.offsetMax = new Vector2(FrameBlackOverscanPx, FrameBlackOverscanPx);
+                var isContinue = endContinue != null && frameRt.parent == endContinue.transform;
+                var overscan = isContinue ? 0f : FrameBlackOverscanPx;
+                vignetteRt.offsetMin = -Vector2.one * overscan;
+                vignetteRt.offsetMax = Vector2.one * overscan;
 
                 var img = vignetteGo.GetComponent<UnityEngine.UI.Image>();
+                if (isContinue) img.material = continueFrame;
                 img.sprite = vignetteSprite;
                 img.type = UnityEngine.UI.Image.Type.Simple;
                 img.preserveAspect = false;
                 img.color = Color.white;
                 img.raycastTarget = false;
             }
-            else
+            else if (endContinue == null || frameRt.parent != endContinue.transform)
             {
                 CreateBorderStrip(frameRt, "Top", new Vector2(0f, 1f), new Vector2(1f, 1f),
                     new Vector2(BorderInsetPx, -(BorderInsetPx + BorderThicknessPx)),
@@ -1394,10 +1356,6 @@ namespace ArisStudio
                 var txt = texts[i];
                 if (txt == null) continue;
                 SetGraphicAlpha(txt, 1f);
-                if (savedAnchoredPositions.TryGetValue(txt.rectTransform, out var savedPos))
-                {
-                    txt.rectTransform.anchoredPosition = savedPos;
-                }
             }
 
             var stampTransform = root.transform.Find("FinishImage");
@@ -1410,18 +1368,6 @@ namespace ArisStudio
                 var stampImg = stampTransform.GetComponent<UnityEngine.UI.Image>();
                 SetGraphicAlpha(stampImg, 1f);
             }
-        }
-
-        private Vector2 GetOrSaveAnchoredPosition(RectTransform rt)
-        {
-            if (savedAnchoredPositions.TryGetValue(rt, out var saved))
-            {
-                return saved;
-            }
-
-            saved = rt.anchoredPosition;
-            savedAnchoredPositions[rt] = saved;
-            return saved;
         }
 
         private Vector3 GetOrSaveLocalScale(Transform tr)
