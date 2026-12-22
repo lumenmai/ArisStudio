@@ -528,15 +528,15 @@ namespace ArisStudio.Spr
         public void SlideOutToSide(bool toRight, Action onComplete = null, float speed = 35f, int source = 0)
         {
             EnsureBaseStateInitialized();
-            var restX = isSlideOutActive ? slideOutRestX : logicalBaseX;
+            // dl/dr sample the active tween. The source slot only determines the
+            // outgoing endpoint and the position to restore after hiding.
+            var currentX = logicalBaseX;
+            var restX = isSlideOutActive ? slideOutRestX : currentX;
             StopSlideCoroutine();
             xMoving = false;
 
             var endX = SlideEndpoint(source, false, toRight, ref restX);
             var endY = source == 0 ? slotOffsetY : (source >= 32 ? BackSlotY : 0f);
-            var currentX = source == 0 ? logicalBaseX : restX;
-            logicalBaseX = currentX;
-            ApplySynthesizedTransform();
 
             if (!gameObject.activeInHierarchy || speed <= 0f)
             {
