@@ -56,22 +56,24 @@ namespace ArisStudio
         private const float OfficialMinSideMargin1080p = 64f;
         private const float OfficialTextAreaHeight1080p = 271f;
         private const float OfficialTextTopHeight1080p = 181f;
-        // Official UIScenarioNew TextBg overflow crop: total height 497.25f with -44.625f bottom offset => 452.625f visible top.
-        private const float OfficialDialogueGradientHeight1080p = 497.25f;
-        private const float OfficialDialogueGradientOffsetY1080p = -44.625f;
+        // UIScenarioNew/TextBg is rotated +90 degrees. Its right slice is at the top.
+        private const int GradientHeightNgui = 663;
+        private const float GradientCenterNgui = 272f;
+        private const float GradientTopSlice = 200f;
         private const float OfficialTextLineAlpha = 105f / 255f;
         private const float OfficialOutlineDistance = 2.25f; // Official 3px @ 1440p -> 2.25px @ 1080p
         // Same-glyph baselines measured in the official 1920x1080 client, 11010/589–590.
         private const float OfficialBodyLineStep1080p = 59.7f;
         private const float BodyLineStepTolerance = 0.1f;
-        private const float BoxContentHeight = 224f;
+        private const float BodyHeightNgui = 278f;
+        private const float BodySpacingNgui = 32f;
         // ScenarioScriptInfo.FontSize replaces the prefab's 58 before text layout.
         private const float BodySizeNgui = 64f;
         private const float BodyLocalScale = 1.0008f;
         private const float BodyWidthNgui = 2378f;
         private const int LegacySizeReference = 44; // explicit text size N keeps its original step
         private static readonly Color OfficialTextLineColor = new Color(1f, 1f, 1f, OfficialTextLineAlpha);
-        private static readonly Color OfficialDialogueBgColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.98f);
+        private static readonly Color OfficialDialogueBgColor = new Color(.061409745f, .12759423f, .18867922f, 250f / 255f);
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
         // NextArrowIcon uses the bottom pivot of the Script widget in UIScenarioNew.prefab.
         // Keep its size, offset and bounce in the same NGUI coordinate space.
@@ -101,7 +103,9 @@ namespace ArisStudio
         private bool isFramelessMode;
         private int? explicitBoxSize;
         private float dialogueFit = 1920f / 2960f;
-        private float BoxLineStep => OfficialBodyLineStep1080p + ((explicitBoxSize ?? LegacySizeReference) - LegacySizeReference);
+        private float boxLineStep = OfficialBodyLineStep1080p;
+        private float currentBoxBodyEm;
+        private bool isBoxBodyShrunk;
         private float userTypingInterval = DefaultTypingInterval;
         private float userAutoSeconds = DefaultAutoSeconds;
         private float exportLockedTypingInterval = DefaultTypingInterval;
@@ -584,13 +588,7 @@ namespace ArisStudio
 
             bgGo.transform.SetSiblingIndex(0);
 
-            var rt = bgGo.GetComponent<RectTransform>();
-            rt.anchorMin = new Vector2(0f, 0f);
-            rt.anchorMax = new Vector2(1f, 0f);
-            rt.pivot = new Vector2(0.5f, 0f);
-            rt.anchoredPosition = new Vector2(0f, OfficialDialogueGradientOffsetY1080p);
-            rt.sizeDelta = new Vector2(0f, OfficialDialogueGradientHeight1080p);
-            rt.localScale = Vector3.one;
+            LayoutDialogueGradient(bgGo.GetComponent<RectTransform>(), dialogueFit);
 
             dialogueGradientBgImage = bgGo.GetComponent<UnityEngine.UI.Image>();
             dialogueGradientBgImage.raycastTarget = false;
@@ -598,6 +596,13 @@ namespace ArisStudio
             {
                 dialogueGradientBgImage.sprite = officialGradientSprite;
                 dialogueGradientBgImage.type = UnityEngine.UI.Image.Type.Simple;
+            }
+            var shader = Resources.Load<Shader>("DialogueGradient");
+            if (shader != null && shader.isSupported)
+            {
+                var material = new Material(shader);
+                dialogueGradientBgImage.material = material;
+                RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeTextVisual, "GradientMaterial", material);
             }
             dialogueGradientBgImage.color = dialogueBgColor;
             dialogueGradientBgImage.enabled = !isFramelessMode;
@@ -613,23 +618,58 @@ namespace ArisStudio
             }
         }
 
-        private void ApplyBoxLineSpacing()
+        // MXPhoneticText.ParseText tries the whole line in two-unit decrements.
+        // Explicit sizes use the legacy canvas unit and remain the next line's starting size.
+        private void ApplyBoxLineSpacing(PreparsedRichText parsed = null)
         {
-            if (tContent == null || tContent.font == null || isFramelessMode) return;
+            if (tContent == null || tContent.font == null || isFramelessMode || dialogueFit <= 0f) return;
 
-            float em = explicitBoxSize ?? DefaultBodyEm;
+            parsed ??= currentPreparsed;
+            float unit = dialogueFit * BodyLocalScale;
+            float width = BodyWidthNgui * unit;
+            float height = BodyHeightNgui * unit;
+            float language = IsJapaneseReferenceFontActive ? .95f : 1f;
+            float initial = explicitBoxSize ?? DefaultBodyEm;
+            float unshrunkStep = explicitBoxSize.HasValue
+                ? OfficialBodyLineStep1080p + (explicitBoxSize.Value - LegacySizeReference)
+                : OfficialBodyLineStep1080p * dialogueFit / (1920f / 2960f);
+            float minEm = 2f * unit * language;
+            bool sized = parsed.ProcessedText.IndexOf("<size=", StringComparison.OrdinalIgnoreCase) >= 0;
             tContent.resizeTextForBestFit = false;
-            float emScale = SetLabelEm(tContent, em);
-            var targetStep = BoxLineStep / emScale;
+            tContent.verticalOverflow = VerticalWrapMode.Overflow;
+            var probe = tContent.cachedTextGeneratorForLayout;
+            float emScale;
+            for (int reduction = 0; ; reduction += 2)
+            {
+                float em = Mathf.Max(minEm, initial - reduction * unit * language);
+                // Keep rasterized size readable for line-step probes, and scale <size> spans proportionally.
+                int targetFontSize = Mathf.RoundToInt(sized ? initial : Mathf.Max(em, Mathf.Min(initial, 12f)));
+                tContent.fontSize = Mathf.Max(1, targetFontSize);
+                emScale = em / tContent.fontSize;
+                // Keep the locked 16:9 step for unshrunk lines (so 3 CN lines fit without shrinking)
+                // and never let shrunk line spacing jump above the unshrunk step.
+                float step = reduction == 0 ? unshrunkStep : Mathf.Min(unshrunkStep, em + BodySpacingNgui * unit * language);
+                var settings = tContent.GetGenerationSettings(new Vector2(width, height) / emScale);
+                settings.lineSpacing = 1f;
+                int rows = !string.IsNullOrEmpty(parsed.ProcessedText) && probe.Populate(parsed.ProcessedText, settings)
+                    ? Mathf.Max(1, probe.lineCount) : 1;
+                if (rows <= Mathf.FloorToInt(height / step + .01f) || em <= minEm + 0.001f)
+                {
+                    isBoxBodyShrunk = reduction > 0;
+                    currentBoxBodyEm = em;
+                    boxLineStep = step;
+                    break;
+                }
+            }
+
+            var targetStep = boxLineStep / emScale;
             var scaleY = CalibrateLineStep(tContent, bodyLineStepGenerator, targetStep, out var calibratedSteps);
             var rect = tContent.rectTransform;
-            // TextContent stretches across Line with a top-centre pivot. Undo local
-            // glyph scaling in the wrap width and retain the existing height limit.
-            float width = BodyWidthNgui * BodyLocalScale * dialogueFit;
+            // Keep the actual wrap width stable through fractional glyph and baseline correction.
             rect.localScale = new Vector3(emScale, emScale * scaleY, 1f);
             rect.sizeDelta = new Vector2(width / emScale - ((RectTransform)rect.parent).rect.width,
-                BoxContentHeight / rect.localScale.y);
-            PositionBoxBody(currentPreparsed);
+                height / rect.localScale.y);
+            PositionBoxBody(parsed);
 
             if (MaxBodyLineStepError(calibratedSteps, targetStep) > BodyLineStepTolerance)
             {
@@ -651,6 +691,7 @@ namespace ArisStudio
             var rect = tContent.rectTransform;
             bool rounded = UsesRoundedDialogueFace;
             float rise = IsJapaneseReferenceFontActive ? .05f : rounded ? .38f : 0f;
+            float bodyEm = currentBoxBodyEm > 0f ? currentBoxBodyEm : DefaultBodyEm;
             // The ruby overlay does not expand the first line like Chromium does.
             // Measure the entire line before typing to avoid a jump when ruby appears.
             if (text.RubySpans.Count > 0 && bodyLineStepGenerator.Populate(text.ProcessedText,
@@ -662,8 +703,8 @@ namespace ArisStudio
                     rise -= .24f;
             }
             float center = BodyWidthNgui * BodyLocalScale * .5f - 1184f;
-            rect.anchoredPosition = new Vector2(center * dialogueFit - (rounded ? .05f * DefaultBodyEm : 0f),
-                (321f - 359f) * dialogueFit + rise * DefaultBodyEm);
+            rect.anchoredPosition = new Vector2(center * dialogueFit - (rounded ? .05f * bodyEm : 0f),
+                (321f - 359f) * dialogueFit + rise * bodyEm);
         }
 
         internal static float CalibrateLineStep(Text text, TextGenerator generator, float targetStep, out Vector2 calibratedSteps)
@@ -672,10 +713,10 @@ namespace ArisStudio
             var bestStep = Vector2.zero;
             var bestError = float.PositiveInfinity;
             var lower = 0f;
-            var upper = 8f;
+            var upper = 32f;
             var spacing = 1f;
 
-            const int maxCalibrationIterations = 16;
+            const int maxCalibrationIterations = 18;
             for (var iteration = 0; iteration < maxCalibrationIterations; iteration++)
             {
                 text.lineSpacing = spacing;
@@ -741,8 +782,12 @@ namespace ArisStudio
         {
             if (tContent == null || tContent.font == null || isFramelessMode) return;
 
-            // Independent live-client reference, with a one-pixel delta per size override.
-            var expectedStep = explicitBoxSize.HasValue ? 59.7f + (explicitBoxSize.Value - 44) : 59.7f;
+            // Independent live-client reference for unshrunk text; calibrated step when auto-shrunk.
+            var expectedStep = isBoxBodyShrunk
+                ? boxLineStep
+                : (explicitBoxSize.HasValue
+                    ? 59.7f + (explicitBoxSize.Value - 44)
+                    : 59.7f * dialogueFit / (1920f / 2960f));
             var measured = TryMeasureLineSteps(tContent, bodyLineStepGenerator, out var steps);
             var rect = tContent.rectTransform;
             var scaleY = transform.InverseTransformVector(rect.TransformVector(Vector3.up)).y;
@@ -858,16 +903,6 @@ namespace ArisStudio
                 rootRect.sizeDelta = new Vector2(0f, OfficialTextAreaHeight1080p);
             }
 
-            if (dialogueGradientBgImage != null)
-            {
-                var gradRect = dialogueGradientBgImage.rectTransform;
-                gradRect.anchorMin = new Vector2(0f, 0f);
-                gradRect.anchorMax = new Vector2(1f, 0f);
-                gradRect.pivot = new Vector2(0.5f, 0f);
-                gradRect.anchoredPosition = new Vector2(0f, OfficialDialogueGradientOffsetY1080p);
-                gradRect.sizeDelta = new Vector2(0f, OfficialDialogueGradientHeight1080p);
-            }
-
             var textTopTransform = transform.Find("TextTop");
             var textTopRect = textTopTransform != null ? textTopTransform.GetComponent<RectTransform>() : null;
             if (textTopRect != null)
@@ -882,6 +917,8 @@ namespace ArisStudio
             var canvasHeight = cachedParentCanvasRect != null ? cachedParentCanvasRect.rect.height : screenH;
             float fit = Mathf.Min(availableWidth / 2960f, canvasHeight / 1440f);
             dialogueFit = fit;
+            if (dialogueGradientBgImage != null)
+                LayoutDialogueGradient(dialogueGradientBgImage.rectTransform, fit);
             var lineWidth = Mathf.Clamp(
                 2391f * fit,
                 320f,
@@ -995,11 +1032,21 @@ namespace ArisStudio
             }
         }
 
+        private static void LayoutDialogueGradient(RectTransform rect, float fit)
+        {
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.right;
+            rect.pivot = new Vector2(.5f, .5f);
+            rect.anchoredPosition = new Vector2(0, GradientCenterNgui * fit);
+            rect.sizeDelta = new Vector2(0, GradientHeightNgui * fit);
+            rect.localScale = Vector3.one;
+        }
+
         private void EnsureOfficialGradientSprite()
         {
             if (officialGradientSprite != null) return;
 
-            const int gradientHeight = 256;
+            const int gradientHeight = GradientHeightNgui;
             var verticalPixels = new Color[gradientHeight];
 
             var src = gradient?.Texture;
@@ -1009,8 +1056,13 @@ namespace ArisStudio
                 var solidAtLeft = row[0].a >= row[row.Length - 1].a;
                 for (var y = 0; y < gradientHeight; y++)
                 {
-                    var t = (float)y / (gradientHeight - 1);
-                    var fIdx = (solidAtLeft ? t : 1f - t) * (row.Length - 1);
+                    // UIAtlas Common_Gradient is 300×16, borders L=1 R=200.
+                    // Map texel centres once, leaving the 99 centre texels stretchable.
+                    float x = y + .5f;
+                    float u = x < 1f ? x : x >= gradientHeight - GradientTopSlice
+                        ? 300f - (gradientHeight - x)
+                        : 1f + (x - 1f) * 99f / (gradientHeight - GradientTopSlice - 1f);
+                    float fIdx = Mathf.Clamp((solidAtLeft ? u : 300f - u) * row.Length / 300f - .5f, 0, row.Length - 1);
                     var idx0 = Mathf.Clamp(Mathf.FloorToInt(fIdx), 0, row.Length - 1);
                     var idx1 = Mathf.Clamp(idx0 + 1, 0, row.Length - 1);
                     var frac = fIdx - idx0;
@@ -1173,6 +1225,7 @@ namespace ArisStudio
                     contentRect.localScale = Vector3.one;
                 }
 
+                tContent.verticalOverflow = VerticalWrapMode.Truncate;
                 tContent.fontSize = 42;
                 tContent.resizeTextForBestFit = true;
                 tContent.resizeTextMinSize = 26;
@@ -2009,14 +2062,9 @@ namespace ArisStudio
 
         private PreparsedRichText ApplyDialogueContentFont(PreparsedRichText parsed)
         {
-            var previousFont = tContent.font;
             var rendered = ApplyFontForContent(tContent, activeFont, parsed);
-            if (tContent.font != previousFont)
-            {
-                ApplyBoxLineSpacing();
-                ValidateLockedBodyLineStep();
-            }
-            if (!isFramelessMode) PositionBoxBody(rendered);
+            ApplyBoxLineSpacing(rendered);
+            ValidateLockedBodyLineStep();
             return rendered;
         }
 
