@@ -59,13 +59,17 @@ namespace ArisStudio
         // Official UIScenarioNew TextBg overflow crop: total height 497.25f with -44.625f bottom offset => 452.625f visible top.
         private const float OfficialDialogueGradientHeight1080p = 497.25f;
         private const float OfficialDialogueGradientOffsetY1080p = -44.625f;
-        private const float OfficialTextLineAlpha = 0.4118f;
+        private const float OfficialTextLineAlpha = 105f / 255f;
         private const float OfficialOutlineDistance = 2.25f; // Official 3px @ 1440p -> 2.25px @ 1080p
         // Same-glyph baselines measured in the official 1920x1080 client, 11010/589–590.
         private const float OfficialBodyLineStep1080p = 59.7f;
         private const float BodyLineStepTolerance = 0.1f;
         private const float BoxContentHeight = 224f;
-        private const int DefaultBoxFontSize = 44;
+        // ScenarioScriptInfo.FontSize replaces the prefab's 58 before text layout.
+        private const float BodySizeNgui = 64f;
+        private const float BodyLocalScale = 1.0008f;
+        private const float BodyWidthNgui = 2378f;
+        private const int LegacySizeReference = 44; // explicit text size N keeps its original step
         private static readonly Color OfficialTextLineColor = new Color(1f, 1f, 1f, OfficialTextLineAlpha);
         private static readonly Color OfficialDialogueBgColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.98f);
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
@@ -95,7 +99,9 @@ namespace ArisStudio
         private RectTransform cachedParentCanvasRect;
         private bool parentCanvasRectSearched;
         private bool isFramelessMode;
-        private int boxBaseFontSize = DefaultBoxFontSize;
+        private int? explicitBoxSize;
+        private float dialogueFit = 1920f / 2960f;
+        private float BoxLineStep => OfficialBodyLineStep1080p + ((explicitBoxSize ?? LegacySizeReference) - LegacySizeReference);
         private float userTypingInterval = DefaultTypingInterval;
         private float userAutoSeconds = DefaultAutoSeconds;
         private float exportLockedTypingInterval = DefaultTypingInterval;
@@ -182,13 +188,9 @@ namespace ArisStudio
 
         public void ResetScriptTextOverrides(bool isVideoExport)
         {
-            boxBaseFontSize = DefaultBoxFontSize;
+            explicitBoxSize = null;
             if (!isFramelessMode && tContent != null)
             {
-                tContent.fontSize = boxBaseFontSize;
-                tContent.resizeTextForBestFit = false;
-                tContent.resizeTextMaxSize = boxBaseFontSize;
-                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
                 ApplyBoxLineSpacing();
                 ValidateLockedBodyLineStep();
             }
@@ -467,9 +469,7 @@ namespace ArisStudio
 
             if (tName != null)
             {
-                tName.fontSize = 65; // Official 86 x 0.75, rounded to the nearest UGUI size.
                 ApplyFont(tName, tName.font, FontStyle.Bold);
-                TextTrackingEffect.Apply(tName, 0.75f);
                 tName.alignment = TextAnchor.MiddleLeft;
                 tName.verticalOverflow = VerticalWrapMode.Overflow;
                 var nameRect = tName.rectTransform;
@@ -486,7 +486,6 @@ namespace ArisStudio
             }
             if (tGroup != null)
             {
-                tGroup.fontSize = 47; // Official 62 x 0.75.
                 ApplyFont(tGroup, tGroup.font, FontStyle.Bold);
                 tGroup.alignment = TextAnchor.MiddleLeft;
                 tGroup.verticalOverflow = VerticalWrapMode.Overflow;
@@ -505,17 +504,6 @@ namespace ArisStudio
             }
             if (tContent != null)
             {
-                tContent.fontSize = boxBaseFontSize;
-                tContent.resizeTextForBestFit = false;
-                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
-                tContent.resizeTextMaxSize = boxBaseFontSize;
-                var contentRect = tContent.rectTransform;
-                if (contentRect != null)
-                {
-                    contentRect.anchoredPosition = new Vector2(8f, -28f);
-                    contentRect.sizeDelta = new Vector2(-12f, BoxContentHeight);
-                }
-
                 DisableLegacyOutlines(tContent.gameObject);
                 tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
 
@@ -629,21 +617,53 @@ namespace ArisStudio
         {
             if (tContent == null || tContent.font == null || isFramelessMode) return;
 
-            var targetStep = OfficialBodyLineStep1080p + (tContent.fontSize - DefaultBoxFontSize);
+            float em = explicitBoxSize ?? DefaultBodyEm;
+            tContent.resizeTextForBestFit = false;
+            float emScale = SetLabelEm(tContent, em);
+            var targetStep = BoxLineStep / emScale;
             var scaleY = CalibrateLineStep(tContent, bodyLineStepGenerator, targetStep, out var calibratedSteps);
-            // Scale the boxed text and its ruby children around their top pivot. Compensate the
-            // rect height so the scale correction does not change the visible bounds.
             var rect = tContent.rectTransform;
-            var scale = rect.localScale;
-            scale.y = scaleY;
-            rect.localScale = scale;
-            rect.sizeDelta = new Vector2(rect.sizeDelta.x, BoxContentHeight / scaleY);
+            // TextContent stretches across Line with a top-centre pivot. Undo local
+            // glyph scaling in the wrap width and retain the existing height limit.
+            float width = BodyWidthNgui * BodyLocalScale * dialogueFit;
+            rect.localScale = new Vector3(emScale, emScale * scaleY, 1f);
+            rect.sizeDelta = new Vector2(width / emScale - ((RectTransform)rect.parent).rect.width,
+                BoxContentHeight / rect.localScale.y);
+            PositionBoxBody(currentPreparsed);
 
             if (MaxBodyLineStepError(calibratedSteps, targetStep) > BodyLineStepTolerance)
             {
                 Debug.LogWarning(FormattableString.Invariant(
                     $"Body line step calibration did not converge: target {targetStep:0.0}, closest steps {calibratedSteps.x:0.00}/{calibratedSteps.y:0.00} (size {tContent.fontSize}, font {tContent.font.name})."), this);
             }
+        }
+
+        private bool UsesRoundedDialogueFace => activeFont != null && activeFont == RuntimeFontResolver.Default &&
+            activeFont != RuntimeFontResolver.ChineseRegular && activeFont != RuntimeFontResolver.Rounded;
+
+        private float DefaultBodyEm => BodySizeNgui * BodyLocalScale * dialogueFit *
+            (IsJapaneseReferenceFontActive ? .95f : 1f);
+
+        private void PositionBoxBody(PreparsedRichText text)
+        {
+            // UGUI UpperLeft ink offsets measured at 1080p against 11010/589–590
+            // and the rounded CN samples. Keep these separate from the prefab pivot.
+            var rect = tContent.rectTransform;
+            bool rounded = UsesRoundedDialogueFace;
+            float rise = IsJapaneseReferenceFontActive ? .05f : rounded ? .38f : 0f;
+            // The ruby overlay does not expand the first line like Chromium does.
+            // Measure the entire line before typing to avoid a jump when ruby appears.
+            if (text.RubySpans.Count > 0 && bodyLineStepGenerator.Populate(text.ProcessedText,
+                    tContent.GetGenerationSettings(rect.rect.size)))
+            {
+                var rows = bodyLineStepGenerator.lines;
+                int start = text.GetRawIndex(text.RubySpans[0].StartVisibleIndex);
+                if (rows.Count == 1 || (rows.Count > 1 && start < rows[1].startCharIdx))
+                    rise -= .24f;
+            }
+            float center = BodyWidthNgui * BodyLocalScale * .5f - 1184f;
+            rect.anchoredPosition = new Vector2(center * dialogueFit - (rounded ? .05f * DefaultBodyEm : 0f),
+                (321f - 359f) * dialogueFit + rise * DefaultBodyEm);
         }
 
         internal static float CalibrateLineStep(Text text, TextGenerator generator, float targetStep, out Vector2 calibratedSteps)
@@ -722,7 +742,7 @@ namespace ArisStudio
             if (tContent == null || tContent.font == null || isFramelessMode) return;
 
             // Independent live-client reference, with a one-pixel delta per size override.
-            var expectedStep = 59.7f + (tContent.fontSize - 44);
+            var expectedStep = explicitBoxSize.HasValue ? 59.7f + (explicitBoxSize.Value - 44) : 59.7f;
             var measured = TryMeasureLineSteps(tContent, bodyLineStepGenerator, out var steps);
             var rect = tContent.rectTransform;
             var scaleY = transform.InverseTransformVector(rect.TransformVector(Vector3.up)).y;
@@ -861,6 +881,7 @@ namespace ArisStudio
 
             var canvasHeight = cachedParentCanvasRect != null ? cachedParentCanvasRect.rect.height : screenH;
             float fit = Mathf.Min(availableWidth / 2960f, canvasHeight / 1440f);
+            dialogueFit = fit;
             var lineWidth = Mathf.Clamp(
                 2391f * fit,
                 320f,
@@ -881,18 +902,22 @@ namespace ArisStudio
                 if (tName != null && tGroup != null)
                 {
                     bool jp = IsJapaneseReferenceFontActive;
-                    float nameScale = SetLabelEm(tName, jp ? 86f * .95f * fit : 65f);
-                    TextTrackingEffect.Apply(tName, jp ? .95f * fit / nameScale : .75f);
-                    // MiddleLeft in UGUI puts the JP baseline about 0.06 em below NGUI.
-                    // Move the text inside its rect while keeping the prefab anchor as its pivot.
+                    float unit = fit * (jp ? .95f : 1f);
+                    float nameScale = SetLabelEm(tName, 86f * unit);
+                    TextTrackingEffect.Apply(tName, unit / nameScale);
+                    // MiddleLeft ink sits below the shared baseline in both reference
+                    // faces. The rounded name and club need 8 and 5 px at 1080p.
+                    bool rounded = UsesRoundedDialogueFace;
+                    float nameRise = jp ? .05f : rounded ? .145f : 0f;
+                    float groupRise = jp ? .06f : rounded ? .125f : 0f;
                     var nameRect = tName.rectTransform;
-                    nameRect.pivot = new Vector2(0, .5f - (jp ? .05f * tName.fontSize / Mathf.Max(1, nameRect.rect.height) : 0));
+                    nameRect.pivot = new Vector2(0, .5f - nameRise * tName.fontSize / Mathf.Max(1, nameRect.rect.height));
                     nameRect.anchoredPosition = new Vector2(lineWidth * .5f - 1190f * fit,
                         (425.9f - 363f) * fit);
-                    SetLabelEm(tGroup, jp ? 62f * .95f * fit * 1.00080013f : 47f, nameScale);
+                    SetLabelEm(tGroup, 62f * unit * 1.00080013f, nameScale);
                     var groupRect = tGroup.rectTransform;
                     groupRect.anchorMin = groupRect.anchorMax = new Vector2(1, nameRect.pivot.y);
-                    groupRect.pivot = new Vector2(0, .5f - (jp ? .06f * tGroup.fontSize / Mathf.Max(1, groupRect.rect.height) : 0));
+                    groupRect.pivot = new Vector2(0, .5f - groupRise * tGroup.fontSize / Mathf.Max(1, groupRect.rect.height));
                     groupRect.anchoredPosition = new Vector2(25, -8) * (fit / nameScale);
                 }
             }
@@ -1145,9 +1170,7 @@ namespace ArisStudio
                 {
                     contentRect.anchoredPosition = new Vector2(8f, -72f);
                     contentRect.sizeDelta = new Vector2(-12f, 185f);
-                    var scale = contentRect.localScale;
-                    scale.y = 1f;
-                    contentRect.localScale = scale;
+                    contentRect.localScale = Vector3.one;
                 }
 
                 tContent.fontSize = 42;
@@ -1174,15 +1197,6 @@ namespace ArisStudio
             else
             {
                 tContent.alignment = TextAnchor.UpperLeft;
-                if (contentRect != null)
-                {
-                    contentRect.anchoredPosition = new Vector2(8f, -28f);
-                }
-
-                tContent.fontSize = boxBaseFontSize;
-                tContent.resizeTextForBestFit = false;
-                tContent.resizeTextMaxSize = boxBaseFontSize;
-                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
                 if (modeChanged)
                 {
                     ApplyBoxLineSpacing();
@@ -2002,6 +2016,7 @@ namespace ArisStudio
                 ApplyBoxLineSpacing();
                 ValidateLockedBodyLineStep();
             }
+            if (!isFramelessMode) PositionBoxBody(rendered);
             return rendered;
         }
 
@@ -2116,7 +2131,7 @@ namespace ArisStudio
             }
 
             var trimmed = size.Trim().ToLowerInvariant();
-            var targetSize = boxBaseFontSize;
+            var targetSize = explicitBoxSize;
             switch (trimmed)
             {
                 case "big":
@@ -2126,7 +2141,7 @@ namespace ArisStudio
                     targetSize = 32;
                     break;
                 case "medium":
-                    targetSize = 44;
+                    targetSize = null;
                     break;
                 default:
                     if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericSize) && numericSize > 0)
@@ -2136,13 +2151,9 @@ namespace ArisStudio
                     break;
             }
 
-            boxBaseFontSize = targetSize;
+            explicitBoxSize = targetSize;
             if (!isFramelessMode && tContent != null)
             {
-                tContent.fontSize = boxBaseFontSize;
-                tContent.resizeTextForBestFit = false;
-                tContent.resizeTextMaxSize = boxBaseFontSize;
-                tContent.resizeTextMinSize = Mathf.Min(28, boxBaseFontSize);
                 ApplyBoxLineSpacing();
                 ValidateLockedBodyLineStep();
             }
