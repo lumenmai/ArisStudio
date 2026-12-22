@@ -62,6 +62,7 @@ namespace ArisStudio
         private Sound.SoundFactory cachedSoundFactory;
         private RectTransform cachedParentCanvasRect;
         private bool parentCanvasRectSearched;
+        private float choicePixelsPerUnit;
         private RectTransform panelRectTransform;
         private CanvasGroup panelCanvasGroup;
         private Vector2 panelBaseAnchoredPos;
@@ -89,7 +90,7 @@ namespace ArisStudio
         private readonly List<Button> dynamicButtons = new List<Button>();
         private readonly List<Text> dynamicTexts = new List<Text>();
 
-        // Official Blue Archive client constants (1080p pixel-aligned UISelectionElement):
+        // Official Blue Archive client constants (UISelectionElement, 2960 × 1440 design units):
         // - ConstCommonExcel.SelectionWaitTime = 2000ms (2.0s)
         // - UIAni_Scale_Select = 0.25s (0.80 -> 0.962 @ 0.067s -> 1.00 @ 0.25s) (all buttons together)
         // - Selected feedback: TweenScale 0.35s Ease-Out (1.0 -> 1.12), TweenAlpha 0.55s exact 7-keyframe curve (from=1.0, to=0.0)
@@ -100,21 +101,15 @@ namespace ArisStudio
         private const float SelectScaleDuration = 0.35f;
         private const float SelectAlphaDuration = 0.55f;
         private const float OfficialButtonSkewDegrees = 10f;
-        private const float OfficialButtonWidth = 1539f;
-        private const float OfficialButtonHeight = 123f;
-        private const float OfficialButtonMinSideMargin = 64f;
-        private const float OfficialButtonSpacing = 151.2f;
-        private const float OfficialButtonCenterY = 95.25f;
-
-        private const float DynamicDefaultSpacing = OfficialButtonSpacing;
-        private const float DynamicMaxSpan = 720f;
-        private const float DynamicCenterY = OfficialButtonCenterY;
-        private const float TextHorizontalPadding = 48f;
-        private const float TextVerticalPadding = 6f;
-        private const float FallbackMaxTextWidth = 1443f;
-        private const float FallbackMaxTextHeight = 106f;
-        private const int BestFitMinSize = 28;
-        private const int BestFitMaxSize = 51;
+        // Select/Grid and UISelectionElement/Slot_BG. Only the parent is fitted to the canvas.
+        private const float ButtonWidth = 2052f;
+        private const float ButtonHeight = 164f;
+        private const float FaceOffsetY = -8f;
+        private const float RowPitch = 201.59f;
+        private const float GridCenterY = 127f;
+        private const float DynamicMaxSpan = 960f; // Existing multi-row limit in design units.
+        private const int LabelSize = 68;
+        private static readonly Vector2 LabelBox = new Vector2(1844f, 72f);
         private const int AutoTimerLabelFontSize = 34;
         private const string OfficialLeftAccentName = "OfficialLeftAccent";
         private const string OfficialRightAccentName = "OfficialRightAccent";
@@ -526,7 +521,7 @@ namespace ArisStudio
             {
                 var host = kv.Value;
                 if (host?.TargetLabel != null && host.TargetLabel.gameObject.activeInHierarchy)
-                    host.TargetLabel.text = TextArea.WrapCjkSpaces(host.TargetLabel, host.Preparsed.ProcessedText);
+                    FitOptionText(host.TargetLabel, host.Preparsed);
                 var pool = host?.Pool;
                 if (pool == null) continue;
                 for (var i = 0; i < pool.Count; i++)
@@ -537,6 +532,7 @@ namespace ArisStudio
                     }
                 }
             }
+            RefreshActiveOptionRubyOverlays();
         }
 
         public void Initialize()
@@ -688,7 +684,7 @@ namespace ArisStudio
                 return false;
             }
 
-            ApplyAdaptiveButtonLayoutToStaticButtons();
+            FitChoicePanel();
 
             switch (optionCount)
             {
@@ -716,6 +712,7 @@ namespace ArisStudio
             }
 
             isSelecting = true;
+            choicePixelsPerUnit = optionRubyHosts[activeButtons[0]].TargetLabel.pixelsPerUnit;
             RefreshActiveOptionRubyOverlays();
             if (isActiveAndEnabled)
             {
@@ -768,11 +765,9 @@ namespace ArisStudio
 
             EnsureDynamicButtonPool(optionCount);
 
-            var buttonWidth = ResolveAdaptiveButtonWidth(out var centerOffsetX);
-            var totalSpan = (optionCount - 1) * DynamicDefaultSpacing;
+            var totalSpan = (optionCount - 1) * RowPitch;
             var scale = totalSpan > DynamicMaxSpan ? Mathf.Clamp(DynamicMaxSpan / totalSpan, 0.55f, 1f) : 1f;
-            var spacing = DynamicDefaultSpacing * scale;
-            var startY = DynamicCenterY + (optionCount - 1) * spacing * 0.5f;
+            var spacing = RowPitch * scale;
             var baseScale = Vector3.one * scale;
 
             for (var i = 0; i < optionCount; i++)
@@ -786,8 +781,7 @@ namespace ArisStudio
                 var formattedText = preparsed.ProcessedText;
 
                 BindOptionRubyHost(btn, label, preparsed);
-                rt.sizeDelta = new Vector2(buttonWidth, OfficialButtonHeight);
-                rt.anchoredPosition = new Vector2(centerOffsetX, startY - i * spacing);
+                rt.anchoredPosition = RowPosition(i, optionCount, spacing);
                 rt.localScale = baseScale;
                 var hoverEffect = btn.GetComponent<SelectButtonHoverEffect>();
                 if (hoverEffect != null)
@@ -831,6 +825,8 @@ namespace ArisStudio
                     var clonedRuby = txt.transform.Find(OptionRubyContainerName);
                     if (clonedRuby != null)
                     {
+                        // Destroy is deferred until the end of the frame. Don't reuse this clone.
+                        clonedRuby.SetParent(null, false);
                         Destroy(clonedRuby.gameObject);
                     }
 
@@ -874,93 +870,70 @@ namespace ArisStudio
             ConfigureButtonInteraction(button32);
             ConfigureButtonInteraction(button33);
 
-            ApplyOfficialButtonVisuals(button1, text1);
-            ApplyOfficialButtonVisuals(button21, text21);
-            ApplyOfficialButtonVisuals(button22, text22);
-            ApplyOfficialButtonVisuals(button31, text31);
-            ApplyOfficialButtonVisuals(button32, text32);
-            ApplyOfficialButtonVisuals(button33, text33);
-
-            ApplyOfficialStaticButtonPositions();
+            ApplyOfficialButtonVisuals(button1, text1, 0, 1);
+            ApplyOfficialButtonVisuals(button21, text21, 0, 2);
+            ApplyOfficialButtonVisuals(button22, text22, 1, 2);
+            ApplyOfficialButtonVisuals(button31, text31, 0, 3);
+            ApplyOfficialButtonVisuals(button32, text32, 1, 3);
+            ApplyOfficialButtonVisuals(button33, text33, 2, 3);
         }
 
-        private float GetParentCanvasWidth()
+        private void LateUpdate()
         {
+            // The centered scene panel is fixed-size, so resizing its canvas need not resize it.
+            if (!isSelecting && selectAnimationCoroutine == null) return;
+            FitChoicePanel();
+            if (activeButtons.Count == 0) return;
+            float ppu = optionRubyHosts[activeButtons[0]].TargetLabel.pixelsPerUnit;
+            if (!Mathf.Approximately(ppu, choicePixelsPerUnit))
+            {
+                choicePixelsPerUnit = ppu;
+                foreach (var btn in activeButtons)
+                {
+                    var host = optionRubyHosts[btn];
+                    FitOptionText(host.TargetLabel, host.Preparsed);
+                }
+                RefreshActiveOptionRubyOverlays();
+            }
+        }
+
+        private void FitChoicePanel()
+        {
+            EnsurePanelComponents();
+            if (panelRectTransform == null) return;
             if (cachedParentCanvasRect == null && !parentCanvasRectSearched)
             {
                 parentCanvasRectSearched = true;
-                var parentCanvas = GetComponentInParent<Canvas>();
-                if (parentCanvas != null)
-                {
-                    cachedParentCanvasRect = parentCanvas.GetComponent<RectTransform>();
-                }
+                cachedParentCanvasRect = GetComponentInParent<Canvas>()?.transform as RectTransform;
             }
-
-            if (cachedParentCanvasRect != null && cachedParentCanvasRect.rect.width > 1f)
-            {
-                return cachedParentCanvasRect.rect.width;
-            }
-
-            var parentRect = transform.parent as RectTransform;
-            if (parentRect != null && parentRect.rect.width > 1f)
-            {
-                return parentRect.rect.width;
-            }
-
-            return 1920f;
+            var parent = cachedParentCanvasRect ?? transform.parent as RectTransform;
+            if (parent == null) return;
+            var size = parent.rect.size;
+            TextArea.GetHorizontalSafeAreaInsets(size.x, out var left, out var right);
+            float fit = Mathf.Min((size.x - left - right) / Spr.OfficialScenarioSpace.ReferenceDesignWidth,
+                size.y / Spr.OfficialScenarioSpace.ReferenceDesignHeight);
+            if (fit <= 0) return;
+            var pos = panelBaseAnchoredPos + Vector2.right * ((left - right) * .5f);
+            if (panelRectTransform.anchoredPosition != pos) panelRectTransform.anchoredPosition = pos;
+            if (!Mathf.Approximately(panelRectTransform.localScale.x, fit))
+                panelRectTransform.localScale = new Vector3(fit, fit, 1);
         }
 
-        private float ResolveAdaptiveButtonWidth(out float centerOffsetX)
-        {
-            var canvasWidth = GetParentCanvasWidth();
-            TextArea.GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
-            var availableWidth = Mathf.Max(320f, canvasWidth - safeLeftInset - safeRightInset);
-            centerOffsetX = (safeLeftInset - safeRightInset) * 0.5f;
-            var maxSafeButtonWidth = Mathf.Max(320f, availableWidth - OfficialButtonMinSideMargin * 2f);
-            return Mathf.Min(OfficialButtonWidth, maxSafeButtonWidth);
-        }
+        private static Vector2 RowPosition(int index, int count, float pitch = RowPitch) =>
+            new Vector2(0, GridCenterY + ((count - 1) * .5f - index) * pitch);
 
-        private void ApplyAdaptiveButtonLayoutToStaticButtons()
-        {
-            var width = ResolveAdaptiveButtonWidth(out var centerOffsetX);
-            SetButtonLayout(button1, centerOffsetX, OfficialButtonCenterY, width);
-            SetButtonLayout(button21, centerOffsetX, OfficialButtonCenterY + OfficialButtonSpacing * 0.5f, width);
-            SetButtonLayout(button22, centerOffsetX, OfficialButtonCenterY - OfficialButtonSpacing * 0.5f, width);
-            SetButtonLayout(button31, centerOffsetX, OfficialButtonCenterY + OfficialButtonSpacing, width);
-            SetButtonLayout(button32, centerOffsetX, OfficialButtonCenterY, width);
-            SetButtonLayout(button33, centerOffsetX, OfficialButtonCenterY - OfficialButtonSpacing, width);
-        }
-
-        private void ApplyOfficialStaticButtonPositions()
-        {
-            ApplyAdaptiveButtonLayoutToStaticButtons();
-        }
-
-        private static void SetButtonLayout(Button btn, float x, float y, float width)
+        private void ApplyOfficialButtonVisuals(Button btn, Text label, int index = 0, int count = 1)
         {
             if (btn == null) return;
-            var rt = btn.GetComponent<RectTransform>();
-            if (rt != null)
-            {
-                rt.sizeDelta = new Vector2(width, OfficialButtonHeight);
-                rt.anchoredPosition = new Vector2(x, y);
-            }
+            var rect = (RectTransform)btn.transform;
+            // Scale around the grid point. The face, including its bottom shadow, sits below it.
+            rect.pivot = new Vector2(.5f, .5f - FaceOffsetY / ButtonHeight);
+            rect.sizeDelta = new Vector2(ButtonWidth, ButtonHeight);
+            rect.anchoredPosition = RowPosition(index, count);
+            ApplyButtonSkin(btn, label, true);
         }
 
-        private void ApplyOfficialButtonVisuals(Button btn, Text label)
-        {
-            if (btn == null) return;
-            var btnRect = btn.GetComponent<RectTransform>();
-            if (btnRect != null)
-            {
-                var width = ResolveAdaptiveButtonWidth(out _);
-                btnRect.sizeDelta = new Vector2(width, OfficialButtonHeight);
-            }
-
-            ApplyButtonSkin(btn, label);
-        }
-
-        internal void ApplyButtonSkin(Button btn, Text label)
+        internal void ApplyButtonSkin(Button btn, Text label, bool ordinary = false)
         {
             var bgImage = btn.GetComponent<UnityEngine.UI.Image>();
             if (bgImage != null)
@@ -974,8 +947,8 @@ namespace ArisStudio
                 bgSkew.SkewDegrees = OfficialButtonSkewDegrees;
             }
 
-            var leftAccent = EnsureAccentChild(btn.transform, OfficialLeftAccentName, isRight: false);
-            var rightAccent = EnsureAccentChild(btn.transform, OfficialRightAccentName, isRight: true);
+            var leftAccent = EnsureAccentChild(btn.transform, OfficialLeftAccentName, false, ordinary);
+            var rightAccent = EnsureAccentChild(btn.transform, OfficialRightAccentName, true, ordinary);
             if (leftAccent != null) leftAccent.transform.SetSiblingIndex(0);
             if (rightAccent != null) rightAccent.transform.SetSiblingIndex(1);
 
@@ -989,7 +962,7 @@ namespace ArisStudio
             }
         }
 
-        private UnityEngine.UI.Image EnsureAccentChild(Transform parent, string childName, bool isRight)
+        private UnityEngine.UI.Image EnsureAccentChild(Transform parent, string childName, bool isRight, bool ordinary)
         {
             var existing = parent.Find(childName);
             GameObject go;
@@ -1004,14 +977,22 @@ namespace ArisStudio
             }
 
             var rt = go.GetComponent<RectTransform>();
-            var anchorX = isRight ? 1f : 0f;
-            rt.anchorMin = new Vector2(anchorX, 0.5f);
-            rt.anchorMax = new Vector2(anchorX, 0.5f);
-            rt.pivot = new Vector2(0.5f, 0.5f);
-            rt.sizeDelta = new Vector2(OfficialAccentWidth, OfficialAccentHeight);
-            var centerX = OfficialAccentSideInset + OfficialAccentWidth * 0.5f;
-            var centerY = (OfficialAccentBottomInset - OfficialAccentTopInset) * 0.5f;
-            rt.anchoredPosition = new Vector2(isRight ? -centerX : centerX, centerY);
+            rt.pivot = new Vector2(.5f, .5f);
+            if (ordinary)
+            {
+                rt.anchorMin = rt.anchorMax = rt.pivot;
+                rt.sizeDelta = new Vector2(397, 138);
+                rt.anchoredPosition = isRight ? new Vector2(816.2001f, 6.9f) : new Vector2(-814.6f, 7.2f);
+            }
+            else
+            {
+                // The question panel has its own art width and already fits its parent.
+                rt.anchorMin = rt.anchorMax = new Vector2(isRight ? 1f : 0f, .5f);
+                rt.sizeDelta = new Vector2(OfficialAccentWidth, OfficialAccentHeight);
+                var centerX = OfficialAccentSideInset + OfficialAccentWidth * .5f;
+                var centerY = (OfficialAccentBottomInset - OfficialAccentTopInset) * .5f;
+                rt.anchoredPosition = new Vector2(isRight ? -centerX : centerX, centerY);
+            }
             // Mirror right accent with (-1, -1, 1) matching official flip=3 around the centered pivot.
             rt.localScale = isRight ? new Vector3(-1f, -1f, 1f) : Vector3.one;
 
@@ -1130,8 +1111,10 @@ namespace ArisStudio
             rootRect.anchorMin = new Vector2(0f, 1f);
             rootRect.anchorMax = new Vector2(0f, 1f);
             rootRect.pivot = new Vector2(0f, 0.5f);
-            rootRect.anchoredPosition = AutoTimerAnchoredPos;
-            rootRect.localScale = Vector3.one;
+            // This widget is shared with question and authored in 1080-height units.
+            const float timerToDesign = Spr.OfficialScenarioSpace.ReferenceDesignHeight / 1080f;
+            rootRect.anchoredPosition = AutoTimerAnchoredPos * timerToDesign;
+            rootRect.localScale = Vector3.one * timerToDesign;
 
             if (autoTimerLabel != null && currentFont != null)
             {
@@ -1269,29 +1252,72 @@ namespace ArisStudio
         {
             if (label == null) return;
 
-            label.fontSize = BestFitMaxSize;
-            label.resizeTextForBestFit = true;
-            label.resizeTextMinSize = BestFitMinSize;
-            label.resizeTextMaxSize = BestFitMaxSize;
+            label.fontSize = LabelSize;
+            label.resizeTextForBestFit = false;
             label.horizontalOverflow = HorizontalWrapMode.Wrap;
-            label.verticalOverflow = VerticalWrapMode.Truncate;
-            label.lineSpacing = 1.0f;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.lineSpacing = 1f;
             label.color = OfficialOptionTextColor;
-
             var rt = label.rectTransform;
-            if (rt == null) return;
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(.5f, .5f);
+            rt.anchoredPosition = new Vector2(0, 4);
+            rt.sizeDelta = LabelBox;
+        }
 
-            if (rt.anchorMin == Vector2.zero && rt.anchorMax == Vector2.one)
+        private void FitOptionText(Text label, PreparsedRichText parsed)
+        {
+            bool jp = mainControl.textArea != null && mainControl.textArea.IsJapaneseReferenceFontActive;
+            float languageScale = jp ? .95f : 1f;
+            label.fontSize = LabelSize;
+            label.horizontalOverflow = HorizontalWrapMode.Wrap;
+            label.text = TextArea.WrapCjkSpaces(label, parsed.ProcessedText);
+            int largestSpan = 0;
+            foreach (System.Text.RegularExpressions.Match tag in
+                     System.Text.RegularExpressions.Regex.Matches(label.text, @"(?i)<size=(\d+)>"))
             {
-                rt.offsetMin = new Vector2(TextHorizontalPadding, TextVerticalPadding + 8f);
-                rt.offsetMax = new Vector2(-TextHorizontalPadding, -TextVerticalPadding);
+                if (int.TryParse(tag.Groups[1].Value, out int spanSize))
+                    largestSpan = Mathf.Max(largestSpan, spanSize);
             }
-            else
+            bool sized = largestSpan > 0;
+            // MXPhoneticText retries in two-unit steps. Let explicit size spans shrink with
+            // the whole run, or their absolute UGUI sizes could overflow at every step.
+            var generator = label.cachedTextGeneratorForLayout;
+            float scale = 1f;
+            for (int size = LabelSize; size >= 2; size -= 2)
             {
-                rt.sizeDelta = new Vector2(
-                    Mathf.Min(rt.sizeDelta.x, FallbackMaxTextWidth),
-                    Mathf.Min(rt.sizeDelta.y, FallbackMaxTextHeight));
+                scale = sized ? (float)size / LabelSize : TextArea.SetLabelEm(label, size * languageScale);
+                if (sized)
+                {
+                    label.fontSize = Mathf.RoundToInt(LabelSize * languageScale);
+                    label.rectTransform.localScale = Vector3.one * scale;
+                }
+                var box = LabelBox / scale;
+                // Tracking is applied after UGUI layout. Include its width when testing
+                // a single line, without widening the actual hit area.
+                float tracking = languageScale / scale;
+                float gaps = Mathf.Max(0, parsed.VisibleLength - 1);
+                float width = generator.GetPreferredWidth(label.text, label.GetGenerationSettings(Vector2.zero))
+                    / label.pixelsPerUnit;
+                label.rectTransform.sizeDelta = box;
+                if (width - gaps * tracking <= box.x && label.text.IndexOf('\n') < 0)
+                {
+                    // UGUI includes leading in preferredHeight. Compare the em for a single
+                    // line so that a larger tagged word never ends up smaller than the default.
+                    label.horizontalOverflow = HorizontalWrapMode.Overflow;
+                    if (largestSpan <= box.y) break;
+                    continue;
+                }
+                label.horizontalOverflow = HorizontalWrapMode.Wrap;
+                var settings = label.GetGenerationSettings(box);
+                if (generator.GetPreferredHeight(label.text, settings) / label.pixelsPerUnit <= box.y) break;
             }
+            TextTrackingEffect.Apply(label, -languageScale / scale);
+            // JP 11020: all four sampled lines with a final full stop have the same
+            // optical bearing and baseline delta from UGUI. Scale it with the face.
+            bool fullStop = jp && parsed.GetVisibleChar(parsed.VisibleLength - 1) == '。'
+                && label.horizontalOverflow == HorizontalWrapMode.Overflow;
+            float em = label.fontSize * scale;
+            label.rectTransform.anchoredPosition = new Vector2(fullStop ? em / 6f : 0, 4f + (jp ? .04f * em : 0));
         }
 
         private void BindOptionRubyHost(Button btn, Text label, PreparsedRichText preparsed)
@@ -1306,7 +1332,7 @@ namespace ArisStudio
 
             host.TargetLabel = label;
             host.Preparsed = preparsed ?? PreparsedRichText.Empty;
-            label.text = TextArea.WrapCjkSpaces(label, host.Preparsed.ProcessedText);
+            FitOptionText(label, host.Preparsed);
             if (host.Preparsed.RubySpans.Count == 0)
             {
                 HideOptionRubyOverlays(btn);
@@ -1431,20 +1457,7 @@ namespace ArisStudio
             }
 
             var extents = label.rectTransform.rect.size;
-            if (extents.x <= 1f || extents.y <= 1f)
-            {
-                var parentRt = label.transform.parent as RectTransform;
-                if (parentRt != null && parentRt.sizeDelta.x > 1f && parentRt.sizeDelta.y > 1f)
-                {
-                    extents = new Vector2(
-                        Mathf.Max(64f, parentRt.sizeDelta.x - TextHorizontalPadding * 2f),
-                        Mathf.Max(32f, parentRt.sizeDelta.y - TextVerticalPadding * 2f - 8f));
-                }
-                else
-                {
-                    return;
-                }
-            }
+            if (extents.x <= 1f || extents.y <= 1f) return;
 
             var gen = label.cachedTextGenerator;
             var settings = label.GetGenerationSettings(extents);
@@ -1458,7 +1471,7 @@ namespace ArisStudio
             }
 
             var ppu = label.pixelsPerUnit > 0f ? label.pixelsPerUnit : 1f;
-            var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : label.fontSize;
+            var effectiveBodySize = label.fontSize;
             var rubyFontSize = Mathf.Max(14, Mathf.RoundToInt(effectiveBodySize * 0.40f));
             var lines = gen.lines;
             var lineCount = gen.lineCount;
@@ -1490,6 +1503,11 @@ namespace ArisStudio
                         if (startRaw >= lines[li].startCharIdx)
                         {
                             topY = lines[li].topY / ppu;
+                            var first = lines[li].startCharIdx;
+                            var last = li + 1 < lineCount ? lines[li + 1].startCharIdx : gen.characterCountVisible;
+                            float middle = (startRaw + Mathf.Min(endRaw, last - 1)) * .5f;
+                            float tracking = mainControl.textArea.IsJapaneseReferenceFontActive ? -.95f : -1f;
+                            centerX += (middle - (first + last - 1) * .5f) * tracking / label.rectTransform.localScale.x;
                             break;
                         }
                     }
