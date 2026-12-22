@@ -89,9 +89,8 @@ namespace ArisStudio.Spr
         private const float SlotB1X = -535f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private const float SlotB2X = 0f;
         private const float SlotB3X = 535f * OfficialScenarioSpace.WorldUnitsPerPixel;
-        private const float SlotBackY = 185f * OfficialScenarioSpace.WorldUnitsPerPixel;
-        private const float SlotFrontScale = 1.0008f;
-        private const float SlotBackScale = 0.8f;
+        private const float SlotFrontScale = ScenarioVocabulary.SlotFrontScale;
+        private const float SlotBackScale = ScenarioVocabulary.SlotBackScale;
         private const float NonSpeakerBrightness = 0.41f;
 
         // Automatic layout changes only horizontal positioning.
@@ -1742,19 +1741,19 @@ namespace ArisStudio.Spr
                     return true;
                 case "b1":
                     x = SlotB1X;
-                    y = SlotBackY;
+                    y = SprMove.BackSlotY;
                     defaultZ = 0f;
                     slotScale = SlotBackScale;
                     return true;
                 case "b2":
                     x = SlotB2X;
-                    y = SlotBackY;
+                    y = SprMove.BackSlotY;
                     defaultZ = 0f;
                     slotScale = SlotBackScale;
                     return true;
                 case "b3":
                     x = SlotB3X;
-                    y = SlotBackY;
+                    y = SprMove.BackSlotY;
                     defaultZ = 0f;
                     slotScale = SlotBackScale;
                     return true;
@@ -1923,6 +1922,8 @@ namespace ArisStudio.Spr
             sprMove.SlideOutToSide(toRight, () =>
             {
                 SetSpriteVisibilityDirect(sprGo, false);
+                // Restore DefaultPos only after the last visible frame of the slide.
+                sprMove.ResetToSourceSlot(source);
             }, source: source);
         }
 
@@ -2466,13 +2467,9 @@ namespace ArisStudio.Spr
                             break;
                         }
 
-                        var sprMove = sprGo.GetComponent<SprMove>();
-                        if (sprMove != null)
-                        {
-                            sprMove.Move2X(targetX, speed ?? 0f, isNamedSlot ? slotY : (float?)null, duration);
-                        }
-                        if (!group)
-                            UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
+                        var targetSlot = isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0;
+                        sprGo.GetComponent<SprMove>()?.Move2X(targetX, speed ?? 0f, isNamedSlot ? slotY : (float?)null, duration);
+                        if (!group) UpdateMovedAwayState(id, targetX, targetSlot);
                         positionedSprites.Add(id);
                     }
                     break;

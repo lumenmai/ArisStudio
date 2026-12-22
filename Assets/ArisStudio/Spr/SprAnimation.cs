@@ -266,7 +266,7 @@ namespace ArisStudio.Spr
             }
 
             // 官方 Animator 驱动 Slot_*/TweenController（枢轴 = 槽位原点 = SlotPivotWorldY + slotOffsetY），
-            // 后排 B1..B3 处于 Slot_Bx (scale=0.8, y=+185px) 下，位移需乘 slotScale 且旋转/缩放绕后排枢轴。
+            // 后排 B1..B3 的位移需乘 slotScale，旋转和缩放绕后排枢轴。
             var pivotWorldY = OfficialScenarioSpace.SlotPivotWorldY + slotOffsetY;
             var restBaseY = sprMove != null ? sprMove.GetRestLocalY() : baseTf.localPosition.y;
             var pivotToBase = new Vector2(0f, restBaseY - pivotWorldY);

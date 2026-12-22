@@ -30,7 +30,10 @@ namespace ArisStudio.Core
         public const float SlotB1Px = -535f;
         public const float SlotB2Px = 0f;
         public const float SlotB3Px = 535f;
-        public const float SlotBackYOffsetPx = 185f;
+        // Keep horizontal moves level: use DefaultPos.y even for the original 185-unit tween paths.
+        public const float SlotBackYOffsetPx = 190f;
+        // SetSpineAndShape applies DefaultScaleRatio, replacing the prefab's initial scale.
+        public const float SlotFrontScale = 1f;
         public const float SlotBackScale = 0.8f;
         public const float SlotDefaultZ = 0.0f;
 

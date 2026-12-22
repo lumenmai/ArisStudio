@@ -106,7 +106,9 @@ def probes(project):
                     var renderer = (Renderer)go.GetComponent<SpriteRenderer>() ?? go.GetComponent<MeshRenderer>();
                     var tint = go.GetComponent<SprState>().Probe;
                     controllerTargets.TryGetValue(id, out var target);
-                    text += $" {id}Z={go.transform.parent.localPosition.z:F5} {id}={go.activeInHierarchy} {id}Tint={tint:F6} {id}Slot={target} {id}Q={renderer?.sharedMaterial?.renderQueue} {id}X={go.GetComponent<SprMove>().GetX():F5} {id}Action={go.GetComponent<SprAnimation>().HasActiveTransition}";
+                    var move = go.GetComponent<SprMove>();
+                    text += $" {id}RenderedScale={go.transform.parent.localScale.x:F6} {id}RenderedY={go.transform.parent.localPosition.y:F6}";
+                    text += $" {id}Z={go.transform.parent.localPosition.z:F5} {id}={go.activeInHierarchy} {id}Tint={tint:F6} {id}Slot={target} {id}Q={renderer?.sharedMaterial?.renderQueue} {id}X={move.GetX():F5} {id}SlotY={move.SlotOffsetY:F5} {id}Scale={move.SlotScale:F5} {id}Action={go.GetComponent<SprAnimation>().HasActiveTransition}";
                 }
                 return text;
             }
@@ -140,6 +142,63 @@ def build(out, editor):
     return exe
 
 CASES = {
+    "back-height": """load spr a aris_spr
+load end
+s a showD b1
+wait 0.5
+s a hideD
+s a show
+wait 1
+s a ar b2
+wait 1
+s a hideD
+s a showD
+wait 0.5
+s a move b3 0.6s
+wait 1
+s a slot b3
+wait 0.5
+s a dr
+wait 1
+s a showD
+wait 0.5
+s a slot f3
+wait 0.5
+s a move b1 0s
+wait 0.5
+s a hideD
+s a showD
+wait 0.5
+s a slot b2
+wait 0.5
+s a hideD
+wait 0.5
+s back move b3 0s
+s a showD
+wait 0.5
+s a hideD
+s a showD
+wait 0.5
+s a close
+wait 0.5
+s a back
+s a slot f3
+wait 0.5
+s a close
+wait 0.5
+s a back
+s a y -2
+s a move b1 0.6s
+wait 1
+s a slot b1
+wait 0.5
+s a movex b2 0.6s
+wait 1
+s a dr
+wait 1
+s a showD
+wait 0.5
+""",
     # Reverse declaration order. Equal Z and Q must use the first entrance,
     # even after a hideD and a later entrance at the same world position.
     "layers": """load spr b aris_spr
@@ -483,6 +542,30 @@ def check(row, **fields):
         assert ok, (row["frame"], key, value, expected)
 
 
+def validate_back_height(rows):
+    # The first rendered frame can precede asset activation by one frame.
+    start = min(i for i, row in rows.items() if row["a"] == "True")
+    assert start in (0, 1)
+    rows = {i - start: row for i, row in rows.items()}
+    rest = 190*20/1665
+    for frame in (0, 29, 33, 48, 89, 90, 93, 108, 126, 149, 150, 179, 182, 197,
+                  212, 220, 239, 240, 269, 270, 273, 288, 303, 330, 359, 465, 525, 555):
+        check(rows[frame], a=True, aSlotY=rest, aScale=0.8, aRenderedScale=0.8, aQ=3091, aZ=0)
+    check(rows[320], a=False)
+    for frame in (375, 435, 615):
+        check(rows[frame], a=True, aSlotY=0, aScale=1, aRenderedScale=1, aQ=3101)
+    check(rows[405], a=True, aSlotY=rest, aScale=1, aQ=3101)
+    check(rows[585], aRenderedScale=1.12, aSlotY=rest)
+    check(rows[645], aRenderedScale=1.4, aSlotY=0)
+    # Move advances on its first frame. Crossing rows only changes the slot offset.
+    for n in (3, 18, 36):
+        y = rest * (1 - (1 - n/36)**2)
+        check(rows[659+n], aSlotY=y, aRenderedY=-2+y, aRenderedScale=1, aQ=3101)
+    for frame in (735, 753, 768, 798, 810, 813, 828):
+        check(rows[frame], a=True, aSlotY=rest, aRenderedY=float(rows[735]["aRenderedY"]), aRenderedScale=0.8)
+    check(rows[885], a=True, aRenderedY=float(rows[555]["aRenderedY"]))
+
+
 def validate_layers(layers):
     # Default, explicit Z, fade, hideD, explicit reset, then row/all exits.
     for frame, front in ((15, "b"), (45, "a"), (75, "a"), (165, "a"), (195, "a"),
@@ -534,6 +617,7 @@ def validate(out):
             t = (i+1) / 42
             check(rows[end+i], bTint=0.41 + (0.004-0.41)*t*t*(3-2*t))
         check(rows[end+43], b=False, bTint=0.004)
+    validate_back_height(traces["back-height"][0])
     validate_layers(traces["layers"][0])
     rows = traces["portraits"][0]
     for i in range(60, 90):

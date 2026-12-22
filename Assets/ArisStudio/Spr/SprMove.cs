@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections;
+using ArisStudio.Core;
 using UnityEngine;
 
 namespace ArisStudio.Spr
@@ -32,7 +33,8 @@ namespace ArisStudio.Spr
         private const float OfficialCloseUpOffsetY = -195f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private bool isCloseUp;
 
-        //Slot transform (前排 F1..F5: offsetY=0, scale=1; 后排 B1..B3: offsetY=+185*wuPerPx, scale=0.8)
+        // Placement, reset and motion share one back-row baseline.
+        internal const float BackSlotY = ScenarioVocabulary.SlotBackYOffsetPx * OfficialScenarioSpace.WorldUnitsPerPixel;
         private float slotOffsetY;
         private float slotScale = 1f;
 
@@ -468,7 +470,7 @@ namespace ArisStudio.Spr
             xMoving = yMoving = false;
             logicalBaseX = slot.SlotPx * OfficialScenarioSpace.WorldUnitsPerPixel;
             logicalBaseY = initialLocalBaseY;
-            slotOffsetY = (source >= 32 ? 190f : 0f) * OfficialScenarioSpace.WorldUnitsPerPixel;
+            slotOffsetY = source >= 32 ? BackSlotY : 0f;
             ApplySynthesizedTransform();
         }
 
@@ -478,9 +480,13 @@ namespace ArisStudio.Spr
             if (!SourceSlot(source, out var slot))
                 return (right ? DefaultSlideEndpointPx : -DefaultSlideEndpointPx) * unit;
             restX = slot.SlotPx * unit;
-            yMoving = false;
-            logicalBaseY = initialLocalBaseY;
-            slotOffsetY = (source >= 32 ? 185f : 0f) * unit;
+            // Keep the current local Y during exit. Reset it only once hidden.
+            if (entering)
+            {
+                yMoving = false;
+                logicalBaseY = initialLocalBaseY;
+                slotOffsetY = source >= 32 ? BackSlotY : 0f;
+            }
             float endpoint = entering
                 ? (right ? slot.AppearFromRightPx : slot.AppearFromLeftPx)
                 : (right ? slot.DisappearRightPx : slot.DisappearLeftPx);
@@ -511,7 +517,7 @@ namespace ArisStudio.Spr
             slideTargetX = targetX;
             isSlideOutActive = false;
             pendingSlideOnComplete = null;
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(startX, targetX, OfficialSlideDuration, null, restoreToRestX: false, restX: targetX));
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(startX, targetX, slotOffsetY, OfficialSlideDuration, null, restoreToRestX: false, restX: targetX));
         }
 
         /// <summary>
@@ -527,6 +533,7 @@ namespace ArisStudio.Spr
             xMoving = false;
 
             var endX = SlideEndpoint(source, false, toRight, ref restX);
+            var endY = source == 0 ? slotOffsetY : (source >= 32 ? BackSlotY : 0f);
             var currentX = source == 0 ? logicalBaseX : restX;
             logicalBaseX = currentX;
             ApplySynthesizedTransform();
@@ -543,18 +550,20 @@ namespace ArisStudio.Spr
             slideOutRestX = restX;
             slideTargetX = endX;
             pendingSlideOnComplete = onComplete;
-            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(currentX, endX, OfficialSlideDuration, onComplete, restoreToRestX: true, restX: restX));
+            slideCoroutine = StartCoroutine(SlideHorizontalCoroutine(currentX, endX, endY, OfficialSlideDuration, onComplete, restoreToRestX: true, restX: restX));
         }
 
-        private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float duration, Action onComplete, bool restoreToRestX, float restX)
+        private IEnumerator SlideHorizontalCoroutine(float startX, float targetX, float targetY, float duration, Action onComplete, bool restoreToRestX, float restX)
         {
             var elapsed = 0f;
+            var startY = slotOffsetY;
             do
             {
                 yield return null;
                 elapsed += VideoExportController.ScenarioRenderDelta;
                 var eased = OfficialScenarioSpace.EaseOutQuad(duration > 0f ? elapsed / duration : 1f);
                 logicalBaseX = Mathf.LerpUnclamped(startX, targetX, eased);
+                if (startY != targetY) slotOffsetY = Mathf.LerpUnclamped(startY, targetY, eased);
                 ApplySynthesizedTransform();
             } while (elapsed < duration);
 
@@ -590,7 +599,7 @@ namespace ArisStudio.Spr
         }
 
         /// <summary>
-        /// 应用官方槽位垂直偏移与缩放（前排 F1..F5 为 (0, 1)，后排 B1..B3 为 (+185/72, 0.8)）。
+        /// 应用槽位垂直偏移与缩放，后排定位和移动使用同一高度。
         /// 与 CloseUp 特写缩放及 Greeting 动作缩放绕官方枢轴 (SlotPivotWorldY) 乘法叠加，互不破坏。
         /// </summary>
         public void ApplySlotTransform(float yOffset, float scale)
