@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
 using ArisStudio.Core;
 using ArisStudio.ScreenEffect;
 using RichText;
@@ -10,6 +9,22 @@ using UnityEngine.UI;
 
 namespace ArisStudio
 {
+    // Centre the one-unit negative advance without scaling glyphs or annotation text.
+    internal sealed class TitleTracking : BaseMeshEffect
+    {
+        public override void ModifyMesh(VertexHelper mesh)
+        {
+            var count = mesh.currentVertCount / 4;
+            var vertex = new UIVertex();
+            for (int i = 0; i < mesh.currentVertCount; i++)
+            {
+                mesh.PopulateUIVertex(ref vertex, i);
+                vertex.position.x += (count - 1) * .5f - i / 4;
+                mesh.SetUIVertex(vertex, i);
+            }
+        }
+    }
+
     public class Banner : MonoBehaviour, ISnappableStageModule
     {
         // Official Blue Archive UIAni_Scenario_Title & UIAni_Scenario_NextEpisode timings
@@ -17,37 +32,22 @@ namespace ArisStudio
         private const float TitleFadeOutDuration = 0.500f;
         private const float NextEpisodeTotalDuration = 3.350f;
 
-        private const float BarMidCloseRatio = 0.9446f; // (1410 - 78.105) / 1410
-        private const float BorderInsetPx = 28f;
+        private float fit = 1f;
+        private float TitleFrameInsetPx => 50f * fit;
+        private float TitleFramePpuMultiplier => 1f / fit;
+        private float BorderInsetPx => TitleFrameInsetPx;
         private const float BorderThicknessPx = 2f;
-        private const float BannerBarSideInsetPx = 46f;
-        private const float TitleFrameInsetPx = 37.5f; // Official 50px @ 1440p -> 37.5px @ 1080p
-        private const float TitleFramePpuMultiplier = 4f / 3f; // Scale 1440p 9-slice border accurately for 1080p
-        private const float TitleEffectStartTime = 0.1833f;
-        private const float NextEpisodeEffectStartTime = 0.317f; // Official UIAni_Scenario_NextEpisode particle start
-        private const float PatternMaxAlpha = 0.90f;
-        private const float OfficialPatternWidth1080p = 1056f; // Official 1408px @ 1440p -> 1056px @ 1080p
-        private const int OfficialMainTitleFontSize = 82;
-        private const int OfficialSubtitleFontSize = 46;
-        private const float OfficialBannerBarHeight = 290f;
+        private readonly EffectPng pattern = new EffectPng(EffectPng.Asset.Scenario_Title_Deco);
+        private RectTransform design;
+        private RawImage leftPattern, rightPattern;
+        private Action<float> applyTail;
 
-        private const string AdditiveShaderResourceName = "ArisStudioUiAdditive";
-        private const string AdditiveShaderName = "ArisStudio/UIAdditive";
         private const string RubyOverlayContainerName = "RuntimeBannerRubyContainer";
 
-        private static readonly Color DimBaseRgb = new Color(27f / 255f, 29f / 255f, 31f / 255f, 1f); // #1B1D1F
+        private static readonly Color DimBaseRgb = new Color(.10471f, .11547f, .12264f, 1f); // Title/Dim
         private static readonly Color OfficialMainTitleColor = new Color(70f / 255f, 99f / 255f, 153f / 255f, 1f); // #466399
-        private static readonly Color OfficialSubtitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 0.502f); // #2D4664 @ 0.502
-        private static readonly Color NumberLineOfficialColor = new Color(1f, 228f / 255f, 1f / 255f, 0.90f); // #FFE401 @ 0.90
-        private static readonly Color LoopTriangleColor = new Color(230f / 255f, 206f / 255f, 64f / 255f, 1f); // #E6CE40
-        private static readonly Color[] BurstTrianglePalette =
-        {
-            new Color(64f / 255f, 230f / 255f, 196f / 255f, 1f), // #40E6C4 mint
-            new Color(237f / 255f, 220f / 255f, 121f / 255f, 1f), // #EDDC79 yellow
-            new Color(214f / 255f, 78f / 255f, 148f / 255f, 1f), // #D64E94 pink
-            new Color(113f / 255f, 62f / 255f, 176f / 255f, 1f), // #713EB0 purple
-        };
-
+        private static readonly Color OfficialSubtitleColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664, alpha driven by Label_Number
+        private static readonly Color NumberLineOfficialColor = new Color(1f, 228f / 255f, 1f / 255f, 230f / 255f); // #FFE401
         public GameObject blur, menu, textArea;
 
         [Header("Banner1")] public GameObject b1;
@@ -75,9 +75,6 @@ namespace ArisStudio
 
         private readonly List<GameObject> runtimeObjects = new List<GameObject>();
         private readonly List<KeyValuePair<GameObject, bool>> hiddenBlurChildren = new List<KeyValuePair<GameObject, bool>>();
-        private readonly Dictionary<Transform, Vector3> savedLocalScales = new Dictionary<Transform, Vector3>();
-        private readonly Dictionary<Graphic, Color> savedGraphicColors = new Dictionary<Graphic, Color>();
-        private readonly Dictionary<CanvasGroup, float> savedCanvasGroupAlphas = new Dictionary<CanvasGroup, float>();
         private List<RubySpan> t1RubySpans = new List<RubySpan>();
         private List<RubySpan> t21RubySpans = new List<RubySpan>();
         private List<RubySpan> t22RubySpans = new List<RubySpan>();
@@ -88,21 +85,15 @@ namespace ArisStudio
         private int lastSafeScreenHeight;
         private Rect lastSafeArea;
 
-        private Material uiAdditiveMaterial;
+        private Material linearFrame, linearDim, linearLabel;
+        private Material linearOverlay, linearTexture;
         private readonly EffectPng titleFramePng = new EffectPng(EffectPng.Asset.Scenario_Title_Frame);
-        private readonly EffectPng fxLinePng = new EffectPng(EffectPng.Asset.FX_TEX_Gra_W_Line_01);
-        private readonly EffectPng fxTrianglePng = new EffectPng(EffectPng.Asset.FX_TEX_Triangle_02);
         private RectTransform activeFrameRoot;
         private Sprite titleFrameSprite;
-        private Sprite fxLineSprite;
-        private Sprite fxTriangleSprite;
-        private TitleEffectRig activeEffectRig;
-
         internal void SetDataPath(string root)
         {
+            pattern.Load(root, RefreshPattern);
             titleFramePng.Load(root, RefreshTitleFrame);
-            fxLinePng.Load(root, RefreshFxLine);
-            fxTrianglePng.Load(root, RefreshFxTriangle);
         }
 
         private void RefreshTitleFrame()
@@ -113,24 +104,23 @@ namespace ArisStudio
                 ApplyTitleFrame(activeFrameRoot, titleFramePng.Texture != null ? GetOrCreateTitleFrameSprite() : null);
         }
 
-        private void RefreshFxLine()
-        {
-            if (fxLineSprite != null) Destroy(fxLineSprite);
-            fxLineSprite = null;
-            activeEffectRig?.SetLineSprite(fxLinePng.Texture != null ? GetOrCreateFxLineSprite() : null);
-        }
-
-        private void RefreshFxTriangle()
-        {
-            if (fxTriangleSprite != null) Destroy(fxTriangleSprite);
-            fxTriangleSprite = null;
-            activeEffectRig?.SetTriangleSprite(fxTrianglePng.Texture != null ? GetOrCreateFxTriangleSprite() : null);
-        }
-
         private void Awake()
         {
             EnsureCanvasGroup();
-            ApplyOfficialBannerVisualStyle();
+            // Shared GrabPass performs linear blending in the gamma project.
+            var shader = Resources.Load<Shader>("DialogueGradient");
+            if (shader != null)
+            {
+                linearOverlay = new Material(shader);
+                linearTexture = new Material(shader);
+                linearTexture.SetFloat("_TextureRGB", 1);
+                linearFrame = new Material(linearTexture);
+                linearFrame.SetFloat("_Additive", 1);
+                linearDim = new Material(shader);
+                // Keep the glyph GrabPass separate from the underline.
+                linearLabel = new Material(shader);
+                linearLabel.SetFloat("_Glyph", 1);
+            }
             ApplySafeAreaLayout(force: true);
         }
 
@@ -145,84 +135,18 @@ namespace ArisStudio
             {
                 ApplySafeAreaLayout(force: false);
                 if (activeFrameRoot != null) titleFramePng.Retry();
-                if (activeEffectRig != null && sequenceCoroutine != null)
-                {
-                    fxLinePng.Retry();
-                    fxTrianglePng.Retry();
-                }
+                pattern.Retry();
             }
         }
 
-        private void ApplyOfficialBannerVisualStyle()
+        private void RefreshPattern()
         {
-            ApplyBannerBarHeight(b1);
-            ApplyBannerBarHeight(b2);
-            ApplyOfficialPatternStyle(b1);
-            ApplyOfficialPatternStyle(b2);
-
-            ApplyMainTitleStyle(t1);
-            ApplyMainTitleStyle(t22);
-
-            if (t21 != null)
+            foreach (var image in new[] { leftPattern, rightPattern })
             {
-                t21.fontSize = OfficialSubtitleFontSize;
-                TextArea.ApplyFont(t21, t21.font, FontStyle.Bold);
-                t21.color = OfficialSubtitleColor;
-                t21.supportRichText = true;
-                t21.verticalOverflow = VerticalWrapMode.Overflow;
+                if (!image) continue;
+                image.texture = pattern.Texture;
+                image.enabled = image.texture != null;
             }
-        }
-
-        private static void ApplyBannerBarHeight(GameObject barGo)
-        {
-            if (barGo == null) return;
-            var rt = barGo.GetComponent<RectTransform>();
-            if (rt != null)
-            {
-                rt.sizeDelta = new Vector2(rt.sizeDelta.x, OfficialBannerBarHeight);
-            }
-        }
-
-        private static void ApplyOfficialPatternStyle(GameObject panel)
-        {
-            var patternImages = CollectPatternImages(panel);
-            for (var i = 0; i < patternImages.Count; i++)
-            {
-                var img = patternImages[i];
-                if (img == null) continue;
-                var rt = img.rectTransform;
-                if (rt == null) continue;
-
-                rt.sizeDelta = new Vector2(OfficialPatternWidth1080p, rt.sizeDelta.y);
-
-                var isRightPattern =
-                    img.name.Equals("BannerEdge2", StringComparison.OrdinalIgnoreCase) ||
-                    img.name.IndexOf("Right", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (isRightPattern)
-                {
-                    // Official Pattern/Right uses mFlip = 1 (pure horizontal flip) rather than 180-degree Z rotation.
-                    rt.anchorMin = new Vector2(1f, 0f);
-                    rt.anchorMax = new Vector2(1f, 1f);
-                    rt.pivot = new Vector2(0f, 0.5f);
-                    rt.anchoredPosition = Vector2.zero;
-                    rt.localRotation = Quaternion.identity;
-                    var s = rt.localScale;
-                    var sx = Mathf.Abs(s.x) > 0.0001f ? Mathf.Abs(s.x) : 1f;
-                    var sy = Mathf.Abs(s.y) > 0.0001f ? Mathf.Abs(s.y) : 1f;
-                    var sz = Mathf.Abs(s.z) > 0.0001f ? Mathf.Abs(s.z) : 1f;
-                    rt.localScale = new Vector3(-sx, sy, sz);
-                }
-            }
-        }
-
-        private static void ApplyMainTitleStyle(Text txt)
-        {
-            if (txt == null) return;
-            txt.fontSize = OfficialMainTitleFontSize;
-            TextArea.ApplyFont(txt, txt.font, FontStyle.Bold);
-            txt.color = OfficialMainTitleColor;
-            txt.supportRichText = true;
-            txt.verticalOverflow = VerticalWrapMode.Overflow;
         }
 
         private void OnDisable()
@@ -232,17 +156,16 @@ namespace ArisStudio
 
         private void OnDestroy()
         {
-            ClearBannerScreenBlur(0f);
+            ClearBannerScreenBlur();
 
+            pattern.Dispose();
+            if (linearOverlay != null) Destroy(linearOverlay);
+            if (linearTexture != null) Destroy(linearTexture);
             titleFramePng.Dispose();
-            fxLinePng.Dispose();
-            fxTrianglePng.Dispose();
 
-            if (uiAdditiveMaterial != null)
-            {
-                Destroy(uiAdditiveMaterial);
-                uiAdditiveMaterial = null;
-            }
+            if (linearFrame != null) Destroy(linearFrame);
+            if (linearDim != null) Destroy(linearDim);
+            if (linearLabel != null) Destroy(linearLabel);
 
             if (titleFrameSprite != null)
             {
@@ -250,17 +173,6 @@ namespace ArisStudio
                 titleFrameSprite = null;
             }
 
-            if (fxLineSprite != null)
-            {
-                Destroy(fxLineSprite);
-                fxLineSprite = null;
-            }
-
-            if (fxTriangleSprite != null)
-            {
-                Destroy(fxTriangleSprite);
-                fxTriangleSprite = null;
-            }
         }
 
         public void SnapActiveTransitionsToEnd()
@@ -295,7 +207,7 @@ namespace ArisStudio
 
             if (gameObject.activeInHierarchy)
             {
-                sequenceCoroutine = StartCoroutine(PlayTitleSequence(useBanner2: false));
+                sequenceCoroutine = StartCoroutine(PlaySequence(useBanner2: false));
             }
             else
             {
@@ -317,7 +229,7 @@ namespace ArisStudio
 
             if (gameObject.activeInHierarchy)
             {
-                sequenceCoroutine = StartCoroutine(PlayTitleSequence(useBanner2: true));
+                sequenceCoroutine = StartCoroutine(PlaySequence(useBanner2: true));
             }
             else
             {
@@ -347,7 +259,7 @@ namespace ArisStudio
 
             if (gameObject.activeInHierarchy)
             {
-                sequenceCoroutine = StartCoroutine(PlayNextEpisodeSequence(useBanner2, previewBg));
+                sequenceCoroutine = StartCoroutine(PlaySequence(useBanner2, previewBg));
             }
             else
             {
@@ -374,7 +286,6 @@ namespace ArisStudio
             {
                 StopSequenceCoroutine();
                 snapActiveSequenceAction = null;
-                activeEffectRig?.SetVisible(false);
                 if (fadeOutCoroutine == null)
                 {
                     fadeOutCoroutine = StartCoroutine(FadeOutRoutine());
@@ -409,9 +320,8 @@ namespace ArisStudio
             snapActiveSequenceAction = null;
             nextEpisodeOnCompleted = null;
 
-            ClearBannerScreenBlur(0f);
+            ClearBannerScreenBlur();
 
-            activeEffectRig = null;
             activeFrameRoot = null;
             activeDecoFrameRect = null;
             activeFallbackBorderRoot = null;
@@ -429,7 +339,9 @@ namespace ArisStudio
             t22RubySpans.Clear();
 
             RestoreHiddenBlurChildren();
-            RestoreSavedVisualState();
+            design = null;
+            leftPattern = rightPattern = null;
+            applyTail = null;
 
             if (blur != null) blur.SetActive(false);
             if (b1 != null) b1.SetActive(false);
@@ -479,7 +391,6 @@ namespace ArisStudio
             if (blur != null) blur.SetActive(false);
 
             EnsureCanvasGroup().alpha = 1f;
-            ApplyOfficialBannerVisualStyle();
             ApplySafeAreaLayout(force: true);
             isNextEpisodeMode = isNextEpisode;
             IsAutoClosing = isNextEpisode;
@@ -487,835 +398,250 @@ namespace ArisStudio
             nextEpisodeOnCompleted = onCompleted;
         }
 
+        private static class Normal
+        {
+            internal static readonly AnimationCurve Dim = Curve((11, 0.899999976f, 0f));
+            internal static readonly AnimationCurve Frame = Curve((0, 0.100000001f, 0f), (23, 0.400000006f, 0f));
+            internal static readonly AnimationCurve Plate = Curve((9, 0.100000001f, 0f), (28, 0.5f, 2.00490212f), (33, 0.90196079f, 0.500625789f), (75, 1f, 0f), (180, 1f, 0f));
+            internal static readonly AnimationCurve Pattern = Curve((14, 0.100000001f, 0f), (38, 1f, 0f));
+            internal static readonly AnimationCurve Group = Curve((0, 1f, 0f));
+            internal static readonly AnimationCurve Number = Curve((20, 0.0799999982f, 0f), (28, 0.761481345f, 1.34634161f), (61, 1f, 0f));
+            internal static readonly AnimationCurve Title = Curve((0, 0.0862745121f, 0f), (38, 0.100000001f, 0.0645905361f), (51, 0.899999976f, 0.64864862f), (75, 1f, 0f));
+            internal static readonly AnimationCurve Height = Curve((9, 0.00999999978f, 0f), (14, 0.600000024f, 3.04673648f), (28, 0.974799871f, 0.208552793f), (43, 1f, 0f));
+            internal static readonly AnimationCurve Labels = Curve((38, 0.949999988f, 0f), (51, 1f, 0.0295774601f), (180, 1.01999998f, 0f));
+        }
+
+        private static class Next
+        {
+            internal static readonly AnimationCurve Dim = Curve((17, 0.00200000009f, 0f), (28, 0.899999976f, 0.026144322f), (35, 0.90196079f, 0f));
+            internal static readonly AnimationCurve Plate = Curve((17, 0.00392156886f, 0f), (22, 0.320030004f, 2.44919801f), (39, 0.90196079f, 0.346020699f), (90, 1f, 0f));
+            internal static readonly AnimationCurve Pattern = Curve((28, 0.00200000009f, 0f), (55, 1f, 0f));
+            internal static readonly AnimationCurve Frame = Curve((17, 0.00200000009f, 0f), (35, 0.400000006f, 0.155863658f), (174, 0.501960814f, 0f), (189, 0.0196078438f, 0f));
+            internal static readonly AnimationCurve Group = Curve((174, 1f, 0f), (189, 0.00200000009f, 0f));
+            internal static readonly AnimationCurve Black = Curve((0, 1f, 0f), (174, 0.200000003f, 0f), (191, 0.800000012f, 1.84615457f), (200, 1f, 0f));
+            internal static readonly AnimationCurve Number = Curve((39, 0.00392156886f, 0f), (55, 1f, 0f), (174, 1f, 0f), (189, 0.0196078438f, 0f));
+            internal static readonly AnimationCurve Title = Curve((39, 0.00200000009f, 0f), (55, 0.899999976f, 0.470588177f), (90, 1f, 0f), (102, 1f, 0f), (162, 1f, 0f), (174, 1f, 0f), (190, 0.00392156886f, 0f));
+            internal static readonly AnimationCurve Height = Curve((17, 0.00999999978f, 0f), (22, 0.600000024f, 3.21599984f), (35, 0.974799871f, 0.252001286f), (46, 1f, 0f));
+            internal static readonly AnimationCurve Zoom = Curve((11, 1.79999995f, 0f), (17, 1.10000002f, -1.41176498f), (28, 1f, 0f));
+            internal static readonly AnimationCurve Labels = Curve((0, 1f, 0f), (39, 0.949999988f, 0f), (55, 0.988013387f, 0.0266666673f), (174, 1.00999999f, 0f));
+            internal static readonly AnimationCurve Shutter = Curve((0, 0f, 0f), (11, 78.1047363f, 551.327576f), (34, 1410f, 0f));
+        }
+        // AnimationClip keys are authored at 60 Hz. Unity tangents are in units per second.
+        private static AnimationCurve Curve(params (int frame, float value, float slope)[] keys)
+        {
+            return new AnimationCurve(Array.ConvertAll(keys,
+                k => new Keyframe(k.frame / 60f, k.value, k.slope, k.slope)));
+        }
+
+        private RectTransform Node(string name, Transform parent, float width = 0f, float height = 0f)
+        {
+            var go = new GameObject(name, typeof(RectTransform));
+            go.layer = gameObject.layer;
+            var rt = (RectTransform)go.transform;
+            rt.SetParent(parent, false);
+            rt.sizeDelta = new Vector2(width, height);
+            return rt;
+        }
+
+        private RawImage Pattern(RectTransform parent, bool right)
+        {
+            var rt = Node(right ? "Right" : "Left", parent, right ? 1409 : 1408, 400);
+            rt.pivot = new Vector2(0, .5f);
+            rt.anchorMin = rt.anchorMax = new Vector2(right ? 1f : 0f, .5f);
+            rt.anchoredPosition = new Vector2(right ? 1 : 0, 0);
+            if (right) rt.localScale = new Vector3(-1, 1, 1);
+            var image = rt.gameObject.AddComponent<RawImage>();
+            image.raycastTarget = false;
+            image.material = linearTexture;
+            return image;
+        }
+
+        private Text Label(RectTransform parent, Text source, bool number, float y)
+        {
+            var rt = Node(number ? "Label_Number" : "Label_Title", parent, 2960, number ? 62 : 110);
+            rt.anchoredPosition = Vector2.up * y;
+            var label = rt.gameObject.AddComponent<Text>();
+            var jp = source.font != null && source.font == RuntimeFontResolver.JapaneseRegular;
+            var face = jp ? RuntimeFontResolver.JapaneseBold : null;
+            TextArea.ApplyFont(label, face ?? source.font, face != null ? FontStyle.Normal : FontStyle.Bold);
+            rt.localScale = Vector3.one * (jp ? .95f : 1f);
+            // Compensate for the UGUI centre baseline relative to UILabel.
+            if (jp) rt.anchoredPosition += Vector2.up * (number ? 2f : 6f);
+            label.fontSize = number ? 64 : 115;
+            // JP Windows: default ink on both cards measures B=99/152. Only
+            // compensate the base tint, before UGUI resolves explicit <color> tags.
+            var ink = number ? OfficialSubtitleColor : OfficialMainTitleColor;
+            ink.b -= 1f / 255f;
+            label.color = ink;
+            label.raycastTarget = false;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.supportRichText = true;
+            label.text = source.text;
+            if (!number) rt.gameObject.AddComponent<TitleTracking>();
+            label.material = linearLabel;
+            return label;
+        }
+
+        private Action<float, float> BuildTitle(bool two, Texture2D previewBg)
+        {
+            var next = isNextEpisodeMode;
+            var preview = CreatePreviewBackground(previewBg);
+            if (preview != null) preview.color = Color.white;
+            var dim = CreateDimOverlay(transform.childCount);
+            dim.material = linearDim;
+            var frame = CreateBorderFrame(transform.childCount);
+            design = Node("BG", transform);
+            runtimeObjects.Add(design.gameObject);
+            ApplySafeAreaLayout(true);
+            var plateRt = Node("BG_Title", design, -2 * 56, 400);
+            plateRt.anchorMin = new Vector2(0, .5f);
+            plateRt.anchorMax = new Vector2(1, .5f);
+            var plate = plateRt.gameObject.AddComponent<UnityEngine.UI.Image>();
+            plate.raycastTarget = false;
+            plate.material = linearOverlay;
+            // Pattern is a sibling, but its four anchors follow BG_Title's bounds.
+            var patternRt = Node("Pattern", design, plateRt.sizeDelta.x, 400);
+            patternRt.anchorMin = plateRt.anchorMin;
+            patternRt.anchorMax = plateRt.anchorMax;
+            leftPattern = Pattern(patternRt, false);
+            rightPattern = Pattern(patternRt, true);
+            RefreshPattern();
+            var labels = Node("LabelSet", design);
+            var spans = two ? t22RubySpans : t1RubySpans;
+            var showNumber = two && !string.IsNullOrEmpty(t21.text);
+            var title = Label(labels, two ? t22 : t1, false, showNumber ? -65 : spans.Count > 0 ? -25 : 0);
+            var titleRuby = CreateRubyOverlaysForText(title, spans);
+            Text number = null;
+            List<Text> numberRuby = null;
+            UnityEngine.UI.Image line = null;
+            if (showNumber)
+            {
+                number = Label(labels, t21, true, 123 - 62 * .5f);
+                numberRuby = CreateRubyOverlaysForText(number, t21RubySpans);
+                var stripe = Node("Sprite_Line", labels, number.preferredWidth * number.transform.localScale.x + 18, 10);
+                stripe.anchoredPosition = Vector2.up * (123 - 54 + 5);
+                stripe.SetAsFirstSibling();
+                line = stripe.gameObject.AddComponent<UnityEngine.UI.Image>();
+                line.material = linearOverlay;
+                line.color = NumberLineOfficialColor;
+                line.raycastTarget = false;
+            }
+            // Effect is active F11–180 / F19–201, but neither JP capture has a
+            // visible particle pass. Do not overlay synthetic UGUI flares.
+            RectTransform top = null, bottom = null;
+            UnityEngine.UI.Image black = null;
+            if (next)
+            {
+                CreateBlackBars(out top, out bottom);
+                black = CreateBlackOverlay();
+                black.material = linearOverlay;
+            }
+
+            return (time, root) =>
+            {
+                float Sample(AnimationCurve normal, AnimationCurve episode) =>
+                    (next ? episode : normal).Evaluate(time);
+                var group = root * (next ? Next.Group.Evaluate(time) : 1f);
+                design.gameObject.SetActive(next || time >= 14f / 60f);
+                // The animated .9 alpha falls halfway between two Color32
+                // codes. Supply it directly to avoid a full-screen brightness step.
+                var darkness = root * Sample(Normal.Dim, Next.Dim);
+                if (linearDim != null) linearDim.SetFloat("_VertexAlpha", darkness);
+                else SetGraphicAlpha(dim, darkness);
+                frame.alpha = root * Sample(Normal.Frame, Next.Frame);
+                plateRt.localScale = new Vector3(1, Sample(Normal.Height, Next.Height), 1);
+                patternRt.localScale = plateRt.localScale;
+                SetGraphicAlpha(plate, group * Sample(Normal.Plate, Next.Plate));
+                var opacity = group * Sample(Normal.Pattern, Next.Pattern) * (230f / 255f);
+                SetGraphicAlpha(leftPattern, opacity);
+                SetGraphicAlpha(rightPattern, opacity);
+                labels.localScale = Vector3.one * Sample(Normal.Labels, Next.Labels);
+                SetGraphicAlphaWithRuby(title, titleRuby, group * Sample(Normal.Title, Next.Title));
+                if (number != null)
+                {
+                    var a = group * Sample(Normal.Number, Next.Number);
+                    SetGraphicAlphaWithRuby(number, numberRuby, a);
+                    SetGraphicAlpha(line, a * NumberLineOfficialColor.a);
+                }
+                if (!next) return;
+                if (preview != null)
+                {
+                    // UIBackgroundExtender.Refresh on the safe viewport, before animated zoom.
+                    var rect = design.rect;
+                    var ratio = Mathf.Min(13f / 6f, rect.width / rect.height);
+                    var extender = Mathf.Max(1f, Mathf.Max(ratio / (2960f / 1440f), (4f / 3f) / ratio));
+                    // A full-width editor viewport may exceed the JP client limit of 13:6.
+                    var cover = Mathf.Max(rect.width / 3162f, rect.height / 2222f);
+                    preview.rectTransform.sizeDelta = new Vector2(3162, 2222) * (fit * Mathf.Max(cover, extender));
+                    preview.rectTransform.localScale = Vector3.one * Next.Zoom.Evaluate(time);
+                }
+                var half = design.rect.height * fit * .5f;
+                ApplyBlackBars(top, bottom, 1f - Next.Shutter.Evaluate(time) * fit / half);
+                black.gameObject.SetActive(time >= 174f / 60f);
+                SetGraphicAlpha(black, Next.Black.Evaluate(time));
+            };
+        }
+
         private void ShowStaticTitleFallback(bool useBanner2)
         {
-            var panel = useBanner2 ? b2 : b1;
-            if (panel != null)
-            {
-                DisableAnimators(panel);
-                panel.SetActive(true);
-                if (useBanner2)
-                {
-                    CreateRubyOverlaysForText(t21, t21RubySpans);
-                    CreateRubyOverlaysForText(t22, t22RubySpans);
-                }
-                else
-                {
-                    CreateRubyOverlaysForText(t1, t1RubySpans);
-                }
-            }
-            ActivateBlurVisual(0f);
+            BuildTitle(useBanner2, null)(TitleIntroDuration, 1f);
             IsIntroFinished = true;
         }
 
-        private IEnumerator PlayTitleSequence(bool useBanner2)
+        private IEnumerator PlaySequence(bool useBanner2, Texture2D previewBg = null)
         {
-            var panel = useBanner2 ? b2 : b1;
-            var titleText = useBanner2 ? t22 : t1;
-            var numberGroup = useBanner2 ? ResolveLabelNumberGroup() : null;
-            var numberText = useBanner2 ? t21 : null;
-            var labelSetTransform = ResolveLabelSetTransform(useBanner2);
-
-            if (panel != null)
-            {
-                DisableAnimators(panel);
-                panel.SetActive(true);
-            }
-
-            // Activate full-stage blur (or UI Blur.shader fallback) at 0.000s
-            ActivateBlurVisual(0f);
-
-            var dimSibling = blur != null && blur.transform.parent == transform
-                ? blur.transform.GetSiblingIndex() + 1
-                : 0;
-            var dimImage = CreateDimOverlay(dimSibling);
-            var decoGroup = CreateBorderFrame(dimImage.transform.GetSiblingIndex() + 1);
-            var effectSibling = panel != null && panel.transform.parent == transform
-                ? panel.transform.GetSiblingIndex() + 1
-                : decoGroup.transform.GetSiblingIndex() + 1;
-            var effectRig = CreateTitleEffectRig(effectSibling, TitleEffectStartTime, TitleIntroDuration);
-            activeEffectRig = effectRig;
-
-            var patternImages = CollectPatternImages(panel);
-            for (var i = 0; i < patternImages.Count; i++)
-            {
-                SaveGraphicColorIfNeeded(patternImages[i]);
-            }
-
-            if (useBanner2)
-            {
-                ApplyOfficialNumberLineColor();
-            }
-
-            var panelGroup = panel != null ? EnsurePanelCanvasGroup(panel) : null;
-            var basePanelScale = panel != null ? GetOrSaveLocalScale(panel.transform) : Vector3.one;
-            var baseLabelSetScale = labelSetTransform != null ? GetOrSaveLocalScale(labelSetTransform) : Vector3.one;
-            if (titleText != null) SaveGraphicColorIfNeeded(titleText);
-            if (numberText != null) SaveGraphicColorIfNeeded(numberText);
-            if (numberGroup != null) SaveCanvasGroupAlphaIfNeeded(numberGroup);
-            if (panelGroup != null) SaveCanvasGroupAlphaIfNeeded(panelGroup);
-
-            var titleRubyItems = CreateRubyOverlaysForText(titleText, useBanner2 ? t22RubySpans : t1RubySpans);
-            var numberRubyItems = useBanner2 ? CreateRubyOverlaysForText(numberText, t21RubySpans) : null;
-
-            snapActiveSequenceAction = () =>
-            {
-                DeactivateBlurVisual(0f);
-
-                ApplyTitleFrame(
-                    TitleIntroDuration,
-                    dimImage,
-                    decoGroup,
-                    panel,
-                    panelGroup,
-                    basePanelScale,
-                    patternImages,
-                    effectRig,
-                    labelSetTransform,
-                    baseLabelSetScale,
-                    numberGroup,
-                    numberText,
-                    numberRubyItems,
-                    titleText,
-                    titleRubyItems);
-                IsIntroFinished = true;
-            };
-
-            // Initial t=0.000s state
-            ApplyTitleFrame(
-                0f,
-                dimImage,
-                decoGroup,
-                panel,
-                panelGroup,
-                basePanelScale,
-                patternImages,
-                effectRig,
-                labelSetTransform,
-                baseLabelSetScale,
-                numberGroup,
-                numberText,
-                numberRubyItems,
-                titleText,
-                titleRubyItems);
-
+            var next = isNextEpisodeMode;
+            var duration = next ? NextEpisodeTotalDuration : TitleIntroDuration;
+            var sample = BuildTitle(useBanner2, previewBg);
+            var blurred = false;
             var elapsed = 0f;
-            while (elapsed < TitleIntroDuration)
+            void Apply(float time)
             {
-                yield return null;
-                elapsed += GetDeltaTime();
-                ApplyTitleFrame(
-                    Mathf.Min(elapsed, TitleIntroDuration),
-                    dimImage,
-                    decoGroup,
-                    panel,
-                    panelGroup,
-                    basePanelScale,
-                    patternImages,
-                    effectRig,
-                    labelSetTransform,
-                    baseLabelSetScale,
-                    numberGroup,
-                    numberText,
-                    numberRubyItems,
-                    titleText,
-                    titleRubyItems);
-            }
-
-            ApplyTitleFrame(
-                TitleIntroDuration,
-                dimImage,
-                decoGroup,
-                panel,
-                panelGroup,
-                basePanelScale,
-                patternImages,
-                effectRig,
-                labelSetTransform,
-                baseLabelSetScale,
-                numberGroup,
-                numberText,
-                numberRubyItems,
-                titleText,
-                titleRubyItems);
-
-            DeactivateBlurVisual(0f);
-            snapActiveSequenceAction = null;
-            IsIntroFinished = true;
-            sequenceCoroutine = null;
-        }
-
-        private static void ApplyTitleFrame(
-            float t,
-            UnityEngine.UI.Image dimImage,
-            CanvasGroup decoGroup,
-            GameObject panel,
-            CanvasGroup panelGroup,
-            Vector3 basePanelScale,
-            List<UnityEngine.UI.Image> patternImages,
-            TitleEffectRig effectRig,
-            Transform labelSetTransform,
-            Vector3 baseLabelSetScale,
-            CanvasGroup numberGroup,
-            Text numberText,
-            List<Text> numberRubyItems,
-            Text titleText,
-            List<Text> titleRubyItems)
-        {
-            // Dim (#1B1D1F): alpha 0 -> 0.90 (0.000..0.1833s), holds 0.90
-            var dimAlpha = t < 0.1833f
-                ? Mathf.Lerp(0f, 0.90f, t / 0.1833f)
-                : 0.90f;
-            SetImageAlpha(dimImage, DimBaseRgb, dimAlpha);
-
-            // Deco (Scenario_Title_Frame 9-slice, 37.5px inset): alpha 0.10 -> 0.40 (0.000..0.3833s), holds 0.40
-            if (decoGroup != null)
-            {
-                decoGroup.alpha = t < 0.3833f
-                    ? Mathf.Lerp(0.10f, 0.40f, t / 0.3833f)
-                    : 0.40f;
-            }
-
-            // BG_Title (b1 or b2): scaleY 0.01 (@0.150s) -> 0.60 (@0.2333s) -> 0.9748 (@0.4667s) -> 1.00 (@0.7167s)
-            float scaleY;
-            if (t < 0.150f)
-            {
-                scaleY = 0.01f;
-            }
-            else if (t < 0.2333f)
-            {
-                scaleY = Mathf.Lerp(0.01f, 0.60f, (t - 0.150f) / (0.2333f - 0.150f));
-            }
-            else if (t < 0.4667f)
-            {
-                scaleY = Mathf.Lerp(0.60f, 0.9748f, (t - 0.2333f) / (0.4667f - 0.2333f));
-            }
-            else if (t < 0.7167f)
-            {
-                scaleY = Mathf.Lerp(0.9748f, 1.00f, (t - 0.4667f) / (0.7167f - 0.4667f));
-            }
-            else
-            {
-                scaleY = 1.00f;
-            }
-
-            if (panel != null)
-            {
-                panel.transform.localScale = new Vector3(basePanelScale.x, basePanelScale.y * scaleY, basePanelScale.z);
-            }
-
-            // Panel CanvasGroup alpha: 0.10 (@0.150s) -> 0.50 (@0.4667s) -> 0.902 (@0.550s) -> 1.00 (@1.250s)
-            float panelAlpha;
-            if (t < 0.150f)
-            {
-                panelAlpha = 0f;
-            }
-            else if (t < 0.4667f)
-            {
-                panelAlpha = Mathf.Lerp(0.10f, 0.50f, (t - 0.150f) / (0.4667f - 0.150f));
-            }
-            else if (t < 0.550f)
-            {
-                panelAlpha = Mathf.Lerp(0.50f, 0.902f, (t - 0.4667f) / (0.550f - 0.4667f));
-            }
-            else if (t < 1.250f)
-            {
-                panelAlpha = Mathf.Lerp(0.902f, 1.00f, (t - 0.550f) / (1.250f - 0.550f));
-            }
-            else
-            {
-                panelAlpha = 1.00f;
-            }
-
-            if (panelGroup != null)
-            {
-                panelGroup.alpha = panelAlpha;
-            }
-
-            // Title/BG/Pattern/Left|Right independent alpha: 0.2333s: 0.10 -> 0.6333s: 1.00, capped by official mColor.a = 0.90
-            if (patternImages != null && patternImages.Count > 0)
-            {
-                float patternTrack;
-                if (t < 0.2333f)
+                var blurNow = next ? time >= 6f / 60f && time < 28f / 60f : time < duration;
+                if (blurred != blurNow)
                 {
-                    patternTrack = 0.10f;
+                    if (blurNow) ActivateBlurVisual();
+                    else DeactivateBlurVisual();
+                    blurred = blurNow;
                 }
-                else if (t < 0.6333f)
-                {
-                    patternTrack = Mathf.Lerp(0.10f, 1.00f, (t - 0.2333f) / (0.6333f - 0.2333f));
-                }
-                else
-                {
-                    patternTrack = 1.00f;
-                }
-
-                var patternAlpha = patternTrack * PatternMaxAlpha;
-                for (var i = 0; i < patternImages.Count; i++)
-                {
-                    SetGraphicAlpha(patternImages[i], patternAlpha);
-                }
+                sample(time, 1f);
             }
-
-            // Official 7-emitter FX_UI_Scenario_New_Particles: active [0.1833s, 3.000s)
-            effectRig?.UpdateAtTime(t);
-
-            // Official BG/LabelSet slow push-in scale: 0.95 (@0.6333s) -> 1.00 (@0.850s) -> 1.02 (@3.000s)
-            // Applied uniformly to the entire label group (main title + chapter subtitle + #FFE401 line).
-            if (labelSetTransform != null)
+            void Finish()
             {
-                float labelSetScale;
-                if (t < 0.6333f)
-                {
-                    labelSetScale = 0.95f;
-                }
-                else if (t < 0.850f)
-                {
-                    labelSetScale = Mathf.Lerp(0.95f, 1.00f, (t - 0.6333f) / (0.850f - 0.6333f));
-                }
-                else
-                {
-                    labelSetScale = Mathf.Lerp(1.00f, 1.02f, Mathf.Clamp01((t - 0.850f) / (TitleIntroDuration - 0.850f)));
-                }
-                labelSetTransform.localScale = baseLabelSetScale * labelSetScale;
-            }
-
-            // Label_Number (t21 / Line, if b2): alpha 0.08 (@0.3333s) -> 0.761 (@0.4667s) -> 1.00 (@1.0167s)
-            if (numberGroup != null || numberText != null)
-            {
-                float numberAlpha;
-                if (t < 0.3333f)
-                {
-                    numberAlpha = 0f;
-                }
-                else if (t < 0.4667f)
-                {
-                    numberAlpha = Mathf.Lerp(0.08f, 0.761f, (t - 0.3333f) / (0.4667f - 0.3333f));
-                }
-                else if (t < 1.0167f)
-                {
-                    numberAlpha = Mathf.Lerp(0.761f, 1.00f, (t - 0.4667f) / (1.0167f - 0.4667f));
-                }
-                else
-                {
-                    numberAlpha = 1.00f;
-                }
-
-                if (numberGroup != null)
-                {
-                    numberGroup.alpha = numberAlpha;
-                }
-                else
-                {
-                    SetGraphicAlphaWithRuby(numberText, numberRubyItems, numberAlpha * OfficialSubtitleColor.a);
-                }
-            }
-
-            // Label_Title (t1 or t22): alpha 0.10 (@0.6333s) -> 0.90 (@0.850s) -> 1.00 (@1.250s)
-            if (titleText != null)
-            {
-                float titleAlpha;
-                if (t < 0.6333f)
-                {
-                    titleAlpha = 0f;
-                }
-                else if (t < 0.850f)
-                {
-                    titleAlpha = Mathf.Lerp(0.10f, 0.90f, (t - 0.6333f) / (0.850f - 0.6333f));
-                }
-                else if (t < 1.250f)
-                {
-                    titleAlpha = Mathf.Lerp(0.90f, 1.00f, (t - 0.850f) / (1.250f - 0.850f));
-                }
-                else
-                {
-                    titleAlpha = 1.00f;
-                }
-                SetGraphicAlphaWithRuby(titleText, titleRubyItems, titleAlpha);
-            }
-        }
-
-        private IEnumerator PlayNextEpisodeSequence(bool useBanner2, Texture2D previewBg)
-        {
-            var panel = useBanner2 ? b2 : b1;
-            var titleText = useBanner2 ? t22 : t1;
-            var numberGroup = useBanner2 ? ResolveLabelNumberGroup() : null;
-            var numberText = useBanner2 ? t21 : null;
-            var labelSetTransform = ResolveLabelSetTransform(useBanner2);
-
-            if (panel != null)
-            {
-                DisableAnimators(panel);
-                panel.SetActive(true);
-            }
-
-            // Layer order (back -> front):
-            // 1. Optional BG_Image preview (index 0)
-            // 2. Blur (scene child, fallback only)
-            // 3. Dim (after Blur)
-            // 4. Deco (after Dim)
-            // 5. b1 / b2 (scene children)
-            // 6. 7-emitter TitleEffectRig particles (after b1 / b2)
-            // 7. BG_Top & BG_Bottom black shutter bars (near top)
-            // 8. BG_Black full-screen fade overlay (very top)
-            var previewImage = CreatePreviewBackground(previewBg);
-            var dimSibling = blur != null && blur.transform.parent == transform
-                ? blur.transform.GetSiblingIndex() + 1
-                : (previewImage != null ? 1 : 0);
-            var dimImage = CreateDimOverlay(dimSibling);
-            var decoGroup = CreateBorderFrame(dimImage.transform.GetSiblingIndex() + 1);
-            var effectSibling = panel != null && panel.transform.parent == transform
-                ? panel.transform.GetSiblingIndex() + 1
-                : decoGroup.transform.GetSiblingIndex() + 1;
-            var effectRig = CreateTitleEffectRig(effectSibling, NextEpisodeEffectStartTime, NextEpisodeTotalDuration);
-            activeEffectRig = effectRig;
-            CreateBlackBars(out var bgTop, out var bgBottom);
-            var bgBlack = CreateBlackOverlay();
-
-            var patternImages = CollectPatternImages(panel);
-            for (var i = 0; i < patternImages.Count; i++)
-            {
-                SaveGraphicColorIfNeeded(patternImages[i]);
-            }
-
-            if (useBanner2)
-            {
-                ApplyOfficialNumberLineColor();
-            }
-
-            var panelGroup = panel != null ? EnsurePanelCanvasGroup(panel) : null;
-            var basePanelScale = panel != null ? GetOrSaveLocalScale(panel.transform) : Vector3.one;
-            var baseLabelSetScale = labelSetTransform != null ? GetOrSaveLocalScale(labelSetTransform) : Vector3.one;
-            if (titleText != null) SaveGraphicColorIfNeeded(titleText);
-            if (numberText != null) SaveGraphicColorIfNeeded(numberText);
-            if (numberGroup != null) SaveCanvasGroupAlphaIfNeeded(numberGroup);
-            if (panelGroup != null) SaveCanvasGroupAlphaIfNeeded(panelGroup);
-
-            var titleRubyItems = CreateRubyOverlaysForText(titleText, useBanner2 ? t22RubySpans : t1RubySpans);
-            var numberRubyItems = useBanner2 ? CreateRubyOverlaysForText(numberText, t21RubySpans) : null;
-
-            snapActiveSequenceAction = () =>
-            {
-                var cb = nextEpisodeOnCompleted;
-                nextEpisodeOnCompleted = null;
+                elapsed = duration;
+                Apply(duration);
+                snapActiveSequenceAction = null;
+                sequenceCoroutine = null;
+                IsIntroFinished = true;
+                if (!next) return;
+                var callback = nextEpisodeOnCompleted;
                 CloseBannerImmediate();
-                IsIntroFinished = true;
-                cb?.Invoke();
-            };
-
-            var blurActivated = false;
-            var blurDeactivated = false;
-
-            ApplyNextEpisodeFrame(
-                0f,
-                bgTop,
-                bgBottom,
-                previewImage,
-                dimImage,
-                decoGroup,
-                panel,
-                panelGroup,
-                basePanelScale,
-                patternImages,
-                effectRig,
-                labelSetTransform,
-                baseLabelSetScale,
-                numberGroup,
-                numberText,
-                numberRubyItems,
-                titleText,
-                titleRubyItems,
-                bgBlack);
-
-            var elapsed = 0f;
-            while (elapsed < NextEpisodeTotalDuration)
+                callback?.Invoke();
+            }
+            snapActiveSequenceAction = Finish;
+            applyTail = alpha => sample(Mathf.Min(elapsed, duration), alpha);
+            while (elapsed + .00001f < duration)
             {
+                Apply(elapsed);
                 yield return null;
                 elapsed += GetDeltaTime();
-                var t = Mathf.Min(elapsed, NextEpisodeTotalDuration);
-
-                // Brief blur active 0.100..0.4667s
-                if (!blurActivated && t >= 0.100f)
-                {
-                    blurActivated = true;
-                    ActivateBlurVisual(0f);
-                }
-
-                if (!blurDeactivated && t >= 28f / 60f)
-                {
-                    blurDeactivated = true;
-                    DeactivateBlurVisual(0f);
-                }
-
-                ApplyNextEpisodeFrame(
-                    t,
-                    bgTop,
-                    bgBottom,
-                    previewImage,
-                    dimImage,
-                    decoGroup,
-                    panel,
-                    panelGroup,
-                    basePanelScale,
-                    patternImages,
-                    effectRig,
-                    labelSetTransform,
-                    baseLabelSetScale,
-                    numberGroup,
-                    numberText,
-                    numberRubyItems,
-                    titleText,
-                    titleRubyItems,
-                    bgBlack);
             }
-
-            ApplyNextEpisodeFrame(
-                NextEpisodeTotalDuration,
-                bgTop,
-                bgBottom,
-                previewImage,
-                dimImage,
-                decoGroup,
-                panel,
-                panelGroup,
-                basePanelScale,
-                patternImages,
-                effectRig,
-                labelSetTransform,
-                baseLabelSetScale,
-                numberGroup,
-                numberText,
-                numberRubyItems,
-                titleText,
-                titleRubyItems,
-                bgBlack);
-
-            var completedCallback = nextEpisodeOnCompleted;
-            nextEpisodeOnCompleted = null;
-            snapActiveSequenceAction = null;
-            sequenceCoroutine = null;
-            CloseBannerImmediate();
-            IsIntroFinished = true;
-            completedCallback?.Invoke();
-        }
-
-        private static void ApplyNextEpisodeFrame(
-            float t,
-            RectTransform bgTop,
-            RectTransform bgBottom,
-            RawImage previewImage,
-            UnityEngine.UI.Image dimImage,
-            CanvasGroup decoGroup,
-            GameObject panel,
-            CanvasGroup panelGroup,
-            Vector3 basePanelScale,
-            List<UnityEngine.UI.Image> patternImages,
-            TitleEffectRig effectRig,
-            Transform labelSetTransform,
-            Vector3 baseLabelSetScale,
-            CanvasGroup numberGroup,
-            Text numberText,
-            List<Text> numberRubyItems,
-            Text titleText,
-            List<Text> titleRubyItems,
-            UnityEngine.UI.Image bgBlack)
-        {
-            // 0.000..0.5667s: BG_Top & BG_Bottom open from closed (1.0 -> 0.9446 @0.1833s -> 0.0 @0.5667s)
-            float barClose;
-            if (t < 0.1833f)
-            {
-                barClose = Mathf.Lerp(1.0f, BarMidCloseRatio, t / 0.1833f);
-            }
-            else if (t < 0.5667f)
-            {
-                barClose = Mathf.Lerp(BarMidCloseRatio, 0.0f, (t - 0.1833f) / (0.5667f - 0.1833f));
-            }
-            else
-            {
-                barClose = 0.0f;
-            }
-            ApplyBlackBars(bgTop, bgBottom, barClose);
-
-            // 0.1833..0.4667s: Optional BG_Image preview scale 1.80 -> 1.10 (@0.2833s) -> 1.00 (@0.4667s), alpha 0 -> 1 (0.1833..0.2833s)
-            if (previewImage != null)
-            {
-                float bgScale;
-                if (t < 0.1833f)
-                {
-                    bgScale = 1.80f;
-                }
-                else if (t < 0.2833f)
-                {
-                    bgScale = Mathf.Lerp(1.80f, 1.10f, (t - 0.1833f) / (0.2833f - 0.1833f));
-                }
-                else if (t < 0.4667f)
-                {
-                    bgScale = Mathf.Lerp(1.10f, 1.00f, (t - 0.2833f) / (0.4667f - 0.2833f));
-                }
-                else
-                {
-                    bgScale = 1.00f;
-                }
-                previewImage.transform.localScale = new Vector3(bgScale, bgScale, 1f);
-
-                float bgAlpha;
-                if (t < 0.1833f)
-                {
-                    bgAlpha = 0f;
-                }
-                else if (t < 0.2833f)
-                {
-                    bgAlpha = Mathf.Lerp(0f, 1f, (t - 0.1833f) / (0.2833f - 0.1833f));
-                }
-                else
-                {
-                    bgAlpha = 1f;
-                }
-                previewImage.color = new Color(1f, 1f, 1f, bgAlpha);
-            }
-
-            // 0.2833..0.5833s: Dim (#1B1D1F) alpha 0.002 -> 0.90 (@0.4667s) -> 0.902 (@0.5833s), holds until 3.350s
-            float dimAlpha;
-            if (t < 0.2833f)
-            {
-                dimAlpha = 0f;
-            }
-            else if (t < 0.4667f)
-            {
-                dimAlpha = Mathf.Lerp(0.002f, 0.90f, (t - 0.2833f) / (0.4667f - 0.2833f));
-            }
-            else if (t < 0.5833f)
-            {
-                dimAlpha = Mathf.Lerp(0.90f, 0.902f, (t - 0.4667f) / (0.5833f - 0.4667f));
-            }
-            else
-            {
-                dimAlpha = 0.902f;
-            }
-            SetImageAlpha(dimImage, DimBaseRgb, dimAlpha);
-
-            // 0.2833..3.150s: Deco alpha 0.002 (@0.2833s) -> 0.40 (@0.5833s) -> 0.502 (@2.900s) -> 0.02 (@3.150s)
-            if (decoGroup != null)
-            {
-                float decoAlpha;
-                if (t < 0.2833f)
-                {
-                    decoAlpha = 0f;
-                }
-                else if (t < 0.5833f)
-                {
-                    decoAlpha = Mathf.Lerp(0.002f, 0.40f, (t - 0.2833f) / (0.5833f - 0.2833f));
-                }
-                else if (t < 2.900f)
-                {
-                    decoAlpha = Mathf.Lerp(0.40f, 0.502f, (t - 0.5833f) / (2.900f - 0.5833f));
-                }
-                else if (t < 3.150f)
-                {
-                    decoAlpha = Mathf.Lerp(0.502f, 0.02f, (t - 2.900f) / (3.150f - 2.900f));
-                }
-                else
-                {
-                    decoAlpha = 0f;
-                }
-                decoGroup.alpha = decoAlpha;
-            }
-
-            // 0.2833..0.7667s: BG_Title scaleY 0.01 (@0.2833s) -> 0.60 (@0.3667s) -> 0.9748 (@0.5833s) -> 1.00 (@0.7667s)
-            float scaleY;
-            if (t < 0.2833f)
-            {
-                scaleY = 0.01f;
-            }
-            else if (t < 0.3667f)
-            {
-                scaleY = Mathf.Lerp(0.01f, 0.60f, (t - 0.2833f) / (0.3667f - 0.2833f));
-            }
-            else if (t < 0.5833f)
-            {
-                scaleY = Mathf.Lerp(0.60f, 0.9748f, (t - 0.3667f) / (0.5833f - 0.3667f));
-            }
-            else if (t < 0.7667f)
-            {
-                scaleY = Mathf.Lerp(0.9748f, 1.00f, (t - 0.5833f) / (0.7667f - 0.5833f));
-            }
-            else
-            {
-                scaleY = 1.00f;
-            }
-
-            if (panel != null)
-            {
-                panel.transform.localScale = new Vector3(basePanelScale.x, basePanelScale.y * scaleY, basePanelScale.z);
-            }
-
-            // Panel alpha: 0.004 (@0.2833s) -> 0.32 (@0.3667s) -> 0.902 (@0.650s) -> 1.00 (@1.500s), fade 1.0 -> 0.0 (2.900..3.150s)
-            float panelAlpha;
-            if (t < 0.2833f)
-            {
-                panelAlpha = 0f;
-            }
-            else if (t < 0.3667f)
-            {
-                panelAlpha = Mathf.Lerp(0.004f, 0.32f, (t - 0.2833f) / (0.3667f - 0.2833f));
-            }
-            else if (t < 0.650f)
-            {
-                panelAlpha = Mathf.Lerp(0.32f, 0.902f, (t - 0.3667f) / (0.650f - 0.3667f));
-            }
-            else if (t < 1.500f)
-            {
-                panelAlpha = Mathf.Lerp(0.902f, 1.00f, (t - 0.650f) / (1.500f - 0.650f));
-            }
-            else if (t < 2.900f)
-            {
-                panelAlpha = 1.00f;
-            }
-            else if (t < 3.150f)
-            {
-                panelAlpha = Mathf.Lerp(1.00f, 0.0f, (t - 2.900f) / (3.150f - 2.900f));
-            }
-            else
-            {
-                panelAlpha = 0f;
-            }
-
-            if (panelGroup != null)
-            {
-                panelGroup.alpha = panelAlpha;
-            }
-
-            // Official UIAni_Scenario_NextEpisode Pattern Left|Right alpha track: 0.4667s (0.10) -> 0.9167s (1.00), capped by PatternMaxAlpha (0.90)
-            if (patternImages != null && patternImages.Count > 0)
-            {
-                float patternTrack;
-                if (t < 0.4667f)
-                {
-                    patternTrack = 0.10f;
-                }
-                else if (t < 0.9167f)
-                {
-                    patternTrack = Mathf.Lerp(0.10f, 1.00f, (t - 0.4667f) / (0.9167f - 0.4667f));
-                }
-                else
-                {
-                    patternTrack = 1.00f;
-                }
-
-                var patternAlpha = patternTrack * PatternMaxAlpha;
-                for (var i = 0; i < patternImages.Count; i++)
-                {
-                    SetGraphicAlpha(patternImages[i], patternAlpha);
-                }
-            }
-
-            // Official 7-emitter FX_UI_Scenario_New_Particles in NextEpisode: active [0.317s, 3.350s)
-            effectRig?.UpdateAtTime(t);
-
-            // 0.650..3.150s: LabelSet scale 0.95 (@0.650s) -> 0.988 (@0.9167s) -> 1.01 (@2.900s)
-            if (labelSetTransform != null)
-            {
-                float labelScale;
-                if (t < 0.650f)
-                {
-                    labelScale = 0.95f;
-                }
-                else if (t < 0.9167f)
-                {
-                    labelScale = Mathf.Lerp(0.95f, 0.988f, (t - 0.650f) / (0.9167f - 0.650f));
-                }
-                else if (t < 2.900f)
-                {
-                    labelScale = Mathf.Lerp(0.988f, 1.01f, (t - 0.9167f) / (2.900f - 0.9167f));
-                }
-                else
-                {
-                    labelScale = 1.01f;
-                }
-                labelSetTransform.localScale = baseLabelSetScale * labelScale;
-            }
-
-            // Label_Number & Label_Title alpha: 0.003 (@0.650s) -> 1.00 (@0.9167s), hold until 2.900s, fade 1.00 -> 0.0 (2.900..3.150s)
-            float labelAlpha;
-            if (t < 0.650f)
-            {
-                labelAlpha = 0f;
-            }
-            else if (t < 0.9167f)
-            {
-                labelAlpha = Mathf.Lerp(0.003f, 1.00f, (t - 0.650f) / (0.9167f - 0.650f));
-            }
-            else if (t < 2.900f)
-            {
-                labelAlpha = 1.00f;
-            }
-            else if (t < 3.150f)
-            {
-                labelAlpha = Mathf.Lerp(1.00f, 0.0f, (t - 2.900f) / (3.150f - 2.900f));
-            }
-            else
-            {
-                labelAlpha = 0f;
-            }
-
-            if (numberGroup != null)
-            {
-                numberGroup.alpha = labelAlpha;
-            }
-            else if (numberText != null)
-            {
-                SetGraphicAlphaWithRuby(numberText, numberRubyItems, labelAlpha * OfficialSubtitleColor.a);
-            }
-
-            if (titleText != null)
-            {
-                SetGraphicAlphaWithRuby(titleText, titleRubyItems, labelAlpha);
-            }
-
-            // 2.900..3.350s: Full-screen BG_Black alpha 0.20 (@2.900s) -> 0.80 (@3.1833s) -> 1.00 (@3.3333s), hold 3.3333..3.350s
-            if (bgBlack != null)
-            {
-                if (t < 2.900f)
-                {
-                    if (bgBlack.gameObject.activeSelf) bgBlack.gameObject.SetActive(false);
-                }
-                else
-                {
-                    if (!bgBlack.gameObject.activeSelf) bgBlack.gameObject.SetActive(true);
-                    float blackAlpha;
-                    if (t < 3.1833f)
-                    {
-                        blackAlpha = Mathf.Lerp(0.20f, 0.80f, (t - 2.900f) / (3.1833f - 2.900f));
-                    }
-                    else if (t < 3.3333f)
-                    {
-                        blackAlpha = Mathf.Lerp(0.80f, 1.00f, (t - 3.1833f) / (3.3333f - 3.1833f));
-                    }
-                    else
-                    {
-                        blackAlpha = 1.00f;
-                    }
-                    bgBlack.color = new Color(0f, 0f, 0f, blackAlpha);
-                }
-            }
+            Finish();
         }
 
         private IEnumerator FadeOutRoutine()
         {
-            var cg = EnsureCanvasGroup();
-            var startAlpha = cg.alpha;
-
-            DeactivateBlurVisual(0f);
-
+            DeactivateBlurVisual();
             var elapsed = 0f;
-            while (elapsed < TitleFadeOutDuration)
+            while (elapsed + .00001f < TitleFadeOutDuration)
             {
                 elapsed += GetDeltaTime();
-                var progress = Mathf.Clamp01(elapsed / TitleFadeOutDuration);
-                cg.alpha = startAlpha * (1f - progress * progress);
+                var t = Mathf.Clamp01(elapsed / TitleFadeOutDuration);
+                applyTail?.Invoke(1f - .98f * t * t);
                 yield return null;
             }
-
-            cg.alpha = 0f;
             fadeOutCoroutine = null;
             CloseBannerImmediate();
         }
@@ -1363,46 +689,9 @@ namespace ArisStudio
             return canvasGroup;
         }
 
-        private static CanvasGroup EnsurePanelCanvasGroup(GameObject panel)
+        private void ActivateBlurVisual()
         {
-            var cg = panel.GetComponent<CanvasGroup>();
-            if (cg == null)
-            {
-                cg = panel.AddComponent<CanvasGroup>();
-            }
-            return cg;
-        }
-
-        private CanvasGroup ResolveLabelNumberGroup()
-        {
-            if (t21 == null) return null;
-            var parent = t21.transform.parent;
-            if (parent != null && b2 != null && parent.gameObject != b2 && string.Equals(parent.name, "Line", StringComparison.OrdinalIgnoreCase))
-            {
-                return parent.GetComponent<CanvasGroup>() ?? parent.gameObject.AddComponent<CanvasGroup>();
-            }
-            return null;
-        }
-
-        private Transform ResolveLabelSetTransform(bool useBanner2)
-        {
-            if (useBanner2)
-            {
-                if (b2 != null)
-                {
-                    var textContainer = b2.transform.Find("Text");
-                    if (textContainer != null) return textContainer;
-                }
-                return t22 != null ? t22.transform : null;
-            }
-
-            return t1 != null ? t1.transform : null;
-        }
-
-        private void ActivateBlurVisual(float filterDuration)
-        {
-            // Prefer single-source Dual Kawase full-stage blur via ScreenFilterEffect (blurs BG + characters + L2D cleanly)
-            // and fall back to UI Blur.shader only when ScreenFilterEffect is unavailable.
+            // Capture Back only. Dim, the preview image and lettering are drawn later.
             var filter = ResolveScreenFilterEffect();
             if (filter != null && filter.isActiveAndEnabled)
             {
@@ -1411,7 +700,7 @@ namespace ArisStudio
                     blur.SetActive(false);
                 }
 
-                SetScreenBlur(filter, 1.0f, filterDuration);
+                filter.SetTitleBlur(true);
                 bannerActivatedScreenBlur = true;
                 return;
             }
@@ -1423,35 +712,23 @@ namespace ArisStudio
             }
         }
 
-        private void DeactivateBlurVisual(float filterDuration)
+        private void DeactivateBlurVisual()
         {
             if (blur != null)
             {
                 blur.SetActive(false);
             }
 
-            ClearBannerScreenBlur(filterDuration);
+            ClearBannerScreenBlur();
         }
 
-        private void ClearBannerScreenBlur(float filterDuration)
+        private void ClearBannerScreenBlur()
         {
             if (!bannerActivatedScreenBlur) return;
 
-            SetScreenBlur(ResolveScreenFilterEffect(), 0f, filterDuration);
+            var filter = ResolveScreenFilterEffect();
+            if (filter != null) filter.SetTitleBlur(false);
             bannerActivatedScreenBlur = false;
-        }
-
-        private static void SetScreenBlur(ScreenFilterEffect filter, float intensity, float duration)
-        {
-            if (filter == null) return;
-
-            var clampedIntensity = Mathf.Clamp01(intensity);
-            var safeDuration = filter.isActiveAndEnabled ? Mathf.Max(0f, duration) : 0f;
-            filter.FilterCommand(string.Format(
-                CultureInfo.InvariantCulture,
-                "filter blur {0:0.####} {1:0.####}",
-                clampedIntensity,
-                safeDuration));
         }
 
         private static float GetDeltaTime()
@@ -1584,6 +861,7 @@ namespace ArisStudio
 
                 var rubyText = itemGo.GetComponent<Text>();
                 rubyText.text = span.RubyText;
+                rubyText.material = linearOverlay;
                 TextArea.ApplyFont(rubyText, targetText.font, TextArea.GetSemanticFontStyle(targetText));
                 rubyText.fontSize = rubyFontSize;
                 rubyText.alignment = TextAnchor.LowerCenter;
@@ -1618,11 +896,22 @@ namespace ArisStudio
 
             GetSafeAreaInsets(out var safeLeft, out var safeRight, out var safeBottom, out var safeTop);
 
-            ApplySafeAreaToBannerBar(b1, safeLeft, safeRight, safeBottom, safeTop);
-            ApplySafeAreaToBannerBar(b2, safeLeft, safeRight, safeBottom, safeTop);
+            ResolveCanvasSize(out var width, out var height);
+            width -= safeLeft + safeRight;
+            height -= safeBottom + safeTop;
+            fit = Mathf.Max(0.0001f, Mathf.Min(width / 2960f, height / 1440f));
+            if (linearFrame != null)
+                linearFrame.SetFloat("_FramePixelsPerUnit", fit * sw / (width + safeLeft + safeRight));
+            if (design != null)
+            {
+                design.anchoredPosition = new Vector2(safeLeft - safeRight, safeBottom - safeTop) * .5f;
+                design.sizeDelta = new Vector2(width, height) / fit;
+                design.localScale = Vector3.one * fit;
+            }
 
             if (activeDecoFrameRect != null)
             {
+                activeDecoFrameRect.GetComponent<UnityEngine.UI.Image>().pixelsPerUnitMultiplier = TitleFramePpuMultiplier;
                 activeDecoFrameRect.offsetMin = new Vector2(TitleFrameInsetPx + safeLeft, TitleFrameInsetPx + safeBottom);
                 activeDecoFrameRect.offsetMax = new Vector2(-(TitleFrameInsetPx + safeRight), -(TitleFrameInsetPx + safeTop));
             }
@@ -1631,17 +920,6 @@ namespace ArisStudio
             {
                 ApplyFallbackBorderStripOffsets(activeFallbackBorderRoot, safeLeft, safeRight, safeBottom, safeTop);
             }
-        }
-
-        private static void ApplySafeAreaToBannerBar(GameObject barGo, float safeLeft, float safeRight, float safeBottom, float safeTop)
-        {
-            if (barGo == null) return;
-            var rt = barGo.GetComponent<RectTransform>();
-            if (rt == null) return;
-
-            var sideTotal = BannerBarSideInsetPx * 2f + safeLeft + safeRight;
-            rt.sizeDelta = new Vector2(-sideTotal, OfficialBannerBarHeight);
-            rt.anchoredPosition = new Vector2((safeLeft - safeRight) * 0.5f, (safeBottom - safeTop) * 0.5f);
         }
 
         private void GetSafeAreaInsets(out float leftInset, out float rightInset, out float bottomInset, out float topInset)
@@ -1750,19 +1028,6 @@ namespace ArisStudio
             return screenFilterEffect;
         }
 
-        private static void DisableAnimators(GameObject root)
-        {
-            if (root == null) return;
-            var animators = root.GetComponentsInChildren<Animator>(true);
-            for (var i = 0; i < animators.Length; i++)
-            {
-                if (animators[i] != null)
-                {
-                    animators[i].enabled = false;
-                }
-            }
-        }
-
         private RawImage CreatePreviewBackground(Texture2D previewBg)
         {
             if (previewBg == null) return null;
@@ -1778,12 +1043,11 @@ namespace ArisStudio
             maskRt.SetSiblingIndex(0);
             runtimeObjects.Add(maskGo);
 
-            var imgGo = new GameObject("RuntimeNextEpBgImage", typeof(RectTransform), typeof(RawImage), typeof(AspectRatioFitter));
+            var imgGo = new GameObject("RuntimeNextEpBgImage", typeof(RectTransform), typeof(RawImage));
             imgGo.layer = gameObject.layer;
             var imgRt = imgGo.GetComponent<RectTransform>();
             imgRt.SetParent(maskRt, false);
-            imgRt.anchorMin = Vector2.zero;
-            imgRt.anchorMax = Vector2.one;
+            imgRt.anchorMin = imgRt.anchorMax = Vector2.one * .5f;
             imgRt.offsetMin = Vector2.zero;
             imgRt.offsetMax = Vector2.zero;
             imgRt.pivot = new Vector2(0.5f, 0.5f);
@@ -1792,10 +1056,6 @@ namespace ArisStudio
             raw.texture = previewBg;
             raw.raycastTarget = false;
             raw.color = new Color(1f, 1f, 1f, 0f);
-
-            var fitter = imgGo.GetComponent<AspectRatioFitter>();
-            fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
-            fitter.aspectRatio = previewBg.height > 0 ? (float)previewBg.width / previewBg.height : (16f / 9f);
 
             return raw;
         }
@@ -1814,7 +1074,7 @@ namespace ArisStudio
 
             var img = dimGo.GetComponent<UnityEngine.UI.Image>();
             img.raycastTarget = false;
-            img.color = new Color(DimBaseRgb.r, DimBaseRgb.g, DimBaseRgb.b, 0f);
+            img.color = DimBaseRgb;
             runtimeObjects.Add(dimGo);
             return img;
         }
@@ -1873,11 +1133,7 @@ namespace ArisStudio
                 img.color = Color.white;
                 img.raycastTarget = false;
 
-                var additiveMat = GetOrCreateAdditiveMaterial();
-                if (additiveMat != null)
-                {
-                    img.material = additiveMat;
-                }
+                img.material = linearFrame;
             }
             else
             {
@@ -1898,7 +1154,7 @@ namespace ArisStudio
             }
         }
 
-        private static void ApplyFallbackBorderStripOffsets(RectTransform frameRt, float safeLeft, float safeRight, float safeBottom, float safeTop)
+        private void ApplyFallbackBorderStripOffsets(RectTransform frameRt, float safeLeft, float safeRight, float safeBottom, float safeTop)
         {
             var top = frameRt.Find("Top") as RectTransform;
             if (top != null)
@@ -1929,97 +1185,7 @@ namespace ArisStudio
             }
         }
 
-        private Material GetOrCreateAdditiveMaterial()
-        {
-            if (uiAdditiveMaterial != null) return uiAdditiveMaterial;
-
-            var shader = Resources.Load<Shader>(AdditiveShaderResourceName) ?? Shader.Find(AdditiveShaderName);
-            if (shader == null) return null;
-
-            uiAdditiveMaterial = new Material(shader)
-            {
-                name = "RuntimeArisStudioUiAdditive"
-            };
-            return uiAdditiveMaterial;
-        }
-
         private Sprite GetOrCreateTitleFrameSprite() => titleFramePng.GetOrCreateSprite(ref titleFrameSprite);
-
-        private Sprite GetOrCreateFxLineSprite() => fxLinePng.GetOrCreateSprite(ref fxLineSprite);
-
-        private Sprite GetOrCreateFxTriangleSprite() => fxTrianglePng.GetOrCreateSprite(ref fxTriangleSprite);
-
-        private static List<UnityEngine.UI.Image> CollectPatternImages(GameObject panel)
-        {
-            var result = new List<UnityEngine.UI.Image>(2);
-            if (panel == null) return result;
-
-            var images = panel.GetComponentsInChildren<UnityEngine.UI.Image>(true);
-            for (var i = 0; i < images.Length; i++)
-            {
-                var img = images[i];
-                if (img == null || img.gameObject == panel) continue;
-
-                var imgName = img.name;
-                if (imgName.StartsWith("BannerEdge", StringComparison.OrdinalIgnoreCase) ||
-                    imgName.IndexOf("Pattern", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    result.Add(img);
-                }
-            }
-
-            return result;
-        }
-
-        private void ApplyOfficialNumberLineColor()
-        {
-            var lineImg = ResolveNumberLineImage();
-            if (lineImg == null) return;
-
-            SaveGraphicColorIfNeeded(lineImg);
-            lineImg.color = NumberLineOfficialColor;
-        }
-
-        private UnityEngine.UI.Image ResolveNumberLineImage()
-        {
-            if (b2 != null)
-            {
-                var lineTr = b2.transform.Find("Text/Line") ?? b2.transform.Find("Text/Sprite_Line") ?? b2.transform.Find("Sprite_Line");
-                if (lineTr != null)
-                {
-                    var img = lineTr.GetComponent<UnityEngine.UI.Image>();
-                    if (img != null) return img;
-                }
-            }
-
-            if (t21 != null && t21.transform.parent != null && (b2 == null || t21.transform.parent.gameObject != b2))
-            {
-                return t21.transform.parent.GetComponent<UnityEngine.UI.Image>();
-            }
-
-            return null;
-        }
-
-        private TitleEffectRig CreateTitleEffectRig(int siblingIndex, float effectStartTime, float effectEndTime)
-        {
-            var lineSprite = GetOrCreateFxLineSprite();
-            var triSprite = GetOrCreateFxTriangleSprite();
-            // Keep the timeline even while both requests are pending. Only available emitters create images.
-
-            var rootGo = new GameObject("RuntimeBannerEffect", typeof(RectTransform));
-            rootGo.layer = gameObject.layer;
-            var rootRt = rootGo.GetComponent<RectTransform>();
-            rootRt.SetParent(transform, false);
-            rootRt.anchorMin = Vector2.zero;
-            rootRt.anchorMax = Vector2.one;
-            rootRt.offsetMin = Vector2.zero;
-            rootRt.offsetMax = Vector2.zero;
-            rootRt.SetSiblingIndex(siblingIndex);
-            rootGo.SetActive(false);
-            runtimeObjects.Add(rootGo);
-
-            return new TitleEffectRig(rootRt, lineSprite, triSprite, GetOrCreateAdditiveMaterial(), effectStartTime, effectEndTime);
-        }
 
         private static void CreateBorderStrip(Transform parent, string stripName, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)
         {
@@ -2063,7 +1229,7 @@ namespace ArisStudio
         {
             var c = Mathf.Clamp01(closeProgress);
             var visible = c > 0.0001f;
-            var halfSpan = 0.505f * c;
+            var halfSpan = 0.5f * c;
 
             if (bgTop != null)
             {
@@ -2108,63 +1274,6 @@ namespace ArisStudio
             go.SetActive(false);
             runtimeObjects.Add(go);
             return img;
-        }
-
-        private Vector3 GetOrSaveLocalScale(Transform tr)
-        {
-            if (savedLocalScales.TryGetValue(tr, out var saved))
-            {
-                return saved;
-            }
-
-            saved = tr.localScale;
-            savedLocalScales[tr] = saved;
-            return saved;
-        }
-
-        private void SaveGraphicColorIfNeeded(Graphic graphic)
-        {
-            if (graphic == null || savedGraphicColors.ContainsKey(graphic)) return;
-            savedGraphicColors[graphic] = graphic.color;
-        }
-
-        private void SaveCanvasGroupAlphaIfNeeded(CanvasGroup cg)
-        {
-            if (cg == null || savedCanvasGroupAlphas.ContainsKey(cg)) return;
-            savedCanvasGroupAlphas[cg] = cg.alpha;
-        }
-
-        private void RestoreSavedVisualState()
-        {
-            foreach (var kv in savedLocalScales)
-            {
-                if (kv.Key != null)
-                {
-                    kv.Key.localScale = kv.Value;
-                }
-            }
-
-            foreach (var kv in savedGraphicColors)
-            {
-                if (kv.Key != null)
-                {
-                    kv.Key.color = kv.Value;
-                }
-            }
-
-            foreach (var kv in savedCanvasGroupAlphas)
-            {
-                if (kv.Key != null)
-                {
-                    kv.Key.alpha = kv.Value;
-                }
-            }
-        }
-
-        private static void SetImageAlpha(UnityEngine.UI.Image img, Color baseRgb, float alpha)
-        {
-            if (img == null) return;
-            img.color = new Color(baseRgb.r, baseRgb.g, baseRgb.b, Mathf.Clamp01(alpha));
         }
 
         private static void SetGraphicAlpha(Graphic graphic, float alpha)
@@ -2243,377 +1352,6 @@ namespace ArisStudio
             else if (fallbackTokens.Count == 1)
             {
                 arg1 = fallbackTokens[0];
-            }
-        }
-
-        private sealed class TitleEffectRig
-        {
-            private const float FlareHeightPx = 264f;
-            private const float SweepStartOffset = 0.0167f;
-            private const float SweepLifetime = 0.70f;
-            private const float CenterStartOffset = 0.0767f;
-            private const float CenterLifetime = 1.20f;
-            private const float LoopStartOffset = 0.10f;
-            private const float BurstStartOffset = 0.16f;
-
-            private static readonly Color SweepColorStart = new Color(0.78f, 0.92f, 1.00f, 1f);
-            private static readonly Color SweepColorMid = new Color(0.00f, 0.29f, 0.65f, 1f);
-            private static readonly Color CenterColorMid = new Color(0.26f, 0.82f, 0.92f, 1f);
-            private static readonly Color CenterColorEnd = new Color(0.00f, 0.18f, 0.42f, 1f);
-
-            private struct TriangleParticle
-            {
-                public RectTransform Rect;
-                public UnityEngine.UI.Image Image;
-                public float SpawnTime;
-                public float Lifetime;
-                public Vector2 StartPos;
-                public Vector2 InitialVelocity;
-                public float Drag;
-                public float BaseSize;
-                public float StartAngleDeg;
-                public float AngularVelocityDeg;
-                public Color BaseColor;
-                public float StrobeStartU;
-                public float StrobeFrequency;
-                public float StrobePhase;
-            }
-
-            private readonly RectTransform root;
-            private readonly float startTime;
-            private readonly float endTime;
-            private readonly float sweepStartTime;
-            private readonly float centerStartTime;
-            private readonly float loopStartTime;
-            private readonly float burstStartTime;
-            private readonly Material additiveMat;
-            private RectTransform flareRightRt;
-            private UnityEngine.UI.Image flareRightImg;
-            private RectTransform flareLeftRt;
-            private UnityEngine.UI.Image flareLeftImg;
-            private RectTransform flareCenterRt;
-            private UnityEngine.UI.Image flareCenterImg;
-            private readonly List<TriangleParticle> triangles = new List<TriangleParticle>(56);
-
-            public TitleEffectRig(
-                RectTransform rootRt,
-                Sprite lineSprite,
-                Sprite triangleSprite,
-                Material additiveMat,
-                float effectStartTime,
-                float effectEndTime)
-            {
-                root = rootRt;
-                startTime = effectStartTime;
-                endTime = effectEndTime;
-                sweepStartTime = startTime + SweepStartOffset;
-                centerStartTime = startTime + CenterStartOffset;
-                loopStartTime = startTime + LoopStartOffset;
-                burstStartTime = startTime + BurstStartOffset;
-
-                this.additiveMat = additiveMat;
-                SetLineSprite(lineSprite);
-                SetTriangleSprite(triangleSprite);
-            }
-
-            public void SetLineSprite(Sprite lineSprite)
-            {
-                if (root == null) return;
-                RemoveParticle(flareRightRt);
-                RemoveParticle(flareLeftRt);
-                RemoveParticle(flareCenterRt);
-                flareRightRt = flareLeftRt = flareCenterRt = null;
-                flareRightImg = flareLeftImg = flareCenterImg = null;
-
-                // Emitters 1 & 2: Flare (2) right-sweep & Flare (3) left-sweep
-                // Emitter 3: Flare (center) (1) stationary wide cyan glow bar
-                if (lineSprite != null)
-                {
-                    CreateParticleImage(root, "Flare_Right", lineSprite, additiveMat, out flareRightRt, out flareRightImg);
-                    CreateParticleImage(root, "Flare_Left", lineSprite, additiveMat, out flareLeftRt, out flareLeftImg);
-                    CreateParticleImage(root, "Flare_Center", lineSprite, additiveMat, out flareCenterRt, out flareCenterImg);
-                    // Flare images must stay behind triangles even if their request finishes last.
-                    flareCenterRt.SetAsFirstSibling();
-                    flareLeftRt.SetAsFirstSibling();
-                    flareRightRt.SetAsFirstSibling();
-                }
-            }
-
-            public void SetTriangleSprite(Sprite triangleSprite)
-            {
-                if (root == null) return;
-                foreach (var particle in triangles) RemoveParticle(particle.Rect);
-                triangles.Clear();
-                if (triangleSprite != null)
-                {
-                    // Deterministic PRNG guarantees identical visual playback in live play and offline video export.
-                    var rng = new System.Random(20210204);
-
-                    // Emitters 4 & 5: Tri_particle_1 Loop Left (-375px) & Right (+375px)
-                    BuildLoopTriangles(rng, -1f, -375f, "TriLoop_L", triangleSprite, additiveMat);
-                    BuildLoopTriangles(rng, 1f, 375f, "TriLoop_R", triangleSprite, additiveMat);
-
-                    // Emitters 6 & 7: Tri_particle_1 Left (-300px) & Right (+300px)
-                    BuildBurstTriangles(rng, -1f, -300f, "TriBurst_L", triangleSprite, additiveMat);
-                    BuildBurstTriangles(rng, 1f, 300f, "TriBurst_R", triangleSprite, additiveMat);
-                }
-            }
-
-            private static void RemoveParticle(RectTransform rect)
-            {
-                if (rect == null) return;
-                rect.gameObject.SetActive(false);
-                Destroy(rect.gameObject);
-            }
-
-            public void SetVisible(bool visible)
-            {
-                if (root != null && root.gameObject.activeSelf != visible)
-                {
-                    root.gameObject.SetActive(visible);
-                }
-            }
-
-            public void UpdateAtTime(float t)
-            {
-                if (root == null) return;
-
-                var active = t >= startTime && t < endTime;
-                if (root.gameObject.activeSelf != active)
-                {
-                    root.gameObject.SetActive(active);
-                }
-
-                if (!active) return;
-
-                UpdateSweepFlare(flareRightRt, flareRightImg, t, 1f);
-                UpdateSweepFlare(flareLeftRt, flareLeftImg, t, -1f);
-                UpdateCenterFlare(flareCenterRt, flareCenterImg, t);
-                UpdateTriangles(t);
-            }
-
-            private void BuildLoopTriangles(
-                System.Random rng,
-                float direction,
-                float originX,
-                string prefix,
-                Sprite sprite,
-                Material additiveMat)
-            {
-                var idx = 0;
-                for (var burst = 0; burst < 7; burst++)
-                {
-                    var burstTime = loopStartTime + burst * 0.30f;
-                    var count = rng.Next(1, 3); // 1-2 triangles every 0.30s over 2.0s
-                    for (var k = 0; k < count; k++)
-                    {
-                        var spawnTime = burstTime + NextRange(rng, 0f, 0.06f);
-                        var maxLife = Mathf.Max(0.25f, endTime - 0.02f - spawnTime);
-                        var life = Mathf.Min(NextRange(rng, 0.85f, 1.20f), maxLife);
-
-                        CreateParticleImage(root, $"{prefix}_{idx++}", sprite, additiveMat, out var rt, out var img);
-                        triangles.Add(new TriangleParticle
-                        {
-                            Rect = rt,
-                            Image = img,
-                            SpawnTime = spawnTime,
-                            Lifetime = life,
-                            StartPos = new Vector2(originX + NextRange(rng, -45f, 45f), NextRange(rng, -95f, 95f)),
-                            InitialVelocity = new Vector2(direction * NextRange(rng, 85f, 175f), NextRange(rng, -28f, 28f)),
-                            Drag = 1.15f,
-                            BaseSize = NextRange(rng, 7f, 18f),
-                            StartAngleDeg = NextRange(rng, 0f, 360f),
-                            AngularVelocityDeg = NextRange(rng, -110f, 110f),
-                            BaseColor = LoopTriangleColor,
-                            StrobeStartU = 0.65f,
-                            StrobeFrequency = NextRange(rng, 36f, 54f),
-                            StrobePhase = NextRange(rng, 0f, Mathf.PI * 2f),
-                        });
-                    }
-                }
-            }
-
-            private void BuildBurstTriangles(
-                System.Random rng,
-                float direction,
-                float originX,
-                string prefix,
-                Sprite sprite,
-                Material additiveMat)
-            {
-                var idx = 0;
-                for (var burst = 0; burst < 2; burst++)
-                {
-                    var burstTime = burstStartTime + burst * 0.09f;
-                    for (var k = 0; k < 7; k++)
-                    {
-                        var spawnTime = burstTime + NextRange(rng, 0f, 0.025f);
-                        var life = NextRange(rng, 0.75f, 1.25f);
-                        var color = BurstTrianglePalette[rng.Next(BurstTrianglePalette.Length)];
-
-                        CreateParticleImage(root, $"{prefix}_{idx++}", sprite, additiveMat, out var rt, out var img);
-                        triangles.Add(new TriangleParticle
-                        {
-                            Rect = rt,
-                            Image = img,
-                            SpawnTime = spawnTime,
-                            Lifetime = life,
-                            StartPos = new Vector2(originX + NextRange(rng, -35f, 35f), NextRange(rng, -85f, 85f)),
-                            InitialVelocity = new Vector2(direction * NextRange(rng, 520f, 980f), NextRange(rng, -190f, 190f)),
-                            Drag = 3.80f,
-                            BaseSize = NextRange(rng, 10f, 22f),
-                            StartAngleDeg = NextRange(rng, 0f, 360f),
-                            AngularVelocityDeg = NextRange(rng, -240f, 240f),
-                            BaseColor = color,
-                            StrobeStartU = 0.60f,
-                            StrobeFrequency = NextRange(rng, 38f, 58f),
-                            StrobePhase = NextRange(rng, 0f, Mathf.PI * 2f),
-                        });
-                    }
-                }
-            }
-
-            private void UpdateSweepFlare(RectTransform rt, UnityEngine.UI.Image img, float t, float direction)
-            {
-                if (rt == null || img == null) return;
-
-                var age = t - sweepStartTime;
-                if (age < 0f || age >= SweepLifetime)
-                {
-                    if (rt.gameObject.activeSelf) rt.gameObject.SetActive(false);
-                    return;
-                }
-
-                if (!rt.gameObject.activeSelf) rt.gameObject.SetActive(true);
-                var u = age / SweepLifetime;
-                var widthEase = 1f - (1f - u) * (1f - u);
-                var travelEase = 1f - Mathf.Pow(1f - u, 2.8f);
-
-                var width = Mathf.Lerp(540f, 920f, widthEase);
-                var posX = direction * Mathf.Lerp(60f, 780f, travelEase);
-                rt.anchoredPosition = new Vector2(posX, 0f);
-                rt.sizeDelta = new Vector2(width, FlareHeightPx);
-
-                var rgb = u < 0.45f
-                    ? Color.Lerp(SweepColorStart, SweepColorMid, u / 0.45f)
-                    : Color.Lerp(SweepColorMid, Color.black, (u - 0.45f) / 0.55f);
-
-                var fadeIn = u < 0.06f ? (u / 0.06f) : 1f;
-                var fadeOut = Mathf.Pow(1f - u, 1.4f);
-                var alpha = Mathf.Clamp01(fadeIn * fadeOut * 0.85f);
-                img.color = new Color(rgb.r, rgb.g, rgb.b, alpha);
-            }
-
-            private void UpdateCenterFlare(RectTransform rt, UnityEngine.UI.Image img, float t)
-            {
-                if (rt == null || img == null) return;
-
-                var age = t - centerStartTime;
-                if (age < 0f || age >= CenterLifetime)
-                {
-                    if (rt.gameObject.activeSelf) rt.gameObject.SetActive(false);
-                    return;
-                }
-
-                if (!rt.gameObject.activeSelf) rt.gameObject.SetActive(true);
-                var u = age / CenterLifetime;
-                var expandEase = 1f - Mathf.Pow(1f - u, 3f);
-
-                var width = Mathf.Lerp(1100f, 1520f, expandEase);
-                rt.anchoredPosition = Vector2.zero;
-                rt.sizeDelta = new Vector2(width, FlareHeightPx);
-
-                var rgb = u < 0.35f
-                    ? Color.Lerp(Color.white, CenterColorMid, u / 0.35f)
-                    : Color.Lerp(CenterColorMid, CenterColorEnd, (u - 0.35f) / 0.65f);
-
-                var fadeIn = u < 0.08f ? (u / 0.08f) : 1f;
-                var fadeOut = Mathf.Pow(1f - u, 1.6f);
-                var alpha = Mathf.Clamp01(fadeIn * fadeOut * 0.70f);
-                img.color = new Color(rgb.r, rgb.g, rgb.b, alpha);
-            }
-
-            private void UpdateTriangles(float t)
-            {
-                for (var i = 0; i < triangles.Count; i++)
-                {
-                    var p = triangles[i];
-                    if (p.Rect == null || p.Image == null) continue;
-
-                    var age = t - p.SpawnTime;
-                    if (age < 0f || age >= p.Lifetime)
-                    {
-                        if (p.Rect.gameObject.activeSelf) p.Rect.gameObject.SetActive(false);
-                        continue;
-                    }
-
-                    if (!p.Rect.gameObject.activeSelf) p.Rect.gameObject.SetActive(true);
-
-                    var u = age / p.Lifetime;
-                    // Analytical exponential drag displacement for framerate-independent motion.
-                    var travelFactor = (1f - Mathf.Exp(-p.Drag * age)) / p.Drag;
-                    p.Rect.anchoredPosition = p.StartPos + p.InitialVelocity * travelFactor;
-
-                    var size = p.BaseSize * Mathf.Lerp(1.0f, 0.19f, u);
-                    p.Rect.sizeDelta = new Vector2(size, size);
-                    p.Rect.localRotation = Quaternion.Euler(0f, 0f, p.StartAngleDeg + p.AngularVelocityDeg * travelFactor);
-
-                    float alpha;
-                    if (u < 0.08f)
-                    {
-                        alpha = u / 0.08f;
-                    }
-                    else if (u < p.StrobeStartU)
-                    {
-                        alpha = 1f;
-                    }
-                    else
-                    {
-                        var tailU = (u - p.StrobeStartU) / (1f - p.StrobeStartU);
-                        var envelope = 1f - tailU;
-                        var strobe = 0.22f + 0.78f * (0.5f + 0.5f * Mathf.Sin(tailU * p.StrobeFrequency + p.StrobePhase));
-                        alpha = envelope * strobe;
-                    }
-
-                    p.Image.color = new Color(p.BaseColor.r, p.BaseColor.g, p.BaseColor.b, Mathf.Clamp01(alpha));
-                }
-            }
-
-            private static void CreateParticleImage(
-                RectTransform parent,
-                string name,
-                Sprite sprite,
-                Material additiveMat,
-                out RectTransform rt,
-                out UnityEngine.UI.Image img)
-            {
-                var go = new GameObject(name, typeof(RectTransform), typeof(UnityEngine.UI.Image));
-                go.layer = parent.gameObject.layer;
-                rt = go.GetComponent<RectTransform>();
-                rt.SetParent(parent, false);
-                rt.anchorMin = new Vector2(0.5f, 0.5f);
-                rt.anchorMax = new Vector2(0.5f, 0.5f);
-                rt.pivot = new Vector2(0.5f, 0.5f);
-                rt.anchoredPosition = Vector2.zero;
-                rt.sizeDelta = Vector2.zero;
-
-                img = go.GetComponent<UnityEngine.UI.Image>();
-                img.sprite = sprite;
-                img.type = UnityEngine.UI.Image.Type.Simple;
-                img.preserveAspect = false;
-                img.raycastTarget = false;
-                img.color = new Color(1f, 1f, 1f, 0f);
-                if (additiveMat != null)
-                {
-                    img.material = additiveMat;
-                }
-
-                go.SetActive(false);
-            }
-
-            private static float NextRange(System.Random rng, float min, float max)
-            {
-                return min + (float)rng.NextDouble() * (max - min);
             }
         }
     }

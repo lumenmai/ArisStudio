@@ -551,8 +551,8 @@ target after
 | 指令语法 | 时长 / 阻塞 | 说明 |
 | :--- | :--- | :--- |
 | `label "<文本>"` | `3.5s` 非阻塞 | 官方左上角地点牌（字号 `62` NGUI 单位，约 0.55s 淡入 + 2.3s 停留 + 0.65s 淡出，峰值透明度 0.941，适配 SafeArea） |
-| `banner "<标题>"` | `3.00s` + `0.50s` 淡出 | 官方 `UIAni_Scenario_Title` 单行章节标题卡（全舞台毛玻璃模糊/暗幕/白横幅纵向展开/文字微推缩放，模糊区间 `0–3.0s`，动画结束自动推进，手动模式同样生效） |
-| `banner2 "<章节>" "<副标题>"` | `3.00s` + `0.50s` 淡出 | 官方 `UIAni_Scenario_Title` 双行章节与副标题卡（带章节号与黄色短横线，模糊区间 `0–3.0s`，动画结束自动推进，手动模式同样生效） |
+| `banner "<标题>"` | `3.00s`，有后续指令时再淡出 `0.50s` | 官方 `UIAni_Scenario_Title` 单行章节标题卡（全舞台毛玻璃模糊/暗幕/白横幅纵向展开/文字微推缩放，模糊区间 `0–3.0s`，动画结束自动推进，手动模式同样生效） |
+| `banner2 "<章节号>" "<主标题>"` | `3.00s`，有后续指令时再淡出 `0.50s` | 官方 `UIAni_Scenario_Title` 双行标题卡（上方章节号带黄色短横线，下方显示主标题，模糊区间 `0–3.0s`，动画结束自动推进，手动模式同样生效） |
 | `nextepisode "<幕号>" "<标题>" [bg=<bg_id>]` | `3.35s` 自动推进 | 官方 `UIAni_Scenario_NextEpisode` 下一幕过场卡（模糊区间 `0.1–0.4667s`，上下黑幕 `0.567s` 拉开 + 可选预览图 `1.8x→1.0x` 冲击缩放入场 + 白横幅展开 + ~2s 停留 + `2.90..3.35s` 平滑收黑自动衔接下一幕，支持点击跳过；亦支持单标题 `nextepisode "<标题>"`） |
 | `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发左对齐无框屏幕大字（自动分配空闲槽位叠加显示，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；支持 `x=` `y=` `size=` `mode=` `slot=0..9` `align=left\|center\|right` `solo` 及 `[ruby=...]` 注音，自适应 21:9/4:3 SafeArea） |
 | `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽居中字幕。坐标和字号使用 2960×1440 参考画布的单位，随画幅等比适配。Y 向上为正，`#n` 显式换行。1920×1080 下，字号 64 对应约 41.5 px，该字号的行间基线步长约 57 px。 |
@@ -734,7 +734,7 @@ l2d hide aris_home restorebgm
 | `transition` 单段 / 完整转场（以下特例除外） | `1.000s` / `2.000s` | Hermite Smooth | 非阻塞 |
 | `transition CircleTransition`（完整） / `HorSwipe_M`、`HorSwipe_M_In`、`HorSwipe_M_Out` | `3.000s` / `1.500s` | 按效果曲线播放 | 非阻塞，裸名 `HorSwipe_M` 等同单段 `_In`（mode 100，揭开），`_Out` 合拢后保持遮罩 |
 | `label` 地点牌 | `3.500s` | TweenAlpha | 非阻塞 |
-| `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s` 进场 + `0.500s` 淡出 | Official 60fps | 动画结束自动推进（含手动模式） |
+| `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s`，有后续指令时再淡出 `0.500s` | Official 60fps | 动画结束自动推进（含手动模式） |
 | `nextepisode`（`UIAni_Scenario_NextEpisode`） | `3.350s` | Official 60fps | 自动推进（可点击跳过） |
 | `stm smooth` / `st fadeout` | `2.000s` / `2.000s` | EaseOutQuad | `stm` 阻塞 |
 | `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 旧曲停止后起播新曲，剧情可继续执行 |

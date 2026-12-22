@@ -180,5 +180,54 @@ Shader "Hidden/ArisStudio/ScreenFilter"
             }
             ENDCG
         }
+
+        Pass
+        {
+            Name "TitleDecode"
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            float4 frag(v2f_img i) : SV_Target
+            {
+                float3 c = tex2D(_MainTex, i.uv).rgb;
+                return float4(GammaToLinearSpaceExact(c.r), GammaToLinearSpaceExact(c.g), GammaToLinearSpaceExact(c.b), 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "TitleReduce"
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            float4 _TitleAxis;
+            float4 frag(v2f_img i) : SV_Target
+            {
+                // BlurCS: [1 8 28 56 70 56 28 8 1]/256 followed by a pair
+                // average. Pair the resulting ten taps using linear sampling.
+                // The first pass uses actual source dimensions, even if the
+                // rounded output extends past the source's last pixel.
+                i.uv *= _TitleAxis.zw;
+                float2 stepUV = _TitleAxis.xy * _MainTex_TexelSize.xy;
+                return (252 * tex2D(_MainTex, i.uv) + 120 * SamplePair(i.uv, 1.8 * stepUV)
+                    + 10 * SamplePair(i.uv, 3.6 * stepUV)) / 512;
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "TitleDisplay"
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            float4 frag(v2f_img i) : SV_Target
+            {
+                float3 c = tex2D(_MainTex, i.uv).rgb;
+                return float4(LinearToGammaSpaceExact(c.r), LinearToGammaSpaceExact(c.g), LinearToGammaSpaceExact(c.b), 1);
+            }
+            ENDCG
+        }
     }
 }

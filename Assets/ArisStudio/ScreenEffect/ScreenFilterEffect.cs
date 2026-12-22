@@ -113,6 +113,7 @@ namespace ArisStudio.ScreenEffect
 
         private void OnDestroy()
         {
+            SetTitleBlur(false);
             StopAllFilterCoroutines();
             if (filterMaterial != null)
             {
@@ -211,9 +212,83 @@ namespace ArisStudio.ScreenEffect
             SyncBgFilter();
         }
 
+        // UIScenarioNew/Title/Blur: capture Back once per activation. This is
+        // independent of the author's animated filter blur and its lifetime.
+        private bool titleBlur;
+        private RenderTexture titleCapture;
+        private Vector2Int captureSize;
+        private const int TitleDecodePass = 3, TitleReducePass = 4, TitleDisplayPass = 5;
+
+        internal void SetTitleBlur(bool active)
+        {
+            titleBlur = active;
+            if (titleCapture == null) return;
+            Destroy(titleCapture);
+            titleCapture = null;
+        }
+
         private void OnRenderImage(RenderTexture src, RenderTexture dest)
         {
             EnsureMaterial();
+            if (!titleBlur || filterMaterial == null)
+            {
+                RenderScene(src, dest);
+                return;
+            }
+
+            var size = new Vector2Int(src.width, src.height);
+            if (titleCapture == null || !titleCapture.IsCreated() || size != captureSize)
+            {
+                SetTitleBlur(true);
+                captureSize = size;
+                var scene = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                RenderScene(src, scene);
+                CaptureTitle(scene);
+                RenderTexture.ReleaseTemporary(scene);
+            }
+            Graphics.Blit(titleCapture, dest, filterMaterial, TitleDisplayPass);
+        }
+
+        private void CaptureTitle(RenderTexture scene)
+        {
+            RenderTexture Temp(int w, int h)
+            {
+                var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                rt.wrapMode = TextureWrapMode.Clamp;
+                rt.filterMode = FilterMode.Bilinear;
+                return rt;
+            }
+
+            var input = Temp(scene.width, scene.height);
+            Graphics.Blit(scene, input, filterMaterial, TitleDecodePass);
+            // ComputeBlur.InitTextureBuffer halves each axis and rounds up to
+            // even. BlurCS reads a 2w x 2h grid for all subsequent reductions.
+            for (int level = 0; level < 4; level++)
+            {
+                int w = (input.width + 3) / 4 * 2, h = (input.height + 3) / 4 * 2;
+                if (level > 0 && (input.width != 2 * w || input.height != 2 * h))
+                {
+                    var grid = Temp(2 * w, 2 * h);
+                    Graphics.Blit(input, grid);
+                    RenderTexture.ReleaseTemporary(input);
+                    input = grid;
+                }
+                var row = Temp(w, input.height);
+                filterMaterial.SetVector("_TitleAxis", new Vector4(1, 0, 2f * w / input.width, 1));
+                Graphics.Blit(input, row, filterMaterial, TitleReducePass);
+                RenderTexture.ReleaseTemporary(input);
+                var output = level == 3 ? new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                    { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear } : Temp(w, h);
+                filterMaterial.SetVector("_TitleAxis", new Vector4(0, 1, 1, 2f * h / row.height));
+                Graphics.Blit(row, output, filterMaterial, TitleReducePass);
+                RenderTexture.ReleaseTemporary(row);
+                input = output;
+            }
+            titleCapture = input;
+        }
+
+        private void RenderScene(RenderTexture src, RenderTexture dest)
+        {
 
             var isInactive = gray <= 0.0001f &&
                              sepia <= 0.0001f &&

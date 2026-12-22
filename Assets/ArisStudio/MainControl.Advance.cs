@@ -545,7 +545,7 @@ namespace ArisStudio
                     if (banner == null || (isBannerClosing && !banner.HasActiveTransition))
                         TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.TitleComplete);
                     else if (banner.IsIntroFinished && !banner.IsAutoClosing && !isBannerClosing)
-                        CloseScenarioTitle(line.Token, false);
+                        CloseScenarioTitle(line.Token, !HasCommandAfterTitle(line.Info.End));
                     break;
                 case ScenarioAdvanceOwner.Video:
                     if (videoFactory == null || !videoFactory.HasActiveTransition)
@@ -560,6 +560,17 @@ namespace ArisStudio
                         TryCompleteScenarioLine(line.Token, ScenarioAdvanceCause.EndingComplete);
                     break;
             }
+        }
+
+        private bool HasCommandAfterTitle(int start)
+        {
+            // Preprocessing preserves blank lines, including a final newline.
+            for (var i = start; i < textsLength; ++i)
+            {
+                var command = textsData[i].TrimStart();
+                if (command.Length != 0 && !command.StartsWith("//", StringComparison.Ordinal)) return true;
+            }
+            return false;
         }
 
         private void CloseScenarioTitle(ScenarioLineToken token, bool immediate)

@@ -1046,7 +1046,7 @@ namespace ArisStudio.ScreenEffect
             FX_TEX_Gra_L_01_clamp, FX_TEX_Gra_L_02h, FX_TEX_Transition_Ball_Alp,
             FX_TEX_Transition_G, FX_TEX_Transition_Noise, Spine_boke_00, Spine_boke_04, Spine_TEX_Star_02,
             Scenario_Complete,
-            Scenario_Title_Frame, Scenario_Frame_Black, FX_TEX_Gra_W_Line_01, FX_TEX_Triangle_02,
+            Scenario_Title_Frame, Scenario_Title_Deco, Scenario_Frame_Black, FX_TEX_Gra_W_Line_01, FX_TEX_Triangle_02,
             Common_AutoBg, Common_AutoTimer, Common_AutoTimerBg, Common_Bg_Raius10px,
             Common_Bg_Raius20px, Common_Bg_Raius5px_Shadow, Common_Btn_BG, Common_Btn_Circle_W,
             Common_Btn_Normal_Y_S_Pt, Common_FrameBg, Common_Gradient, Common_Graph_Tail,
