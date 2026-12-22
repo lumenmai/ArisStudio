@@ -193,9 +193,9 @@ namespace ArisStudio
         public void ResetScriptTextOverrides(bool isVideoExport)
         {
             explicitBoxSize = null;
-            if (!isFramelessMode && tContent != null)
+            if (tContent != null)
             {
-                ApplyBoxLineSpacing();
+                LayoutDialogueBody();
                 ValidateLockedBodyLineStep();
             }
 
@@ -618,13 +618,66 @@ namespace ArisStudio
             }
         }
 
+        // AS extension, independent of the official #st screen labels. Keep the old
+        // 1920-wide offsets and 42-unit face, then project through the actual Fit.
+        private const float FramelessReferenceFit = 1920f / 2960f;
+        private const int FramelessDefaultSize = 42;
+        private const float FramelessStep = 80f; // measured for the old 42-unit face
+        private void LayoutFramelessBody(PreparsedRichText parsed)
+        {
+            float scale = dialogueFit / FramelessReferenceFit;
+            float width = 2391f * dialogueFit - 12f * scale;
+            // The old 185-high rect extended past the bottom of the stage.
+            float height = 359f * dialogueFit - 72f * scale;
+            int size = explicitBoxSize ?? FramelessDefaultSize;
+            tContent.fontSize = size;
+            tContent.resizeTextForBestFit = false;
+            tContent.verticalOverflow = VerticalWrapMode.Overflow;
+            float step = FramelessStep * size / FramelessDefaultSize;
+            float correction = CalibrateLineStep(tContent, bodyLineStepGenerator, step, out _);
+            var probe = tContent.cachedTextGeneratorForLayout;
+            // Scale the complete run (including inline sizes and ruby) instead of
+            // changing the author's size or letting BestFit refit each typed prefix.
+            bool mixedSize = parsed.ProcessedText.IndexOf("<size=", StringComparison.OrdinalIgnoreCase) >= 0;
+            float zoom;
+            for (int reduction = 0; ; reduction += 2)
+            {
+                float em = Mathf.Max(2f * dialogueFit, size * scale - reduction * dialogueFit);
+                zoom = em / size;
+                var settings = tContent.GetGenerationSettings(new Vector2(width / zoom, height / (zoom * correction)));
+                if (string.IsNullOrEmpty(parsed.ProcessedText) || !probe.Populate(parsed.ProcessedText, settings)) break;
+                float required = probe.lineCount * step;
+                if (mixedSize && probe.lineCount > 0)
+                {
+                    // A large inline run can increase both the baseline distance and
+                    // the last line's height. Include the run even before it is revealed.
+                    var lines = probe.lines;
+                    var last = lines[lines.Count - 1];
+                    float measured = (lines[0].topY - last.topY + last.height) * correction / tContent.pixelsPerUnit;
+                    required = Mathf.Max(required, measured);
+                }
+                if (required * zoom <= height || em <= 2f * dialogueFit) break;
+            }
+
+            var rect = tContent.rectTransform;
+            rect.localScale = new Vector3(zoom, zoom * correction, 1f);
+            rect.sizeDelta = new Vector2(width / zoom - ((RectTransform)rect.parent).rect.width,
+                height / rect.localScale.y);
+            rect.anchoredPosition = new Vector2(8f * scale, -72f * scale);
+        }
+
         // MXPhoneticText.ParseText tries the whole line in two-unit decrements.
         // Explicit sizes use the legacy canvas unit and remain the next line's starting size.
-        private void ApplyBoxLineSpacing(PreparsedRichText parsed = null)
+        private void LayoutDialogueBody(PreparsedRichText parsed = null)
         {
-            if (tContent == null || tContent.font == null || isFramelessMode || dialogueFit <= 0f) return;
+            if (tContent == null || tContent.font == null || dialogueFit <= 0f) return;
 
             parsed ??= currentPreparsed;
+            if (isFramelessMode)
+            {
+                LayoutFramelessBody(parsed);
+                return;
+            }
             float unit = dialogueFit * BodyLocalScale;
             float width = BodyWidthNgui * unit;
             float height = BodyHeightNgui * unit;
@@ -960,7 +1013,7 @@ namespace ArisStudio
             }
 
             ApplyLockedNextArrowPlacement(rootRect);
-            ApplyBoxLineSpacing();
+            LayoutDialogueBody();
 
             if (currentPreparsed.RubySpans.Count > 0 && gameObject.activeInHierarchy)
             {
@@ -1214,24 +1267,10 @@ namespace ArisStudio
 
             if (tContent == null) return;
 
-            var contentRect = tContent.rectTransform;
+            tContent.alignment = TextAnchor.UpperLeft;
             if (frameless)
             {
-                tContent.alignment = TextAnchor.UpperLeft;
-                if (contentRect != null)
-                {
-                    contentRect.anchoredPosition = new Vector2(8f, -72f);
-                    contentRect.sizeDelta = new Vector2(-12f, 185f);
-                    contentRect.localScale = Vector3.one;
-                }
-
-                tContent.verticalOverflow = VerticalWrapMode.Truncate;
-                tContent.fontSize = 42;
-                tContent.resizeTextForBestFit = true;
-                tContent.resizeTextMinSize = 26;
-                tContent.resizeTextMaxSize = 42;
-                tContent.lineSpacing = 1.32f;
-
+                LayoutDialogueBody();
                 if (tContentOutline8 != null)
                 {
                     tContentOutline8.effectColor = new Color(0f, 0f, 0f, 0.92f);
@@ -1249,10 +1288,9 @@ namespace ArisStudio
             }
             else
             {
-                tContent.alignment = TextAnchor.UpperLeft;
                 if (modeChanged)
                 {
-                    ApplyBoxLineSpacing();
+                    LayoutDialogueBody();
                     ValidateLockedBodyLineStep();
                 }
 
@@ -1669,7 +1707,7 @@ namespace ArisStudio
                 {
                     RefreshDisplayedText();
                 }
-                ApplyBoxLineSpacing();
+                LayoutDialogueBody();
                 ValidateLockedBodyLineStep();
             }
             for (var i = 0; i < rubyPool.Count; i++)
@@ -2063,7 +2101,7 @@ namespace ArisStudio
         private PreparsedRichText ApplyDialogueContentFont(PreparsedRichText parsed)
         {
             var rendered = ApplyFontForContent(tContent, activeFont, parsed);
-            ApplyBoxLineSpacing(rendered);
+            LayoutDialogueBody(rendered);
             ValidateLockedBodyLineStep();
             return rendered;
         }
@@ -2200,9 +2238,9 @@ namespace ArisStudio
             }
 
             explicitBoxSize = targetSize;
-            if (!isFramelessMode && tContent != null)
+            if (tContent != null)
             {
-                ApplyBoxLineSpacing();
+                LayoutDialogueBody();
                 ValidateLockedBodyLineStep();
             }
         }
@@ -2328,8 +2366,12 @@ namespace ArisStudio
             }
 
             var ppu = tContent.pixelsPerUnit > 0f ? tContent.pixelsPerUnit : 1f;
-            var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : tContent.fontSize;
-            var rubyFontSize = Mathf.Max(15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
+            // Frameless layout disables BestFit. The generator reports raster pixels,
+            // while the child label and ResolveRubyY both take local font units.
+            // Keep the parent's scale and the canvas pixel ratio applied only once.
+            var effectiveBodySize = !isFramelessMode && gen.fontSizeUsedForBestFit > 0
+                ? gen.fontSizeUsedForBestFit : tContent.fontSize;
+            var rubyFontSize = Mathf.Max(isFramelessMode ? 1 : 15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
             var lines = gen.lines;
             var lineCount = gen.lineCount;
 
@@ -2356,7 +2398,8 @@ namespace ArisStudio
                 var leftX = startInfo.cursorPos.x / ppu;
                 var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
                 // If the span wraps across lines, anchor over the start line's first character.
-                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
+                var rowSize = isFramelessMode ? effectiveBodySize * ppu : effectiveBodySize;
+                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > rowSize * 0.5f
                     ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
                     : (leftX + rightX) * 0.5f;
 
