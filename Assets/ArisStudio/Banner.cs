@@ -86,7 +86,7 @@ namespace ArisStudio
         private Rect lastSafeArea;
 
         private Material linearFrame, linearDim, linearLabel;
-        private Material linearOverlay, linearTexture;
+        private Material linearOverlay, linearTexture, linearStripe;
         private readonly EffectPng titleFramePng = new EffectPng(EffectPng.Asset.Scenario_Title_Frame);
         private RectTransform activeFrameRoot;
         private Sprite titleFrameSprite;
@@ -112,6 +112,9 @@ namespace ArisStudio
             if (shader != null)
             {
                 linearOverlay = new Material(shader);
+                // On wide stages the corner patterns can leave the centre clear.
+                // Prevent UGUI batching the stripe into the plate's GrabPass.
+                linearStripe = new Material(shader);
                 linearTexture = new Material(shader);
                 linearTexture.SetFloat("_TextureRGB", 1);
                 linearFrame = new Material(linearTexture);
@@ -160,6 +163,7 @@ namespace ArisStudio
 
             pattern.Dispose();
             if (linearOverlay != null) Destroy(linearOverlay);
+            if (linearStripe != null) Destroy(linearStripe);
             if (linearTexture != null) Destroy(linearTexture);
             titleFramePng.Dispose();
 
@@ -464,10 +468,17 @@ namespace ArisStudio
             var jp = source.font != null && source.font == RuntimeFontResolver.JapaneseRegular;
             var face = jp ? RuntimeFontResolver.JapaneseBold : null;
             TextArea.ApplyFont(label, face ?? source.font, face != null ? FontStyle.Normal : FontStyle.Bold);
-            rt.localScale = Vector3.one * (jp ? .95f : 1f);
-            // Compensate for the UGUI centre baseline relative to UILabel.
-            if (jp) rt.anchoredPosition += Vector2.up * (number ? 2f : 6f);
-            label.fontSize = number ? 64 : 115;
+            var rounded = source.font != null && source.font == Resources.Load<Font>("ResourceHanRoundedCN-Bold");
+            // Same Han text at F125: the rounded face advances 5% farther
+            // and sits lower. Keep this correction separate from JP localization.
+            var size = number ? 64 : 115;
+            var rise = jp ? (number ? 2f : 6f) : rounded ? (number ? 5f : 12f) : 0f;
+            rt.anchoredPosition += Vector2.up * rise;
+            // Legacy Text sizes are integers. With inline sizes, change only
+            // the inherited em so the transform leaves the author's runs intact.
+            var explicitSize = rounded && source.text.IndexOf("<size=", StringComparison.OrdinalIgnoreCase) >= 0;
+            label.fontSize = explicitSize ? Mathf.RoundToInt(size * .95f) : size;
+            rt.localScale = Vector3.one * (jp || (rounded && !explicitSize) ? .95f : 1f);
             // JP Windows: default ink on both cards measures B=99/152. Only
             // compensate the base tint, before UGUI resolves explicit <color> tags.
             var ink = number ? OfficialSubtitleColor : OfficialMainTitleColor;
@@ -524,7 +535,7 @@ namespace ArisStudio
                 stripe.anchoredPosition = Vector2.up * (123 - 54 + 5);
                 stripe.SetAsFirstSibling();
                 line = stripe.gameObject.AddComponent<UnityEngine.UI.Image>();
-                line.material = linearOverlay;
+                line.material = linearStripe;
                 line.color = NumberLineOfficialColor;
                 line.raycastTarget = false;
             }
