@@ -261,7 +261,7 @@ namespace ArisStudio
         // when a font is later switched back to an OS or Japanese font.
         internal static FontStyle GetSemanticFontStyle(Text label)
         {
-            if (RuntimeFontResolver.ChineseBold != null && label.font == RuntimeFontResolver.ChineseBold)
+            if (RuntimeFontResolver.IsChineseBold(label.font))
             {
                 return label.fontStyle == FontStyle.Italic || label.fontStyle == FontStyle.BoldAndItalic
                     ? FontStyle.BoldAndItalic : FontStyle.Bold;
@@ -278,11 +278,11 @@ namespace ArisStudio
                 label.fontStyle = semanticStyle;
                 return;
             }
-            if (RuntimeFontResolver.ChineseRegular != null &&
-                (font == RuntimeFontResolver.ChineseRegular || font == RuntimeFontResolver.ChineseBold))
+            var bold = semanticStyle == FontStyle.Bold || semanticStyle == FontStyle.BoldAndItalic;
+            var face = RuntimeFontResolver.ResolveChineseFace(font, bold);
+            if (face != null)
             {
-                var bold = semanticStyle == FontStyle.Bold || semanticStyle == FontStyle.BoldAndItalic;
-                label.font = bold ? RuntimeFontResolver.ChineseBold : RuntimeFontResolver.ChineseRegular;
+                label.font = face;
                 label.fontStyle = semanticStyle == FontStyle.Italic || semanticStyle == FontStyle.BoldAndItalic
                     ? FontStyle.Italic : FontStyle.Normal;
                 return;
@@ -294,8 +294,7 @@ namespace ArisStudio
         internal static float ResolveRubyY(Text rubyText, Text bodyText, TextGenerator bodyGenerator,
             UICharInfo start, UICharInfo end, int bodySize, float existingY)
         {
-            if (RuntimeFontResolver.ChineseRegular == null ||
-                (bodyText.font != RuntimeFontResolver.ChineseRegular && bodyText.font != RuntimeFontResolver.ChineseBold))
+            if (!RuntimeFontResolver.IsChineseBody(bodyText.font) && !RuntimeFontResolver.IsChineseBold(bodyText.font))
             {
                 return existingY;
             }
@@ -412,7 +411,7 @@ namespace ArisStudio
         {
             // UGUI can use the real face when one bold span covers the whole label.
             // Leave mixed spans in the markup so their relative emphasis still renders.
-            if (font == RuntimeFontResolver.ChineseRegular && RuntimeFontResolver.ChineseRegular != null && !string.IsNullOrEmpty(text))
+            if (RuntimeFontResolver.IsChineseBody(font) && !string.IsNullOrEmpty(text))
             {
                 var start = 0;
                 while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
@@ -1890,6 +1889,12 @@ namespace ArisStudio
             var trimmed = fontName.Trim();
             var external = RuntimeFontResolver.CustomFont(trimmed, allowStem);
             if (external != null) return external;
+            if (allowStem)
+            {
+                if (trimmed.Equals("default", StringComparison.OrdinalIgnoreCase)) return UiFont;
+                var reference = RuntimeFontResolver.ReferenceByName(trimmed);
+                if (reference != null) return reference;
+            }
             if (osFontCache.TryGetValue(trimmed, out var cached) && cached != null)
             {
                 RuntimeAssetRegistry.Shared.TouchKey(ScopeTextFont, trimmed);

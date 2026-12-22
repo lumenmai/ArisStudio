@@ -10,7 +10,7 @@ using Object = UnityEngine.Object;
 
 namespace ArisStudio.Core
 {
-    // Owned by the active scene. All label users share the same two pairs.
+    // The scene owns the external reference fonts. Unity owns the built-in rounded faces.
     internal static class RuntimeFontResolver
     {
         internal const string JapaneseBundle = "arisstudio-jp-reference-fonts";
@@ -24,7 +24,8 @@ namespace ArisStudio.Core
         private static readonly List<Object> Owned = new List<Object>();
 
         internal static Font Rounded { get; private set; }
-        internal static Font Default => ChineseRegular != null ? ChineseRegular : Rounded;
+        internal static Font Default { get; private set; }
+        internal static Font DefaultBold { get; private set; }
         internal static Font ChineseRegular { get; private set; }
         internal static Font ChineseBold { get; private set; }
         internal static Font JapaneseRegular { get; private set; }
@@ -33,7 +34,7 @@ namespace ArisStudio.Core
 
         internal static void Release()
         {
-            Rounded = ChineseRegular = ChineseBold = JapaneseRegular = JapaneseBold = null;
+            Default = DefaultBold = Rounded = ChineseRegular = ChineseBold = JapaneseRegular = JapaneseBold = null;
             CustomPaths.Clear();
             CustomFonts.Clear();
             ReleaseFrom(0);
@@ -56,10 +57,50 @@ namespace ArisStudio.Core
         {
             Release();
             Rounded = Resources.Load<Font>("ResourceHanRoundedCN-Medium");
+            Default = Resources.Load<Font>("ResourceHanRoundedCN-Regular");
+            DefaultBold = Resources.Load<Font>("ResourceHanRoundedCN-Bold");
             ScanFonts(official: false);
             var data = ScanFonts(official: true);
             (ChineseRegular, ChineseBold) = LoadPair(data, "CN", ChineseNormal, ChineseHeavy, ChineseBundle, '中');
+            if (Default == null || DefaultBold == null)
+            {
+                Default = ChineseRegular != null ? ChineseRegular : Rounded;
+                DefaultBold = ChineseBold;
+            }
             (JapaneseRegular, JapaneseBold) = LoadPair(data, "JP", JapaneseNormal, JapaneseHeavy, JapaneseBundle, 'あ');
+        }
+
+        internal static bool IsChineseBody(Font font) =>
+            font != null && (font == Default || font == ChineseRegular);
+
+        internal static bool IsChineseBold(Font font) =>
+            font != null && (font == DefaultBold || font == ChineseBold);
+
+        internal static Font ResolveChineseFace(Font font, bool bold)
+        {
+            if (font == null) return null;
+            // A script may explicitly request MainFont_Bold as its body face.
+            if (font == ChineseBold) return ChineseBold;
+            if (font == ChineseRegular) return bold ? ChineseBold : ChineseRegular;
+            if (font == Default || font == DefaultBold) return bold ? DefaultBold : Default;
+            return null;
+        }
+
+        internal static Font ReferenceByName(string name)
+        {
+            // Preserve the legacy editor's explicit Medium names independently of the default.
+            var compact = name.Replace(" ", "");
+            if (compact.Equals("ResourceHanRoundedCN", StringComparison.OrdinalIgnoreCase) ||
+                compact.Equals("ResourceHanRoundedCN-Medium", StringComparison.OrdinalIgnoreCase))
+                return Rounded;
+            // KeiEditor's font selector stores either the file name or its stem.
+            if (name.Equals(ChineseNormal, StringComparison.OrdinalIgnoreCase) ||
+                name.Equals(Path.GetFileNameWithoutExtension(ChineseNormal), StringComparison.OrdinalIgnoreCase))
+                return ChineseRegular != null ? ChineseRegular : Default;
+            if (name.Equals(ChineseHeavy, StringComparison.OrdinalIgnoreCase) ||
+                name.Equals(Path.GetFileNameWithoutExtension(ChineseHeavy), StringComparison.OrdinalIgnoreCase))
+                return ChineseBold != null ? ChineseBold : Default;
+            return null;
         }
 
         private static string ScanFonts(bool official)
@@ -163,7 +204,8 @@ namespace ArisStudio.Core
                 var pair = TryLoadPair(data, language, normal, heavy, bundleName, sample);
                 if (pair.Item1 != null) return pair;
             }
-            Debug.Log($"[ArisStudio] {language}_FONT=fallback ResourceHanRoundedCN-Medium");
+            var fallback = language == "CN" && Default != null && DefaultBold != null ? Default : Rounded;
+            Debug.Log($"[ArisStudio] {language}_FONT=fallback {fallback?.name}");
             return (null, null);
         }
 

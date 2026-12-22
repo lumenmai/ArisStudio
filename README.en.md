@@ -76,5 +76,5 @@ This is an unofficial fan-made creation tool and is not affiliated with NEXON Ga
 
 - Code derived from Unity3dRichTextHelper in [RichText.cs](Assets/ArisStudio/RichText.cs) is licensed under the MIT License, © 2018 Park Juhyung (see file header).
 - `Defeat.otf` (Noto Sans TC Medium) is licensed under [SIL OFL-1.1](Docs/licenses/OFL-1.1-Noto-Sans-TC.txt), © 2014-2020 Adobe.
-- `ResourceHanRoundedCN-Medium.ttf` is licensed under [SIL OFL-1.1](Assets/ArisStudio/Components/TextArea/Resources/OFL-1.1-Resource-Han-Rounded.txt), © 2018-2019 Cyano Hao, with portions © 2014, 2015, 2018 Adobe.
+- Resource Han Rounded CN (Regular, Medium and Bold) is licensed under [SIL OFL-1.1](Assets/ArisStudio/Components/TextArea/Resources/OFL-1.1-Resource-Han-Rounded.txt), © 2018-2019 Cyano Hao, with portions © 2014, 2015, 2018 Adobe.
 - The Spine runtime is governed by the [Spine Runtimes License](https://esotericsoftware.com/spine-runtimes-license); verify licensing terms before building or distributing binaries containing the Spine runtime.

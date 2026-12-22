@@ -485,8 +485,9 @@ wait 1.0
   - `text size small|medium|big|<N>`：两种对白共用字号设置，切换模式时保留。`medium` 恢复各自默认值。有框正文按设计值 64 适配，日文字体另乘 0.95。无框正文沿用 1920×1080 下的 42，默认和显式字号都随舞台等比适配。`small` 和 `big` 仍对应 32 和 60。正整数按原有字号单位指定（限制在 12–160），`text size 44` 仍指定 44。普通对白在 1920×1080、默认字号下的基线步长约为 59.7 px。
   - `text font <FontName>`：切换剧本字体。自定义字体支持独立的 `.otf`、`.ttf`、`.ttc` 文件，可按文件名指定（可省略扩展名），同名时优先于系统字体。设置中选定的字体或剧本显式指定的字体可覆盖默认值。`text font jp-reference` 可显式选择日服校对字体。
   - `text lang zh|ja`：在 `load end` 后指定后续文本语言。每个剧本从 `zh` 开始。写 `text lang ja` 后，纯汉字台词也按日文显示。写 `text lang zh` 会恢复切换日文字体前的字体，包括用户设置的字体或剧本指定的字体。语言由作者指定，台词内容不触发切换。
-  - **字体目录**仅扫描 `Data/Fonts/` 和 `Extra/Fonts/` 第一层。`Extra/Fonts/` 提供用户自定义字体（`.otf`、`.ttf`、`.ttc`）。`Data/Fonts/` 提供中、日文默认字体和参考字体包。每种语言优先加载下列常规与粗体文件，缺少任一文件或字形检查失败时改用同目录的备用包。备用包也不可用时，回退到内置开源字体 `ResourceHanRoundedCN-Medium`。
-    - 国服：`MainFont.otf` 和 `MainFont_Bold.otf`，备用包为 `cn-scenario-fonts.bundle`。普通正文、选项、信件、字幕和注音使用常规字面，姓名、所属、地点、章节与结束标题等使用粗体字面。
+  - **默认中文字体**使用内置资源圆体。对白、旁白、普通选项、字幕和注音使用 Regular，姓名、所属和地点使用 Bold，右上角 AUTO 和 MENU 使用 Medium 斜体。用 `text font default` 恢复播放器设置中的字体，未自选时恢复内置默认字体。
+  - **字体目录**仅扫描 `Data/Fonts/` 和 `Extra/Fonts/` 第一层。自定义字体放在 `Extra/Fonts/`，按名称指定时优先匹配同名自定义文件。`Data/Fonts/` 提供中日参考字体。优先读取成对的常规与粗体文件，缺少任一文件或字形检查失败时尝试同目录的备用包。
+    - 国服：`MainFont.otf` 和 `MainFont_Bold.otf`，备用包为 `cn-scenario-fonts.bundle`。用 `text font MainFont` 或 `text font MainFont_Bold` 显式指定，参考字体不可用时回退内置资源圆体。
     - 日服：`ShinMGoUpr-Medium.otf` 和 `ShinMGoUpr-DeBold.otf`，备用包为 `arisstudio-jp-reference-fonts`（无扩展名）。
   - **ZIP 自动导入**在扫描字体前执行。两个目录中的 ZIP 都按文件名平铺导入到原目录，忽略包内的子目录层级。
     - `Data/Fonts/` 导入字体文件、`.bundle` 和 `arisstudio-jp-reference-fonts`，始终保留 ZIP。

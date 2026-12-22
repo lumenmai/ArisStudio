@@ -170,6 +170,7 @@ namespace ArisStudio
         }
 
         private readonly List<Text> managedTexts = new List<Text>();
+        private readonly List<Text> topButtonLabels = new List<Text>(3);
         private readonly List<HiddenUiTarget> hiddenUiTargets = new List<HiddenUiTarget>();
 
         private Font currentFont;
@@ -354,6 +355,8 @@ namespace ArisStudio
         {
             if (font == null) return;
             currentFont = font;
+            foreach (var label in topButtonLabels)
+                ApplyTopButtonFont(label, font);
             for (var i = 0; i < managedTexts.Count; i++)
             {
                 if (managedTexts[i] != null)
@@ -946,6 +949,14 @@ namespace ArisStudio
             return maskRt;
         }
 
+        private static void ApplyTopButtonFont(Text label, Font font)
+        {
+            if (font == RuntimeFontResolver.Default && RuntimeFontResolver.Rounded != null)
+                TextArea.ApplyFont(label, RuntimeFontResolver.Rounded, FontStyle.Italic);
+            else
+                TextArea.ApplyFont(label, font, FontStyle.BoldAndItalic);
+        }
+
         private Text EnsureTopBarButtonLabel(
             Transform parent,
             Text existingText,
@@ -974,7 +985,7 @@ namespace ArisStudio
             rt.offsetMin = rt.offsetMax = labelOffset;
 
             txt.text = labelContent;
-            TextArea.ApplyFont(txt, currentFont != null ? currentFont : ResolveFallbackFont(), FontStyle.BoldAndItalic);
+            ApplyTopButtonFont(txt, currentFont != null ? currentFont : ResolveFallbackFont());
             txt.fontSize = 64;
             txt.alignment = TextAnchor.MiddleCenter;
             txt.color = color;
@@ -987,9 +998,9 @@ namespace ArisStudio
             outline.effectDistance = new Vector2(stroke, stroke);
             outline.useGraphicAlpha = true;
 
-            if (!managedTexts.Contains(txt))
+            if (!topButtonLabels.Contains(txt))
             {
-                managedTexts.Add(txt);
+                topButtonLabels.Add(txt);
             }
 
             return txt;

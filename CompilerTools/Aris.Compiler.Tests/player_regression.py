@@ -50,6 +50,10 @@ def probes(project):
                 ReplaySpriteCommand(command, CommandTokenizer.SplitValues(command), false, false, null);
             }
             if (key == "deferred") sprFactory.TraceDeferred(f);
+            if (key == "dialogue" && f == 5)
+            {
+                Debug.Log($"[DialogueFonts] name={textArea.tName.font.name} club={textArea.tGroup.font.name} body={textArea.tContent.font.name} place={label.labelText.font.name}");
+            }
             Debug.Log($"[Probe] frame={f} {cameraController.Probe} {imageFactory.Probe} {bgSprFactory.Probe} {sprFactory.Probe} {soundFactory.bgm.Probe} {soundFactory.se.Probe}");
         }
 """)
@@ -576,6 +580,11 @@ def validate_layers(layers):
         assert int(row[front + "Q"]) > int(row[back + "Q"]), (frame, row)
 
 
+def validate_dialogue_fonts(log):
+    bold = "ResourceHanRoundedCN-Bold"
+    assert f"[DialogueFonts] name={bold} club={bold} body=ResourceHanRoundedCN-Regular place={bold}" in log
+
+
 def validate(out):
     folder = out / "observed"
     traces = {key: read_frames(folder, key) for key in CASES}
@@ -667,6 +676,7 @@ def validate(out):
     check(cam[366], extra=0, cover=False)
     dialogue = traces["dialogue"][0]
     text_log = (folder / "dialogue.log").read_text(encoding="utf-8", errors="replace")
+    validate_dialogue_fonts(text_log)
     assert text_log.count("owner=Text") == 2
     first_reset = next(i for i, row in dialogue.items() if float(row["zoom"]) == 1)
     assert first_reset > 18
