@@ -43,6 +43,13 @@ namespace ArisStudio.Spr
         // AS addresses an instance by ID. A named entrance can rebind that ID to a new
         // controller; showing one asset in two slots therefore requires two instance IDs.
         private readonly Dictionary<string, int> controllerTargets = new Dictionary<string, int>();
+        // AS layers affect portraits only. Keep the official queue independent from
+        // the material queue used to resolve overrides and exact ties.
+        private readonly Dictionary<string, float> portraitLayers = new Dictionary<string, float>();
+        private readonly Dictionary<string, (int queue, int first)> portraitOrder = new Dictionary<string, (int, int)>();
+        private int nextEntrance;
+        private readonly List<(SprState state, float z, int queue, int first)> drawList =
+            new List<(SprState, float, int, int)>();
         // Characters that moved off their bound source slot via move/movex/pos/x.
         // If another character later enters that vacated slot, ownership transfers without evicting them.
         private readonly HashSet<string> movedAwayFromSlot = new HashSet<string>();
@@ -87,17 +94,12 @@ namespace ArisStudio.Spr
         private const float SlotBackScale = 0.8f;
         private const float NonSpeakerBrightness = 0.41f;
 
-        // 自动布局保持 z=0，重叠立绘按实例材质队列绘制。
+        // Automatic layout changes only horizontal positioning.
         private static readonly float[] Layout1X = { SlotF3X };
-        private static readonly float[] Layout1Z = { 0f };
         private static readonly float[] Layout2X = { SlotF2X, SlotF4X };
-        private static readonly float[] Layout2Z = { 0f, 0f };
         private static readonly float[] Layout3X = { SlotF1X, SlotF3X, SlotF5X };
-        private static readonly float[] Layout3Z = { 0f, 0f, 0f };
         private static readonly float[] Layout4X = { SlotF1X, SlotF2X, SlotF4X, SlotF5X };
-        private static readonly float[] Layout4Z = { 0f, 0f, 0f, 0f };
         private static readonly float[] Layout5X = { SlotF1X, SlotF2X, SlotF3X, SlotF4X, SlotF5X };
-        private static readonly float[] Layout5Z = { 0f, 0f, 0f, 0f, 0f };
 
         private void Start()
         {
@@ -240,6 +242,9 @@ namespace ArisStudio.Spr
             idToAssetName.Clear();
             extraCharacterFolders.Clear();
             controllerTargets.Clear();
+            portraitLayers.Clear();
+            portraitOrder.Clear();
+            nextEntrance = 0;
             movedAwayFromSlot.Clear();
             displacedRows.Clear();
             presetSlots.Clear();
@@ -489,20 +494,70 @@ namespace ArisStudio.Spr
             var order = entry?.Order ?? 0; // Console commands are independent records.
             if (entry != null)
             {
-                if (entry.Applied.TryGetValue(id, out var previous) && previous.target == target && previous.order >= order) return;
+                if (entry.Applied.TryGetValue(id, out var previous) && previous.target == target && previous.order >= order)
+                {
+                    RefreshPortraitQueues(go);
+                    return;
+                }
                 entry.Applied[id] = (target, order);
             }
             var queue = SpinePanelQueue + (target < 32 ? 10 : 0) + order + 1;
+            var first = portraitOrder.TryGetValue(id, out var prior) ? prior.first : nextEntrance++;
+            portraitOrder[id] = (queue, first);
             EnsureFrontSideCanvasAboveCharacters();
-            go.GetComponent<SprState>().SetPortraitQueue(queue);
+            RefreshPortraitQueues(go);
             if (TraceQueues)
-                Debug.Log($"[PortraitWrite] line={entry?.Line} id={id} mask={entry?.Mask} controller={target} order={order} base={SpinePanelQueue} Q={queue}");
+                Debug.Log($"[PortraitWrite] line={entry?.Line} id={id} mask={entry?.Mask} controller={target} order={order} base={SpinePanelQueue} Q={queue} first={first}");
+        }
+
+        private void SetPortraitLayer(string id, string[] args)
+        {
+            if (args.Length < 4 || !TryParseFloat(args[3], out var z) || !float.IsFinite(z)) return;
+            if (z == 0f) portraitLayers.Remove(id);
+            else portraitLayers[id] = z;
+            if (ssList.TryGetValue(id, out var go) && go != null && go.activeSelf)
+                RefreshPortraitQueues();
+        }
+
+        private void RefreshPortraitQueues(GameObject entering = null)
+        {
+            // A fading/sliding portrait already left showList but still draws until deactivation.
+            drawList.Clear();
+            foreach (var pair in portraitOrder)
+            {
+                if (!ssList.TryGetValue(pair.Key, out var go) || go == null ||
+                    (go != entering && !go.activeSelf)) continue;
+                portraitLayers.TryGetValue(pair.Key, out var z);
+                drawList.Add((go.GetComponent<SprState>(), z, pair.Value.queue, pair.Value.first));
+            }
+            drawList.Sort((a, b) =>
+            {
+                var cmp = a.z.CompareTo(b.z);
+                if (cmp != 0) return cmp;
+                cmp = a.queue.CompareTo(b.queue);
+                return cmp != 0 ? cmp : a.first.CompareTo(b.first);
+            });
+
+            // Preserve unambiguous default queues. Only lift a material when the
+            // previous portrait would otherwise tie or cover it. Never add Z to Q.
+            var last = SpinePanelQueue;
+            foreach (var item in drawList)
+            {
+                last = Math.Max(last + 1, item.queue);
+                item.state.SetPortraitQueue(last);
+                if (TraceQueues)
+                    Debug.Log($"[PortraitLayer] id={item.state.transform.parent.name} z={item.z} Q={item.queue} first={item.first} materialQ={last}");
+            }
+            drawList.Clear();
         }
 
         internal void ResetPreviewBindings()
         {
             portraitIndex = null;
             controllerTargets.Clear();
+            portraitLayers.Clear();
+            portraitOrder.Clear();
+            nextEntrance = 0;
             movedAwayFromSlot.Clear();
             displacedRows.Clear();
             presetSlots.Clear();
@@ -556,6 +611,8 @@ namespace ArisStudio.Spr
         {
             if (string.IsNullOrEmpty(id)) return;
             loading.Remove(id);
+            portraitLayers.Remove(id);
+            portraitOrder.Remove(id);
             showList.Remove(id);
             positionedSprites.Remove(id);
             controllerTargets.Remove(id);
@@ -1784,29 +1841,11 @@ namespace ArisStudio.Spr
             }
         }
 
-        private static float GetSpriteLocalZ(GameObject sprGo, SprMove sprMove)
-        {
-            var posTransform = sprMove != null && sprMove.sprBase != null
-                ? sprMove.sprBase.transform
-                : sprGo.transform.parent;
-            return posTransform != null ? posTransform.localPosition.z : 0f;
-        }
-
-        private static void ApplyDefaultZIfUnset(GameObject sprGo, SprMove sprMove, bool hasDefaultZ, float defaultZ)
-        {
-            if (hasDefaultZ && Mathf.Abs(GetSpriteLocalZ(sprGo, sprMove)) < 0.5f)
-            {
-                sprMove.SetZ(defaultZ);
-            }
-        }
-
         private void ApplySlotPosition(
             string id,
             GameObject sprGo,
             float targetX,
             float slotY,
-            bool hasDefaultZ,
-            float defaultZ,
             float slotScale)
         {
             var sprMove = sprGo.GetComponent<SprMove>();
@@ -1814,7 +1853,6 @@ namespace ArisStudio.Spr
 
             sprMove.SetX(targetX);
             sprMove.ApplySlotTransform(slotY, slotScale);
-            ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
             positionedSprites.Add(id);
         }
 
@@ -1848,11 +1886,10 @@ namespace ArisStudio.Spr
             var targetX = sprMove.GetX();
             var hasExplicitPos = false;
             if (l.Length >= 4 &&
-                TryParseTargetX(l[3], true, out var parsedX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
+                TryParseTargetX(l[3], true, out var parsedX, out var slotY, out _, out _, out var slotScale))
             {
                 targetX = parsedX;
                 sprMove.ApplySlotTransform(slotY, slotScale);
-                ApplyDefaultZIfUnset(sprGo, sprMove, hasDefaultZ, defaultZ);
                 positionedSprites.Add(id);
                 hasExplicitPos = true;
             }
@@ -1960,33 +1997,26 @@ namespace ArisStudio.Spr
                 if (sprMove == null) continue;
 
                 float targetX;
-                float targetZ;
                 switch (count)
                 {
                     case 1:
                         targetX = Layout1X[i];
-                        targetZ = Layout1Z[i];
                         break;
                     case 2:
                         targetX = Layout2X[i];
-                        targetZ = Layout2Z[i];
                         break;
                     case 3:
                         targetX = Layout3X[i];
-                        targetZ = Layout3Z[i];
                         break;
                     case 4:
                         targetX = Layout4X[i];
-                        targetZ = Layout4Z[i];
                         break;
                     case 5:
                         targetX = Layout5X[i];
-                        targetZ = Layout5Z[i];
                         break;
                     default:
                         var t = (float)i / (count - 1);
                         targetX = Mathf.Lerp(SlotF1X, SlotF5X, t);
-                        targetZ = 0f;
                         break;
                 }
 
@@ -1997,12 +2027,6 @@ namespace ArisStudio.Spr
                 else
                 {
                     sprMove.SetX(targetX);
-                }
-
-                var currentZ = GetSpriteLocalZ(sprGo, sprMove);
-                if (Mathf.Abs(currentZ) < 0.5f)
-                {
-                    sprMove.SetZ(targetZ);
                 }
 
                 positionedSprites.Add(entries[i].id);
@@ -2230,6 +2254,11 @@ namespace ArisStudio.Spr
         private bool DeferPortraitCommand(string id, string verb, string[] args, PortraitEntry entry, bool group)
         {
             if (!loading.TryGetValue(id, out var request)) return false;
+            if (verb == "z")
+            {
+                SetPortraitLayer(id, args);
+                return true;
+            }
             if (verb == "hide" || verb == "hided")
             {
                 request.Cancel();
@@ -2247,7 +2276,13 @@ namespace ArisStudio.Spr
                     if (TryParseTargetX(args[3], verb == "pos", out var targetX, out _, out var isNamedSlot, out _, out _))
                         UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(args[3]) : 0);
                 }
-                request.Commands.Add(go => ExecuteSingleSpriteCommand(id, go, verb, args, entry, group, target));
+                // Reserve in script order, commit only when a non-cancelled entrance runs.
+                var first = IsEntrance(verb) ? nextEntrance++ : -1;
+                request.Commands.Add(go =>
+                {
+                    if (first >= 0 && !portraitOrder.ContainsKey(id)) portraitOrder[id] = (0, first);
+                    ExecuteSingleSpriteCommand(id, go, verb, args, entry, group, target);
+                });
             }
             return true;
         }
@@ -2271,9 +2306,9 @@ namespace ArisStudio.Spr
 
                     var hasExplicitPos = false;
                     if (l.Length >= 4 &&
-                        TryParseTargetX(l[3], true, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
+                        TryParseTargetX(l[3], true, out var targetX, out var slotY, out _, out _, out var slotScale))
                     {
-                        ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
+                        ApplySlotPosition(id, sprGo, targetX, slotY, slotScale);
                         hasExplicitPos = true;
                     }
 
@@ -2381,31 +2416,27 @@ namespace ArisStudio.Spr
                 case "slot":
                 {
                     if (l.Length >= 4 &&
-                        TryParseTargetX(l[3], true, out var targetX, out var slotY, out var hasDefaultZ, out var defaultZ, out var slotScale))
+                        TryParseTargetX(l[3], true, out var targetX, out var slotY, out var hasDefaultZ, out _, out var slotScale))
                     {
                         sprGo.GetComponent<SprAnimation>()?.ReleaseHeldPose();
                         if (!group && normalizedVerb == "slot")
                             ApplyPortraitQueue(id, sprGo, deferredTarget ?? ResolvePortraitTarget(id, l, false), entry);
                         else if (!group)
                             UpdateMovedAwayState(id, targetX, hasDefaultZ ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
-                        ApplySlotPosition(id, sprGo, targetX, slotY, hasDefaultZ, defaultZ, slotScale);
+                        ApplySlotPosition(id, sprGo, targetX, slotY, slotScale);
                     }
                     break;
                 }
                 case "x":
                 {
                     if (l.Length >= 4 &&
-                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out var defaultZ, out var slotScale))
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out _, out var slotScale))
                     {
                         var sprMove = sprGo.GetComponent<SprMove>();
                         if (sprMove != null)
                         {
                             sprMove.SetX(targetX);
-                            if (isNamedSlot)
-                            {
-                                sprMove.ApplySlotTransform(slotY, slotScale);
-                                ApplyDefaultZIfUnset(sprGo, sprMove, true, defaultZ);
-                            }
+                            if (isNamedSlot) sprMove.ApplySlotTransform(slotY, slotScale);
                         }
                         if (!group)
                             UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0);
@@ -2421,21 +2452,14 @@ namespace ArisStudio.Spr
                     }
                     break;
                 }
-                // Explicit Z is an AS extension: preserve scene depth (including transparent
-                // distance sorting on a Q tie), independently of controller identity and Q.
                 case "z":
-                {
-                    if (l.Length >= 4 && TryParseFloat(l[3], out var zVal))
-                    {
-                        sprGo.GetComponent<SprMove>().SetZ(zVal);
-                    }
+                    SetPortraitLayer(id, l);
                     break;
-                }
                 case "move":
                 case "movex":
                 {
                     if (l.Length >= 4 &&
-                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out var defaultZ, out var slotScale))
+                        TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out _, out _))
                     {
                         if (!ScriptPreprocessorCore.TryReadMoveTiming(l.Length >= 5 ? l[4] : null, out var speed, out var duration))
                         {

@@ -696,6 +696,7 @@ namespace ArisStudio.Spr
 
         internal void SetPortraitQueue(int queue)
         {
+            if (portraitQueue == queue) return;
             portraitQueue = queue;
             if (!isSpr)
             {

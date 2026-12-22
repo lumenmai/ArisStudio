@@ -106,7 +106,7 @@ def probes(project):
                     var renderer = (Renderer)go.GetComponent<SpriteRenderer>() ?? go.GetComponent<MeshRenderer>();
                     var tint = go.GetComponent<SprState>().Probe;
                     controllerTargets.TryGetValue(id, out var target);
-                    text += $" {id}={go.activeInHierarchy} {id}Tint={tint:F6} {id}Slot={target} {id}Q={renderer?.sharedMaterial?.renderQueue} {id}X={go.GetComponent<SprMove>().GetX():F5} {id}Action={go.GetComponent<SprAnimation>().HasActiveTransition}";
+                    text += $" {id}Z={go.transform.parent.localPosition.z:F5} {id}={go.activeInHierarchy} {id}Tint={tint:F6} {id}Slot={target} {id}Q={renderer?.sharedMaterial?.renderQueue} {id}X={go.GetComponent<SprMove>().GetX():F5} {id}Action={go.GetComponent<SprAnimation>().HasActiveTransition}";
                 }
                 return text;
             }
@@ -140,6 +140,47 @@ def build(out, editor):
     return exe
 
 CASES = {
+    # Reverse declaration order. Equal Z and Q must use the first entrance,
+    # even after a hideD and a later entrance at the same world position.
+    "layers": """load spr b aris_spr
+load spr a aris_spr
+load end
+s a showD b2
+s b showD f3
+wait 0.5
+s a z 0.25
+s a pos b2
+wait 0.5
+s a z 100
+wait 0.5
+s a hide
+wait 1
+s a showD f1
+s a x 0
+wait 0.5
+s a hideD
+s a showD f1
+s a x 0
+wait 0.5
+s a z 0
+s b z -0.125
+wait 0.5
+s b z 0
+wait 0.5
+s a slot b2
+s a z 0.25
+s back hideD
+s a showD b2
+wait 0.5
+s all hideD
+s b showD f3
+s a showD b2
+wait 0.5
+s b z 0.5
+spr hideD front
+s b showD f3
+wait 0.5
+""",
     "portraits": """load spr a testcard
 load spr b testcard
 load bg roof BG_SchoolRooftop2.jpg
@@ -442,6 +483,16 @@ def check(row, **fields):
         assert ok, (row["frame"], key, value, expected)
 
 
+def validate_layers(layers):
+    # Default, explicit Z, fade, hideD, explicit reset, then row/all exits.
+    for frame, front in ((15, "b"), (45, "a"), (75, "a"), (165, "a"), (195, "a"),
+                         (225, "a"), (255, "b"), (285, "a"), (315, "a"), (345, "b")):
+        row = layers[frame]
+        check(row, a=True, b=True, aZ=0, bZ=0)
+        back = "b" if front == "a" else "a"
+        assert int(row[front + "Q"]) > int(row[back + "Q"]), (frame, row)
+
+
 def validate(out):
     folder = out / "observed"
     traces = {key: read_frames(folder, key) for key in CASES}
@@ -483,6 +534,7 @@ def validate(out):
             t = (i+1) / 42
             check(rows[end+i], bTint=0.41 + (0.004-0.41)*t*t*(3-2*t))
         check(rows[end+43], b=False, bTint=0.004)
+    validate_layers(traces["layers"][0])
     rows = traces["portraits"][0]
     for i in range(60, 90):
         check(rows[i], a=True, aSlot=2, b=False, bSlot=0)

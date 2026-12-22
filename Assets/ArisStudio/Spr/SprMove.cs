@@ -10,7 +10,7 @@ namespace ArisStudio.Spr
 
         //Move
         private bool baseStateInitialized;
-        private float logicalBaseX, logicalBaseY, logicalBaseZ;
+        private float logicalBaseX, logicalBaseY;
         private float initialLocalBaseX, initialLocalBaseY, initialLocalBaseZ;
         private float moveX, moveY;
         private float moveXStart, moveXDuration, moveXElapsed;
@@ -105,7 +105,6 @@ namespace ArisStudio.Spr
             var lp = tf.localPosition;
             logicalBaseX = lp.x;
             logicalBaseY = lp.y;
-            logicalBaseZ = lp.z;
             initialLocalBaseX = lp.x;
             initialLocalBaseY = lp.y;
             initialLocalBaseZ = lp.z;
@@ -130,7 +129,6 @@ namespace ArisStudio.Spr
             slotScale = 1f;
             logicalBaseX = initialLocalBaseX;
             logicalBaseY = initialLocalBaseY;
-            logicalBaseZ = initialLocalBaseZ;
             ApplySynthesizedTransform();
         }
 
@@ -411,13 +409,6 @@ namespace ArisStudio.Spr
             ApplySynthesizedTransform();
         }
 
-        public void SetZ(float z)
-        {
-            EnsureBaseStateInitialized();
-            logicalBaseZ = -z;
-            ApplySynthesizedTransform();
-        }
-
         /// <summary>
         /// 槽位间水平移动：默认走官方 0.6s 帧率无关二次 Ease-Out；若指定正数 speed 则按 distance/speed 计算时长同样走 Ease-Out。
         /// </summary>
@@ -647,7 +638,7 @@ namespace ArisStudio.Spr
             tf.localPosition = new Vector3(
                 logicalBaseX + shakeOffsetX + animOffsetX,
                 logicalBaseY + slotAndCloseDeltaY + shakeOffsetY + animOffsetY,
-                logicalBaseZ);
+                initialLocalBaseZ);
 
             var ls = tf.localScale;
             tf.localScale = new Vector3(
