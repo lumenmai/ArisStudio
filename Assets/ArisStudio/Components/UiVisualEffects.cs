@@ -8,6 +8,7 @@ namespace ArisStudio
     public sealed class TextTrackingEffect : BaseMeshEffect, ILayoutElement
     {
         private float spacing;
+        internal bool ExcludeLineBreakQuads { get; set; }
         private Text Text => (Text)graphic;
 
         public static void Apply(Text text, float spacing)
@@ -27,8 +28,13 @@ namespace ArisStudio
             var vertex = default(UIVertex);
             for (var line = 0; line < lines.Count; line++)
             {
-                var start = lines[line].startCharIdx;
-                var end = line + 1 < lines.Count ? Mathf.Min(glyphCount, lines[line + 1].startCharIdx) : glyphCount;
+                // Place overflows horizontally: each line break takes a character
+                // index in TextGenerator, but no quad in Legacy Text's mesh.
+                var omitted = ExcludeLineBreakQuads ? line : 0;
+                var start = lines[line].startCharIdx - omitted;
+                var end = line + 1 < lines.Count
+                    ? Mathf.Min(glyphCount, lines[line + 1].startCharIdx - omitted - (ExcludeLineBreakQuads ? 1 : 0))
+                    : glyphCount;
                 var anchor = alignment * Mathf.Max(0, end - start - 1);
                 for (var glyph = start; glyph < end; glyph++)
                 {
@@ -184,6 +190,9 @@ namespace ArisStudio
             }
         }
 
+        // Place uses a separate linear-light material for the original glyphs.
+        internal bool OutlineOnly { get; set; }
+
         public bool useGraphicAlpha
         {
             get => m_UseGraphicAlpha;
@@ -261,10 +270,7 @@ namespace ArisStudio
             }
 
             // Original foreground vertices rendered on top.
-            for (var i = 0; i < baseCount; i++)
-            {
-                outputVerts.Add(sourceVerts[i]);
-            }
+            if (!OutlineOnly) outputVerts.AddRange(sourceVerts);
 
             vh.Clear();
             vh.AddUIVertexTriangleStream(outputVerts);

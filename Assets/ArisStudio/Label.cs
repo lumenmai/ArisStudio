@@ -12,16 +12,19 @@ namespace ArisStudio
         private const float PeakAlpha = 240f / 255f;
         private const float OfficialSkewDegrees = 10f;
 
-        private static readonly Color BaBgColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 0.98f);
-        private static readonly Color BaLineColor = new Color(1f, 1f, 1f, 0.39f);
+        private static readonly Color BaBgColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 250f / 255f);
+        private static readonly Color BaLineColor = new Color(1f, 1f, 1f, 100f / 255f);
         private static readonly Color OfficialTextOutlineColor = new Color(4f / 255f, 24f / 255f, 57f / 255f, PeakAlpha);
-        private static readonly Vector2 OfficialTextOutlineDistance = new Vector2(0.75f, 0.75f);
+        private static readonly Vector2 OfficialTextOutlineDistance = Vector2.one;
 
         public Text labelText;
 
         public bool HasActiveTransition => showing;
 
-        private CanvasGroup canvasGroup;
+        private Material plateMaterial, ruleMaterial, inkMaterial;
+        private UnityEngine.UI.Image rule;
+        private Text stroke;
+        private Outline8Effect outline;
         private bool styleApplied;
         private bool showing;
         private bool japaneseLayout;
@@ -32,7 +35,6 @@ namespace ArisStudio
 
         private void Awake()
         {
-            EnsureCanvasGroup();
             ApplyStyle();
         }
 
@@ -52,28 +54,23 @@ namespace ArisStudio
             ApplyTopLeftSafeAreaAnchor(force: false);
             if (!showing) return;
 
-            EnsureCanvasGroup();
             t += VideoExportController.ScenarioRenderDelta;
 
             if (t < TotalDuration)
             {
                 var factor = ScenarioUiDataLibrary.PlaceAlphaCurve.Evaluate(Mathf.Clamp01(t / TotalDuration));
-                canvasGroup.alpha = Mathf.Lerp(0f, PeakAlpha, factor);
+                SetAlpha(PeakAlpha * Mathf.Clamp01(factor));
                 return;
             }
 
-            canvasGroup.alpha = 0f;
-            t = 0f;
-            showing = false;
-            gameObject.SetActive(false);
+            SnapActiveTransitionsToEnd();
         }
 
         public void SnapActiveTransitionsToEnd()
         {
             if (!showing) return;
 
-            EnsureCanvasGroup();
-            canvasGroup.alpha = 0f;
+            SetAlpha(0f);
             t = 0f;
             showing = false;
             gameObject.SetActive(false);
@@ -83,9 +80,8 @@ namespace ArisStudio
 
         internal void SetLabelText(string text, string localized)
         {
-            EnsureCanvasGroup();
             ApplyStyle();
-            ApplyTopLeftSafeAreaAnchor(force: true);
+            gameObject.SetActive(true);
 
             if (labelText != null)
             {
@@ -95,20 +91,34 @@ namespace ArisStudio
             }
 
             t = 0f;
-            canvasGroup.alpha = 0f;
+            SetAlpha(0f);
             showing = true;
-            gameObject.SetActive(true);
+            ApplyTopLeftSafeAreaAnchor(force: true);
         }
 
-        private void EnsureCanvasGroup()
+        // UIDrawCall linearizes the product of tween and widget alpha.
+        // Keep the glyph GrabPass separate from the eight overlapping outline quads.
+        private void SetAlpha(float alpha)
         {
-            if (canvasGroup != null) return;
-
-            canvasGroup = GetComponent<CanvasGroup>();
-            if (canvasGroup == null)
+            if (plateMaterial != null) plateMaterial.SetFloat("_VertexAlpha", alpha * BaBgColor.a);
+            if (ruleMaterial != null) ruleMaterial.SetFloat("_VertexAlpha", alpha * BaLineColor.a);
+            if (labelText != null) labelText.canvasRenderer.SetAlpha(alpha);
+            if (outline != null)
             {
-                canvasGroup = gameObject.AddComponent<CanvasGroup>();
+                var color = OfficialTextOutlineColor;
+                // UGUI accumulates overlapping dark copies in sRGB. Convert the
+                // remaining background light per copy, before the white glyph pass.
+                // UILabel.ApplyShadow also multiplies by the source glyph alpha.
+                color.a = 1f - Mathf.LinearToGammaSpace(1f - Mathf.GammaToLinearSpace(alpha * alpha * color.a));
+                outline.effectColor = color;
             }
+        }
+
+        private void OnDestroy()
+        {
+            if (plateMaterial != null) Destroy(plateMaterial);
+            if (ruleMaterial != null) Destroy(ruleMaterial);
+            if (inkMaterial != null) Destroy(inkMaterial);
         }
 
         internal void SetScenarioFont(Font font, bool hasDedicatedBoldFace)
@@ -124,6 +134,15 @@ namespace ArisStudio
         {
             if (styleApplied) return;
 
+            var layout = GetComponent<HorizontalLayoutGroup>();
+            if (layout != null) layout.enabled = false;
+            var fitter = GetComponent<ContentSizeFitter>();
+            if (fitter != null) fitter.enabled = false;
+            var shader = Resources.Load<Shader>("DialogueGradient");
+            plateMaterial = new Material(shader);
+            ruleMaterial = new Material(shader);
+            inkMaterial = new Material(shader);
+            inkMaterial.SetFloat("_Glyph", 1);
             var rootImage = GetComponent<UnityEngine.UI.Image>();
             if (rootImage != null)
             {
@@ -132,6 +151,7 @@ namespace ArisStudio
                 rootImage.type = UnityEngine.UI.Image.Type.Sliced;
                 rootImage.fillCenter = true;
                 rootImage.color = BaBgColor;
+                rootImage.material = plateMaterial;
 
                 var skew = GetComponent<UiSkewEffect>() ?? gameObject.AddComponent<UiSkewEffect>();
                 skew.SkewDegrees = OfficialSkewDegrees;
@@ -139,7 +159,9 @@ namespace ArisStudio
 
             if (labelText != null)
             {
-                TextArea.ApplyFont(labelText, labelText.font, FontStyle.Bold);
+                var textFitter = labelText.GetComponent<ContentSizeFitter>();
+                if (textFitter != null) textFitter.enabled = false;
+                labelText.material = inkMaterial;
                 labelText.color = Color.white;
                 labelText.supportRichText = true;
                 labelText.alignment = TextAnchor.MiddleLeft;
@@ -157,10 +179,18 @@ namespace ArisStudio
                     }
                 }
 
-                var outline8 = labelText.GetComponent<Outline8Effect>() ?? labelText.gameObject.AddComponent<Outline8Effect>();
-                outline8.effectColor = OfficialTextOutlineColor;
-                outline8.effectDistance = OfficialTextOutlineDistance;
-                outline8.useGraphicAlpha = true;
+                stroke = new GameObject("Place outline", typeof(RectTransform), typeof(Text)).GetComponent<Text>();
+                stroke.rectTransform.SetParent(transform, false);
+                stroke.rectTransform.SetSiblingIndex(labelText.rectTransform.GetSiblingIndex());
+                stroke.raycastTarget = false;
+                stroke.color = Color.white;
+                stroke.alignment = labelText.alignment;
+                stroke.horizontalOverflow = labelText.horizontalOverflow;
+                stroke.verticalOverflow = labelText.verticalOverflow;
+                TextTrackingEffect.Apply(stroke, 0);
+                stroke.GetComponent<TextTrackingEffect>().ExcludeLineBreakQuads = true;
+                outline = stroke.gameObject.AddComponent<Outline8Effect>();
+                outline.OutlineOnly = true;
             }
 
             // Hide legacy spliced right-side Edge to eliminate the seam when using UiSkewEffect.
@@ -170,18 +200,14 @@ namespace ArisStudio
                 edgeImage.gameObject.SetActive(false);
             }
 
-            var lineImage = FindChildImage("Line");
-            if (lineImage != null)
+            rule = FindChildImage("Line");
+            if (rule != null)
             {
-                lineImage.color = BaLineColor;
-                var lineRect = lineImage.rectTransform;
-                if (lineRect != null)
-                {
-                    lineRect.anchorMin = lineRect.anchorMax = new Vector2(0, .5f);
-                }
+                rule.color = BaLineColor;
+                rule.material = ruleMaterial;
+                rule.rectTransform.SetParent(transform, false);
             }
-
-            ApplyTopLeftSafeAreaAnchor(force: true);
+            SetAlpha(0);
             styleApplied = true;
         }
 
@@ -215,28 +241,49 @@ namespace ArisStudio
             float top = safeTopInset + (height - 1440f * fit) * .5f;
             rootRect.anchorMin = rootRect.anchorMax = new Vector2(0, 1);
             rootRect.pivot = new Vector2(0, .5f);
-            float bleed = 14f * fit;
-            rootRect.anchoredPosition = new Vector2(left - bleed, -top - 246f * fit);
-            rootRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 98f * fit);
-            if (labelText == null) return;
-            float scale = TextArea.SetLabelEm(labelText, japaneseLayout ? 62f * .95f * fit : 47f);
-            TextTrackingEffect.Apply(labelText, japaneseLayout ? -.95f * fit / scale : -.75f);
-            var group = GetComponent<HorizontalLayoutGroup>();
-            if (group != null)
+            // BG_R anchors to Label_Place: left -618, right +80, top +23, bottom -15.
+            if (labelText == null || labelText.font == null) return;
+            rootRect.localScale = Vector3.one * fit;
+            rootRect.anchoredPosition = new Vector2(left + (84 - 618) * fit, -top - (250 - 4) * fit);
+            float language = japaneseLayout ? .95f : 1f;
+            float scale = TextArea.SetLabelEm(labelText, 62 * language);
+            TextTrackingEffect.Apply(labelText, -language / scale);
+            var tracking = labelText.GetComponent<TextTrackingEffect>();
+            tracking.ExcludeLineBreakQuads = true;
+            tracking.CalculateLayoutInputHorizontal();
+            float widthNgui = tracking.preferredWidth * scale;
+            int lines = Mathf.Max(1, labelText.cachedTextGeneratorForLayout.lineCount);
+            float heightNgui = 60 * lines;
+            rootRect.sizeDelta = new Vector2(widthNgui + 618 + 80, heightNgui + 23 + 15);
+
+            stroke.text = labelText.text;
+            stroke.font = labelText.font;
+            stroke.fontStyle = labelText.fontStyle;
+            stroke.fontSize = labelText.fontSize;
+            TextTrackingEffect.Apply(stroke, -language / scale);
+            outline.effectDistance = OfficialTextOutlineDistance / scale;
+            // Align the visible centre of each face with the JP capture.
+            Position(labelText);
+            Position(stroke);
+            void Position(Text text)
             {
-                group.childAlignment = TextAnchor.MiddleLeft;
-                group.childScaleWidth = true;
-                group.padding.left = Mathf.RoundToInt(84f * fit + bleed);
-                group.padding.right = Mathf.RoundToInt(80f * fit);
-                // MiddleLeft's JP text baseline is about one screen pixel lower at 1080p.
-                group.padding.top = Mathf.RoundToInt((japaneseLayout ? 5f : 8f) * fit);
-                LayoutRebuilder.MarkLayoutForRebuild(rootRect);
+                var rect = text.rectTransform;
+                rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, .5f);
+                rect.localScale = Vector3.one * scale;
+                rect.sizeDelta = new Vector2(widthNgui, heightNgui) / scale;
+                rect.anchoredPosition = new Vector2(618, -4 + (japaneseLayout ? 3f : 7f));
+                if (text.font.lineHeight > 0 && text.font.fontSize > 0)
+                    text.lineSpacing = 60f * text.font.fontSize / (text.font.lineHeight * 62 * language);
             }
-            var line = FindChildImage("Line");
-            if (line != null)
+            if (rule != null)
             {
-                line.rectTransform.sizeDelta = new Vector2(9, 53) * (fit / scale);
-                line.rectTransform.anchoredPosition = new Vector2(-30, 5) * (fit / scale);
+                const float ruleScale = 1.00080013f;
+                var rect = rule.rectTransform;
+                rect.anchorMin = rect.anchorMax = new Vector2(0, .5f);
+                rect.pivot = Vector2.one * .5f;
+                rect.localScale = Vector3.one * ruleScale;
+                rect.sizeDelta = new Vector2(9, 53);
+                rect.anchoredPosition = new Vector2(618 - 84 + 42, 246 - 248) + new Vector2(8, 3) * ruleScale;
             }
         }
 
