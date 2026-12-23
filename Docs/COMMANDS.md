@@ -612,13 +612,15 @@ end finish
 
 `end continue` 与 `end finish` 均支持按住 `Ctrl` 快进。章节结束或跳过至结束时停止仍在播放的剧情 SE。进入纯黑阶段后，右上角 `AUTO` / `MENU` 隐藏，`A` 和 `H` 键无效。
 
-离线导出的尾长从结尾触发帧起算。即使设为 0 秒，也会保留完整的 `end finish` 或 `end continue` 动画。
+完结或待续默认结束播放。要在动画后继续剧情，在同一分支紧接一条 `end clear`，中间只允许空行或注释。动画完整播放后清除片尾、恢复前景，上一句对白不会重新出现。隔着等待、跳转、目标或分支合流时仍结束播放。
+
+离线导出将中途片尾计入正片。尾长从真正结束播放的结尾触发帧起算。即使设为 0 秒，也会保留完整的 `end finish` 或 `end continue` 动画。
 
 | 指令语法 | 总时长 | 演出细节 |
 | :--- | ---: | :--- |
 | `end continue [keepbgm]` | `3.000s` | 官方 "To Be Continued..." 过场（0.5s 前景 UI 淡出 + 2.5s 压暗/模糊/文字滑入/黑边）；默认 1.2s 淡出 BGM，传 `keepbgm` 保留音乐 |
 | `end finish "<标题>" [extended] [keepbgm] [mute]` | 默认 `4.167s`（主体 `3.667s`） / `extended` `6.300s`（主体 `5.800s`） | 官方章节完结盖章过场（`0.50s` 前景 UI 淡出 + 官方原速 `3.667s` 主体，全舞台毛玻璃模糊、粗体投影文字、从盖章段起算，`0.4833s` 出现残影，`0.6333s` 主章开始缩小，`0.8167s` 残影结束，`0.9000s` 回弹到原大，`0.9167s` 触发 `UI_Stamp_ST_01.wav`，`mute` 关闭盖章音效）；传 `extended`（或别名 `slow`）切换为延长停留版 `6.300s`（主体 `5.800s`，含 `3.0s` 盖章停留），同时向后兼容显式 `official` 标记；默认 `1.2s` 淡出 BGM，播放期间锁定常规点击推进（支持 `Ctrl` 快进归位） |
-| `end clear` | `0.000s` | 清除结局画面并恢复前景 UI |
+| `end clear` | `0.000s` | 清除片尾并恢复前景 UI。单独使用时保留当前对白和背景 |
 
 ---
 
@@ -741,7 +743,7 @@ l2d hide aris_home restorebgm
 | `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 旧曲停止后起播新曲，剧情可继续执行 |
 | `l2d talk` 结束回 `Idle_01` | `0.800s` | Spine Mix | 非阻塞 |
 | `auto`（`long` / `default` / `short` / `veryshort`） | `3.0s` / `1.5s` / `0.75s` / `0.375s` | Timer | 自动推进 |
-| `end continue` / `end finish` | `3.000s` / 默认 `4.167s`（主体 `3.667s`；`extended` `6.300s`，主体 `5.800s`） | Official Sequence | 结束播放 |
+| `end continue` / `end finish` | `3.000s` / 默认 `4.167s`（主体 `3.667s`；`extended` `6.300s`，主体 `5.800s`） | Official Sequence | 同分支紧接 `end clear` 则续播，否则结束播放 |
 
 ---
 

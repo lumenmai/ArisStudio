@@ -1715,8 +1715,8 @@ namespace ArisStudio
                             if (l[1].Equals("finish", StringComparison.OrdinalIgnoreCase) ||
                                 l[1].Equals("continue", StringComparison.OrdinalIgnoreCase))
                             {
-                                hasReachedEndCommand = true;
-                                ScenarioEndingFrame = VideoExportController.FrameNumber;
+                                hasReachedEndCommand = compiledScript?.IsTerminalEnding(runLineNumber) ?? true;
+                                if (hasReachedEndCommand) ScenarioEndingFrame = VideoExportController.FrameNumber;
                             }
                             else if (l[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
                             {

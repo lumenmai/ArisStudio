@@ -134,7 +134,7 @@ namespace ArisStudio
             if (string.IsNullOrWhiteSpace(endCommand)) return;
 
             ExtractFinishTextAndOutsideCommand(endCommand, out var finishTitle, out var outsideCommand);
-            var tokens = outsideCommand.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var tokens = outsideCommand.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length < 2) return;
 
             var keepBgm = false;

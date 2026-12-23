@@ -1273,24 +1273,7 @@ namespace ArisStudio
 
             for (var i = Mathf.Clamp(startIndex, 0, textsLength); i < textsLength; i++)
             {
-                var line = textsData[i]?.Trim();
-                if (string.IsNullOrEmpty(line)) continue;
-                if (line.Equals("end", StringComparison.OrdinalIgnoreCase))
-                {
-                    return i;
-                }
-
-                if (line.StartsWith("end ", StringComparison.OrdinalIgnoreCase) ||
-                    line.StartsWith("end\t", StringComparison.OrdinalIgnoreCase))
-                {
-                    var tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (tokens.Length >= 2 && tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    return i;
-                }
+                if (compiledScript?.IsTerminalEnding(i) == true) return i;
             }
 
             return -1;

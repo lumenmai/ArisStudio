@@ -183,8 +183,10 @@ namespace ArisStudio
                 ? compiledScript.ComputeReplayPathBefore(limit)
                 : null;
             var stepCount = replayIndices != null ? replayIndices.Count : limit;
-            // A direct jump to a selection skips the dialogue that would still be on screen.
-            var replaySelection = limit < textsLength && GetScenarioLine(limit).Owner == ScenarioAdvanceOwner.Selection;
+            // Selections and endings can still show the preceding dialogue.
+            var replayDialogue = limit < textsLength &&
+                (GetScenarioLine(limit).Owner == ScenarioAdvanceOwner.Selection ||
+                 compiledScript?.Instructions[limit].Opcode == "end");
             var dialogueIndex = -1;
             var dialogueHidden = false;
             var visitedRows = new HashSet<int>();
@@ -213,7 +215,7 @@ namespace ArisStudio
                     try
                     {
                         ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
-                        if (replaySelection)
+                        if (replayDialogue)
                         {
                             switch (tokens[0].ToLowerInvariant())
                             {
@@ -222,7 +224,8 @@ namespace ArisStudio
                                     dialogueHidden = false;
                                     break;
                                 case "st": case "stm": case "str":
-                                case "banner": case "banner2": case "nextepisode": case "end":
+                                case "banner": case "banner2": case "nextepisode":
+                                case "end" when tokens.Length > 1 && !tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase):
                                     dialogueIndex = -1;
                                     break;
                                 case "text" when tokens.Length > 1 && tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase):
@@ -370,6 +373,12 @@ namespace ArisStudio
                     break;
 
                 case "end":
+                    if (tokens.Length > 1 && (tokens[1].Equals("finish", StringComparison.OrdinalIgnoreCase) ||
+                        tokens[1].Equals("continue", StringComparison.OrdinalIgnoreCase)) &&
+                        !CommandTokenizer.Tokenize(trimmed).Exists(t => !t.IsQuoted && t.Value.Equals("keepbgm", StringComparison.OrdinalIgnoreCase)))
+                        soundFactory?.SoundCommand("bgm stop");
+                    pendingL2dTalk = null;
+                    break;
                 case "changetxt":
                 case "wait":
                 case "jump":

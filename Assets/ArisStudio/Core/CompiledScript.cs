@@ -280,6 +280,28 @@ namespace ArisStudio.Core
             return new CompiledScript(list);
         }
 
+        // An expanded jump or target is a branch boundary, even if the next
+        // reachable statement happens to clear the ending.
+        public bool IsTerminalEnding(int index)
+        {
+            if (index < 0 || index >= Instructions.Count) return false;
+            var current = Instructions[index];
+            if (current.Opcode != "end") return false;
+            if (current.Args.Length == 0) return true;
+            var mode = current.Args[0];
+            if (mode.Equals("clear", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!mode.Equals("finish", StringComparison.OrdinalIgnoreCase) &&
+                !mode.Equals("continue", StringComparison.OrdinalIgnoreCase)) return true;
+            for (int i = index + 1; i < Instructions.Count; i++)
+            {
+                var next = Instructions[i];
+                if (next.Opcode.Length == 0) continue;
+                return next.Opcode != "end" || next.Args.Length == 0 ||
+                       !next.Args[0].Equals("clear", StringComparison.OrdinalIgnoreCase);
+            }
+            return true;
+        }
+
         /// <summary>
         /// Computes the ordered list of instruction indices in [0 .. targetIndex - 1] along the valid
         /// forward control-flow path reaching <paramref name="targetIndex"/>.
@@ -399,9 +421,7 @@ namespace ArisStudio.Core
                     continue;
                 }
 
-                if (inst.Opcode == "changetxt" ||
-                    (inst.Opcode == "end" &&
-                     !(inst.Args.Length > 0 && inst.Args[0].Equals("clear", StringComparison.OrdinalIgnoreCase))))
+                if (inst.Opcode == "changetxt" || IsTerminalEnding(u))
                 {
                     // Terminal instruction; do not fall through into dead/disconnected blocks if another branch reaches target.
                     continue;

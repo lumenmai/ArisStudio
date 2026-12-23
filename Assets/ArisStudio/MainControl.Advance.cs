@@ -465,7 +465,10 @@ namespace ArisStudio
                  line.Owner == ScenarioAdvanceOwner.Selection))
                 StopPreviousBeatVoice();
 
-            runLineNumber = line.Owner == ScenarioAdvanceOwner.End ? textsLength : destination;
+            var ending = line.Owner == ScenarioAdvanceOwner.End;
+            var terminalEnding = ending && hasReachedEndCommand;
+            if (ending && !terminalEnding) SetTextAreaVisibleImmediate(false);
+            runLineNumber = terminalEnding ? textsLength : destination;
             if (runLineNumber >= textsLength && !line.StandalonePreview) soundFactory?.se?.StopScenarioSounds();
             var shouldContinueStandalone =
                 cause == ScenarioAdvanceCause.Input ||
@@ -473,7 +476,7 @@ namespace ArisStudio
                 cause == ScenarioAdvanceCause.Selection ||
                 cause == ScenarioAdvanceCause.QuestionSelected ||
                 cause == ScenarioAdvanceCause.TouchHit;
-            isPlaying = line.Owner != ScenarioAdvanceOwner.End &&
+            isPlaying = !terminalEnding &&
                         !(line.StandalonePreview && !isAuto && !shouldContinueStandalone);
             var frame = ScenarioFrame;
             Debug.Log($"[ScenarioAdvance] L{line.Info.SourceStart} session={line.Token.Session} entry={line.Token.Sequence} " +
