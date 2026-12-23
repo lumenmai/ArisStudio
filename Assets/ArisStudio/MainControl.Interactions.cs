@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Aris.Compiler;
 using ArisStudio.Core;
 using ArisStudio.ScreenEffect;
@@ -17,6 +18,34 @@ namespace ArisStudio
         private readonly Dictionary<int, HashSet<long>> disabledSelections = new Dictionary<int, HashSet<long>>();
         private const float QuestionScaleDuration = .35f;
         private const double QuestionCommitDelay = 35.0 / 60.0;
+        // Official UIScenarioQuestionSelection / InclinedScrollViewElement constants (2960×1440 NGUI units).
+        private const float QuestionBgWidthNgui = 2200f;
+        private const float QuestionBgHeightNgui = 3000f;
+        private const float QuestionCharFinalXNgui = -440f;
+        private const float QuestionNoneCharFinalXNgui = 16f;
+        private static readonly Vector2 QuestionTitlePosNgui = new Vector2(46f, 355f);
+        private static readonly Vector2 QuestionTitleBoxNgui = new Vector2(1292f, 300f);
+        private const float QuestionTitleSpacingYNgui = 26f;
+        private const float QuestionTitleOutlineNgui = 3f;
+        private static readonly Vector2 QuestionAnswerPosNgui = new Vector2(0f, -4f);
+        private static readonly Vector2 QuestionAnswerBoxNgui = new Vector2(1292f, 146f);
+        private const float QuestionAnswerSpacingYNgui = 20f;
+        private const int QuestionBaseFontSizeNgui = 68;
+        private const float QuestionViewportCenterXNgui = -46f;
+        private const float QuestionViewportCenterYNgui = -180f;
+        private const float QuestionViewportMaskCenterYNgui = -160f;
+        private static readonly Vector2 QuestionViewportMaskSizeNgui = new Vector2(2000f, 740f);
+        private const float QuestionRowPitchNgui = 206f;
+        private const float QuestionRowWidthNgui = 1500f;
+        private const float QuestionRowHeightNgui = 164f;
+        private const float QuestionRow0CenterYNgui = 57f;
+        private const float QuestionRevisitShiftYNgui = 28f;
+        private const float QuestionInclineTan = 0.17632698f; // tan(10 deg)
+        private const float QuestionKeycapSizeNgui = 61f;
+        private const float QuestionKeycapXNgui = -673f;
+        private const int QuestionKeycapFontSizeNgui = 43;
+        private static readonly Regex QuestionHighlightTagRegex =
+            new Regex(@"\[c\](.*?)\[/c\]", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         private static readonly Color32 AnswerTextColor = new Color32(41, 65, 90, 255);
         private static readonly Color32 UsedAnswerTextColor = new Color32(134, 138, 145, 255);
 
@@ -106,6 +135,9 @@ namespace ArisStudio
             internal CanvasGroup FaceGroup;
             internal UiImage Face;
             internal Text Label;
+            internal PreparsedRichText Preparsed;
+            internal RectTransform RubyContainer;
+            internal readonly List<Text> RubyPool = new List<Text>();
             internal Text KeycapLabel;
 
             internal void SetUsed(bool used)
@@ -113,10 +145,21 @@ namespace ArisStudio
                 // Separate face, lettering and keycap colors measured on the same revisit frame.
                 // The imported sliced sprite's flat texel is (244,246,247) in the player.
                 Face.color = used ? new Color32(180, 180, 183, 255) : new Color32(255, 254, 254, 255);
-                Label.color = used ? UsedAnswerTextColor : AnswerTextColor;
+                var textColor = used ? UsedAnswerTextColor : AnswerTextColor;
+                Label.color = textColor;
+                for (int i = 0; i < RubyPool.Count; i++)
+                {
+                    if (RubyPool[i] != null) RubyPool[i].color = textColor;
+                }
                 foreach (var image in Face.GetComponentsInChildren<UiImage>())
                     if (image != Face) image.canvasRenderer.SetColor(used ? new Color(.70f, .70f, .70f) : Color.white);
             }
+        }
+
+        private static string ReplaceQuestionHighlightTags(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return string.Empty;
+            return QuestionHighlightTagRegex.Replace(raw, "[FFF495]$1[-]");
         }
 
         private static Text InteractionText(RectTransform parent, string value, int size, Color color)
@@ -135,6 +178,237 @@ namespace ArisStudio
             label.raycastTarget = false;
             label.text = StringExt.PreprocessScenarioText(value, out _, out _);
             return label;
+        }
+
+        private static Text CreateQuestionLabel(RectTransform parent, string name, Vector2 anchoredPos, Vector2 boxSize, Color color)
+        {
+            var rect = InteractionRect(name, parent);
+            rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.anchoredPosition = anchoredPos;
+            rect.sizeDelta = boxSize;
+            var label = rect.gameObject.AddComponent<Text>();
+            label.fontSize = QuestionBaseFontSizeNgui;
+            label.resizeTextForBestFit = false;
+            label.horizontalOverflow = HorizontalWrapMode.Wrap;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.supportRichText = true;
+            label.color = color;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.raycastTarget = false;
+            return label;
+        }
+
+        private void FitQuestionLabel(
+            Text label,
+            PreparsedRichText parsed,
+            Vector2 box,
+            Vector2 basePos,
+            float spacingYNgui,
+            Outline8Effect outline,
+            ref RectTransform rubyContainer,
+            List<Text> rubyPool)
+        {
+            if (label == null || parsed == null) return;
+            bool jp = textArea != null && textArea.IsJapaneseReferenceFontActive;
+            float languageScale = jp ? 0.95f : 1f;
+
+            label.fontSize = QuestionBaseFontSizeNgui;
+            label.horizontalOverflow = HorizontalWrapMode.Wrap;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.text = TextArea.WrapCjkSpaces(label, parsed.ProcessedText);
+
+            int largestSpan = 0;
+            foreach (Match tag in Regex.Matches(label.text, @"(?i)<size=(\d+)>"))
+            {
+                if (int.TryParse(tag.Groups[1].Value, out int spanSize))
+                    largestSpan = Mathf.Max(largestSpan, spanSize);
+            }
+            bool sized = largestSpan > 0;
+            var generator = label.cachedTextGeneratorForLayout;
+            float ppu = label.pixelsPerUnit > 0f ? label.pixelsPerUnit : 1f;
+
+            float scale = 1f;
+            int chosenSize = QuestionBaseFontSizeNgui;
+            for (int size = QuestionBaseFontSizeNgui; size >= 2; size -= 2)
+            {
+                chosenSize = size;
+                scale = sized ? (float)size / QuestionBaseFontSizeNgui : TextArea.SetLabelEm(label, size * languageScale);
+                if (sized)
+                {
+                    label.fontSize = Mathf.RoundToInt(QuestionBaseFontSizeNgui * languageScale);
+                    label.rectTransform.localScale = Vector3.one * scale;
+                }
+
+                // Calibrate UGUI lineSpacing to official (size + spacingY) * languageScale in local units.
+                label.lineSpacing = 1f;
+                var probeSettings = label.GetGenerationSettings(Vector2.zero);
+                float h1 = generator.GetPreferredHeight("あ", probeSettings) / ppu;
+                float h2 = generator.GetPreferredHeight("あ\nあ", probeSettings) / ppu;
+                float baseStep = Mathf.Max(1f, h2 - h1);
+                float targetStepLocal = ((size + spacingYNgui) * languageScale) / scale;
+                label.lineSpacing = Mathf.Clamp(targetStepLocal / baseStep, 0.5f, 3f);
+
+                var localBox = box / scale;
+                label.rectTransform.sizeDelta = localBox;
+                float tracking = languageScale / scale;
+                float gaps = Mathf.Max(0, parsed.VisibleLength - 1);
+                float prefW = generator.GetPreferredWidth(label.text, label.GetGenerationSettings(Vector2.zero)) / ppu;
+                if (prefW - gaps * tracking <= localBox.x && label.text.IndexOf('\n') < 0)
+                {
+                    label.horizontalOverflow = HorizontalWrapMode.Overflow;
+                    if (largestSpan <= localBox.y) break;
+                    continue;
+                }
+
+                label.horizontalOverflow = HorizontalWrapMode.Wrap;
+                var wrapSettings = label.GetGenerationSettings(localBox);
+                generator.Populate(label.text, wrapSettings);
+                int wrappedLines = Mathf.Max(1, generator.lineCount);
+                if (wrappedLines * targetStepLocal <= localBox.y + 0.5f &&
+                    generator.GetPreferredHeight(label.text, wrapSettings) / ppu <= localBox.y + 0.5f)
+                {
+                    break;
+                }
+            }
+
+            QuestionTrackingEffect.Apply(label, -languageScale / scale);
+            if (outline != null)
+            {
+                float d = QuestionTitleOutlineNgui / Mathf.Max(0.05f, scale);
+                outline.effectDistance = new Vector2(d, d);
+            }
+
+            bool fullStop = jp && parsed.VisibleLength > 0 && parsed.GetVisibleChar(parsed.VisibleLength - 1) == '。'
+                && label.horizontalOverflow == HorizontalWrapMode.Overflow;
+            float em = label.fontSize * scale;
+            label.rectTransform.anchoredPosition = new Vector2(
+                basePos.x + (fullStop ? em / 6f : 0f),
+                basePos.y + (jp ? 0.04f * em : 0f));
+
+            UpdateQuestionRubyOverlays(label, parsed, chosenSize, languageScale, scale, outline != null, ref rubyContainer, rubyPool);
+        }
+
+        private void UpdateQuestionRubyOverlays(
+            Text label,
+            PreparsedRichText parsed,
+            int chosenSizeNgui,
+            float languageScale,
+            float labelScale,
+            bool withOutline,
+            ref RectTransform container,
+            List<Text> pool)
+        {
+            var rubySpans = parsed?.RubySpans;
+            if (rubySpans == null || rubySpans.Count == 0 || string.IsNullOrEmpty(label.text))
+            {
+                for (int i = 0; i < pool.Count; i++)
+                {
+                    if (pool[i] != null && pool[i].gameObject.activeSelf) pool[i].gameObject.SetActive(false);
+                }
+                return;
+            }
+
+            if (container == null)
+            {
+                container = InteractionRect("QuestionRubyContainer", label.rectTransform);
+                StretchInteraction(container);
+            }
+
+            var extents = label.rectTransform.sizeDelta;
+            if (extents.x <= 1f || extents.y <= 1f) return;
+
+            var gen = label.cachedTextGeneratorForLayout;
+            gen.Populate(label.text, label.GetGenerationSettings(extents));
+            var chars = gen.characters;
+            var charCount = gen.characterCount;
+            if (chars == null || charCount <= 0) return;
+
+            float ppu = label.pixelsPerUnit > 0f ? label.pixelsPerUnit : 1f;
+            int effectiveBodySize = label.fontSize;
+            float rubyUnit = languageScale / Mathf.Max(0.05f, labelScale);
+            var lines = gen.lines;
+            int lineCount = gen.lineCount;
+            float trackingLocal = -languageScale / labelScale;
+
+            int activeIdx = 0;
+            for (int i = 0; i < rubySpans.Count; i++)
+            {
+                var span = rubySpans[i];
+                int startRaw = parsed.GetRawIndex(span.StartVisibleIndex);
+                int endRaw = parsed.GetRawIndex(span.EndVisibleIndex - 1);
+                if (startRaw < 0 || endRaw < 0 || startRaw >= charCount || endRaw >= charCount) continue;
+
+                var startInfo = chars[startRaw];
+                var endInfo = chars[endRaw];
+                float leftX = startInfo.cursorPos.x / ppu;
+                float rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
+                float spanWidth = Mathf.Max(effectiveBodySize * 0.5f, rightX - leftX);
+                float centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
+                    ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
+                    : (leftX + rightX) * 0.5f;
+
+                float topY = startInfo.cursorPos.y / ppu;
+                if (lines != null && lineCount > 0)
+                {
+                    for (int li = lineCount - 1; li >= 0; li--)
+                    {
+                        if (startRaw >= lines[li].startCharIdx)
+                        {
+                            topY = lines[li].topY / ppu;
+                            int first = lines[li].startCharIdx;
+                            int last = li + 1 < lineCount ? lines[li + 1].startCharIdx : gen.characterCountVisible;
+                            float middle = (startRaw + Mathf.Min(endRaw, last - 1)) * 0.5f;
+                            centerX += (middle - (first + last - 1) * 0.5f) * trackingLocal;
+                            break;
+                        }
+                    }
+                }
+
+                while (pool.Count <= activeIdx)
+                {
+                    var rt = InteractionRect($"QuestionRuby_{pool.Count}", container);
+                    rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+                    rt.pivot = new Vector2(0.5f, 0f);
+                    rt.sizeDelta = new Vector2(240f, 32f);
+                    rt.localScale = Vector3.one;
+                    var txt = rt.gameObject.AddComponent<Text>();
+                    txt.alignment = TextAnchor.LowerCenter;
+                    txt.horizontalOverflow = HorizontalWrapMode.Wrap;
+                    txt.verticalOverflow = VerticalWrapMode.Overflow;
+                    txt.supportRichText = false;
+                    txt.raycastTarget = false;
+                    rt.gameObject.SetActive(false);
+                    pool.Add(txt);
+                }
+
+                var rubyText = pool[activeIdx++];
+                rubyText.text = span.RubyText;
+                TextArea.ApplyFont(rubyText, label.font, FontStyle.Normal);
+                rubyText.color = label.color;
+                var rubyOutline = rubyText.GetComponent<Outline8Effect>();
+                if (withOutline)
+                {
+                    if (rubyOutline == null) rubyOutline = rubyText.gameObject.AddComponent<Outline8Effect>();
+                    rubyOutline.enabled = true;
+                    rubyOutline.effectColor = AnswerTextColor;
+                    float rd = 1.2f / Mathf.Max(0.05f, languageScale);
+                    rubyOutline.effectDistance = new Vector2(rd, rd);
+                }
+                else if (rubyOutline != null)
+                {
+                    rubyOutline.enabled = false;
+                }
+                TextArea.FitPhoneticLabel(rubyText, chosenSizeNgui, QuestionBaseFontSizeNgui, rubyUnit, spanWidth, languageScale);
+                float rubyY = TextArea.ResolveRubyY(rubyText, label, gen, startInfo, endInfo, effectiveBodySize, topY + 1f, true);
+                rubyText.rectTransform.localPosition = new Vector3(centerX, rubyY, 0f);
+                if (!rubyText.gameObject.activeSelf) rubyText.gameObject.SetActive(true);
+            }
+
+            for (int i = activeIdx; i < pool.Count; i++)
+            {
+                if (pool[i] != null && pool[i].gameObject.activeSelf) pool[i].gameObject.SetActive(false);
+            }
         }
 
         private void ShowQuestion(string command, string[] localized)
@@ -181,25 +455,26 @@ namespace ArisStudio
 
             var root = OpenInteractionRoot("QuestionSelection", line, Color.clear);
             var panel = InteractionRect("SelectionBg", root);
-            panel.sizeDelta = new Vector2(2200, 3000);
+            panel.sizeDelta = new Vector2(QuestionBgWidthNgui, QuestionBgHeightNgui);
             var backdrop = panel.gameObject.AddComponent<RawImage>();
             backdrop.raycastTarget = false;
             UiImages.BindQuestionBackdrop(backdrop);
             RegisterScenarioLineCleanup(line.Token, UiImages.ReleaseQuestionBackdrop);
 
-            var titleRect = InteractionRect("Title", panel);
-            titleRect.anchoredPosition = new Vector2(46, 370);
-            titleRect.sizeDelta = new Vector2(1316, 300);
-            string title = localized != null && localized.Length > 0 ? localized[0] : command.Substring(question.Title.Start, question.Title.Length);
-            var titleLabel = InteractionText(titleRect, title, 65, Color.white);
+            string titleRaw = localized != null && localized.Length > 0 ? localized[0] : command.Substring(question.Title.Start, question.Title.Length);
+            var titleParsed = PreparsedRichText.Parse(ReplaceQuestionHighlightTags(titleRaw));
+            var titleLabel = CreateQuestionLabel(panel, "Title", QuestionTitlePosNgui, QuestionTitleBoxNgui, Color.white);
+            // Register tracking before Outline8Effect so tracking runs on the 1x character mesh prior to 9x outline expansion.
+            titleLabel.gameObject.AddComponent<QuestionTrackingEffect>();
             var outline = titleLabel.gameObject.AddComponent<Outline8Effect>();
             outline.effectColor = AnswerTextColor;
-            outline.effectDistance = new Vector2(2, 2);
+            outline.effectDistance = new Vector2(QuestionTitleOutlineNgui, QuestionTitleOutlineNgui);
+            RectTransform titleRubyContainer = null;
+            var titleRubyPool = new List<Text>();
 
-            const float pitch = 206f;
             var viewport = InteractionRect("Options", panel);
-            viewport.sizeDelta = new Vector2(1950, 710);
-            viewport.anchoredPosition = new Vector2(-42, -148);
+            viewport.sizeDelta = QuestionViewportMaskSizeNgui;
+            viewport.anchoredPosition = new Vector2(QuestionViewportCenterXNgui, QuestionViewportMaskCenterYNgui);
             viewport.gameObject.AddComponent<RectMask2D>();
             var scroll = viewport.gameObject.AddComponent<ScrollRect>();
             scroll.horizontal = false;
@@ -211,9 +486,17 @@ namespace ArisStudio
             content.anchorMax = Vector2.one;
             content.pivot = new Vector2(.5f, 1);
             scroll.content = content;
-            content.sizeDelta = new Vector2(0, 92 + answers.Count * pitch);
+            float maskTopInPanel = QuestionViewportMaskCenterYNgui + QuestionViewportMaskSizeNgui.y * 0.5f;
+            float row0YInContent = (QuestionRow0CenterYNgui + (used.Count > 0 ? QuestionRevisitShiftYNgui : 0f)) - maskTopInPanel;
+            float contentHeight = Mathf.Max(
+                QuestionViewportMaskSizeNgui.y,
+                Mathf.Abs(row0YInContent) + Mathf.Max(0, answers.Count - 1) * QuestionRowPitchNgui + QuestionRowHeightNgui * 0.5f + 24f);
+            content.sizeDelta = new Vector2(0, contentHeight);
             if (answers.Count > 3)
-                content.anchoredPosition = Vector2.up * (Mathf.Max(0, answers.IndexOf(first) - 2) * pitch);
+            {
+                float maxScroll = Mathf.Max(0f, contentHeight - QuestionViewportMaskSizeNgui.y);
+                content.anchoredPosition = Vector2.up * Mathf.Clamp(Mathf.Max(0, answers.IndexOf(first) - 2) * QuestionRowPitchNgui, 0f, maxScroll);
+            }
 
             var groupCanvas = panel.gameObject.AddComponent<CanvasGroup>();
             bool hasCharacter = question.Character.Length > 0;
@@ -221,7 +504,7 @@ namespace ArisStudio
             void AnimateOpening(float elapsed)
             {
                 // SelectionBg has position keys at frames 0, 12 and 23 and alpha ends at .30 s.
-                float finalX = hasCharacter ? -440 : 16;
+                float finalX = hasCharacter ? QuestionCharFinalXNgui : QuestionNoneCharFinalXNgui;
                 float offset = elapsed < .2f ? Mathf.Lerp(-400, -40, elapsed / .2f) :
                     Mathf.Lerp(-40, 0, (elapsed - .2f) / (23f / 60f - .2f));
                 float fit = Mathf.Min(root.rect.width / 2960f, root.rect.height / 1440f);
@@ -247,16 +530,29 @@ namespace ArisStudio
                 Debug.Log($"[QuestionSelection] id={id} selected={answer.Group} auto={automatic} frame={ScenarioFrame} elapsed={selectedAt - openedAt:F6}");
             }
 
-            // The viewport fits three rows. Keep the inclined stack inside it for longer, scrollable lists.
+            // Official InclinedScrollViewElement.AdjustPosition:
+            // x = (itemCenterY - viewportCenterY) * tan(10 deg)
+            void UpdateInclinedRowPositions()
+            {
+                float scrollOffsetY = content.anchoredPosition.y;
+                for (int i = 0; i < answers.Count; i++)
+                {
+                    var rowRect = answers[i].Row;
+                    if (rowRect == null) continue;
+                    float yInContent = row0YInContent - QuestionRowPitchNgui * i;
+                    float itemCenterYInPanel = maskTopInPanel + scrollOffsetY + yInContent;
+                    float inclinedX = (itemCenterYInPanel - QuestionViewportCenterYNgui) * QuestionInclineTan;
+                    rowRect.anchoredPosition = new Vector2(inclinedX, yInContent);
+                }
+            }
+
             for (int n = 0; n < answers.Count; n++)
             {
                 var answer = answers[n];
                 var row = InteractionRect("Option " + answer.Group.ToString(CultureInfo.InvariantCulture), content);
                 answer.Row = row;
                 row.anchorMin = row.anchorMax = new Vector2(.5f, 1);
-                float y = -145 - pitch * n + (used.Count > 0 ? 28 : 0);
-                row.anchoredPosition = new Vector2(37 - Mathf.Min(n, 2) * 36, y);
-                row.sizeDelta = new Vector2(1500, 164);
+                row.sizeDelta = new Vector2(QuestionRowWidthNgui, QuestionRowHeightNgui);
 
                 var faceRect = InteractionRect("Face", row);
                 StretchInteraction(faceRect);
@@ -267,29 +563,33 @@ namespace ArisStudio
                 button.transition = Selectable.Transition.None;
                 button.navigation = new Navigation { mode = Navigation.Mode.None };
                 button.onClick.AddListener(() => Select(answer, false));
-                answer.Label = InteractionText(faceRect, answer.Text, 61, AnswerTextColor);
-                answer.Label.rectTransform.offsetMin = new Vector2(135, 2);
-                answer.Label.rectTransform.offsetMax = new Vector2(-100, -2);
+                answer.Preparsed = PreparsedRichText.Parse(ReplaceQuestionHighlightTags(answer.Text));
+                answer.Label = CreateQuestionLabel(faceRect, "Label", QuestionAnswerPosNgui, QuestionAnswerBoxNgui, AnswerTextColor);
                 selectButton.ApplyButtonSkin(button, answer.Label);
                 answer.SetUsed(used.Contains(answer.Group));
 
                 var badge = InteractionRect("Keycap", row);
-                badge.sizeDelta = new Vector2(61, 61);
-                badge.anchoredPosition = new Vector2(-673, 0);
+                badge.sizeDelta = new Vector2(QuestionKeycapSizeNgui, QuestionKeycapSizeNgui);
+                badge.anchoredPosition = new Vector2(QuestionKeycapXNgui, 0);
                 var keycap = badge.gameObject.AddComponent<UiImage>();
                 keycap.color = new Color32(44, 69, 99, 255);
                 keycap.raycastTarget = false;
-                answer.KeycapLabel = InteractionText(badge, (n + 1).ToString(CultureInfo.InvariantCulture), 43, Color.white);
+                answer.KeycapLabel = InteractionText(badge, (n + 1).ToString(CultureInfo.InvariantCulture), QuestionKeycapFontSizeNgui, Color.white);
                 answer.KeycapLabel.rectTransform.offsetMin = answer.KeycapLabel.rectTransform.offsetMax = Vector2.zero;
             }
+            UpdateInclinedRowPositions();
+            scroll.onValueChanged.AddListener(_ => UpdateInclinedRowPositions());
 
             timer = selectButton.BuildAutoTimer(first.Row, out var fill, out var autoLabel, out _, out _);
             void ApplyQuestionFont(Font font)
             {
                 TextArea.ApplyFont(titleLabel, font, FontStyle.Normal);
+                FitQuestionLabel(titleLabel, titleParsed, QuestionTitleBoxNgui, QuestionTitlePosNgui, QuestionTitleSpacingYNgui, outline, ref titleRubyContainer, titleRubyPool);
                 foreach (var answer in answers)
                 {
                     TextArea.ApplyFont(answer.Label, font, FontStyle.Normal);
+                    FitQuestionLabel(answer.Label, answer.Preparsed, QuestionAnswerBoxNgui, QuestionAnswerPosNgui, QuestionAnswerSpacingYNgui, null, ref answer.RubyContainer, answer.RubyPool);
+                    answer.SetUsed(used.Contains(answer.Group));
                     TextArea.ApplyFont(answer.KeycapLabel, font, FontStyle.Normal);
                 }
                 var boldFace = textArea.ActiveJapaneseBoldFace;
@@ -341,6 +641,64 @@ namespace ArisStudio
             {
                 base.DoStateTransition(state, instant);
                 transform.parent.localScale = Vector3.one * (state == SelectionState.Pressed ? .97f : 1);
+            }
+        }
+
+        // Rich-text-aware horizontal tracking for question titles and answers (skips zero-width tag/newline quads).
+        private sealed class QuestionTrackingEffect : BaseMeshEffect
+        {
+            private float spacing;
+
+            internal static void Apply(Text text, float spacing)
+            {
+                var effect = text.GetComponent<QuestionTrackingEffect>() ?? text.gameObject.AddComponent<QuestionTrackingEffect>();
+                effect.spacing = spacing;
+                text.SetAllDirty();
+            }
+
+            public override void ModifyMesh(VertexHelper mesh)
+            {
+                if (!IsActive() || Mathf.Approximately(spacing, 0f) || mesh.currentVertCount == 0) return;
+                var text = graphic as Text;
+                if (text == null) return;
+                var gen = text.cachedTextGenerator;
+                var lines = gen.lines;
+                var chars = gen.characters;
+                if (lines == null || lines.Count == 0 || chars == null || chars.Count == 0) return;
+                int quadCount = mesh.currentVertCount / 4;
+                if (quadCount > chars.Count) return;
+
+                float alignment = ((int)text.alignment % 3) * 0.5f;
+                var vertex = default(UIVertex);
+                for (int li = 0; li < lines.Count; li++)
+                {
+                    int start = lines[li].startCharIdx;
+                    int end = li + 1 < lines.Count ? lines[li + 1].startCharIdx : quadCount;
+                    end = Mathf.Min(end, quadCount);
+                    if (end <= start) continue;
+
+                    int visibleCount = 0;
+                    for (int g = start; g < end; g++)
+                    {
+                        if (chars[g].charWidth > 0f) visibleCount++;
+                    }
+                    if (visibleCount <= 1) continue;
+
+                    float anchor = alignment * (visibleCount - 1);
+                    int visibleIdx = 0;
+                    for (int g = start; g < end; g++)
+                    {
+                        if (chars[g].charWidth <= 0f) continue;
+                        float offset = (visibleIdx - anchor) * spacing;
+                        visibleIdx++;
+                        for (int v = g * 4; v < g * 4 + 4; v++)
+                        {
+                            mesh.PopulateUIVertex(ref vertex, v);
+                            vertex.position.x += offset;
+                            mesh.SetUIVertex(vertex, v);
+                        }
+                    }
+                }
             }
         }
     }

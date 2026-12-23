@@ -119,11 +119,6 @@ namespace ArisStudio
         private static readonly Color OfficialAccentColor = new Color(0.873f, 0.968f, 1f, 0.851f);
         private static readonly Color OfficialOptionTextColor = new Color(0.1608f, 0.2549f, 0.3529f, 1f);
         private static readonly Color OfficialAutoLabelColor = new Color(75f / 255f, 33f / 255f, 22f / 255f, 1f);
-        private const float OfficialAccentWidth = 297.75f;
-        private const float OfficialAccentHeight = 103.5f;
-        private const float OfficialAccentSideInset = 6f;
-        private const float OfficialAccentBottomInset = 15f;
-        private const float OfficialAccentTopInset = 2f;
         private static readonly Vector2 AutoTimerSize = new Vector2(216f, 60f);
         private static readonly Vector2 AutoTimerRingOnlySize = new Vector2(56f, 56f);
         private static readonly Vector2 AutoTimerAnchoredPos = new Vector2(16f, -4f);
@@ -981,17 +976,17 @@ namespace ArisStudio
             if (ordinary)
             {
                 rt.anchorMin = rt.anchorMax = rt.pivot;
-                rt.sizeDelta = new Vector2(397, 138);
+                rt.sizeDelta = new Vector2(397f, 138f);
                 rt.anchoredPosition = isRight ? new Vector2(816.2001f, 6.9f) : new Vector2(-814.6f, 7.2f);
             }
             else
             {
-                // The question panel has its own art width and already fits its parent.
-                rt.anchorMin = rt.anchorMax = new Vector2(isRight ? 1f : 0f, .5f);
-                rt.sizeDelta = new Vector2(OfficialAccentWidth, OfficialAccentHeight);
-                var centerX = OfficialAccentSideInset + OfficialAccentWidth * .5f;
-                var centerY = (OfficialAccentBottomInset - OfficialAccentTopInset) * .5f;
-                rt.anchoredPosition = new Vector2(isRight ? -centerX : centerX, centerY);
+                // Official UIQuestionSelectionElement/Slot_BG (1500×164, 2960×1440 Fit):
+                // Left Texture: pivot=Left at (-737, 7), 397×138 -> center (-538.5, 7)
+                // Right Texture (1): pivot=Right at (+739, 7), 397×138 -> center (+540.5, 7)
+                rt.anchorMin = rt.anchorMax = rt.pivot;
+                rt.sizeDelta = new Vector2(397f, 138f);
+                rt.anchoredPosition = isRight ? new Vector2(540.5f, 7f) : new Vector2(-538.5f, 7f);
             }
             // Mirror right accent with (-1, -1, 1) matching official flip=3 around the centered pivot.
             rt.localScale = isRight ? new Vector3(-1f, -1f, 1f) : Vector3.one;
