@@ -320,9 +320,10 @@ namespace ArisStudio
         }
 
         internal static float ResolveRubyY(Text rubyText, Text bodyText, TextGenerator bodyGenerator,
-            UICharInfo start, UICharInfo end, int bodySize, float existingY)
+            UICharInfo start, UICharInfo end, int bodySize, float existingY,
+            bool forceGlyphAnchor = false, float rowHeightOverride = 0f)
         {
-            if (!RuntimeFontResolver.IsChineseBody(bodyText.font) && !RuntimeFontResolver.IsChineseBold(bodyText.font) &&
+            if (!forceGlyphAnchor && !RuntimeFontResolver.IsChineseBody(bodyText.font) && !RuntimeFontResolver.IsChineseBold(bodyText.font) &&
                 bodyText.GetComponent<TitleTracking>() == null)
             {
                 return existingY;
@@ -333,6 +334,7 @@ namespace ArisStudio
             if (bodyPpu <= 0f || rubyPpu <= 0f) return existingY;
 
             var bodySizePixels = bodySize * bodyPpu;
+            var bandPixels = Mathf.Max(bodySizePixels, rowHeightOverride * bodyPpu);
             var left = start.cursorPos.x;
             var rowY = start.cursorPos.y;
             // A wrapped annotation stays with the first glyph, just as its horizontal anchor does.
@@ -350,7 +352,7 @@ namespace ArisStudio
                 // The generator indexes cursor positions by raw character but emits quads only
                 // for rendered glyphs. Match their geometry so rich text and spaces do not shift indices.
                 if (center >= left && center <= right &&
-                    glyphTop >= rowY - bodySizePixels && glyphTop <= rowY + bodySizePixels * 0.5f)
+                    glyphTop >= rowY - bandPixels && glyphTop <= rowY + bandPixels * 0.5f)
                 {
                     top = Mathf.Max(top, glyphTop);
                 }
@@ -694,7 +696,7 @@ namespace ArisStudio
             rect.anchoredPosition = new Vector2(8f * scale, -72f * scale);
         }
 
-        private static PreparsedRichText WrapPhoneticBlocks(PreparsedRichText source,
+        internal static PreparsedRichText WrapPhoneticBlocks(PreparsedRichText source,
             TextGenerator probe, TextGenerationSettings settings)
         {
             if (!probe.Populate(source.ProcessedText, settings) || probe.lineCount < 2) return source;

@@ -1119,13 +1119,16 @@ namespace RichText
                 string.Equals(inner, "sup", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(inner, "/sup", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(inner, "url", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(inner, "/url", StringComparison.OrdinalIgnoreCase))
+                string.Equals(inner, "/url", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(inner, "log", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(inner, "/log", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
             if (inner.StartsWith("url=", StringComparison.OrdinalIgnoreCase) ||
-                inner.StartsWith("SUF=", StringComparison.OrdinalIgnoreCase))
+                inner.StartsWith("SUF=", StringComparison.OrdinalIgnoreCase) ||
+                inner.StartsWith("log=", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
