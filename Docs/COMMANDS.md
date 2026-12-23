@@ -246,6 +246,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `cover hide [id] [sec=0]` / `cover hideD [id]` | `0s` | 默认瞬隐。可写 `cover hide 0.5` 淡出主图，已加载的同名数字 ID 优先。指定 ID 时隐藏匹配图层 |
 | `cover clear` | `0.00s` | 立即清除全部 Cover 图层 |
 
+> 说明：Cover 默认尺寸与中心偏移对齐官方 `UIScenarioPopup` + `MakePixelPerfect()`（贴图宽高奇数补偶，按 2960×1440 Fit 缩放、倍率 `1.0`、默认中心 `Y=+174` NGUI 单位，无上限钳制）；`cover add/pos/move` 的作者显式 `(x, y)` 偏移以默认中心为原点，采用 1920×1080 舞台逻辑单位。
+
 ### 5.3 全屏幕布 (`curtain`)
 
 默认线性渐隐（`1.0s`）：
