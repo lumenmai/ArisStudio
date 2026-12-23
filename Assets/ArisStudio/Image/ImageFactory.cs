@@ -39,11 +39,15 @@ namespace ArisStudio.Image
         private Coroutine bgScaleCoroutine;
         private Coroutine bgScrollCoroutine;
         private Vector3 bgScaleTarget = Vector3.one;
-        private Vector2 bgScrollTarget = Vector2.zero;
+        private Vector2 bgScrollTargetLogical = Vector2.zero;
         private Material bgFilterMaterial;
 
         private const float DefaultBgTransformDuration = 1.0f;
+        private const float OfficialBgDesignWidth = 3162f;
+        private const float OfficialBgDesignHeight = 2222f;
+        private const float OfficialBgMaxExtenderRatio = 13f / 6f;
         private Vector3 defaultBgScale = Vector3.one;
+        private Vector2 currentBgScrollLogical;
         private Vector2 currentBgScrollOffset;
         private Vector3 defaultBgShakeLocalPos;
         private bool bgShakeDefaultsCaptured;
@@ -52,6 +56,7 @@ namespace ArisStudio.Image
         private RectTransform backSideCanvasRect;
         private Vector2 lastBackSideCanvasSize = Vector2.zero;
         private BgSprFactory bgSprFactoryCache;
+        internal ScreenEffect.CameraController cameraController;
 
         private static readonly int BgGrayProp = Shader.PropertyToID("_Gray");
         private static readonly int BgSepiaProp = Shader.PropertyToID("_Sepia");
@@ -153,7 +158,7 @@ namespace ArisStudio.Image
             {
                 StopCoroutine(bgScrollCoroutine);
                 bgScrollCoroutine = null;
-                ApplyBgScrollOffset(bgScrollTarget);
+                ApplyBgScrollLogicalOffset(bgScrollTargetLogical);
             }
 
             if (bgShake != null && bgShake.IsShaking)
@@ -1135,14 +1140,28 @@ namespace ArisStudio.Image
             {
                 bgOverlayImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgOverlayImage.texture.width, bgOverlayImage.texture.height);
             }
+            if (currentBgScrollLogical != Vector2.zero || currentBgScrollOffset != Vector2.zero)
+            {
+                ApplyBgScrollLogicalOffset(currentBgScrollLogical);
+            }
         }
 
         private Vector2 ComputeBgAspectFillSize(float texWidth, float texHeight)
         {
             GetBackSideCanvasSize(out var refW, out var refH);
-            const float shakeMargin = 2048f / 1920f; // ~1.0667f
-            if (texWidth <= 0f || texHeight <= 0f) return new Vector2(refW * shakeMargin, refH * shakeMargin);
-            var scale = Mathf.Max(refW / texWidth, refH / texHeight) * shakeMargin;
+            // Official UIScenarioNew/Back/BG_Image (3162x2222) * UIBackgroundExtender on 2960x1440 Fit.
+            var fit = Mathf.Min(refW / OfficialViewportWidth, refH / OfficialViewportHeight);
+            var ratio = Mathf.Min(OfficialBgMaxExtenderRatio, refW / Mathf.Max(1f, refH));
+            var extender = Mathf.Max(
+                1f,
+                ratio / (OfficialViewportWidth / OfficialViewportHeight),
+                (4f / 3f) / Mathf.Max(0.01f, ratio));
+            var boxW = Mathf.Max(refW, OfficialBgDesignWidth * fit * extender);
+            if (texWidth <= 0f || texHeight <= 0f)
+            {
+                return new Vector2(boxW, Mathf.Max(refH, OfficialBgDesignHeight * fit * extender));
+            }
+            var scale = Mathf.Max(boxW / texWidth, refH / texHeight);
             return new Vector2(texWidth * scale, texHeight * scale);
         }
 
@@ -1192,6 +1211,7 @@ namespace ArisStudio.Image
             }
             if (bgDefaultsCaptured || backgroundImage == null) return;
             defaultBgScale = backgroundImage.rectTransform.localScale;
+            currentBgScrollLogical = Vector2.zero;
             currentBgScrollOffset = Vector2.zero;
             bgDefaultsCaptured = true;
         }
@@ -1258,12 +1278,21 @@ namespace ArisStudio.Image
             StartBgScaleTween(targetScale, dur);
         }
 
+        private ScreenEffect.CameraController ResolveCameraController()
+        {
+            if (cameraController == null)
+            {
+                cameraController = GetComponent<ScreenEffect.CameraController>() ?? FindObjectOfType<ScreenEffect.CameraController>();
+            }
+            return cameraController;
+        }
+
         private Vector2 CompensateBgScrollForCanvas(Vector2 logicalOffset)
         {
             GetBackSideCanvasSize(out var refW, out var refH);
             var scaleX = refW > 1f ? refW / 1920f : 1f;
             var scaleY = refH > 1f ? refH / 1080f : 1f;
-            return new Vector2(logicalOffset.x * scaleX, logicalOffset.y * scaleY);
+            return logicalOffset * Mathf.Min(scaleX, scaleY);
         }
 
         private void HandleBgScroll(string[] tokens)
@@ -1286,15 +1315,13 @@ namespace ArisStudio.Image
                     dur = Mathf.Max(0f, parsedRangeDur);
                 }
 
-                var compensatedFrom = CompensateBgScrollForCanvas(new Vector2(fromX, fromY));
-                var compensatedTo = CompensateBgScrollForCanvas(new Vector2(toX, toY));
                 if (bgScrollCoroutine != null)
                 {
                     StopCoroutine(bgScrollCoroutine);
                     bgScrollCoroutine = null;
                 }
-                ApplyBgScrollOffset(compensatedFrom);
-                StartBgScrollTween(compensatedTo, dur);
+                ApplyBgScrollLogicalOffset(new Vector2(fromX, fromY));
+                StartBgScrollTween(new Vector2(toX, toY), dur);
                 return;
             }
 
@@ -1310,7 +1337,7 @@ namespace ArisStudio.Image
                 singleDur = Mathf.Max(0f, parsedDur);
             }
 
-            StartBgScrollTween(CompensateBgScrollForCanvas(new Vector2(x, y)), singleDur);
+            StartBgScrollTween(new Vector2(x, y), singleDur);
         }
 
         private static bool TryParseFloat(string s, out float value)
@@ -1328,6 +1355,7 @@ namespace ArisStudio.Image
             }
 
             ResetBgTransform(dur);
+            ResolveCameraController()?.ResetScenarioZoom(dur);
         }
 
         public void ResetBgTransform(float duration = DefaultBgTransformDuration)
@@ -1366,7 +1394,7 @@ namespace ArisStudio.Image
             bgScaleCoroutine = StartCoroutine(TweenBgScaleLinearCoroutine(targetScale, duration));
         }
 
-        private void StartBgScrollTween(Vector2 targetOffset, float duration)
+        private void StartBgScrollTween(Vector2 targetLogicalOffset, float duration)
         {
             if (bgScrollCoroutine != null)
             {
@@ -1374,15 +1402,15 @@ namespace ArisStudio.Image
                 bgScrollCoroutine = null;
             }
 
-            bgScrollTarget = targetOffset;
+            bgScrollTargetLogical = targetLogicalOffset;
 
             if (duration <= 0f || !gameObject.activeInHierarchy)
             {
-                ApplyBgScrollOffset(targetOffset);
+                ApplyBgScrollLogicalOffset(targetLogicalOffset);
                 return;
             }
 
-            bgScrollCoroutine = StartCoroutine(TweenBgScrollLinearCoroutine(targetOffset, duration));
+            bgScrollCoroutine = StartCoroutine(TweenBgScrollLinearCoroutine(targetLogicalOffset, duration));
         }
 
         private IEnumerator TweenBgScaleLinearCoroutine(Vector3 targetScale, float duration)
@@ -1404,21 +1432,21 @@ namespace ArisStudio.Image
             bgScaleCoroutine = null;
         }
 
-        private IEnumerator TweenBgScrollLinearCoroutine(Vector2 targetOffset, float duration)
+        private IEnumerator TweenBgScrollLinearCoroutine(Vector2 targetLogicalOffset, float duration)
         {
-            var startOffset = currentBgScrollOffset;
+            var startLogical = currentBgScrollLogical;
             var elapsed = 0f;
             while (elapsed < duration && backgroundImage != null)
             {
                 elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
-                ApplyBgScrollOffset(Vector2.LerpUnclamped(startOffset, targetOffset, t));
+                ApplyBgScrollLogicalOffset(Vector2.LerpUnclamped(startLogical, targetLogicalOffset, t));
                 yield return null;
             }
 
             if (backgroundImage != null)
             {
-                ApplyBgScrollOffset(targetOffset);
+                ApplyBgScrollLogicalOffset(targetLogicalOffset);
             }
             bgScrollCoroutine = null;
         }
@@ -1432,6 +1460,12 @@ namespace ArisStudio.Image
                 bgOverlayImage.rectTransform.localScale = scale;
             }
             SyncBgTransformToBgSpr();
+        }
+
+        private void ApplyBgScrollLogicalOffset(Vector2 logicalOffset)
+        {
+            currentBgScrollLogical = logicalOffset;
+            ApplyBgScrollOffset(CompensateBgScrollForCanvas(logicalOffset));
         }
 
         private void ApplyBgScrollOffset(Vector2 nextOffset)

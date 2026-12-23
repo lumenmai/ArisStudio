@@ -225,8 +225,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
 | `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
 | `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放背景层 |
-| `bg scroll <x> <y> [sec=1.0]` | `1.0s` Linear | 线性滚动背景画布像素偏移 |
-| `bg reset [sec=1.0]` | `1.0s` Linear | 线性复位背景缩放与偏移 |
+| `bg scroll <x> <y> [sec=1.0]` / `bg scroll <fromX> <fromY> <toX> <toY> [sec=1.0]` | `1.0s` Linear | 按 1920×1080 等比 Fit 线性滚动背景偏移（四参支持起点到终点区间滚动） |
+| `bg reset [sec=1.0]` | `1.0s` Linear | 线性复位背景缩放、偏移与背景 ZMC（保留作者 `cam`） |
 | `bg shakeX <freq> <amp> <halfCycles>` | 官方 `0.6s` | 水平衰减震动（8 关键帧 Hermite）；传 `0 0 0` 为官方标准 `0.6s / 100px@1440p`，否则时长 = `halfCycles / freq` |
 | `bg shakeY <freq> <amp> <halfCycles>` | 官方 `0.6s` | 垂直衰减震动（规则同 `shakeX`） |
 
@@ -266,7 +266,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `cam shake <intensity> [sec=1.0]` | 强度浮点值 | 25Hz Perlin 噪声阻尼镜头震动 |
 | `cam shake official [intensity=1.0] [sec=0.6]` | 强度倍率 | 官方 8 关键帧 Hermite 阻尼震动（基准振幅 `100px@1440p`，默认 `0.6s`） |
 | `zmc\|zmlt\|zmlb\|zmrt\|zmrb [move\|smooth\|instant] <posX> <posY> [sizeX=3160] [sec=1.0]` | 官方 1440p 像素（`3160 × 2220` 设计空间） | 官方 5 锚点推拉平移（居中/左上/左下/右上/右下，`zoom = 3160 / sizeX`，默认 `Linear` 线性推拉，传 `smooth` 切换 `EaseOutQuad`；支持 `zmc reset [sec=0.5] [smooth]` 及官方分号语法 `#zmc;move;posX,posY;sizeX;ms`；不含 ZMC 的多行 `beat:` 及转场黑幕遮盖期会自动复位背景 ZMC，独立的单行 author ZMC 与 `cam` 保持不变） |
-| `cam reset [sec=1.0] [linear\|smooth]` | — | 复位镜头缩放至 `1.0`、偏移至 `(0, 0)` |
+| `cam reset [sec=1.0] [linear\|smooth]` | — | 复位镜头缩放至 `1.0`、偏移至 `(0, 0)`，并同步复位背景变换与背景 ZMC |
 
 ### 5.5 全屏滤镜 (`filter`) 与仅背景滤镜 (`filter bg`)
 

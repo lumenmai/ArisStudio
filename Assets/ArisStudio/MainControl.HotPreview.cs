@@ -454,6 +454,7 @@ namespace ArisStudio
                     {
                         cameraController?.CameraCommand(trimmed);
                         cameraController?.SnapActiveTransitionsToEnd();
+                        imageFactory?.SnapActiveTransitionsToEnd();
                     }
                     break;
 

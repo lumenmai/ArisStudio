@@ -58,6 +58,7 @@ namespace ArisStudio.ScreenEffect
         {
             debugConsole = console;
             imageFactory = imgFactory;
+            if (imageFactory != null) imageFactory.cameraController = this;
             EnsureCameraAndStage();
         }
 
@@ -143,12 +144,34 @@ namespace ArisStudio.ScreenEffect
             }
         }
 
-        internal void ResetScenarioZoom()
+        internal void ResetScenarioZoom(float duration = 0f)
+        {
+            ResetScenarioZoom(duration, EaseMode.Linear);
+        }
+
+        private void ResetScenarioZoom(float duration, EaseMode easeMode)
         {
             StopCoroutineSafe(ref backgroundTween);
-            backgroundZoom = targetBackgroundZoom = 1f;
-            backgroundPosition = targetBackgroundPosition = Vector2.zero;
-            ApplyLockstepTransform();
+            targetBackgroundZoom = 1f;
+            targetBackgroundPosition = Vector2.zero;
+            if (Mathf.Approximately(backgroundZoom, 1f) && backgroundPosition == Vector2.zero)
+            {
+                backgroundZoom = 1f;
+                backgroundPosition = Vector2.zero;
+                ApplyLockstepTransform();
+                return;
+            }
+            if (duration > 0f && gameObject.activeInHierarchy)
+            {
+                ApplyLockstepTransform();
+                backgroundTween = StartCoroutine(TweenBackground(duration, easeMode));
+            }
+            else
+            {
+                backgroundZoom = 1f;
+                backgroundPosition = Vector2.zero;
+                ApplyLockstepTransform();
+            }
         }
 
         /// <summary>
@@ -275,6 +298,9 @@ namespace ArisStudio.ScreenEffect
                 backgroundPosition = Vector2.LerpUnclamped(position, targetBackgroundPosition, t);
                 needsIdentitySync = true;
             }
+            backgroundZoom = targetBackgroundZoom;
+            backgroundPosition = targetBackgroundPosition;
+            needsIdentitySync = true;
             backgroundTween = null;
         }
 
@@ -491,6 +517,7 @@ namespace ArisStudio.ScreenEffect
             pendingTargetOffset = Vector2.zero;
             needsIdentitySync = true;
             imageFactory?.ResetBgTransform(duration);
+            ResetScenarioZoom(duration, easeMode);
 
             if (duration <= 0f)
             {
