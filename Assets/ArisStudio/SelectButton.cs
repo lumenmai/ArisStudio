@@ -76,6 +76,8 @@ namespace ArisStudio
             public readonly List<Text> Pool = new List<Text>();
             public Text TargetLabel;
             public PreparsedRichText Preparsed = PreparsedRichText.Empty;
+            public int ChosenSizeNgui = LabelSize;
+            public float LabelScale = 1f;
         }
 
         private readonly Dictionary<Button, OptionRubyHost> optionRubyHosts = new Dictionary<Button, OptionRubyHost>();
@@ -532,7 +534,7 @@ namespace ArisStudio
             {
                 var host = kv.Value;
                 if (host?.TargetLabel != null && host.TargetLabel.gameObject.activeInHierarchy)
-                    FitOptionText(host.TargetLabel, host.Preparsed);
+                    FitOptionText(host.TargetLabel, host.Preparsed, out host.ChosenSizeNgui, out host.LabelScale);
                 var pool = host?.Pool;
                 if (pool == null) continue;
                 for (var i = 0; i < pool.Count; i++)
@@ -902,7 +904,7 @@ namespace ArisStudio
                 foreach (var btn in activeButtons)
                 {
                     var host = optionRubyHosts[btn];
-                    FitOptionText(host.TargetLabel, host.Preparsed);
+                    FitOptionText(host.TargetLabel, host.Preparsed, out host.ChosenSizeNgui, out host.LabelScale);
                 }
                 RefreshActiveOptionRubyOverlays();
             }
@@ -1378,7 +1380,7 @@ namespace ArisStudio
             rt.sizeDelta = LabelBox;
         }
 
-        private void FitOptionText(Text label, PreparsedRichText parsed)
+        private void FitOptionText(Text label, PreparsedRichText parsed, out int chosenSizeNgui, out float labelScale)
         {
             bool jp = mainControl.textArea != null && mainControl.textArea.IsJapaneseReferenceFontActive;
             float languageScale = jp ? .95f : 1f;
@@ -1397,8 +1399,10 @@ namespace ArisStudio
             // the whole run, or their absolute UGUI sizes could overflow at every step.
             var generator = label.cachedTextGeneratorForLayout;
             float scale = 1f;
+            chosenSizeNgui = LabelSize;
             for (int size = LabelSize; size >= 2; size -= 2)
             {
+                chosenSizeNgui = size;
                 scale = sized ? (float)size / LabelSize : TextArea.SetLabelEm(label, size * languageScale);
                 if (sized)
                 {
@@ -1425,6 +1429,7 @@ namespace ArisStudio
                 var settings = label.GetGenerationSettings(box);
                 if (generator.GetPreferredHeight(label.text, settings) / label.pixelsPerUnit <= box.y) break;
             }
+            labelScale = scale;
             TextTrackingEffect.Apply(label, -languageScale / scale);
             // JP 11020: all four sampled lines with a final full stop have the same
             // optical bearing and baseline delta from UGUI. Scale it with the face.
@@ -1446,7 +1451,7 @@ namespace ArisStudio
 
             host.TargetLabel = label;
             host.Preparsed = preparsed ?? PreparsedRichText.Empty;
-            FitOptionText(label, host.Preparsed);
+            FitOptionText(label, host.Preparsed, out host.ChosenSizeNgui, out host.LabelScale);
             if (host.Preparsed.RubySpans.Count == 0)
             {
                 HideOptionRubyOverlays(btn);
@@ -1570,10 +1575,10 @@ namespace ArisStudio
                 return;
             }
 
-            var extents = label.rectTransform.rect.size;
+            var extents = label.rectTransform.sizeDelta;
             if (extents.x <= 1f || extents.y <= 1f) return;
 
-            var gen = label.cachedTextGenerator;
+            var gen = label.cachedTextGeneratorForLayout;
             var settings = label.GetGenerationSettings(extents);
             gen.Populate(currentText, settings);
 
@@ -1586,7 +1591,10 @@ namespace ArisStudio
 
             var ppu = label.pixelsPerUnit > 0f ? label.pixelsPerUnit : 1f;
             var effectiveBodySize = label.fontSize;
-            var rubyFontSize = Mathf.Max(14, Mathf.RoundToInt(effectiveBodySize * 0.40f));
+            var jp = mainControl != null && mainControl.textArea != null && mainControl.textArea.IsJapaneseReferenceFontActive;
+            var languageScale = jp ? .95f : 1f;
+            var labelScale = Mathf.Max(0.05f, host.LabelScale);
+            var rubyUnit = languageScale / labelScale;
             var lines = gen.lines;
             var lineCount = gen.lineCount;
 
@@ -1605,6 +1613,7 @@ namespace ArisStudio
                 var endInfo = chars[endRaw];
                 var leftX = startInfo.cursorPos.x / ppu;
                 var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
+                var spanWidth = Mathf.Max(startInfo.charWidth / ppu, rightX - leftX);
                 var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
                     ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
                     : (leftX + rightX) * 0.5f;
@@ -1620,8 +1629,8 @@ namespace ArisStudio
                             var first = lines[li].startCharIdx;
                             var last = li + 1 < lineCount ? lines[li + 1].startCharIdx : gen.characterCountVisible;
                             float middle = (startRaw + Mathf.Min(endRaw, last - 1)) * .5f;
-                            float tracking = mainControl.textArea.IsJapaneseReferenceFontActive ? -.95f : -1f;
-                            centerX += (middle - (first + last - 1) * .5f) * tracking / label.rectTransform.localScale.x;
+                            float tracking = -languageScale / labelScale;
+                            centerX += (middle - (first + last - 1) * .5f) * tracking;
                             break;
                         }
                     }
@@ -1630,9 +1639,9 @@ namespace ArisStudio
                 var rubyText = GetOrCreateOptionRubyText(host, activeIdx++);
                 rubyText.text = span.RubyText;
                 TextArea.ApplyFont(rubyText, currentFont != null ? currentFont : label.font, FontStyle.Normal);
-                rubyText.fontSize = rubyFontSize;
                 rubyText.color = label.color;
-                var rubyY = TextArea.ResolveRubyY(rubyText, label, gen, startInfo, endInfo, effectiveBodySize, topY + 1f);
+                TextArea.FitPhoneticLabel(rubyText, host.ChosenSizeNgui, LabelSize, rubyUnit, spanWidth, languageScale);
+                var rubyY = TextArea.ResolveRubyY(rubyText, label, gen, startInfo, endInfo, effectiveBodySize, topY + 1f, true);
                 rubyText.rectTransform.localPosition = new Vector3(centerX, rubyY, 0f);
                 if (!rubyText.gameObject.activeSelf)
                 {

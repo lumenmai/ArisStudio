@@ -61,7 +61,10 @@ namespace ArisStudio
         private const float GradientCenterNgui = 272f;
         private const float GradientTopSlice = 200f;
         private const float OfficialTextLineAlpha = 105f / 255f;
-        private const float OfficialOutlineDistance = 2.25f; // Official 3px @ 1440p -> 2.25px @ 1080p
+        // Official UIScenarioNew/FrontUI/Script Label_Name, Label_Nickname, Label_Script:
+        // mEffectDistance = (3.0, 3.0) NGUI units under UIRoot 2960x1440 Fit; ruby outline = 1.2 NGUI units.
+        private const float OfficialOutlineDistanceNgui = 3f;
+        private const float OfficialRubyOutlineDistanceNgui = 1.2f;
         // Same-glyph baselines measured in the official 1920x1080 client, 11010/589–590.
         private const float OfficialBodyLineStep1080p = 59.7f;
         private const float BodyLineStepTolerance = 0.1f;
@@ -519,7 +522,7 @@ namespace ArisStudio
                 }
 
                 DisableLegacyOutlines(tName.gameObject);
-                tNameOutline8 = EnsureOutline8(tName.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
+                tNameOutline8 = EnsureOutline8(tName.gameObject, OfficialStrokeColor, OfficialOutlineDistanceNgui * dialogueFit);
             }
             if (tGroup != null)
             {
@@ -537,12 +540,12 @@ namespace ArisStudio
                 }
 
                 DisableLegacyOutlines(tGroup.gameObject);
-                tGroupOutline8 = EnsureOutline8(tGroup.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
+                tGroupOutline8 = EnsureOutline8(tGroup.gameObject, OfficialStrokeColor, OfficialOutlineDistanceNgui * dialogueFit);
             }
             if (tContent != null)
             {
                 DisableLegacyOutlines(tContent.gameObject);
-                tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
+                tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistanceNgui * dialogueFit);
 
                 tContentShadow = FindNonOutlineShadow(tContent.gameObject) ?? tContent.gameObject.AddComponent<Shadow>();
                 tContentShadow.enabled = false;
@@ -792,6 +795,7 @@ namespace ArisStudio
             rect.localScale = new Vector3(emScale, emScale * scaleY, 1f);
             rect.sizeDelta = new Vector2(width / emScale - ((RectTransform)rect.parent).rect.width,
                 height / rect.localScale.y);
+            ApplyDialogueOutline(tContentOutline8, OfficialOutlineDistanceNgui, emScale, emScale * scaleY);
             PositionBoxBody();
 
             if (MaxBodyLineStepError(calibratedSteps, targetStep) > BodyLineStepTolerance)
@@ -1067,6 +1071,7 @@ namespace ArisStudio
                     bool jp = IsJapaneseReferenceFontActive;
                     float unit = fit * (jp ? .95f : 1f);
                     float nameScale = SetLabelEm(tName, 86f * unit);
+                    ApplyDialogueOutline(tNameOutline8, OfficialOutlineDistanceNgui, nameScale, nameScale);
                     TextTrackingEffect.Apply(tName, unit / nameScale);
                     // MiddleLeft ink sits below the shared baseline in both reference
                     // faces. The rounded name and club need 8 and 5 px at 1080p.
@@ -1077,7 +1082,8 @@ namespace ArisStudio
                     nameRect.pivot = new Vector2(0, .5f - nameRise * tName.fontSize / Mathf.Max(1, nameRect.rect.height));
                     nameRect.anchoredPosition = new Vector2(lineWidth * .5f - 1190f * fit,
                         (425.9f - 363f) * fit);
-                    SetLabelEm(tGroup, 62f * unit * 1.00080013f, nameScale);
+                    float groupScale = SetLabelEm(tGroup, 62f * unit * 1.00080013f, nameScale);
+                    ApplyDialogueOutline(tGroupOutline8, OfficialOutlineDistanceNgui, groupScale, groupScale);
                     var groupRect = tGroup.rectTransform;
                     groupRect.anchorMin = groupRect.anchorMax = new Vector2(1, nameRect.pivot.y);
                     groupRect.pivot = new Vector2(0, .5f - groupRise * tGroup.fontSize / Mathf.Max(1, groupRect.rect.height));
@@ -1095,6 +1101,15 @@ namespace ArisStudio
 
             ValidateLockedNextArrowPlacement(rootRect, availableWidth, canvasHeight);
             ValidateLockedBodyLineStep();
+        }
+
+        private void ApplyDialogueOutline(Outline8Effect outline, float distanceNgui, float canvasScaleX, float canvasScaleY)
+        {
+            if (outline == null || dialogueFit <= 0f) return;
+            float d = distanceNgui * dialogueFit;
+            outline.effectDistance = new Vector2(
+                d / Mathf.Max(0.05f, Mathf.Abs(canvasScaleX)),
+                d / Mathf.Max(0.05f, Mathf.Abs(canvasScaleY)));
         }
 
         // Legacy Text rasterizes at integer sizes. Preserve the fractional em in the transform.
@@ -1308,7 +1323,7 @@ namespace ArisStudio
                 if (tContentOutline8 == null)
                 {
                     DisableLegacyOutlines(tContent.gameObject);
-                    tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistance);
+                    tContentOutline8 = EnsureOutline8(tContent.gameObject, OfficialStrokeColor, OfficialOutlineDistanceNgui * dialogueFit);
                 }
 
                 if (tContentShadow == null)
@@ -1370,7 +1385,8 @@ namespace ArisStudio
                 if (tContentOutline8 != null)
                 {
                     tContentOutline8.effectColor = OfficialStrokeColor;
-                    tContentOutline8.effectDistance = new Vector2(OfficialOutlineDistance, OfficialOutlineDistance);
+                    ApplyDialogueOutline(tContentOutline8, OfficialOutlineDistanceNgui,
+                        tContent.rectTransform.localScale.x, tContent.rectTransform.localScale.y);
                     tContentOutline8.useGraphicAlpha = true;
                 }
 
@@ -2530,7 +2546,19 @@ namespace ArisStudio
                 var outline8 = rubyText.GetComponent<Outline8Effect>();
                 if (outline8 != null)
                 {
-                    outline8.effectColor = isFramelessMode ? new Color(0f, 0f, 0f, 0.92f) : OfficialStrokeColor;
+                    if (isFramelessMode)
+                    {
+                        outline8.effectColor = new Color(0f, 0f, 0f, 0.92f);
+                        outline8.effectDistance = new Vector2(1.2f, 1.2f);
+                    }
+                    else
+                    {
+                        float rubyCanvasScaleX = dialogueFit * BodyLocalScale * (IsJapaneseReferenceFontActive ? .95f : 1f);
+                        float bodyScaleRatioY = tContent.rectTransform.localScale.y / Mathf.Max(0.05f, tContent.rectTransform.localScale.x);
+                        outline8.effectColor = OfficialStrokeColor;
+                        ApplyDialogueOutline(outline8, OfficialRubyOutlineDistanceNgui,
+                            rubyCanvasScaleX, rubyCanvasScaleX * bodyScaleRatioY);
+                    }
                 }
 
                 var rubyY = ResolveRubyY(rubyText, tContent, gen, startInfo, endInfo, effectiveBodySize, topY + 1f);
