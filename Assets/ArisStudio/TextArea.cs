@@ -75,9 +75,11 @@ namespace ArisStudio
         private static readonly Color OfficialTextLineColor = new Color(1f, 1f, 1f, OfficialTextLineAlpha);
         private static readonly Color OfficialDialogueBgColor = new Color(.061409745f, .12759423f, .18867922f, 250f / 255f);
         private static readonly Color OfficialStrokeColor = new Color(41f / 255f, 65f / 255f, 90f / 255f, 1f);
-        // NextArrowIcon uses the bottom pivot of the Script widget in UIScenarioNew.prefab.
+        // NextArrowIcon uses the bottom pivot of the Script widget in UIScenarioNew.prefab,
+        // scaled by UIRoot 2960×1440 Fit (k = min(W/2960, H/1440)).
         // Keep its size, offset and bounce in the same NGUI coordinate space.
-        private const float LockedNextArrowContainerWidthNgui = 2960f; // Script/UIWidget.mWidth
+        private const float LockedNextArrowContainerWidthNgui = 2960f; // UIRoot.manualWidth / Script/UIWidget.mWidth
+        private const float LockedNextArrowContainerHeightNgui = 1440f; // UIRoot.manualHeight / Script/UIWidget.mHeight
         private static readonly Vector2 LockedNextArrowOffsetNgui = new Vector2(1254f, 120f); // NextArrowIcon.m_LocalPosition, Script/UIWidget.mPivot=Bottom
         private static readonly Vector2 LockedNextArrowSizeNgui = new Vector2(45f, 28f); // NextArrowIcon/UISprite.mWidth and mHeight
         private const float LockedNextArrowBounceNgui = -25f; // NextArrow/TweenPosition.to.y, from.y=0
@@ -132,6 +134,7 @@ namespace ArisStudio
         private int lastLayoutScreenWidth;
         private int lastLayoutScreenHeight;
         private float lastLayoutCanvasWidth;
+        private float lastLayoutCanvasHeight;
         private Rect lastLayoutSafeArea;
 
         public Font ActiveFont => activeFont;
@@ -993,12 +996,16 @@ namespace ArisStudio
             var canvasWidth = GetParentCanvasWidth();
             var screenW = Screen.width;
             var screenH = Screen.height;
+            var canvasHeight = cachedParentCanvasRect != null && cachedParentCanvasRect.rect.height > 1f
+                ? cachedParentCanvasRect.rect.height
+                : screenH;
             var safeArea = Screen.safeArea;
 
             if (!force &&
                 screenW == lastLayoutScreenWidth &&
                 screenH == lastLayoutScreenHeight &&
                 Mathf.Abs(canvasWidth - lastLayoutCanvasWidth) < 0.5f &&
+                Mathf.Abs(canvasHeight - lastLayoutCanvasHeight) < 0.5f &&
                 safeArea == lastLayoutSafeArea)
             {
                 return;
@@ -1007,6 +1014,7 @@ namespace ArisStudio
             lastLayoutScreenWidth = screenW;
             lastLayoutScreenHeight = screenH;
             lastLayoutCanvasWidth = canvasWidth;
+            lastLayoutCanvasHeight = canvasHeight;
             lastLayoutSafeArea = safeArea;
             GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
             var availableWidth = Mathf.Max(320f, canvasWidth - safeLeftInset - safeRightInset);
@@ -1033,8 +1041,7 @@ namespace ArisStudio
                 textTopRect.sizeDelta = new Vector2(0f, OfficialTextTopHeight1080p);
             }
 
-            var canvasHeight = cachedParentCanvasRect != null ? cachedParentCanvasRect.rect.height : screenH;
-            float fit = Mathf.Min(availableWidth / 2960f, canvasHeight / 1440f);
+            float fit = Mathf.Min(availableWidth / LockedNextArrowContainerWidthNgui, canvasHeight / LockedNextArrowContainerHeightNgui);
             dialogueFit = fit;
             if (dialogueGradientBgImage != null)
                 LayoutDialogueGradient(dialogueGradientBgImage.rectTransform, fit);
@@ -1078,7 +1085,7 @@ namespace ArisStudio
                 }
             }
 
-            ApplyLockedNextArrowPlacement(rootRect);
+            ApplyLockedNextArrowPlacement(rootRect, fit);
             LayoutDialogueBody();
 
             if (currentPreparsed.RubySpans.Count > 0 && gameObject.activeInHierarchy)
@@ -1086,7 +1093,7 @@ namespace ArisStudio
                 UpdateRubyOverlays(typing ? currentPos : int.MaxValue);
             }
 
-            ValidateLockedNextArrowPlacement(rootRect);
+            ValidateLockedNextArrowPlacement(rootRect, availableWidth, canvasHeight);
             ValidateLockedBodyLineStep();
         }
 
@@ -1099,28 +1106,27 @@ namespace ArisStudio
             return scale;
         }
 
-        private void ApplyLockedNextArrowPlacement(RectTransform dialogueRect)
+        private void ApplyLockedNextArrowPlacement(RectTransform dialogueRect, float fit)
         {
-            if (brRectTransform == null || dialogueRect == null || dialogueRect.rect.width <= 1f) return;
+            if (brRectTransform == null || dialogueRect == null || dialogueRect.rect.width <= 1f || fit <= 0f) return;
 
-            var scale = dialogueRect.rect.width / LockedNextArrowContainerWidthNgui;
             var bottomCenter = new Vector2(0.5f, 0f);
             brRectTransform.anchorMin = bottomCenter;
             brRectTransform.anchorMax = bottomCenter;
             brRectTransform.pivot = new Vector2(0.5f, 0.5f);
             brRectTransform.localScale = Vector3.one;
-            brRectTransform.sizeDelta = LockedNextArrowSizeNgui * scale;
-            brBaseAnchoredPos = LockedNextArrowOffsetNgui * scale;
-            brBounceOffsetY = LockedNextArrowBounceNgui * scale;
+            brRectTransform.sizeDelta = LockedNextArrowSizeNgui * fit;
+            brBaseAnchoredPos = LockedNextArrowOffsetNgui * fit;
+            brBounceOffsetY = LockedNextArrowBounceNgui * fit;
             brRectTransform.anchoredPosition = brBaseAnchoredPos;
         }
 
-        private void ValidateLockedNextArrowPlacement(RectTransform dialogueRect)
+        private void ValidateLockedNextArrowPlacement(RectTransform dialogueRect, float availableWidth, float canvasHeight)
         {
-            if (brRectTransform == null || dialogueRect == null || dialogueRect.rect.width <= 1f) return;
+            if (brRectTransform == null || dialogueRect == null || dialogueRect.rect.width <= 1f || availableWidth <= 1f || canvasHeight <= 1f) return;
 
-            // LOCKED: independent 1920×1080 measurements from ui_geometry/NEXT_ARROW.md.
-            // Keep these independent of the placement constants so a change to those constants can fail this check.
+            // LOCKED: independent 1920×1080 measurements from ui_geometry/NEXT_ARROW.md and UIRoot 2960×1440 Fit.
+            // Keep these independent of the placement constants so a change to those constants or Fit rule can fail this check.
             var expectedOffset = new Vector2(813.4054f, 77.8378f);
             var expectedSize = new Vector2(29.1892f, 18.1622f);
             const float expectedBounce = -16.2162f;
@@ -1128,7 +1134,8 @@ namespace ArisStudio
             const float bounceTolerance = 0.1f;
 
             var container = dialogueRect.rect;
-            var referenceScale = 1920f / container.width;
+            var expectedFit = Mathf.Min(availableWidth / 2960f, canvasHeight / 1440f);
+            var referenceScale = (1920f / 2960f) / Mathf.Max(1e-6f, expectedFit);
             var arrow = brRectTransform.rect;
             var center = (Vector2)dialogueRect.InverseTransformPoint(brRectTransform.TransformPoint(arrow.center));
             var bottomCenter = new Vector2(container.center.x, container.yMin);
@@ -1147,7 +1154,7 @@ namespace ArisStudio
                 Debug.LogError(
                     $"NextArrow placement deviates from locked official value: expected offset {expectedOffset:F2}, " +
                     $"size {expectedSize:F2}, bounce {expectedBounce:F2}; actual offset {actualOffset:F2}, " +
-                    $"size {actualSize:F2}, bounce {actualBounce:F2} (1920×1080 reference px).", this);
+                    $"size {actualSize:F2}, bounce {actualBounce:F2} (1920×1080 reference px, Fit={expectedFit:F5}).", this);
             }
         }
 
