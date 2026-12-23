@@ -576,6 +576,73 @@ internal static class InteractionTests
         Test.Require(quotedAmbDelayed.Diagnostics.Count > 0,
             "delayed quoted amb \"load\" must emit diagnostic");
 
+        // S02: high-level dialogue/narrator `tc` modifier preserves highlight & modifiers, sets ContinueAfterTyping, clears inside beat:, and round-trips through ASB.
+        var tcScript = """
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            aris(tc): "单行高亮自动继续"
+            aris(01, tc): "带表情高亮自动继续"
+            _(tc): "旁白自动继续"
+            aris(state=tc): "显式表情名tc不自动继续"
+            beat:
+              aris(tc): "节拍内自动继续失效"
+            end beat
+            """;
+        var tcRes = Compile(tcScript);
+        Test.Require(tcRes.Diagnostics.Count == 0, "S02 tc diagnostics: " + string.Join("\n", tcRes.Diagnostics));
+        int FindExpanded(string contains) => tcRes.ExpandedLines.FindIndex(l => l.Contains(contains, StringComparison.Ordinal));
+        var idxPlain = FindExpanded("单行高亮自动继续");
+        var idxExpr = FindExpanded("带表情高亮自动继续");
+        var idxNar = FindExpanded("旁白自动继续");
+        var idxState = FindExpanded("显式表情名tc不自动继续");
+        var idxBeat = FindExpanded("节拍内自动继续失效");
+        Test.Require(idxPlain >= 0 && tcRes.ExpandedLines[idxPlain].StartsWith("th aris "), "aris(tc) must keep th highlight");
+        Test.Require((tcRes.ScenarioLines[idxPlain].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0, "aris(tc) must set ContinueAfterTyping");
+        Test.Require(idxExpr >= 1 && tcRes.ExpandedLines[idxExpr - 1] == "spr state aris 01" && tcRes.ExpandedLines[idxExpr].StartsWith("th aris "),
+            "aris(01, tc) must emit spr state + th");
+        Test.Require((tcRes.ScenarioLines[idxExpr].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
+            tcRes.ScenarioLines[idxExpr].Start == idxExpr - 1 && tcRes.ScenarioLines[idxExpr].End == idxExpr + 1,
+            "aris(01, tc) merged ScenarioLineInfo must retain ContinueAfterTyping");
+        Test.Require(idxNar >= 0 && tcRes.ExpandedLines[idxNar] == "tc `` `` `旁白自动继续`" &&
+            (tcRes.ScenarioLines[idxNar].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0,
+            "_(tc) must emit tc with ContinueAfterTyping");
+        Test.Require(idxState >= 1 && tcRes.ExpandedLines[idxState - 1] == "spr state aris tc" &&
+            (tcRes.ScenarioLines[idxState].Markers & ScenarioLineMarkers.ContinueAfterTyping) == 0,
+            "state=tc must remain expression name without ContinueAfterTyping");
+        Test.Require(idxBeat >= 0 && (tcRes.ScenarioLines[idxBeat].Markers & ScenarioLineMarkers.ContinueAfterTyping) == 0,
+            "beat: must clear ContinueAfterTyping");
+        var asbBytes = AsbBinaryCodec.Write(Encoding.UTF8.GetBytes(tcScript), g.Ids.ProfileId, g.Ids.SnapshotId, tcRes);
+        var decoded = AsbBinaryCodec.Read(asbBytes).Script;
+        Test.Require((decoded.ScenarioLines[idxExpr].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
+            (decoded.ScenarioLines[idxState].Markers & ScenarioLineMarkers.ContinueAfterTyping) == 0 &&
+            (decoded.ScenarioLines[idxBeat].Markers & ScenarioLineMarkers.ContinueAfterTyping) == 0,
+            "ASB round-trip must preserve ContinueAfterTyping marker on high-level tc");
+
+        var tcChorus = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            char momoi "桃井" "游戏开发部" spr=momoi_spr
+            all(tc, name="大家"): "全体齐声自动继续"
+            aris+momoi(tc): "双人齐声自动继续"
+            """);
+        Test.Require(tcChorus.Diagnostics.Count == 0, "S02 chorus tc diagnostics: " + string.Join("\n", tcChorus.Diagnostics));
+        var idxAll = tcChorus.ExpandedLines.FindIndex(l => l.Contains("全体齐声自动继续", StringComparison.Ordinal));
+        var idxPair = tcChorus.ExpandedLines.FindIndex(l => l.Contains("双人齐声自动继续", StringComparison.Ordinal));
+        Test.Require(idxAll >= 0 && tcChorus.ExpandedLines[idxAll].StartsWith("th all ") &&
+            (tcChorus.ScenarioLines[idxAll].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0,
+            "all(tc) must keep th all highlight and set ContinueAfterTyping");
+        Test.Require(idxPair >= 0 && tcChorus.ExpandedLines[idxPair].StartsWith("th aris+momoi ") &&
+            (tcChorus.ScenarioLines[idxPair].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0,
+            "aris+momoi(tc) must keep th highlight and set ContinueAfterTyping");
+
+        var tcDelayed = Compile("""
+            char aris "爱丽丝" "游戏开发部" spr=aris_spr
+            at 0.5 aris(tc): "延迟对白非法"
+            aris: "后续普通对白不得被污染"
+            """);
+        Test.Require(tcDelayed.Diagnostics.Count > 0, "at 0.5 aris(tc) must emit diagnostic");
+        var idxFollow = tcDelayed.ExpandedLines.FindIndex(l => l.Contains("后续普通对白不得被污染", StringComparison.Ordinal));
+        Test.Require(idxFollow >= 0 && (tcDelayed.ScenarioLines[idxFollow].Markers & ScenarioLineMarkers.ContinueAfterTyping) == 0,
+            "failed delayed tc must not leak ContinueAfterTyping to following dialogue");
+
         Console.WriteLine("Touch/question tests passed: finite geometry, arbitration, 2/3/1, Int64, revisit targets, nested branches, CST edits, ASB and translated fields.");
     }
 }

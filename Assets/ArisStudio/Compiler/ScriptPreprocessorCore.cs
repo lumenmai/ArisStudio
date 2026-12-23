@@ -73,6 +73,7 @@ namespace Aris.Compiler
             public string NameOverride = string.Empty;
             public bool HasClubOverride;
             public string ClubOverride = string.Empty;
+            public bool ContinueAfterTyping;
             public readonly List<string> Emotions = new List<string>();
             public readonly List<string> Actions = new List<string>();
         }
@@ -300,6 +301,7 @@ namespace Aris.Compiler
 
             public int SenseiCounter;
             public int ChoiceCounter;
+            public ScenarioLineMarkers PendingLineMarkers;
 
             public PreprocessContext(IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver)
             {
@@ -308,7 +310,7 @@ namespace Aris.Compiler
                 Resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
             }
 
-            public void EmitLine(string line, int sourceLine)
+            public void EmitLine(string line, int sourceLine, ScenarioLineMarkers extraMarkers = ScenarioLineMarkers.None)
             {
                 Result.ExpandedLines.Add(line ?? string.Empty);
                 Result.ExpandedToSourceLine.Add(sourceLine);
@@ -318,8 +320,11 @@ namespace Aris.Compiler
                 if (owner != ScenarioAdvanceOwner.Immediate || StartsWithKeyword(line, "wait") ||
                     StartsWithKeyword(line, "target") || StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay"))
                     Stage.ClearMotionSlots();
+                var markers = GetLineMarkers(line);
+                if (extraMarkers != ScenarioLineMarkers.None && owner == ScenarioAdvanceOwner.Text)
+                    markers |= extraMarkers;
                 Result.ScenarioLines.Add(new ScenarioLineInfo(index, index + 1, sourceLine, sourceLine, seconds,
-                    GetLineMarkers(line), owner,
+                    markers, owner,
                     ScenarioAdvanceRules.ReleasesVideo(line) ? index : -1));
             }
 
@@ -1005,10 +1010,13 @@ namespace Aris.Compiler
                 return;
             }
             var outLines = new List<string>(4);
+            ctx.PendingLineMarkers = ScenarioLineMarkers.None;
             ExpandSingleLine(ctx, line, sourceLine, outLines);
+            var extraMarkers = ctx.PendingLineMarkers;
+            ctx.PendingLineMarkers = ScenarioLineMarkers.None;
             for (var i = 0; i < outLines.Count; i++)
             {
-                ctx.EmitLine(outLines[i], sourceLine);
+                ctx.EmitLine(outLines[i], sourceLine, extraMarkers);
             }
         }
 
@@ -1599,13 +1607,17 @@ namespace Aris.Compiler
                 var chorusSafeClub = SanitizeBackticks(chorusClub);
                 var chorusSafeText = SanitizeBackticks(dialogueText);
                 var hlTarget = isAllChorus ? "all" : string.Join("+", speakerSprIds);
+                if (mods.ContinueAfterTyping)
+                {
+                    ctx.PendingLineMarkers |= ScenarioLineMarkers.ContinueAfterTyping;
+                }
                 if (!string.IsNullOrEmpty(hlTarget))
                 {
                     outLines.Add("th " + hlTarget + " `" + chorusSafeName + "` `" + chorusSafeClub + "` `" + chorusSafeText + "`");
                 }
                 else
                 {
-                    outLines.Add("t `" + chorusSafeName + "` `" + chorusSafeClub + "` `" + chorusSafeText + "`");
+                    outLines.Add((mods.ContinueAfterTyping ? "tc `" : "t `") + chorusSafeName + "` `" + chorusSafeClub + "` `" + chorusSafeText + "`");
                 }
                 return;
             }
@@ -1710,13 +1722,18 @@ namespace Aris.Compiler
             var safeClub = SanitizeBackticks(club);
             var safeText = SanitizeBackticks(dialogueText);
 
+            if (mods.ContinueAfterTyping)
+            {
+                ctx.PendingLineMarkers |= ScenarioLineMarkers.ContinueAfterTyping;
+            }
+
             if (hasLoadedSpr)
             {
                 outLines.Add("th " + canonicalCharId + " `" + safeName + "` `" + safeClub + "` `" + safeText + "`");
             }
             else
             {
-                outLines.Add("t `" + safeName + "` `" + safeClub + "` `" + safeText + "`");
+                outLines.Add((mods.ContinueAfterTyping ? "tc `" : "t `") + safeName + "` `" + safeClub + "` `" + safeText + "`");
             }
         }
 
@@ -1826,6 +1843,10 @@ namespace Aris.Compiler
             else if (KnownSlotNames.Contains(item))
             {
                 mods.Pos = item;
+            }
+            else if (item.Equals("tc", StringComparison.OrdinalIgnoreCase))
+            {
+                mods.ContinueAfterTyping = true;
             }
             else
             {
