@@ -50,11 +50,7 @@ namespace ArisStudio
             }
         }
         private bool staticTextLayoutsConfigured;
-        private GameObject autoTimerRoot;
-        private UnityEngine.UI.Image autoTimerBgImage;
-        private RectTransform autoTimerBgRect;
-        private UnityEngine.UI.Image autoTimerFillImage;
-        private Text autoTimerLabel;
+        private AutoTimerVisual autoTimerVisual;
         private Coroutine autoSelectCoroutine;
         private Coroutine appearAnimationCoroutine;
         private Coroutine selectAnimationCoroutine;
@@ -110,7 +106,30 @@ namespace ArisStudio
         private const float DynamicMaxSpan = 960f; // Existing multi-row limit in design units.
         private const int LabelSize = 68;
         private static readonly Vector2 LabelBox = new Vector2(1844f, 72f);
-        private const int AutoTimerLabelFontSize = 34;
+        // Official UIScenarioAutoTimer constants (2960 x 1440 NGUI units, parented under Slot_BG center):
+        // - Ordinary: root (-878, 84), TimerBg 54x54; Question: root (-602, 84), TimerBg 54x52
+        // - Label_Auto: (-32, 0), 45 Bold+Italic (JP x0.95), mSpacingX=-1, #4B2116, ResizeFreely
+        // - BG (Common_AutoBg, 82x71 sliced L36/R40): anchored to Label_Auto left -30 / right +91, height 72, Y +1
+        // - TimerBg (Common_AutoTimerBg): anchored to Label_Auto right +10..+64 (width 54), Y 0
+        // - Timer (Common_AutoTimer): 38x38 centered on TimerBg + (0, +2), Radial360 Top clockwise erase, #4B2116
+        internal static readonly Vector2 OfficialOrdinaryTimerRootPos = new Vector2(-878f, 84f);
+        internal static readonly Vector2 OfficialQuestionTimerRootPos = new Vector2(-602f, 84f);
+        private static readonly Vector2 OfficialRingOnlyTimerRootPos = new Vector2(-967f, 84f);
+        private static readonly Vector2 AutoTimerLabelPos = new Vector2(-32f, 0f);
+        private const int AutoTimerLabelFontSize = 45;
+        private const float AutoTimerLabelTracking = -1f;
+        private const float AutoTimerDefaultOrdinaryLabelWidth = 120f;
+        private const float AutoTimerDefaultQuestionLabelWidth = 114f;
+        private const float AutoTimerBgLeftPad = 30f;
+        private const float AutoTimerBgRightPad = 91f;
+        private const float AutoTimerBgHeight = 72f;
+        private const float AutoTimerBgOffsetY = 1f;
+        private const float AutoTimerRingGapLeft = 10f;
+        private const float AutoTimerRingWidth = 54f;
+        private const float AutoTimerOrdinaryRingHeight = 54f;
+        private const float AutoTimerQuestionRingHeight = 52f;
+        private const float AutoTimerFillSize = 38f;
+        private const float AutoTimerFillOffsetY = 2f;
         private const string OfficialLeftAccentName = "OfficialLeftAccent";
         private const string OfficialRightAccentName = "OfficialRightAccent";
         private const string AutoTimerObjectName = "UIScenarioAutoTimer";
@@ -119,9 +138,6 @@ namespace ArisStudio
         private static readonly Color OfficialAccentColor = new Color(0.873f, 0.968f, 1f, 0.851f);
         private static readonly Color OfficialOptionTextColor = new Color(0.1608f, 0.2549f, 0.3529f, 1f);
         private static readonly Color OfficialAutoLabelColor = new Color(75f / 255f, 33f / 255f, 22f / 255f, 1f);
-        private static readonly Vector2 AutoTimerSize = new Vector2(216f, 60f);
-        private static readonly Vector2 AutoTimerRingOnlySize = new Vector2(56f, 56f);
-        private static readonly Vector2 AutoTimerAnchoredPos = new Vector2(16f, -4f);
         private const float ButtonColorFadeDuration = 0.08f;
         private static readonly Color HoverHighlightColor = new Color(0.90f, 0.96f, 1.00f, 1f);
         private static readonly Color PressedHighlightColor = new Color(0.80f, 0.89f, 0.96f, 1f);
@@ -305,18 +321,18 @@ namespace ArisStudio
                     yield break;
                 }
 
-                if (autoTimerFillImage != null)
+                if (autoTimerVisual?.FillImage != null)
                 {
-                    autoTimerFillImage.fillAmount = Mathf.Clamp01(1f - elapsed / duration);
+                    autoTimerVisual.FillImage.fillAmount = Mathf.Clamp01(1f - elapsed / duration);
                 }
 
                 yield return null;
                 elapsed += VideoExportController.ScenarioRenderDelta;
             }
 
-            if (autoTimerFillImage != null)
+            if (autoTimerVisual?.FillImage != null)
             {
-                autoTimerFillImage.fillAmount = 0f;
+                autoTimerVisual.FillImage.fillAmount = 0f;
             }
 
             HideAutoTimer();
@@ -507,9 +523,9 @@ namespace ArisStudio
                 }
             }
 
-            if (autoTimerLabel != null)
+            if (autoTimerVisual != null)
             {
-                TextArea.ApplyFont(autoTimerLabel, f, FontStyle.BoldAndItalic);
+                RefreshAutoTimerVisual(autoTimerVisual, f, autoTimerVisual.ShowAutoLabel);
             }
 
             foreach (var kv in optionRubyHosts)
@@ -1003,60 +1019,64 @@ namespace ArisStudio
             return img;
         }
 
-        private void EnsureAutoTimerWidget()
+        internal sealed class AutoTimerVisual
         {
-            if (autoTimerRoot != null) return;
-            autoTimerRoot = BuildAutoTimer(transform, out autoTimerFillImage, out autoTimerLabel, out autoTimerBgImage, out autoTimerBgRect);
-            autoTimerRoot.SetActive(false);
+            public GameObject Root;
+            public RectTransform RootRect;
+            public UnityEngine.UI.Image BgImage;
+            public RectTransform BgRect;
+            public RectTransform TimerBgRect;
+            public UnityEngine.UI.Image FillImage;
+            public Text Label;
+            public bool IsQuestion;
+            public bool ShowAutoLabel = true;
         }
 
-        internal GameObject BuildAutoTimer(Transform parent, out UnityEngine.UI.Image fill, out Text label,
-            out UnityEngine.UI.Image background, out RectTransform timerBg)
+        private void EnsureAutoTimerWidget()
         {
-            var root = new GameObject(AutoTimerObjectName, typeof(RectTransform), typeof(UnityEngine.UI.Image));
+            if (autoTimerVisual != null) return;
+            autoTimerVisual = BuildAutoTimer(transform, isQuestion: false);
+            autoTimerVisual.Root.SetActive(false);
+        }
+
+        internal AutoTimerVisual BuildAutoTimer(Transform parent, bool isQuestion)
+        {
+            var root = new GameObject(AutoTimerObjectName, typeof(RectTransform));
             root.transform.SetParent(parent, false);
 
             var rootRect = root.GetComponent<RectTransform>();
-            rootRect.anchorMin = new Vector2(0f, 1f);
-            rootRect.anchorMax = new Vector2(0f, 1f);
-            rootRect.pivot = new Vector2(0f, 0.5f);
-            rootRect.sizeDelta = AutoTimerSize;
-            rootRect.anchoredPosition = AutoTimerAnchoredPos;
+            rootRect.anchorMin = new Vector2(0.5f, 0.5f);
+            rootRect.anchorMax = new Vector2(0.5f, 0.5f);
+            rootRect.pivot = new Vector2(0.5f, 0.5f);
+            rootRect.sizeDelta = Vector2.zero;
+            rootRect.anchoredPosition = isQuestion ? OfficialQuestionTimerRootPos : OfficialOrdinaryTimerRootPos;
             rootRect.localScale = Vector3.one;
 
-            background = root.GetComponent<UnityEngine.UI.Image>();
-            mainControl.UiImages.Bind(background, UiAsset.Common_AutoBg);
-            background.type = UnityEngine.UI.Image.Type.Sliced;
-            background.fillCenter = true;
-            background.color = Color.white;
-            background.raycastTarget = false;
+            // Depth 20: Common_AutoBg (sliced L=36, R=40, T=0, B=0)
+            var bgGo = new GameObject("BG", typeof(RectTransform), typeof(UnityEngine.UI.Image));
+            bgGo.transform.SetParent(root.transform, false);
+            var bgRect = bgGo.GetComponent<RectTransform>();
+            bgRect.anchorMin = new Vector2(0.5f, 0.5f);
+            bgRect.anchorMax = new Vector2(0.5f, 0.5f);
+            bgRect.pivot = new Vector2(0.5f, 0.5f);
+            bgRect.localScale = Vector3.one;
 
-            var labelGo = new GameObject("AutoLabel", typeof(RectTransform), typeof(Text));
-            labelGo.transform.SetParent(root.transform, false);
-            var labelRect = labelGo.GetComponent<RectTransform>();
-            labelRect.anchorMin = Vector2.zero;
-            labelRect.anchorMax = Vector2.one;
-            labelRect.offsetMin = new Vector2(24f, 0f);
-            labelRect.offsetMax = new Vector2(-60f, 0f);
+            var bgImage = bgGo.GetComponent<UnityEngine.UI.Image>();
+            mainControl.UiImages.Bind(bgImage, UiAsset.Common_AutoBg);
+            bgImage.type = UnityEngine.UI.Image.Type.Sliced;
+            bgImage.fillCenter = true;
+            bgImage.color = Color.white;
+            bgImage.raycastTarget = false;
 
-            label = labelGo.GetComponent<Text>();
-            label.text = "AUTO";
-            TextArea.ApplyFont(label, ResolveAutoTimerFont(), FontStyle.BoldAndItalic);
-            label.fontSize = AutoTimerLabelFontSize;
-            label.alignment = TextAnchor.MiddleLeft;
-            label.color = OfficialAutoLabelColor;
-            label.horizontalOverflow = HorizontalWrapMode.Overflow;
-            label.verticalOverflow = VerticalWrapMode.Overflow;
-            label.raycastTarget = false;
-
+            // Depth 21: TimerBg (Common_AutoTimerBg 54x54 ordinary / 54x52 question)
             var timerBgGo = new GameObject("TimerBg", typeof(RectTransform), typeof(UnityEngine.UI.Image));
             timerBgGo.transform.SetParent(root.transform, false);
-            timerBg = timerBgGo.GetComponent<RectTransform>();
-            timerBg.anchorMin = new Vector2(1f, 0.5f);
-            timerBg.anchorMax = new Vector2(1f, 0.5f);
-            timerBg.pivot = new Vector2(0.5f, 0.5f);
-            timerBg.sizeDelta = new Vector2(44f, 44f);
-            timerBg.anchoredPosition = new Vector2(-32f, 0f);
+            var timerBgRect = timerBgGo.GetComponent<RectTransform>();
+            timerBgRect.anchorMin = new Vector2(0.5f, 0.5f);
+            timerBgRect.anchorMax = new Vector2(0.5f, 0.5f);
+            timerBgRect.pivot = new Vector2(0.5f, 0.5f);
+            timerBgRect.sizeDelta = new Vector2(AutoTimerRingWidth, isQuestion ? AutoTimerQuestionRingHeight : AutoTimerOrdinaryRingHeight);
+            timerBgRect.localScale = Vector3.one;
 
             var timerBgImg = timerBgGo.GetComponent<UnityEngine.UI.Image>();
             mainControl.UiImages.Bind(timerBgImg, UiAsset.Common_AutoTimerBg);
@@ -1064,16 +1084,18 @@ namespace ArisStudio
             timerBgImg.color = Color.white;
             timerBgImg.raycastTarget = false;
 
-            var timerFillGo = new GameObject("TimerFill", typeof(RectTransform), typeof(UnityEngine.UI.Image));
+            // Depth 22: Timer (Common_AutoTimer 38x38 @ (0, +2), clockwise erase from 12 o'clock)
+            var timerFillGo = new GameObject("Timer", typeof(RectTransform), typeof(UnityEngine.UI.Image));
             timerFillGo.transform.SetParent(timerBgGo.transform, false);
             var timerFillRect = timerFillGo.GetComponent<RectTransform>();
             timerFillRect.anchorMin = new Vector2(0.5f, 0.5f);
             timerFillRect.anchorMax = new Vector2(0.5f, 0.5f);
             timerFillRect.pivot = new Vector2(0.5f, 0.5f);
-            timerFillRect.sizeDelta = new Vector2(32f, 32f);
-            timerFillRect.anchoredPosition = Vector2.zero;
+            timerFillRect.sizeDelta = new Vector2(AutoTimerFillSize, AutoTimerFillSize);
+            timerFillRect.anchoredPosition = new Vector2(0f, AutoTimerFillOffsetY);
+            timerFillRect.localScale = Vector3.one;
 
-            fill = timerFillGo.GetComponent<UnityEngine.UI.Image>();
+            var fill = timerFillGo.GetComponent<UnityEngine.UI.Image>();
             mainControl.UiImages.Bind(fill, UiAsset.Common_AutoTimer);
             fill.type = UnityEngine.UI.Image.Type.Filled;
             fill.fillMethod = UnityEngine.UI.Image.FillMethod.Radial360;
@@ -1083,7 +1105,139 @@ namespace ArisStudio
             fill.color = OfficialAutoLabelColor;
             fill.raycastTarget = false;
 
-            return root;
+            // Depth 22: Label_Auto ("AUTO", 45 Bold+Italic, mSpacingX=-1, #4B2116)
+            var labelGo = new GameObject("Label_Auto", typeof(RectTransform), typeof(Text));
+            labelGo.transform.SetParent(root.transform, false);
+            var labelRect = labelGo.GetComponent<RectTransform>();
+            labelRect.anchorMin = new Vector2(0.5f, 0.5f);
+            labelRect.anchorMax = new Vector2(0.5f, 0.5f);
+            labelRect.pivot = new Vector2(0.5f, 0.5f);
+            labelRect.sizeDelta = new Vector2(isQuestion ? AutoTimerDefaultQuestionLabelWidth : AutoTimerDefaultOrdinaryLabelWidth, 60f);
+            labelRect.anchoredPosition = AutoTimerLabelPos;
+            labelRect.localScale = Vector3.one;
+
+            var label = labelGo.GetComponent<Text>();
+            label.text = "AUTO";
+            label.fontSize = AutoTimerLabelFontSize;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.color = OfficialAutoLabelColor;
+            label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.supportRichText = false;
+            label.raycastTarget = false;
+            TextTrackingEffect.Apply(label, AutoTimerLabelTracking);
+
+            var visual = new AutoTimerVisual
+            {
+                Root = root,
+                RootRect = rootRect,
+                BgImage = bgImage,
+                BgRect = bgRect,
+                TimerBgRect = timerBgRect,
+                FillImage = fill,
+                Label = label,
+                IsQuestion = isQuestion,
+                ShowAutoLabel = true,
+            };
+            RefreshAutoTimerVisual(visual, ResolveAutoTimerFont(), showAutoLabel: true);
+            return visual;
+        }
+
+        internal void RefreshAutoTimerVisual(AutoTimerVisual visual, Font baseFont, bool showAutoLabel)
+        {
+            if (visual == null || visual.Root == null) return;
+            visual.ShowAutoLabel = showAutoLabel;
+
+            var resolvedBase = baseFont != null ? baseFont : ResolveAutoTimerFont();
+            bool isJapanese = mainControl != null && mainControl.textArea != null && mainControl.textArea.IsJapaneseReferenceFontActive;
+            float languageScale = isJapanese ? 0.95f : 1f;
+
+            var jpBold = mainControl?.textArea?.ActiveJapaneseBoldFace;
+            if (visual.Label != null)
+            {
+                if (jpBold != null)
+                {
+                    TextArea.ApplyFont(visual.Label, jpBold, FontStyle.Italic);
+                }
+                else
+                {
+                    TextArea.ApplyFont(visual.Label, resolvedBase, FontStyle.BoldAndItalic);
+                }
+                visual.Label.fontSize = AutoTimerLabelFontSize;
+                visual.Label.rectTransform.anchoredPosition = AutoTimerLabelPos;
+                visual.Label.rectTransform.localScale = new Vector3(languageScale, languageScale, 1f);
+                TextTrackingEffect.Apply(visual.Label, AutoTimerLabelTracking);
+            }
+
+            Font measureFont = visual.Label != null ? visual.Label.font : (jpBold != null ? jpBold : resolvedBase);
+            FontStyle measureStyle = visual.Label != null ? visual.Label.fontStyle : (jpBold != null ? FontStyle.Italic : FontStyle.BoldAndItalic);
+            float measuredWidth = MeasureAutoLabelWidthNgui(measureFont, measureStyle, languageScale, visual.IsQuestion);
+            float halfLabelW = measuredWidth * 0.5f;
+            float ringHeight = visual.IsQuestion ? AutoTimerQuestionRingHeight : AutoTimerOrdinaryRingHeight;
+
+            if (showAutoLabel)
+            {
+                visual.RootRect.anchoredPosition = visual.IsQuestion ? OfficialQuestionTimerRootPos : OfficialOrdinaryTimerRootPos;
+                visual.RootRect.localScale = Vector3.one;
+
+                float bgLeft = AutoTimerLabelPos.x - halfLabelW - AutoTimerBgLeftPad;
+                float bgRight = AutoTimerLabelPos.x + halfLabelW + AutoTimerBgRightPad;
+                if (visual.BgImage != null) visual.BgImage.enabled = true;
+                if (visual.BgRect != null)
+                {
+                    visual.BgRect.sizeDelta = new Vector2(bgRight - bgLeft, AutoTimerBgHeight);
+                    visual.BgRect.anchoredPosition = new Vector2((bgLeft + bgRight) * 0.5f, AutoTimerBgOffsetY);
+                }
+
+                if (visual.Label != null) visual.Label.gameObject.SetActive(true);
+                if (visual.TimerBgRect != null)
+                {
+                    float ringLeft = AutoTimerLabelPos.x + halfLabelW + AutoTimerRingGapLeft;
+                    visual.TimerBgRect.sizeDelta = new Vector2(AutoTimerRingWidth, ringHeight);
+                    visual.TimerBgRect.anchoredPosition = new Vector2(ringLeft + AutoTimerRingWidth * 0.5f, 0f);
+                }
+            }
+            else
+            {
+                // Non-AUTO forced countdown (buttonS with Auto off): show only the official radial countdown ring.
+                visual.RootRect.anchoredPosition = OfficialRingOnlyTimerRootPos;
+                visual.RootRect.localScale = Vector3.one;
+                if (visual.BgImage != null) visual.BgImage.enabled = false;
+                if (visual.Label != null) visual.Label.gameObject.SetActive(false);
+                if (visual.TimerBgRect != null)
+                {
+                    visual.TimerBgRect.sizeDelta = new Vector2(AutoTimerRingWidth, ringHeight);
+                    visual.TimerBgRect.anchoredPosition = Vector2.zero;
+                }
+            }
+        }
+
+        private static float MeasureAutoLabelWidthNgui(Font font, FontStyle style, float languageScale, bool isQuestion)
+        {
+            float fallback = isQuestion ? AutoTimerDefaultQuestionLabelWidth : AutoTimerDefaultOrdinaryLabelWidth;
+            if (font == null) return fallback;
+            var settings = new TextGenerationSettings
+            {
+                font = font,
+                fontSize = AutoTimerLabelFontSize,
+                fontStyle = style,
+                scaleFactor = 1f,
+                lineSpacing = 1f,
+                richText = false,
+                resizeTextForBestFit = false,
+                textAnchor = TextAnchor.MiddleCenter,
+                horizontalOverflow = HorizontalWrapMode.Overflow,
+                verticalOverflow = VerticalWrapMode.Overflow,
+                generationExtents = Vector2.zero,
+                pivot = new Vector2(0.5f, 0.5f),
+                updateBounds = false,
+            };
+            var generator = new TextGenerator();
+            float rawWidth = generator.GetPreferredWidth("AUTO", settings);
+            if (rawWidth <= 1f) return fallback;
+            // "AUTO" has 3 inter-character tracking gaps of mSpacingX = -1.
+            float trackedWidth = Mathf.Max(1f, rawWidth + 3f * AutoTimerLabelTracking);
+            return trackedWidth * languageScale;
         }
 
         private Font ResolveAutoTimerFont()
@@ -1097,65 +1251,25 @@ namespace ArisStudio
         {
             if (targetButton == null) return;
             EnsureAutoTimerWidget();
-            if (autoTimerRoot == null) return;
+            if (autoTimerVisual?.Root == null) return;
 
-            autoTimerRoot.transform.SetParent(targetButton.transform, false);
-            autoTimerRoot.transform.SetAsLastSibling();
+            autoTimerVisual.Root.transform.SetParent(targetButton.transform, false);
+            autoTimerVisual.Root.transform.SetAsLastSibling();
 
-            var rootRect = autoTimerRoot.GetComponent<RectTransform>();
-            rootRect.anchorMin = new Vector2(0f, 1f);
-            rootRect.anchorMax = new Vector2(0f, 1f);
-            rootRect.pivot = new Vector2(0f, 0.5f);
-            // This widget is shared with question and authored in 1080-height units.
-            const float timerToDesign = Spr.OfficialScenarioSpace.ReferenceDesignHeight / 1080f;
-            rootRect.anchoredPosition = AutoTimerAnchoredPos * timerToDesign;
-            rootRect.localScale = Vector3.one * timerToDesign;
+            RefreshAutoTimerVisual(autoTimerVisual, currentFont, showAutoLabel);
 
-            if (autoTimerLabel != null && currentFont != null)
+            if (autoTimerVisual.FillImage != null)
             {
-                TextArea.ApplyFont(autoTimerLabel, currentFont, FontStyle.BoldAndItalic);
+                autoTimerVisual.FillImage.fillAmount = 1f;
             }
 
-            ApplyAutoTimerModeVisuals(showAutoLabel);
-
-            if (autoTimerFillImage != null)
-            {
-                autoTimerFillImage.fillAmount = 1f;
-            }
-
-            autoTimerRoot.SetActive(true);
+            autoTimerVisual.Root.SetActive(true);
         }
 
         private void ApplyAutoTimerModeVisuals(bool showAutoLabel)
         {
-            if (autoTimerRoot == null) return;
-
-            var rootRect = autoTimerRoot.GetComponent<RectTransform>();
-            if (showAutoLabel)
-            {
-                if (rootRect != null) rootRect.sizeDelta = AutoTimerSize;
-                if (autoTimerBgImage != null) autoTimerBgImage.enabled = true;
-                if (autoTimerLabel != null) autoTimerLabel.gameObject.SetActive(true);
-                if (autoTimerBgRect != null)
-                {
-                    autoTimerBgRect.anchorMin = new Vector2(1f, 0.5f);
-                    autoTimerBgRect.anchorMax = new Vector2(1f, 0.5f);
-                    autoTimerBgRect.anchoredPosition = new Vector2(-32f, 0f);
-                }
-            }
-            else
-            {
-                // Non-AUTO forced countdown (buttonS with Auto off): show only the radial countdown ring.
-                if (rootRect != null) rootRect.sizeDelta = AutoTimerRingOnlySize;
-                if (autoTimerBgImage != null) autoTimerBgImage.enabled = false;
-                if (autoTimerLabel != null) autoTimerLabel.gameObject.SetActive(false);
-                if (autoTimerBgRect != null)
-                {
-                    autoTimerBgRect.anchorMin = new Vector2(0.5f, 0.5f);
-                    autoTimerBgRect.anchorMax = new Vector2(0.5f, 0.5f);
-                    autoTimerBgRect.anchoredPosition = Vector2.zero;
-                }
-            }
+            if (autoTimerVisual == null) return;
+            RefreshAutoTimerVisual(autoTimerVisual, currentFont, showAutoLabel);
         }
 
         internal void ShowExportAutoCountdown(int optionIndex, float remainingRatio, bool showAutoLabel = true)
@@ -1173,14 +1287,19 @@ namespace ArisStudio
                 return;
             }
 
-            if (autoTimerRoot == null || !autoTimerRoot.activeSelf || autoTimerRoot.transform.parent != targetButton.transform)
+            if (autoTimerVisual?.Root == null || !autoTimerVisual.Root.activeSelf ||
+                autoTimerVisual.Root.transform.parent != targetButton.transform)
             {
                 ShowAutoTimerOnButton(targetButton, showAutoLabel);
             }
-
-            if (autoTimerFillImage != null)
+            else if (autoTimerVisual.ShowAutoLabel != showAutoLabel)
             {
-                autoTimerFillImage.fillAmount = Mathf.Clamp01(remainingRatio);
+                ApplyAutoTimerModeVisuals(showAutoLabel);
+            }
+
+            if (autoTimerVisual?.FillImage != null)
+            {
+                autoTimerVisual.FillImage.fillAmount = Mathf.Clamp01(remainingRatio);
             }
         }
 
@@ -1191,12 +1310,12 @@ namespace ArisStudio
 
         private void HideAutoTimer()
         {
-            if (autoTimerRoot == null) return;
+            if (autoTimerVisual?.Root == null) return;
 
-            autoTimerRoot.SetActive(false);
-            if (autoTimerRoot.transform.parent != transform)
+            autoTimerVisual.Root.SetActive(false);
+            if (autoTimerVisual.Root.transform.parent != transform)
             {
-                autoTimerRoot.transform.SetParent(transform, false);
+                autoTimerVisual.Root.transform.SetParent(transform, false);
             }
         }
 

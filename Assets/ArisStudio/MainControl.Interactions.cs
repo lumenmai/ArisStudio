@@ -580,7 +580,9 @@ namespace ArisStudio
             UpdateInclinedRowPositions();
             scroll.onValueChanged.AddListener(_ => UpdateInclinedRowPositions());
 
-            timer = selectButton.BuildAutoTimer(first.Row, out var fill, out var autoLabel, out _, out _);
+            var timerVisual = selectButton.BuildAutoTimer(first.Row, isQuestion: true);
+            timer = timerVisual.Root;
+            var fill = timerVisual.FillImage;
             void ApplyQuestionFont(Font font)
             {
                 TextArea.ApplyFont(titleLabel, font, FontStyle.Normal);
@@ -592,18 +594,13 @@ namespace ArisStudio
                     answer.SetUsed(used.Contains(answer.Group));
                     TextArea.ApplyFont(answer.KeycapLabel, font, FontStyle.Normal);
                 }
-                var boldFace = textArea.ActiveJapaneseBoldFace;
-                TextArea.ApplyFont(autoLabel, boldFace != null ? boldFace : font,
-                    boldFace != null ? FontStyle.Italic : FontStyle.BoldAndItalic);
-                Debug.Log($"[QuestionFont] id={id} title={titleLabel.font?.name} answer={first.Label.font?.name} keycap={first.KeycapLabel.font?.name} auto={autoLabel.font?.name}");
+                selectButton.RefreshAutoTimerVisual(timerVisual, font, showAutoLabel: true);
+                Debug.Log($"[QuestionFont] id={id} title={titleLabel.font?.name} answer={first.Label.font?.name} keycap={first.KeycapLabel.font?.name} auto={timerVisual.Label.font?.name}");
             }
             ApplyQuestionFont(textArea.ActiveFont);
             textArea.OnFontChanged += ApplyQuestionFont;
             RegisterScenarioLineCleanup(line.Token, () => textArea.OnFontChanged -= ApplyQuestionFont);
 
-            var timerRect = (RectTransform)timer.transform;
-            timerRect.localScale = Vector3.one * 1.12f;
-            timerRect.anchoredPosition = new Vector2(12, -2);
             double wait = available * 2.0;
             bool AutoActive() => (isAuto && autoSelectEnabled) || VideoExportController.HasFrameClock;
             double? timerStart = AutoActive() ? openedAt : (double?)null;
