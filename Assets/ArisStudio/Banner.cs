@@ -479,9 +479,9 @@ namespace ArisStudio
             rt.anchoredPosition += Vector2.up * rise;
             // Legacy Text sizes are integers. With inline sizes, change only
             // the inherited em so the transform leaves the author's runs intact.
-            var explicitSize = rounded && source.text.IndexOf("<size=", StringComparison.OrdinalIgnoreCase) >= 0;
+            var explicitSize = (jp || rounded) && source.text.IndexOf("<size=", StringComparison.OrdinalIgnoreCase) >= 0;
             label.fontSize = explicitSize ? Mathf.RoundToInt(size * .95f) : size;
-            rt.localScale = Vector3.one * (jp || (rounded && !explicitSize) ? .95f : 1f);
+            rt.localScale = Vector3.one * ((jp || rounded) && !explicitSize ? .95f : 1f);
             // JP Windows: default ink on both cards measures B=99/152. Only
             // compensate the base tint, before UGUI resolves explicit <color> tags.
             var ink = number ? OfficialSubtitleColor : OfficialMainTitleColor;
@@ -797,7 +797,7 @@ namespace ArisStudio
                 return null;
             }
 
-            var gen = targetText.cachedTextGenerator;
+            var gen = targetText.cachedTextGeneratorForLayout;
             var settings = targetText.GetGenerationSettings(extents);
             gen.Populate(currentText, settings);
 
@@ -821,8 +821,11 @@ namespace ArisStudio
             runtimeObjects.Add(containerGo);
 
             var ppu = targetText.pixelsPerUnit > 0f ? targetText.pixelsPerUnit : 1f;
-            var effectiveBodySize = gen.fontSizeUsedForBestFit > 0 ? gen.fontSizeUsedForBestFit : targetText.fontSize;
-            var rubyFontSize = Mathf.Max(16, Mathf.RoundToInt(effectiveBodySize * 0.38f));
+            var effectiveBodySize = targetText.fontSize;
+            var tracking = targetText.GetComponent<TitleTracking>();
+            var japanese = targetText.font == RuntimeFontResolver.JapaneseBold;
+            var language = japanese || targetText.font == RuntimeFontResolver.DefaultBold ? .95f : 1f;
+            var rubyUnit = language / targetRt.localScale.x;
             var lines = gen.lines;
             var lineCount = gen.lineCount;
 
@@ -846,10 +849,15 @@ namespace ArisStudio
                 var endInfo = chars[endRaw];
                 var leftX = startInfo.cursorPos.x / ppu;
                 var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
-                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * 0.5f
+                var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > effectiveBodySize * ppu * 0.5f
                     ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
                     : (leftX + rightX) * 0.5f;
 
+                if (tracking != null)
+                {
+                    var midpoint = (span.StartVisibleIndex + span.EndVisibleIndex - 1) * .5f;
+                    centerX += (midpoint - (gen.vertexCount / 4 - 1) * tracking.Alignment) * tracking.Spacing;
+                }
                 var topY = startInfo.cursorPos.y / ppu;
                 if (lines != null && lineCount > 0)
                 {
@@ -870,14 +878,12 @@ namespace ArisStudio
                 itemRt.anchorMin = new Vector2(0.5f, 0.5f);
                 itemRt.anchorMax = new Vector2(0.5f, 0.5f);
                 itemRt.pivot = new Vector2(0.5f, 0f);
-                itemRt.sizeDelta = new Vector2(280f, rubyFontSize + 12f);
                 itemRt.localScale = Vector3.one;
 
                 var rubyText = itemGo.GetComponent<Text>();
                 rubyText.text = span.RubyText;
                 rubyText.material = linearOverlay;
                 TextArea.ApplyFont(rubyText, targetText.font, TextArea.GetSemanticFontStyle(targetText));
-                rubyText.fontSize = rubyFontSize;
                 rubyText.alignment = TextAnchor.LowerCenter;
                 rubyText.horizontalOverflow = HorizontalWrapMode.Overflow;
                 rubyText.verticalOverflow = VerticalWrapMode.Overflow;
@@ -885,7 +891,18 @@ namespace ArisStudio
                 rubyText.supportRichText = false;
                 rubyText.raycastTarget = false;
 
-                var rubyY = TextArea.ResolveRubyY(rubyText, targetText, gen, startInfo, endInfo, effectiveBodySize, topY + 2f);
+                // Label_Title uses the fitted 115-unit label, independent of
+                // author-specified inline sizes. Label_Number is a plain UILabel.
+                if (tracking != null)
+                {
+                    var width = rightX - leftX + tracking.Spacing * (span.EndVisibleIndex - span.StartVisibleIndex - 1);
+                    TextArea.FitPhoneticLabel(rubyText, 115, 115, rubyUnit, width, japanese ? .95f : 1f);
+                }
+                else rubyText.fontSize = Mathf.Max(16, Mathf.RoundToInt(effectiveBodySize * .38f));
+                // UGUI preferredHeight includes the face's leading. Anchor to
+                // the actual glyphs of this row, including enlarged inline runs.
+                var rubyY = TextArea.ResolveRubyY(rubyText, targetText, gen, startInfo, endInfo, effectiveBodySize,
+                    tracking != null ? topY : topY + 2f);
                 itemRt.localPosition = new Vector3(centerX, rubyY, 0f);
 
                 createdItems.Add(rubyText);

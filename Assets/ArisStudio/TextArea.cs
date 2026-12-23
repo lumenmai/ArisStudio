@@ -105,6 +105,7 @@ namespace ArisStudio
         private float dialogueFit = 1920f / 2960f;
         private float boxLineStep = OfficialBodyLineStep1080p;
         private float currentBoxBodyEm;
+        private PreparsedRichText boxSource;
         private bool isBoxBodyShrunk;
         private float userTypingInterval = DefaultTypingInterval;
         private float userAutoSeconds = DefaultAutoSeconds;
@@ -291,10 +292,38 @@ namespace ArisStudio
             label.fontStyle = semanticStyle;
         }
 
+        // MXPhoneticText uses the fitted label size, not an inline <size>.
+        // ShrinkContent tries successively smaller even/odd sizes in the
+        // original half-height box. The reading never sets the base width.
+        internal static void FitPhoneticLabel(Text label, int fitted, int original, float unit, float width, float language, float available = float.PositiveInfinity)
+        {
+            var rect = label.rectTransform;
+            var designWidth = Mathf.Max(1f, width / unit);
+            int height = 1 + original / 2;
+            rect.sizeDelta = new Vector2(designWidth, height);
+            rect.localScale = Vector3.one * unit;
+            label.horizontalOverflow = HorizontalWrapMode.Wrap;
+            label.lineSpacing = 1f;
+            var probe = label.cachedTextGeneratorForLayout;
+            float limit = Mathf.Min(height / language, available);
+            for (int size = Mathf.Max(1, fitted / 2); ; size -= 2)
+            {
+                label.fontSize = size;
+                var settings = label.GetGenerationSettings(rect.sizeDelta);
+                if (!probe.Populate(label.text, settings)) break;
+                if (size > 2 && probe.lineCount * size > limit) continue;
+                // UGUI includes face leading between lines even at spacing 1.
+                if (probe.lineCount > 1 && probe.lines[0].height > 0)
+                    label.lineSpacing = size * label.pixelsPerUnit / probe.lines[0].height;
+                break;
+            }
+        }
+
         internal static float ResolveRubyY(Text rubyText, Text bodyText, TextGenerator bodyGenerator,
             UICharInfo start, UICharInfo end, int bodySize, float existingY)
         {
-            if (!RuntimeFontResolver.IsChineseBody(bodyText.font) && !RuntimeFontResolver.IsChineseBold(bodyText.font))
+            if (!RuntimeFontResolver.IsChineseBody(bodyText.font) && !RuntimeFontResolver.IsChineseBold(bodyText.font) &&
+                bodyText.GetComponent<TitleTracking>() == null)
             {
                 return existingY;
             }
@@ -327,7 +356,7 @@ namespace ArisStudio
                 }
             }
 
-            var rubyGenerator = rubyText.cachedTextGenerator;
+            var rubyGenerator = rubyText.cachedTextGeneratorForLayout;
             var rubySettings = rubyText.GetGenerationSettings(rubyText.rectTransform.rect.size);
             if (!rubyGenerator.Populate(rubyText.text, rubySettings)) return existingY;
             var bottom = float.PositiveInfinity;
@@ -343,7 +372,7 @@ namespace ArisStudio
 
             var inkTop = float.IsNegativeInfinity(top) ? rowY : top;
             var gap = Mathf.Max(4f, bodySize * 0.075f);
-            return inkTop / bodyPpu + gap - bottom / rubyPpu;
+            return inkTop / bodyPpu + gap - bottom / rubyPpu * rubyText.rectTransform.localScale.y;
         }
 
         // UGUI backs up to the last ASCII space even when the following CJK run
@@ -665,13 +694,41 @@ namespace ArisStudio
             rect.anchoredPosition = new Vector2(8f * scale, -72f * scale);
         }
 
+        private static PreparsedRichText WrapPhoneticBlocks(PreparsedRichText source,
+            TextGenerator probe, TextGenerationSettings settings)
+        {
+            if (!probe.Populate(source.ProcessedText, settings) || probe.lineCount < 2) return source;
+            var result = source;
+            HashSet<int> breaks = null;
+            foreach (var span in source.RubySpans)
+            {
+                int first = result.GetRawIndex(span.StartVisibleIndex);
+                int last = result.GetRawIndex(span.EndVisibleIndex - 1);
+                if (first <= 0 || last <= first || result.ProcessedText.IndexOf('\n', first, last - first) >= 0) continue;
+                var lines = probe.lines;
+                for (int row = 1; row < lines.Count; row++)
+                {
+                    int next = lines[row].startCharIdx;
+                    if (next <= first || next > last || first <= lines[row - 1].startCharIdx) continue;
+                    breaks ??= new HashSet<int>();
+                    breaks.Add(first);
+                    result = PreparsedRichText.FromProcessed(result.ProcessedText.Insert(first, "\n"),
+                        source.PauseMap, source.RubySpans, breaks);
+                    probe.Populate(result.ProcessedText, settings);
+                    break;
+                }
+            }
+            return result;
+        }
+
         // MXPhoneticText.ParseText tries the whole line in two-unit decrements.
         // Explicit sizes use the legacy canvas unit and remain the next line's starting size.
         private void LayoutDialogueBody(PreparsedRichText parsed = null)
         {
             if (tContent == null || tContent.font == null || dialogueFit <= 0f) return;
 
-            parsed ??= currentPreparsed;
+            bool relayout = parsed == null;
+            parsed ??= boxSource ?? currentPreparsed;
             if (isFramelessMode)
             {
                 LayoutFramelessBody(parsed);
@@ -703,12 +760,21 @@ namespace ArisStudio
                 float step = reduction == 0 ? unshrunkStep : Mathf.Min(unshrunkStep, em + BodySpacingNgui * unit * language);
                 var settings = tContent.GetGenerationSettings(new Vector2(width, height) / emScale);
                 settings.lineSpacing = 1f;
-                int rows = !string.IsNullOrEmpty(parsed.ProcessedText) && probe.Populate(parsed.ProcessedText, settings)
-                    ? Mathf.Max(1, probe.lineCount) : 1;
+                var wrapped = WrapPhoneticBlocks(parsed, probe, settings);
+                int rows = Mathf.Max(1, probe.lineCount);
                 if (rows <= Mathf.FloorToInt(height / step + .01f) || em <= minEm + 0.001f)
                 {
                     isBoxBodyShrunk = reduction > 0;
                     currentBoxBodyEm = em;
+                    if (wrapped != currentPreparsed)
+                    {
+                        currentPreparsed = wrapped;
+                        if (relayout)
+                        {
+                            tmpContent = wrapped.ProcessedText;
+                            tContent.text = typing ? wrapped.RevealWithHiddenTail(currentPos, revealBuilder) : tmpContent;
+                        }
+                    }
                     boxLineStep = step;
                     break;
                 }
@@ -721,7 +787,7 @@ namespace ArisStudio
             rect.localScale = new Vector3(emScale, emScale * scaleY, 1f);
             rect.sizeDelta = new Vector2(width / emScale - ((RectTransform)rect.parent).rect.width,
                 height / rect.localScale.y);
-            PositionBoxBody(parsed);
+            PositionBoxBody();
 
             if (MaxBodyLineStepError(calibratedSteps, targetStep) > BodyLineStepTolerance)
             {
@@ -736,7 +802,7 @@ namespace ArisStudio
         private float DefaultBodyEm => BodySizeNgui * BodyLocalScale * dialogueFit *
             (IsJapaneseReferenceFontActive ? .95f : 1f);
 
-        private void PositionBoxBody(PreparsedRichText text)
+        private void PositionBoxBody()
         {
             // UGUI UpperLeft ink offsets measured at 1080p against 11010/589–590
             // and the rounded CN samples. Keep these separate from the prefab pivot.
@@ -744,15 +810,14 @@ namespace ArisStudio
             bool rounded = UsesRoundedDialogueFace;
             float rise = IsJapaneseReferenceFontActive ? .05f : rounded ? .38f : 0f;
             float bodyEm = currentBoxBodyEm > 0f ? currentBoxBodyEm : DefaultBodyEm;
-            // The ruby overlay does not expand the first line like Chromium does.
-            // Measure the entire line before typing to avoid a jump when ruby appears.
-            if (text.RubySpans.Count > 0 && bodyLineStepGenerator.Populate(text.ProcessedText,
-                    tContent.GetGenerationSettings(rect.rect.size)))
+            // Reserve clearance below the divider only for a first-row
+            // reading. Use the complete sentence so typing never moves the line.
+            if (currentPreparsed.RubySpans.Count > 0 && bodyLineStepGenerator.Populate(currentPreparsed.ProcessedText,
+                tContent.GetGenerationSettings(rect.rect.size)))
             {
                 var rows = bodyLineStepGenerator.lines;
-                int start = text.GetRawIndex(text.RubySpans[0].StartVisibleIndex);
-                if (rows.Count == 1 || (rows.Count > 1 && start < rows[1].startCharIdx))
-                    rise -= .24f;
+                var first = currentPreparsed.GetRawIndex(currentPreparsed.RubySpans[0].StartVisibleIndex);
+                if (rows.Count == 1 || (rows.Count > 1 && first < rows[1].startCharIdx)) rise -= .24f;
             }
             float center = BodyWidthNgui * BodyLocalScale * .5f - 1184f;
             rect.anchoredPosition = new Vector2(center * dialogueFit - (rounded ? .05f * bodyEm : 0f),
@@ -2106,9 +2171,11 @@ namespace ArisStudio
         private PreparsedRichText ApplyDialogueContentFont(PreparsedRichText parsed)
         {
             var rendered = ApplyFontForContent(tContent, activeFont, parsed);
+            boxSource = !isFramelessMode && rendered.RubySpans.Count > 0 ? rendered : null;
+            currentPreparsed = rendered;
             LayoutDialogueBody(rendered);
             ValidateLockedBodyLineStep();
-            return rendered;
+            return currentPreparsed;
         }
 
         private void RefreshDisplayedText()
@@ -2246,6 +2313,8 @@ namespace ArisStudio
             if (tContent != null)
             {
                 LayoutDialogueBody();
+                if (!isFramelessMode && currentPreparsed.RubySpans.Count > 0)
+                    UpdateRubyOverlays(typing ? currentPos : int.MaxValue);
                 ValidateLockedBodyLineStep();
             }
         }
@@ -2358,7 +2427,9 @@ namespace ArisStudio
                 return;
             }
 
-            var gen = tContent.cachedTextGenerator;
+            // A later reading can repack the dynamic font atlas before the
+            // first canvas draw. Never cache pre-repack UVs in the draw generator.
+            var gen = tContent.cachedTextGeneratorForLayout;
             var settings = tContent.GetGenerationSettings(extents);
             gen.Populate(currentText, settings);
 
@@ -2371,12 +2442,9 @@ namespace ArisStudio
             }
 
             var ppu = tContent.pixelsPerUnit > 0f ? tContent.pixelsPerUnit : 1f;
-            // Frameless layout disables BestFit. The generator reports raster pixels,
-            // while the child label and ResolveRubyY both take local font units.
-            // Keep the parent's scale and the canvas pixel ratio applied only once.
-            var effectiveBodySize = !isFramelessMode && gen.fontSizeUsedForBestFit > 0
-                ? gen.fontSizeUsedForBestFit : tContent.fontSize;
-            var rubyFontSize = Mathf.Max(isFramelessMode ? 1 : 15, Mathf.RoundToInt(effectiveBodySize * 0.42f));
+            // The generator reports raster pixels. Children inherit the canvas
+            // and label transforms, so all positions below use local units.
+            var effectiveBodySize = tContent.fontSize;
             var lines = gen.lines;
             var lineCount = gen.lineCount;
 
@@ -2403,11 +2471,12 @@ namespace ArisStudio
                 var leftX = startInfo.cursorPos.x / ppu;
                 var rightX = (endInfo.cursorPos.x + endInfo.charWidth) / ppu;
                 // If the span wraps across lines, anchor over the start line's first character.
-                var rowSize = isFramelessMode ? effectiveBodySize * ppu : effectiveBodySize;
+                var rowSize = effectiveBodySize * ppu;
                 var centerX = Mathf.Abs(startInfo.cursorPos.y - endInfo.cursorPos.y) > rowSize * 0.5f
                     ? (startInfo.cursorPos.x + startInfo.charWidth * 0.5f) / ppu
                     : (leftX + rightX) * 0.5f;
 
+                int row = 0;
                 var topY = startInfo.cursorPos.y / ppu;
                 if (lines != null && lineCount > 0)
                 {
@@ -2415,6 +2484,7 @@ namespace ArisStudio
                     {
                         if (startRaw >= lines[li].startCharIdx)
                         {
+                            row = li;
                             topY = lines[li].topY / ppu;
                             break;
                         }
@@ -2424,7 +2494,28 @@ namespace ArisStudio
                 var rubyText = GetOrCreateRubyText(activeIdx++);
                 rubyText.text = span.RubyText;
                 ApplyFont(rubyText, activeFont != null ? activeFont : tContent.font, FontStyle.Normal);
-                rubyText.fontSize = rubyFontSize;
+                if (isFramelessMode)
+                {
+                    rubyText.horizontalOverflow = HorizontalWrapMode.Overflow;
+                    rubyText.lineSpacing = 1f;
+                    rubyText.rectTransform.sizeDelta = new Vector2(240f, 36f);
+                    rubyText.rectTransform.localScale = Vector3.one;
+                    rubyText.fontSize = Mathf.Max(1, Mathf.RoundToInt(effectiveBodySize * .42f));
+                }
+                else
+                {
+                    float unit = dialogueFit * BodyLocalScale * (IsJapaneseReferenceFontActive ? .95f : 1f);
+                    int em = Mathf.RoundToInt(currentBoxBodyEm / unit);
+                    int original = explicitBoxSize.HasValue ? Mathf.RoundToInt(explicitBoxSize.Value / unit) : (int)BodySizeNgui;
+                    // Later rows must fit between two locked baselines, including
+                    // the existing ink clearance used by ResolveRubyY.
+                    float available = row == 0 ? float.PositiveInfinity :
+                        (boxLineStep - currentBoxBodyEm) / unit - Mathf.Max(4f, effectiveBodySize * .075f) *
+                        tContent.rectTransform.localScale.x / unit;
+                    FitPhoneticLabel(rubyText, em, original, unit / tContent.rectTransform.localScale.x,
+                        Mathf.Max(startInfo.charWidth / ppu, rightX - leftX), IsJapaneseReferenceFontActive ? .95f : 1f,
+                        available);
+                }
                 rubyText.color = tContent.color;
 
                 var outline8 = rubyText.GetComponent<Outline8Effect>();

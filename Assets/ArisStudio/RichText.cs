@@ -132,7 +132,8 @@ namespace RichText
         public static PreparsedRichText FromProcessed(
             string processedRichText,
             Dictionary<int, float> pauseMap = null,
-            List<RubySpan> rubySpans = null)
+            List<RubySpan> rubySpans = null,
+            HashSet<int> layoutBreaks = null)
         {
             var safePauseMap = pauseMap ?? new Dictionary<int, float>();
             var safeRubySpans = rubySpans ?? new List<RubySpan>();
@@ -215,6 +216,13 @@ namespace RichText
                     continue;
                 }
 
+                // A soft break inserted before a phonetic block has no typing
+                // delay and must not shift visible indices or [wa] markers.
+                if (layoutBreaks != null && layoutBreaks.Contains(i))
+                {
+                    strippedSb.Append(processedRichText[i++]);
+                    continue;
+                }
                 visRawList.Add(i);
                 strippedSb.Append(processedRichText[i]);
                 i++;
