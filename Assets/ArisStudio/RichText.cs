@@ -390,6 +390,36 @@ namespace RichText
             return sb.ToString();
         }
 
+        // Each right-aligned row has its own mesh. Carry open rich-text
+        // tags across explicit breaks without leaking them to later rows.
+        internal static string[] SplitRows(string text)
+        {
+            var rows = text.Split('\n');
+            if (rows.Length == 1) return rows;
+            var stack = new List<ActiveTagEntry>();
+            for (int row = 0; row < rows.Length; row++)
+            {
+                var source = rows[row];
+                var output = new StringBuilder();
+                foreach (var tag in stack) output.Append(tag.RawOpenTag);
+                output.Append(source);
+                for (int i = 0; i < source.Length; i++)
+                {
+                    if (source[i] != '<' || !StringExt.TryParseSupportedUguiTag(source, i,
+                        out var end, out var kind, out var closing)) continue;
+                    if (closing) PopMatchingTag(stack, kind);
+                    else stack.Add(new ActiveTagEntry {
+                        Kind = kind, RawOpenTag = source.Substring(i, end - i + 1),
+                        CloseTag = GetCloseTagString(kind)
+                    });
+                    i = end;
+                }
+                for (int i = stack.Count - 1; i >= 0; i--) output.Append(stack[i].CloseTag);
+                rows[row] = output.ToString();
+            }
+            return rows;
+        }
+
         private static void PopMatchingTag(List<ActiveTagEntry> stack, UguiTagKind kind)
         {
             for (var i = stack.Count - 1; i >= 0; i--)
