@@ -189,6 +189,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 触发方式：独立指令 `s <id> emo <EmoticonName>`，或写在冒号对话修饰符内 `<id>(<expr>, <EmoticonName>): "..."`。全部 20 个官方情绪气泡均已绑定 **20/20 独立官方音效**（兼容旧脚本别名 `Action`→`Respond`、`Anxiety`→`Upset`、`Idea`→`Dot`）。
 
+气泡从触发时开始计时，等待和对白期间继续播放，到时自行消失。同一角色再次触发气泡会替换上一枚，其他角色的气泡独立计时。
+
 | 情绪名 | 时长 | 自动配套 SFX | 音量倍率 | 适用语境 |
 | :--- | ---: | :--- | ---: | :--- |
 | `Heart` | `1.300s` | `SFX_Emoticon_Motion_Heart` | `1.00` | 喜爱、心动、愉悦 |
