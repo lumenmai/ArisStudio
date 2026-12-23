@@ -25,10 +25,16 @@ namespace ArisStudio
         private const float AutoCardHdrScale = 5.99f;
         private const float TopBarButtonWidth = 284f;
         private const float TopBarButtonHeight = 122f;
-        private const float MenuPopupWidth = 542f;
-        private const float MenuPopupHeight = 149f;
-        private const float MenuIconBtnWidth = 113f;
-        private const float MenuIconBtnHeight = 106.5f;
+        // Official FrontUI/Top/MenuPopup (2960 x 1440 Fit NGUI units):
+        // Sprite 722x198 @ (145, -54), 4 buttons 151x142 @ x = -106 / +61 / +228 / +398
+        // (relative to panel center: -251 / -84 / +83 / +253).
+        private const float MenuPopupWidth = 722f;
+        private const float MenuPopupHeight = 198f;
+        private const float MenuIconBtnWidth = 151f;
+        private const float MenuIconBtnHeight = 142f;
+        private const float MenuIconOffsetY = 4f;
+        private const float MenuPopupGapFromButton = 14f;
+        private const float MenuPopupScreenMargin = 16f;
 
         private static readonly Color TopButtonInactiveTextColor = new Color(45f / 255f, 70f / 255f, 100f / 255f, 1f); // #2D4664
         private static readonly Color MenuOpenBgColor = new Color(21f / 255f, 55f / 255f, 87f / 255f, 0.902f); // #153757 a=0.902
@@ -179,6 +185,7 @@ namespace ArisStudio
         private bool isFrontUiHidden;
         private int lastScreenWidth;
         private int lastScreenHeight;
+        private Vector2 lastMenuPopupCanvasSize;
         private Rect lastSafeArea;
 
         public bool IsMenuPopupOpen => menuPopupRoot != null && menuPopupRoot.activeSelf;
@@ -416,6 +423,7 @@ namespace ArisStudio
             }
 
             ClearNonInputSelection();
+            UpdateTopBarLayout();
             UpdateMenuPopupPosition(force: true);
             menuPopupRoot.SetActive(true);
             ApplyMenuButtonOpenState(true);
@@ -1137,7 +1145,7 @@ namespace ArisStudio
                 CloseMenuPopup();
             });
 
-            // 1:1 Official horizontal 4-icon bar container (722x198 @ 1440p -> 542x149 @ 1080p).
+            // Official FrontUI/Top/MenuPopup horizontal 4-icon bar (722x198 NGUI, 2960x1440 Fit scaled).
             var panelGo = new GameObject("MenuPopup", typeof(RectTransform), typeof(UiImage));
             panelGo.layer = uiLayer;
             menuPopupPanelRect = panelGo.GetComponent<RectTransform>();
@@ -1152,7 +1160,7 @@ namespace ArisStudio
             uiImages.Bind(panelImg, UiAsset.Common_Bg_Raius20px);
             panelImg.type = UiImage.Type.Sliced;
             panelImg.fillCenter = true;
-            panelImg.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            panelImg.pixelsPerUnitMultiplier = 1f;
             panelImg.color = MenuPopupBgColor;
             panelImg.raycastTarget = true;
 
@@ -1160,40 +1168,40 @@ namespace ArisStudio
 
             var panelShadow = panelGo.AddComponent<Shadow>();
             panelShadow.effectColor = new Color(16f / 255f, 33f / 255f, 48f / 255f, 0.22f);
-            panelShadow.effectDistance = new Vector2(0f, -4f);
+            panelShadow.effectDistance = new Vector2(0f, -5.33f);
 
             // Icon buttons use a short caption while the texture is unavailable.
-            // Official 1440p X coordinates (-106, +61, +228, +398) centered around 146 -> (-252, -85, +82, +252) * 0.75.
+            // Official 2960x1440 NGUI X offsets relative to Sprite center (145): -251, -84, +83, +253.
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "HideBtn",
                 UiAsset.Common_UIHide_Icon, "隐藏",
-                new Vector2(67f, 56f),
-                new Vector2(-189f, 0f),
+                new Vector2(90f, 76f),
+                new Vector2(-251f, 0f),
                 OnClickHide);
 
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "SetBtn",
                 UiAsset.Common_Top_Option_Btn, "设置",
-                new Vector2(58.5f, 59f),
-                new Vector2(-63.75f, 0f),
+                new Vector2(78f, 80f),
+                new Vector2(-84f, 0f),
                 OnClickSet);
 
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "LogBtn",
                 UiAsset.Common_Log_Icon, "记录",
-                new Vector2(64.5f, 46.5f),
-                new Vector2(61.5f, 0f),
+                new Vector2(86f, 62f),
+                new Vector2(83f, 0f),
                 OnClickLog);
 
             CreateMenuIconButton(
                 menuPopupPanelRect,
                 "SkipBtn",
                 UiAsset.Common_Skip_Icon, "跳过",
-                new Vector2(65f, 38f),
-                new Vector2(189f, 0f),
+                new Vector2(88f, 52f),
+                new Vector2(253f, 0f),
                 OnClickSkip);
 
             UpdateMenuPopupPosition(force: true);
@@ -1224,7 +1232,7 @@ namespace ArisStudio
             uiImages.Bind(img, UiAsset.Common_Btn_BG);
             img.type = UiImage.Type.Sliced;
             img.fillCenter = true;
-            img.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            img.pixelsPerUnitMultiplier = 1f;
             img.color = Color.white;
 
             EnsureSkewComponent(btnGo, OfficialSkewDegrees);
@@ -1249,7 +1257,7 @@ namespace ArisStudio
             iconRt.anchorMin = new Vector2(0.5f, 0.5f);
             iconRt.anchorMax = new Vector2(0.5f, 0.5f);
             iconRt.pivot = new Vector2(0.5f, 0.5f);
-            iconRt.anchoredPosition = new Vector2(0f, 3f);
+            iconRt.anchoredPosition = new Vector2(0f, MenuIconOffsetY);
             iconRt.sizeDelta = iconSize;
             iconRt.localScale = Vector3.one;
 
@@ -1267,7 +1275,7 @@ namespace ArisStudio
             caption.rectTransform.offsetMin = caption.rectTransform.offsetMax = Vector2.zero;
             TextArea.ApplyFont(caption, currentFont);
             caption.text = fallbackText;
-            caption.fontSize = 32;
+            caption.fontSize = 43;
             caption.alignment = TextAnchor.MiddleCenter;
             caption.raycastTarget = false;
             managedTexts.Add(caption);
@@ -1630,7 +1638,7 @@ namespace ArisStudio
             uiImages.Bind(img, UiAsset.Common_Btn_BG);
             img.type = UiImage.Type.Sliced;
             img.fillCenter = true;
-            img.pixelsPerUnitMultiplier = SliceScale1440To1080;
+            img.pixelsPerUnitMultiplier = 1f;
             img.color = Color.white;
 
             EnsureSkewComponent(btnGo, OfficialSkewDegrees);
@@ -1673,26 +1681,38 @@ namespace ArisStudio
             var sw = Screen.width;
             var sh = Screen.height;
             var safe = Screen.safeArea;
-            if (!force && sw == lastScreenWidth && sh == lastScreenHeight && safe == lastSafeArea)
+            var canvasSize = ResolveCanvasSize();
+            if (!force && sw == lastScreenWidth && sh == lastScreenHeight &&
+                canvasSize == lastMenuPopupCanvasSize && safe == lastSafeArea)
             {
                 return;
             }
 
             lastScreenWidth = sw;
             lastScreenHeight = sh;
+            lastMenuPopupCanvasSize = canvasSize;
             lastSafeArea = safe;
 
-            var canvasSize = ResolveCanvasSize();
             var canvasWidth = canvasSize.x;
             var canvasHeight = canvasSize.y;
 
             TextArea.GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
-            GetVerticalSafeAreaInsets(canvasHeight, out var safeTopInset, out _);
+            GetVerticalSafeAreaInsets(canvasHeight, out var safeTopInset, out var safeBottomInset);
 
-            // Skew horizontal overhang at top-right/bottom-left corners: halfHeight * tan(10 deg) ≈ 13.1px.
-            var skewOverhang = MenuPopupHeight * 0.5f * Mathf.Tan(OfficialSkewDegrees * Mathf.Deg2Rad);
-            var targetX = -26f - safeRightInset - skewOverhang;
-            var targetY = -114f - safeTopInset;
+            var fit = Mathf.Min((canvasWidth - safeLeftInset - safeRightInset) / 2960f,
+                (canvasHeight - safeTopInset - safeBottomInset) / 1440f);
+            if (fit <= 0f) fit = 1f;
+            menuPopupPanelRect.localScale = new Vector3(fit, fit, 1f);
+
+            var scaledWidth = MenuPopupWidth * fit;
+            var scaledHeight = MenuPopupHeight * fit;
+            var margin = MenuPopupScreenMargin * fit;
+            var gap = MenuPopupGapFromButton * fit;
+
+            // Skew horizontal overhang at top-right/bottom-left corners: halfHeight * tan(10 deg).
+            var skewOverhang = scaledHeight * 0.5f * Mathf.Tan(OfficialSkewDegrees * Mathf.Deg2Rad);
+            var targetX = -40f * fit - safeRightInset - skewOverhang;
+            var targetY = -(162.4f * fit + gap) - safeTopInset;
 
             if (menuButtonRect != null && frontSideRoot is RectTransform frontRt)
             {
@@ -1702,23 +1722,16 @@ namespace ArisStudio
                 var frontRect = frontRt.rect;
                 // Convert to top-right anchored coordinates (anchor = (1,1), pivot = (1,1)).
                 targetX = (bottomRightLocal.x - frontRect.xMax) - skewOverhang;
-                targetY = (bottomRightLocal.y - frontRect.yMax) - 10f;
+                targetY = (bottomRightLocal.y - frontRect.yMax) - gap;
             }
 
-            // Clamp within horizontal & top SafeArea bounds so the 542x149 bar never clips off-screen.
-            var maxX = -(12f + safeRightInset + skewOverhang);
-            var minX = -(canvasWidth - safeLeftInset - MenuPopupWidth - 12f - skewOverhang);
-            if (minX > maxX)
-            {
-                targetX = maxX;
-            }
-            else
-            {
-                targetX = Mathf.Clamp(targetX, minX, maxX);
-            }
+            // Clamp within horizontal & top SafeArea bounds so the fitted 722x198 bar never clips off-screen.
+            var maxX = -(margin + safeRightInset + skewOverhang);
+            var minX = -(canvasWidth - safeLeftInset - scaledWidth - margin - skewOverhang);
+            targetX = minX > maxX ? maxX : Mathf.Clamp(targetX, minX, maxX);
 
-            var maxY = -(12f + safeTopInset);
-            var minY = -(canvasHeight - MenuPopupHeight - 12f);
+            var maxY = -(margin + safeTopInset);
+            var minY = -(canvasHeight - scaledHeight - margin);
             targetY = minY > maxY ? maxY : Mathf.Clamp(targetY, minY, maxY);
 
             menuPopupPanelRect.anchoredPosition = new Vector2(targetX, targetY);
