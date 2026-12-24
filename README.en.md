@@ -22,7 +22,7 @@ Icon by [無花果洋\_wzy](https://b23.tv/RbW7CyF)
 
 Aris Studio is a continuation and rework of the original [ArisStudio](https://github.com/Tualin14/ArisStudio) by [Tualin14](https://github.com/Tualin14).
 
-For the full overview, quick-start guide, and companion tools, visit the [official website](https://lumenmai.github.io/).
+For the full overview, quick-start guide, and companion tools, visit the [project website](https://lumenmai.github.io/).
 
 ## Getting Started
 
@@ -35,7 +35,7 @@ For the full overview, quick-start guide, and companion tools, visit the [offici
 
 ## Community Works
 
-> The first showcase short film will be published on December 25. Stay tuned.
+- [Showcase Short Film — "Player Two on Holy Night" / 《圣夜的二号玩家》 (Bilibili)](https://www.bilibili.com/video/BV16bSHziEw3/)
 
 ## Feedback & Support
 

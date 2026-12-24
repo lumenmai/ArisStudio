@@ -20,7 +20,7 @@
 
 ## 项目简介
 
-本项目延续自 [Tualin14](https://github.com/Tualin14) 的原作（原仓库 [Tualin14/ArisStudio](https://github.com/Tualin14/ArisStudio)）。完整介绍、上手教程与配套工具见 [官方网站](https://lumenmai.github.io/)。
+本项目延续自 [Tualin14](https://github.com/Tualin14) 的原作（原仓库 [Tualin14/ArisStudio](https://github.com/Tualin14/ArisStudio)）。完整介绍、上手教程与配套工具见 [项目主页](https://lumenmai.github.io/)。
 
 ## 获取与使用
 
@@ -33,7 +33,7 @@
 
 ## 使用播放器完成的作品
 
-> 圣诞首发示例作品将于 12 月 25 日上线，敬请期待。
+- [《圣夜的二号玩家》— 示例短片（Bilibili）](https://www.bilibili.com/video/BV16bSHziEw3/)
 
 ## 问题反馈与交流
 
