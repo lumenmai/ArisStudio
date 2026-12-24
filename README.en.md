@@ -35,7 +35,17 @@ For the full overview, quick-start guide, and companion tools, visit the [projec
 
 ## Community Works
 
-- [Showcase Short Film — "Player Two on Holy Night" / 《圣夜的二号玩家》 (Bilibili)](https://www.bilibili.com/video/BV16bSHziEw3/)
+<div align="center">
+
+<a href="https://www.bilibili.com/video/BV16bSHziEw3/">
+  <img src="./showcase-bili.jpg" width="640" alt="Showcase Short Film — Player Two on Holy Night (Bilibili)">
+</a>
+
+<br>
+
+[Showcase Short Film — "Player Two on Holy Night" / 《圣夜的二号玩家》 (Watch on Bilibili ↗)](https://www.bilibili.com/video/BV16bSHziEw3/)
+
+</div>
 
 ## Feedback & Support
 

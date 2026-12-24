@@ -33,7 +33,17 @@
 
 ## 使用播放器完成的作品
 
-- [《圣夜的二号玩家》— 示例短片（Bilibili）](https://www.bilibili.com/video/BV16bSHziEw3/)
+<div align="center">
+
+<a href="https://www.bilibili.com/video/BV16bSHziEw3/">
+  <img src="./showcase-bili.jpg" width="640" alt="《圣夜的二号玩家》— 平安夜，被爱丽丝借走了一整晚（Bilibili）">
+</a>
+
+<br>
+
+[《圣夜的二号玩家》— 平安夜，被爱丽丝借走了一整晚（前往 Bilibili 观看 ↗）](https://www.bilibili.com/video/BV16bSHziEw3/)
+
+</div>
 
 ## 问题反馈与交流
 
