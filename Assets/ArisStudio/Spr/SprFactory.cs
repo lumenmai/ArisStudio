@@ -1906,7 +1906,8 @@ namespace ArisStudio.Spr
                 targetX = sprMove.GetEffectiveX();
             }
             SetSpriteVisibilityDirect(sprGo, true);
-            sprMove.SlideInFromSide(fromRight, targetX, source: source);
+            sprMove.SlideInFromSide(fromRight, targetX, source: source,
+                restoreSourceScale: !hasExplicitPos && controllerTargets.TryGetValue(id, out var bound) && bound == source);
         }
 
         private void SlideSpriteOut(string id, GameObject sprGo, bool toRight)
@@ -1924,7 +1925,8 @@ namespace ArisStudio.Spr
             {
                 SetSpriteVisibilityDirect(sprGo, false);
                 // Restore DefaultPos only after the last visible frame of the slide.
-                sprMove.ResetToSourceSlot(source);
+                if (controllerTargets.TryGetValue(id, out var bound) && bound == source)
+                    sprMove.ResetToSourceSlot(source);
             }, source: source);
         }
 

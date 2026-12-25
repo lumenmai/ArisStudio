@@ -130,8 +130,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | :--- | :--- | :--- |
 | `s <id> show [slot]` | `0.7s` 平滑插值 | 角色材质 `_Color` 从黑色过渡到当前颜色。可选槽位 `f1`–`f5`、`b1`–`b3` |
 | `s <id> showD [slot]` | `0.0s` | 瞬时显示角色 |
-| `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色；记住移动后的位置与遮挡层级 `Z`，再次 `show`（不指定新槽位）时从该位置恢复 |
-| `s <id> hideD` | `0.0s` | 瞬时隐藏角色，复位至逻辑来源槽 `DefaultPos`（保留遮挡层级 `Z`） |
+| `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色；记住退场前的落点、基础倍率与遮挡层级 `Z`。自动排位关闭且无新定位时，无参 `show/showD` 沿用原落点和倍率 |
+| `s <id> hideD` | `0.0s` | 瞬时隐藏角色，保留遮挡层级 `Z`。有有效来源槽时恢复该槽的默认位置与基础倍率 |
 | `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色 |
 | `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、亮度（`hl <0..1>`）、滤镜或隐藏。批量筛选按来源槽位判定，`front` 仅作用于前排，`back` 仅作用于后排，另一排保持不变。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
 | `s <id> al [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
@@ -150,6 +150,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 同一具名槽位只能有一个活动角色。未移离原槽位时换人会停用原角色，同拍先激活新角色，再执行动作和气泡；若原角色已通过 `move`/`movex`/`movexy`/`pos`/`x` 移离其来源槽位（或世界 X 或基础 Y 与来源槽位对应坐标的差值 `> 0.01`），其他角色随后进入该空出槽位时仅转移槽位归属，不会隐式隐藏已移走角色，且保留其原有前/后排归属（移回来源槽位则恢复同槽替换规则）。
 
+仍有有效来源槽时，`hideD`、`dl/dr` 滑出完成和倒地 Auto 隐藏后均恢复来源位置与基础倍率（前排 `1.0`、后排 `0.8`）。无参 `ar/al` 也按来源槽滑入。显式登场位置优先。普通退场完成后，点名 `s a hideD` 仍会复位有效来源，`s all hideD` 跳过已隐藏角色。
+
 滑动坐标使用官方像素，以画面中心为 `X = 0`。`ar/al/dr/dl` 优先按逻辑来源槽查询端点；无绑定时左、右屏外坐标直接取 `-3000 px`、`3000 px`。
 
 ### 3.2 官方 10 角色动作
@@ -167,7 +169,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `Hophop` | `s <id> hophop` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
 | `Jump` | `s <id> jump` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
 
-普通倒地与 `Keep` 等效。显式 `falldownLAuto`、`falldownRAuto`、`falldownLeftAuto`、`falldownRightAuto` 或 `falldownL auto` / `falldownR auto` 在 Animator 退出时（约第 92 帧，`1.5333s`）隐藏并复位到来源槽。
+普通倒地与 `Keep` 等效。显式 `falldownLAuto`、`falldownRAuto`、`falldownLeftAuto`、`falldownRightAuto` 或 `falldownL auto` / `falldownR auto` 在 Animator 退出时（约第 92 帧，`1.5333s`）隐藏，有有效来源槽时复位到该槽。
 
 > 提示：冒号对话修饰符 `<id>(shake): "..."` 与独立指令 `s <id> shake` 均直接触发 `0.483s` 官方受击大震 `UIAni_SC_Char_Shake_2`。
 

@@ -464,6 +464,11 @@ namespace ArisStudio.Spr
             return false;
         }
 
+        // A named pos/x changes the displayed row, not the controller's source.
+        // Only restore its scale at a source reset, never during a visible exit.
+        private static float SourceScale(int source) =>
+            source >= 32 ? ScenarioVocabulary.SlotBackScale : ScenarioVocabulary.SlotFrontScale;
+
         public void ResetToSourceSlot(int source)
         {
             if (!SourceSlot(source, out var slot)) return;
@@ -473,6 +478,7 @@ namespace ArisStudio.Spr
             logicalBaseX = slot.SlotPx * OfficialScenarioSpace.WorldUnitsPerPixel;
             logicalBaseY = initialLocalBaseY;
             slotOffsetY = source >= 32 ? BackSlotY : 0f;
+            slotScale = SourceScale(source);
             ApplySynthesizedTransform();
         }
 
@@ -499,13 +505,15 @@ namespace ArisStudio.Spr
         /// 侧滑入场 (ar/al)：官方 0.6s 定长二次 Ease-Out，起点按官方 UIScenarioNew 8 槽位像素值换算。
         /// speed 仅保留兼容：speed &lt;= 0 时瞬间落位。
         /// </summary>
-        public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f, int source = 0)
+        public void SlideInFromSide(bool fromRight, float targetX, float speed = 35f, int source = 0, bool restoreSourceScale = false)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
             xMoving = false;
 
             var startX = SlideEndpoint(source, true, fromRight, ref targetX);
+            if (restoreSourceScale && SourceSlot(source, out _))
+                slotScale = SourceScale(source);
             logicalBaseX = startX;
             ApplySynthesizedTransform();
 
