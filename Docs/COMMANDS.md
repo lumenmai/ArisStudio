@@ -646,7 +646,7 @@ end finish
 | BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down [sec=0.5]` | `vol` 设定逻辑音量（默认 `0.3`），显式 `bgm vol 0` 换曲后仍静音。`fade` 线性渐变。`down` 默认按非缩放时间用 `0.5s` 淡出并停轨，保留 `logicalVolume`，可显式指定秒数 |
-| BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 显式覆盖自定义循环区间（`reset` 恢复内置表循环点）或设为单次播放 |
+| BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 剧本循环区间至少 `0.1s`，过短的指令会被忽略，保留原循环和正在进行的切曲。带目标的 `reset` 恢复表值。`once` 设为单次播放 |
 | Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`）；与 `load` 一致，须独立成行，不可置于 `beat:` 或 `at`/`delay` 内 |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
@@ -670,7 +670,7 @@ end finish
 ### 8.2 L2D 记忆大厅 (`l2d`) 与动态背景 (`bg spine`)
 
 进入 L2D 时的引擎自动行为：
-自动配乐使用 Memory 模式，旧曲淡出 `0.5s`，新曲淡入 `0s`，同曲也从头播放。纯背景 `bg` 模式不触发自动配乐。
+大厅自动配乐、`l2d bind` 和 `bgm=` 均使用 Memory 模式，包括 `Extra/Bgm/` 自定义曲目。旧曲从当前音量淡出 `0.5s` 并停轨，再从头播放新曲，同曲也重播。没有有效循环区间时，新曲从零线性淡入 `0.5s`。已有有效区间时直接起播。`Data/Bgm/` 的个人全曲设置算作显式覆盖，`Extra/Bgm/` 从头到尾的全曲设置按无区间处理。个人区间下限为 `0.05s`，与剧本区间下限分开。纯背景 `bg` 模式不触发自动配乐。
 
 1. `l2d show` 自动瞬时隐藏全部在场立绘（等效 `s hideD all`）。
 2. 记忆大厅沿用当前对白模式，默认显示底部渐变对话框。需要沿用旧版记忆大厅的无框对白时，在 `l2d show` 前声明 `text mode frameless`，在该段结束后用 `text mode auto` 恢复默认样式。

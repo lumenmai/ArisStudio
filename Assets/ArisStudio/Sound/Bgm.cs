@@ -568,7 +568,7 @@ namespace ArisStudio.Sound
             if (customLoop.Valid) OfflineAudioMixer.SetCustomBgmLoop(customLoop);
         }
 
-        public void StartFadeIn(float duration, bool fromCurrentScale = false)
+        public void StartFadeIn(float duration, bool fromCurrentScale = false, bool advanceOnStart = false)
         {
             StopFade();
             if (duration <= 0f)
@@ -577,13 +577,15 @@ namespace ArisStudio.Sound
                 return;
             }
             isStartFadeIn = true;
-            fadeCoroutine = StartCoroutine(FadeInRoutine(duration, fromCurrentScale ? fadeScale : 0f));
+            fadeCoroutine = StartCoroutine(FadeInRoutine(duration, fromCurrentScale ? fadeScale : 0f, advanceOnStart));
         }
 
-        private IEnumerator FadeInRoutine(float duration, float startScale)
+        private IEnumerator FadeInRoutine(float duration, float startScale, bool advanceOnStart)
         {
-            SetFadeScale(startScale);
-            var elapsed = 0d;
+            // Memory consumes the first unscaled tick before yielding. SetBgm has
+            // already primed both sources at zero, so the first mixed frame ramps.
+            double elapsed = advanceOnStart && !isPaused ? VideoExportController.ScenarioRenderDelta : 0d;
+            SetFadeScale(Mathf.Lerp(startScale, 1f, (float)(elapsed / duration)));
             while (elapsed < duration)
             {
                 yield return null;
@@ -779,6 +781,12 @@ namespace ArisStudio.Sound
             OfflineAudioMixer.SetBgmLoop(false);
         }
 
+        internal static bool IsValidLoopInterval(float startSec, float endSec, float maxEnd)
+        {
+            return float.IsFinite(startSec) && float.IsFinite(endSec) &&
+                   startSec >= 0f && endSec - startSec >= 0.1f && endSec <= maxEnd;
+        }
+
         public bool SetLoopInterval(
             float startSec,
             float endSec,
@@ -787,9 +795,7 @@ namespace ArisStudio.Sound
         {
             EnsureSources();
             var clip = CurrentClip;
-            if (clip == null) return false;
-            if (startSec < 0f || startSec >= endSec || endSec > clip.length + 0.001f) return false;
-            if (endSec - startSec < 0.1f) return false;
+            if (clip == null || !IsValidLoopInterval(startSec, endSec, clip.length + 0.001f)) return false;
 
             if (customLoop.Valid) ClearLoopInterval();
             hasLoopInterval = true;

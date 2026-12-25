@@ -1573,7 +1573,7 @@ namespace ArisStudio.Sound
                     }
 
                     CancelEndingBgmFade();
-                    CancelL2dBgmState();
+                    CancelL2dBgmState(handoff: bgm.CurrentClip != bgmClip);
 
                     var hasSetFade = l.Length >= 4 && l[3].Equals("fade", StringComparison.OrdinalIgnoreCase);
                     if (hasSetFade)
@@ -1622,7 +1622,7 @@ namespace ArisStudio.Sound
 
                 case "stop":
                     CancelEndingBgmFade();
-                    CancelL2dBgmState();
+                    CancelL2dBgmState(handoff: true);
 
                     var hasStopFade = l.Length >= 3 && l[2].Equals("fade", StringComparison.OrdinalIgnoreCase);
                     if (hasStopFade)
@@ -1671,6 +1671,8 @@ namespace ArisStudio.Sound
                     break;
 
                 case "loop":
+                    // A rejected interval must not cancel a Memory transition or enter the switch queue.
+                    if (!IsValidBgmLoopCommand(l)) break;
                     CancelL2dBgmState();
                     if (pendingScenarioBgm != null) pendingBgmLoopCommands.Add(l);
                     else HandleBgmLoopCommand(l);
@@ -1680,7 +1682,7 @@ namespace ArisStudio.Sound
                     if (l.Length >= 4 && TryParseFloat(l[2], out var targetVol) && TryParseFloat(l[3], out var duration))
                     {
                         CancelEndingBgmFade();
-                        CancelL2dBgmState();
+                        CancelL2dBgmState(handoff: true);
                         if (pendingScenarioBgm != null)
                         {
                             pendingBgmLoopCommands.Add(l);
@@ -1707,7 +1709,7 @@ namespace ArisStudio.Sound
                     }
 
                     CancelEndingBgmFade();
-                    CancelL2dBgmState();
+                    CancelL2dBgmState(handoff: bgm.CurrentClip != cfClip);
                     var cfDuration = 1.0f;
                     if (l.Length >= 4 && TryParseFloat(l[3], out var parsedCfDur))
                     {
@@ -1722,7 +1724,7 @@ namespace ArisStudio.Sound
 
                 case "down":
                     CancelEndingBgmFade();
-                    CancelL2dBgmState();
+                    CancelL2dBgmState(handoff: true);
                     if (pendingScenarioBgm != null)
                     {
                         pendingBgmLoopCommands.Add(l);
@@ -1830,21 +1832,22 @@ namespace ArisStudio.Sound
             }
         }
 
-        private void PlayScenarioBgm(string id, AudioClip clip, float? fadeIn)
+        private void PlayScenarioBgm(string id, AudioClip clip, float? fadeIn, bool memory = false)
         {
             if (bgm.IsMutedByFade)
             {
                 bgm.RestoreBaselineVolume();
             }
             var custom = GetCustomLoop(clip);
-            var hasLoop = bgmLoopPoints.TryGetValue(id, out var loop) && !custom.Valid;
+            var hasLoop = bgmLoopPoints.TryGetValue(id, out var loop) && !custom.Valid &&
+                Bgm.IsValidLoopInterval(loop.startSec, loop.endSec, clip.length + 0.001f);
             // useStartFadeIn in the official player applies to playback without a manual loop.
             var official = TryGetOfficialBgmForKey(id, out var entry);
             var gain = official ? entry.Volume : 1f;
             var duration = gain <= 0f ? 0f : fadeIn ?? (hasLoop || custom.Valid ? 0f : ScenarioBgmFadeSeconds);
             bgm.SetBgm(clip, duration > 0f ? 0f : 1f, custom, gain);
             if (hasLoop) bgm.SetLoopInterval(loop.startSec, loop.endSec, loop.transitionSec, loop.offsetSec);
-            if (duration > 0f) bgm.StartFadeIn(duration);
+            if (duration > 0f) bgm.StartFadeIn(duration, advanceOnStart: memory);
             debugConsole?.PrintLog($"Set Bgm: <color=lime>{id}</color>");
             var track = official
                 ? $"official ID {entry.Id} ({entry.Path})"
@@ -2040,6 +2043,32 @@ namespace ArisStudio.Sound
             bgmCommandFadeCoroutine = null;
         }
 
+        private bool IsValidBgmLoopCommand(string[] command)
+        {
+            if (command.Length == 2) return true;
+            if (command.Length <= 4 &&
+                (command[command.Length - 1].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
+                 command[command.Length - 1].Equals("off", StringComparison.OrdinalIgnoreCase))) return true;
+
+            var named = command.Length >= 5;
+            var first = named ? 3 : 2;
+            if (command.Length <= first + 1 || !TryParseFloat(command[first], out var start) ||
+                !TryParseFloat(command[first + 1], out var end)) return false;
+            var limit = float.PositiveInfinity;
+            if (named)
+            {
+                if (bgmList.TryGetValue(command[2], out var clip) && clip != null) limit = clip.length;
+            }
+            else
+            {
+                var clip = pendingScenarioBgm ?? bgm.CurrentClip;
+                if (clip != null) limit = clip.length + 0.001f;
+            }
+            if (Bgm.IsValidLoopInterval(start, end, limit)) return true;
+            debugConsole?.PrintLog($"<color=yellow>Invalid Bgm Loop Interval: {start} - {end}</color>");
+            return false;
+        }
+
         private void HandleBgmLoopCommand(string[] l)
         {
             if (l.Length == 2)
@@ -2111,18 +2140,6 @@ namespace ArisStudio.Sound
             {
                 var targetId = l[2];
                 if (!TryParseFloat(l[3], out var startSec) || !TryParseFloat(l[4], out var endSec)) return;
-
-                var valid = startSec >= 0f && startSec < endSec;
-                if (valid && bgmList.TryGetValue(targetId, out var targetClip) && targetClip != null)
-                {
-                    valid = endSec <= targetClip.length;
-                }
-
-                if (!valid)
-                {
-                    debugConsole?.PrintLog($"<color=yellow>Invalid Bgm Loop Interval for {targetId}: {startSec} - {endSec}</color>");
-                    return;
-                }
 
                 bgmManualLoopOverrides.Add(targetId);
                 bgmLoopPoints[targetId] = new BgmLoopRange(startSec, endSec);
@@ -2369,29 +2386,39 @@ namespace ArisStudio.Sound
 
         #region L2D BGM Linkage
 
-        private void InterruptL2dBgm()
+        private void RestoreInterruptedL2dGain()
+        {
+            if (l2dFadeOwner != null && bgm != null && bgm.CurrentClip == l2dFadeOwner)
+                bgm.SetFadeScale(l2dRestoreScale);
+            l2dFadeOwner = null;
+        }
+
+        private void InterruptL2dBgm(bool handoff = false)
         {
             l2dBgmRequestVersion++;
             CancelActiveL2dBgmLoad();
             if (l2dBgmCoroutine != null) StopCoroutine(l2dBgmCoroutine);
             l2dBgmCoroutine = null;
             exitingL2dBgm = false;
-            // Only undo the envelope written by this transition. SetFadeScale updates
-            // both realtime sources and the offline gain without changing logical volume.
-            if (l2dFadeOwner != null && bgm != null && bgm.CurrentClip == l2dFadeOwner)
-                bgm.SetFadeScale(l2dRestoreScale);
-            l2dFadeOwner = null;
+            // A replacement fade takes over at the current gain. Keep the rollback
+            // target until the replacement is ready, in case loading fails.
+            if (!handoff) RestoreInterruptedL2dGain();
         }
 
         public void PlayL2dBgm(string bgmIdOrFile, float fadeDuration = ScenarioBgmFadeSeconds)
         {
             if (string.IsNullOrEmpty(bgmIdOrFile) || bgm == null) return;
 
-            CancelBgmCommandFade(restoreFadeScale: true);
+            if (bgmCommandFadeCoroutine != null && l2dFadeOwner == null)
+            {
+                l2dFadeOwner = bgm.CurrentClip;
+                l2dRestoreScale = 1f;
+            }
+            CancelBgmCommandFade(restoreFadeScale: false);
             CancelEndingBgmFade();
 
             var wasExiting = exitingL2dBgm;
-            InterruptL2dBgm();
+            InterruptL2dBgm(handoff: true);
             if (!hasSavedL2dBgm)
             {
                 // Explicit volume (including 0) is independent of a transient fade.
@@ -2420,11 +2447,12 @@ namespace ArisStudio.Sound
 
         public void ExitL2dBgm(bool restorePrevious = false, float fadeDuration = 0.6f)
         {
-            CancelBgmCommandFade(restoreFadeScale: true);
+            var canExit = bgm != null && (hasSavedL2dBgm || (!restorePrevious && bgm.IsPlaying));
+            CancelBgmCommandFade(restoreFadeScale: !canExit && bgm != null && !bgm.IsFadingIn);
             CancelEndingBgmFade();
 
-            InterruptL2dBgm();
-            if (bgm == null || (!hasSavedL2dBgm && (restorePrevious || !bgm.IsPlaying))) return;
+            InterruptL2dBgm(handoff: canExit);
+            if (!canExit) return;
 
             var savedClip = savedL2dBgmClip;
             var savedWasPlaying = savedL2dBgmWasPlaying;
@@ -2441,9 +2469,10 @@ namespace ArisStudio.Sound
             ExitL2dBgm(restorePrevious: true, fadeDuration: fadeDuration);
         }
 
-        private void CancelL2dBgmState()
+        private void CancelL2dBgmState(bool handoff = false)
         {
-            InterruptL2dBgm();
+            InterruptL2dBgm(handoff);
+            l2dFadeOwner = null;
             KeepL2dBgm();
         }
 
@@ -2456,6 +2485,7 @@ namespace ArisStudio.Sound
                     debugConsole?.PrintLog($"<color=red>Rejected L2D BGM path: {bgmIdOrFile} ({pathError})</color>");
                     if (version == l2dBgmRequestVersion)
                     {
+                        RestoreInterruptedL2dGain();
                         l2dBgmCoroutine = null;
                     }
                     yield break;
@@ -2482,6 +2512,7 @@ namespace ArisStudio.Sound
                             if (version == l2dBgmRequestVersion && RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(ScopeBgm, scopeVersion))
                             {
                                 debugConsole?.PrintLog($"<color=red>Failed to load L2D BGM: {fileName} ({www.error})</color>");
+                                RestoreInterruptedL2dGain();
                                 l2dBgmCoroutine = null;
                             }
                             yield break;
@@ -2498,6 +2529,7 @@ namespace ArisStudio.Sound
                         if (clip == null)
                         {
                             debugConsole?.PrintLog($"<color=red>Failed to decode L2D BGM: {fileName}</color>");
+                            RestoreInterruptedL2dGain();
                             l2dBgmCoroutine = null;
                             yield break;
                         }
@@ -2523,26 +2555,19 @@ namespace ArisStudio.Sound
 
             if (version != l2dBgmRequestVersion) yield break;
 
-            // Memory restarts even a matching clip. Only the outgoing source fades.
+            // Memory restarts even a matching clip. The registered key carries
+            // its script override (including off), personal settings and table row.
             if (bgm.IsPlaying && bgm.ProductionGain > 0f && fadeDuration > 0f)
             {
                 yield return FadeL2dScale(0f, fadeDuration, version);
                 if (version != l2dBgmRequestVersion) yield break;
             }
 
+            l2dFadeOwner = null;
             bgm.Stop();
-            if (bgm.IsMutedByFade) bgm.RestoreBaselineVolume();
-            var custom = GetCustomLoop(clip);
-            bgm.SetBgm(clip, 1f, custom,
-                TryGetOfficialBgmForKey(bgmIdOrFile, out var memoryEntry) ? memoryEntry.Volume : 1f);
-            if (!custom.Valid && (bgmLoopPoints.TryGetValue(bgmIdOrFile, out var presetLoop) ||
-                TryFindLoopRangeForClip(clip, out presetLoop) ||
-                (!customBgmFiles.ContainsKey(clip) && !bgmManualLoopOverrides.Contains(bgmIdOrFile) &&
-                 TryResolveOfficialBgmLoopRange(bgmIdOrFile, clip, out presetLoop))))
-            {
-                bgm.SetLoopInterval(presetLoop.startSec, presetLoop.endSec, presetLoop.transitionSec, presetLoop.offsetSec);
-            }
-
+            var key = dataBgmFiles.TryGetValue(clip, out var data) ? data.Id :
+                customBgmFiles.TryGetValue(clip, out var extra) ? extra.Id : bgmIdOrFile;
+            PlayScenarioBgm(key, clip, fadeIn: null, memory: true);
 
             debugConsole?.PrintLog($"L2D BGM: <color=lime>{bgmIdOrFile}</color>");
             l2dBgmCoroutine = null;
@@ -2565,6 +2590,7 @@ namespace ArisStudio.Sound
                 if (version != l2dBgmRequestVersion) yield break;
             }
 
+            l2dFadeOwner = null;
             if (shouldRestore)
             {
                 var custom = GetCustomLoop(savedClip);
@@ -2622,7 +2648,8 @@ namespace ArisStudio.Sound
         private IEnumerator FadeL2dScale(float target, float duration, int version)
         {
             var start = bgm.FadeScale;
-            l2dRestoreScale = target == 1f || bgm.IsFadingIn ? 1f : start;
+            if (l2dFadeOwner != bgm.CurrentClip)
+                l2dRestoreScale = target == 1f || bgm.IsFadingIn ? 1f : start;
             l2dFadeOwner = bgm.CurrentClip;
             bgm.StopFade();
             double elapsed = 0;
