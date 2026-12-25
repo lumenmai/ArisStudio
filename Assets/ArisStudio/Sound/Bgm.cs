@@ -482,6 +482,36 @@ namespace ArisStudio.Sound
             loopCompanionSource.PlayScheduled(boundary);
         }
 
+        // Change only the loop policy. SetBgm would reset playback, pause and fades.
+        internal bool RestorePersonalLoop(CustomBgmLoop range)
+        {
+            if (!range.Valid || currentClip == null) return false;
+            if (customLoop.Valid && range.Start == customLoop.Start && range.End == customLoop.End)
+            {
+                Loop();
+                return true;
+            }
+
+            var playing = IsPlaying;
+            var frame = SecondsToClampedSamples(currentClip, CurrentTime);
+            if (frame >= range.End) frame = range.Start;
+            ClearLoopIntervalInternal(notifyOffline: false, resumeWithoutInterval: false);
+            if (!PrepareCustomLoop(range)) return false;
+            StopPrimarySources();
+            loopEnabled = true;
+            if (bgm != null) bgm.clip = currentClip;
+            ApplyRealtimeVolumesOnly();
+            if (isPaused)
+            {
+                pausedFrame = frame;
+                pausedTimeSec = frame / (float)currentClip.frequency;
+            }
+            else if (playing) StartCustomPlayback(frame);
+            OfflineAudioMixer.SetBgmLoop(true);
+            OfflineAudioMixer.SetCustomBgmLoop(range);
+            return true;
+        }
+
         private bool PrepareCustomLoop(CustomBgmLoop range)
         {
             if (!range.Valid) return false;

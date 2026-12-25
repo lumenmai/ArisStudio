@@ -95,6 +95,44 @@ def check(root, ffmpeg):
     print('A05 Memory, Extra, script intervals and gain handoff passed.')
 
 
+def check_default(root, ffmpeg):
+    # Distinct levels before, inside and past the personal interval make seeks audible in the PCM.
+    signal = r'aevalsrc=0.12*sin(2*PI*1000*t)*if(lt(t\,0.2)\,0.1\,if(lt(t\,0.5)\,0.45\,if(lt(t\,0.8)\,1\,0.25))):s=48000:d=3'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', signal, '-c:a', 'libvorbis',
+                    '-q:a', '6', root / 'Extra/Bgm/gate.ogg'], check=True)
+    (root / 'Extra/custom_meta.json').write_text(json.dumps({
+        'version': 1, 'bgm': {'gate.ogg': {'loopStart': 0.2, 'loopEnd': 0.8}}}), encoding='utf8')
+    base = ('load bgm song Extra/Bgm/gate.ogg\nload bgm other Theme_67.ogg\nload l2d room Aris_home\n'
+            'load end\nbgm loop song off\nbgm set song\n')
+    reset = 'bgm loop song default'
+    play, _ = export(root, ffmpeg, base + 'wait 0.35\nbgm once\n' + reset)
+    reference = play(0.65)
+    assert reference > 0.001
+    assert 0.30 < play(0.4) / reference < 0.40
+    assert 0.4 < play(0.95) / reference < 0.5 and play(1.25) > 0.95 * reference
+    paused, _ = export(root, ffmpeg, base + 'wait 0.35\nbgm pause\nwait 0.2\n' + reset + '\nwait 0.25\nbgm play')
+    assert paused(0.7) < 0.02 * reference and paused(1.08) > 0.95 * reference
+    past, _ = export(root, ffmpeg, base + 'wait 1.6\n' + reset)
+    assert 0.4 < past(1.72) / reference < 0.5 and past(2.05) > 0.95 * reference
+    other, _ = export(root, ffmpeg, base + 'wait 0.35\nbgm loop other default')
+    assert 0.20 < other(1.25) / reference < 0.30
+    stopped, _ = export(root, ffmpeg, base + 'wait 0.55\nbgm stop\n' + reset)
+    assert stopped(1.1) < 0.02 * reference
+    exiting, _ = export(root, ffmpeg, base.replace('song off', 'song 0 1.8') +
+                        'wait 0.55\nl2d show room nointro novoice\nwait 1.25\nl2d hide restorebgm\nwait 0.12\n' +
+                        reset + '\nwait 1.2')
+    assert 0.4 < exiting(3.05) / reference < 0.5 and exiting(3.36) > 0.95 * reference
+    switch = base + 'wait 0.6\nbgm set other\nwait 0.2\n'
+    cancelled, report = export(root, ffmpeg, switch + reset + '\nbgm stop\nbgm set song')
+    assert 'custom hard cut [0.2, 0.8)' in report
+    assert 0.4 < cancelled(1.76) / reference < 0.5
+    for commands, expected in [(reset + '\nbgm loop song off', 'full track'),
+                               ('bgm loop song off\n' + reset, 'custom hard cut [0.2, 0.8)')]:
+        _, report = export(root, ffmpeg, switch + commands + '\nwait 1.1\nbgm set song')
+        assert expected in report.rsplit('[BGM]', 1)[-1]
+    print('BGM default: play, pause, wrap, isolation, stop, lobby exit and switch order passed.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--player', type=Path, required=True)
@@ -106,3 +144,4 @@ if __name__ == '__main__':
         sandbox = Path(directory)
         prepare(args.player.resolve().parent, sandbox, tool)
         check(sandbox, tool)
+        check_default(sandbox, tool)

@@ -3085,7 +3085,8 @@ namespace Aris.Compiler
             var namedLoop = verb == "loop" &&
                 (tokens.Length >= 5 ||
                  (tokens.Length == 4 && (tokens[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
-                                         tokens[3].Equals("off", StringComparison.OrdinalIgnoreCase))));
+                                         tokens[3].Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                                         tokens[3].Equals("default", StringComparison.OrdinalIgnoreCase))));
             if (tokens.Length <= targetIndex ||
                 (verb != "set" && verb != "play" && verb != "crossfade" && !namedLoop))
                 return line;

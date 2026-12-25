@@ -362,6 +362,7 @@ namespace ArisStudio.Sound
             if (!isRecording || bgmClip == null) return;
             ClearBgmLoopInterval();
             customLoop = range;
+            if (bgmFramePos >= range.End) bgmFramePos = range.Start;
         }
 
         private static void ResetLoopTail()

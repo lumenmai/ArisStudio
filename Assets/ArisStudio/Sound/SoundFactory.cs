@@ -151,6 +151,7 @@ namespace ArisStudio.Sound
         private bool savedL2dBgmWasPlaying;
         private float savedL2dTrackGain = 1f;
         private BgmLoopRange? savedL2dBgmLoop;
+        private (AudioClip Clip, BgmLoopRange? Loop) pendingL2dRestore;
 
         // Optional BGM voice auto-ducking (default off to match official snapshots)
         private const float BgmDuckAttackSeconds = 0.20f;
@@ -1673,8 +1674,15 @@ namespace ArisStudio.Sound
                 case "loop":
                     // A rejected interval must not cancel a Memory transition or enter the switch queue.
                     if (!IsValidBgmLoopCommand(l)) break;
-                    CancelL2dBgmState();
-                    if (pendingScenarioBgm != null) pendingBgmLoopCommands.Add(l);
+                    // Restoring one key must not cancel an unrelated lobby switch or its saved music.
+                    if (!IsDefaultLoopCommand(l)) CancelL2dBgmState();
+                    if (pendingScenarioBgm != null)
+                    {
+                        // The key survives a cancelled switch. Keep the playback operation in
+                        // order with queued once/range commands without touching the fading source.
+                        if (IsDefaultLoopCommand(l)) RestoreDefaultLoop(l[2], applyToPlayer: false);
+                        pendingBgmLoopCommands.Add(l);
+                    }
                     else HandleBgmLoopCommand(l);
                     break;
 
@@ -2043,9 +2051,12 @@ namespace ArisStudio.Sound
             bgmCommandFadeCoroutine = null;
         }
 
+        private static bool IsDefaultLoopCommand(string[] command) =>
+            command.Length == 4 && command[3].Equals("default", StringComparison.OrdinalIgnoreCase);
+
         private bool IsValidBgmLoopCommand(string[] command)
         {
-            if (command.Length == 2) return true;
+            if (command.Length == 2 || IsDefaultLoopCommand(command)) return true;
             if (command.Length <= 4 &&
                 (command[command.Length - 1].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
                  command[command.Length - 1].Equals("off", StringComparison.OrdinalIgnoreCase))) return true;
@@ -2069,8 +2080,37 @@ namespace ArisStudio.Sound
             return false;
         }
 
+        private void RestoreDefaultLoop(string id, bool applyToPlayer = true)
+        {
+            bgmManualLoopOverrides.Remove(id);
+            bgmLoopPoints.Remove(id);
+            if (!bgmList.TryGetValue(id, out var clip) || clip == null) return;
+            if (dataBgmFiles.TryGetValue(clip, out var data))
+            {
+                bgmRequestedNames.TryGetValue(id, out var requested);
+                ApplyOfficialBgmLoopIfApplicable(id, requested ?? data.Path, clip);
+            }
+
+            // A lobby may be holding a snapshot of the very override being removed.
+            if (savedL2dBgmClip == clip) savedL2dBgmLoop = null;
+            if (pendingL2dRestore.Clip == clip) pendingL2dRestore.Loop = null;
+            if (!applyToPlayer || bgm.CurrentClip != clip) return;
+            var personal = GetCustomLoop(clip);
+            if (personal.Valid && bgm.RestorePersonalLoop(personal)) return;
+            bgm.ClearLoopInterval();
+            bgm.Loop();
+            if (bgmLoopPoints.TryGetValue(id, out var range))
+                bgm.SetLoopInterval(range.startSec, range.endSec, range.transitionSec, range.offsetSec);
+        }
+
         private void HandleBgmLoopCommand(string[] l)
         {
+            if (IsDefaultLoopCommand(l))
+            {
+                RestoreDefaultLoop(l[2]);
+                return;
+            }
+
             if (l.Length == 2)
             {
                 bgm.Loop();
@@ -2400,6 +2440,7 @@ namespace ArisStudio.Sound
             if (l2dBgmCoroutine != null) StopCoroutine(l2dBgmCoroutine);
             l2dBgmCoroutine = null;
             exitingL2dBgm = false;
+            pendingL2dRestore = default;
             // A replacement fade takes over at the current gain. Keep the rollback
             // target until the replacement is ready, in case loading fails.
             if (!handoff) RestoreInterruptedL2dGain();
@@ -2456,12 +2497,13 @@ namespace ArisStudio.Sound
 
             var savedClip = savedL2dBgmClip;
             var savedWasPlaying = savedL2dBgmWasPlaying;
-            var savedLoop = savedL2dBgmLoop;
+            // A default command during the outgoing fade can still invalidate the saved interval.
+            pendingL2dRestore = (savedClip, savedL2dBgmLoop);
             KeepL2dBgm();
             exitingL2dBgm = true;
             l2dBgmCoroutine = StartCoroutine(ExitL2dBgmCoroutine(
                 savedClip, savedWasPlaying, restorePrevious, fadeDuration, l2dBgmRequestVersion,
-                savedLoop, savedL2dTrackGain));
+                savedL2dTrackGain));
         }
 
         public void RestorePreL2dBgm(float fadeDuration = 0.6f)
@@ -2579,7 +2621,7 @@ namespace ArisStudio.Sound
             bool restorePrevious,
             float fadeDuration,
             int version,
-            BgmLoopRange? savedLoop, float savedGain = 1f)
+            float savedGain)
         {
             var shouldRestore = restorePrevious && savedWasPlaying && savedClip != null;
             var fadeOutDuration = shouldRestore ? fadeDuration * 0.5f : fadeDuration;
@@ -2591,6 +2633,8 @@ namespace ArisStudio.Sound
             }
 
             l2dFadeOwner = null;
+            var savedLoop = pendingL2dRestore.Loop;
+            pendingL2dRestore = default;
             if (shouldRestore)
             {
                 var custom = GetCustomLoop(savedClip);

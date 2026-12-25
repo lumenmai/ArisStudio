@@ -153,6 +153,11 @@ internal static class TableTests
             Test.Equal(both.Ids.SnapshotId, reload.GetProperty("newSnapshotId").GetString(), "reload overrides Extra");
             Test.Equal("UnknownId", Call("lookupBgm", new { id = 999 }).GetProperty("status").GetString(), "unknown BGM");
             Test.Equal("UnknownId", Call("lookupTransition", new { idToken = "999" }).GetProperty("status").GetString(), "unknown transition");
+            var loopDefault = service.Diagnostics(new("load end\nbgm loop 999 default", 4));
+            Test.Require(loopDefault.Diagnostics.Any(d => d.Code == "UnknownBgmId" && d.Key == "999"),
+                "default loop resolves its numeric target");
+            Test.Require(!service.Diagnostics(new("load bgm 999 Theme_01.ogg\nload end\nbgm loop 999 default", 4))
+                .Diagnostics.Any(d => d.Code == "UnknownBgmId"), "numeric loop alias precedes official ID");
             var unknown = service.Diagnostics(new("bgm 999\ntransition 999", 4));
             Test.Require(unknown.Diagnostics.Select(d => d.Code).SequenceEqual(["UnknownBgmId", "UnknownTransitionId"]) &&
                 unknown.Diagnostics.All(d => d.Key == "999" && d.Category == null &&

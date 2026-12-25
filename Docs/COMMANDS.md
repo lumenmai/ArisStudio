@@ -646,7 +646,10 @@ end finish
 | BGM | `bgm duck on\|off [factor=0.55]` | 语音播放期间自动压低 BGM 音量（默认 `off`；可直接传衰减倍率如 `bgm duck 0.5`） |
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down [sec=0.5]` | `vol` 设定逻辑音量（默认 `0.3`），显式 `bgm vol 0` 换曲后仍静音。`fade` 线性渐变。`down` 默认按非缩放时间用 `0.5s` 淡出并停轨，保留 `logicalVolume`，可显式指定秒数 |
-| BGM | `bgm loop [id] [<startSec> <endSec>\|reset]` / `bgm once` | 剧本循环区间至少 `0.1s`，过短的指令会被忽略，保留原循环和正在进行的切曲。带目标的 `reset` 恢复表值。`once` 设为单次播放 |
+| BGM | `bgm loop <id> default` | 默认循环。清除此 ID 或别名先前的剧本覆盖，按个人设置、官方区间、全曲的顺序取值。必须写目标 |
+| BGM | `bgm loop <id> off` / `bgm loop <id> reset` | `off` 设为全曲，`reset` 恢复官方表值，无区间则用全曲。两者均跳过个人设置 |
+| BGM | `bgm loop [id] <startSec> <endSec>` | 指定区间。起点非负，终点不得超过曲长，区间至少 `0.1s`。过短时保留原循环和正在进行的切曲 |
+| BGM | `bgm once` / `bgm loop` | 当前音乐单次播放或重新启用循环。单次播放在有效个人区间终点或曲尾停止，不切歌、不重播 |
 | Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`）；与 `load` 一致，须独立成行，不可置于 `beat:` 或 `at`/`delay` 内 |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
@@ -660,6 +663,10 @@ end finish
 **官方 BGM ID**。数字 ID 从随包官方表按行取值，同一文件可有多个 ID 和不同的循环区间。例如 `bgm 34` 全曲循环，`bgm 10034` 播放同一个 `Theme_34` 文件并在 `44.35s` 至 `107.5s` 之间循环。文件名及 `load bgm` 声明的别名沿用按文件名的循环表。若脚本已声明同名数字别名，优先解析该别名。纯数字的自定义文件名也可带扩展名使用。
 
 `bgm set`、`bgm play <id>`、`bgm crossfade` 和带目标的 `bgm loop` 均可使用官方 ID。`bgm loop 10034 reset` 恢复该 ID 的官方区间，`bgm stop fade 1` 将当前 BGM 淡出并停止。未知官方 ID 会报告对应的剧本源行并跳过该条指令。
+
+例如 `bgm loop song 0 10` 会让 `song` 在 0 至 10 秒之间循环。随后写 `bgm loop song default` 即可撤销这条覆盖，素材库中的设置保持不变。当前曲会重新启用循环并尽量保留进度，已达新终点则回到新起点。暂停或停止时不会自动起播。指定其他曲目不会切歌。
+
+旧稿中的 `bgm loop off` 和 `bgm loop reset` 只清除当前区间，不改具名设置。`bgm once` 后只清除区间不会重新启用循环，可再写 `bgm loop`。只写 `bgm loop song` 不改变设置。
 
 **工作区个人循环**。KeiEditor 将 `Data/Bgm/` 的个人设置写入 `Extra/custom_meta.json`。多 ID 曲目先按 `dataBgmById` 的「ID/含扩展名的相对路径」查找，单 ID、无 ID 和旧设置按 `dataBgm` 中的相对路径读取。文件名及别名使用文件名表指定的默认 ID，例如 `Theme_34` 对应 34，单独保存 10034 不影响 34。选择「全部 ID」再保存才统一修改。首次分开保存时，其他 ID 保留原来的文件级设置。
 
