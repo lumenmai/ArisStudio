@@ -179,6 +179,15 @@ internal static class TableTests
             var valid = service.Diagnostics(new("\uFEFF// comment\n#zmc;move;0,0;1;1\ns all hl 1\ns back hide\n" +
                 "spr hide all_front\nhide all\nload spr hero hero_spr\nhero jump\nGuest: \"ok\"", 6));
             Test.Equal(0, valid.Diagnostics.Length, string.Join(", ", valid.Diagnostics.Select(d => d.Message)));
+            var batch = service.Diagnostics(new("s hide back\ns hideD back\ns HIDED FRONT\ns hide all\n" +
+                "s back hideD\nspr hideD all_back\ns ghost back\nspr back missing", 7));
+            Test.Require(batch.Diagnostics.Select(d => (d.Code, d.Key)).SequenceEqual([
+                ("UnknownCharacter", "ghost"), ("UnknownCharacter", "missing")
+            ]), "Group hides must not be diagnosed as character IDs: " + string.Join(", ", batch.Diagnostics.Select(d => d.Message)));
+            var namedBack = service.Diagnostics(new("load spr back hero_spr\ns hideD back\ns hideD close", 8));
+            Test.Require(namedBack.Diagnostics.Select(d => (d.SourceLine, d.Code, d.Key)).SequenceEqual([
+                (3, "UnknownCharacter", "hideD")
+            ]), "A loaded back alias is a valid hide target, but close is not a group");
 
             void Reject(object request)
             {

@@ -2875,9 +2875,11 @@ namespace Aris.Compiler
             return line;
         }
 
-        private static bool IsSpriteGroupOperand(PreprocessContext ctx, string id)
+        private static bool IsSpriteGroupOperand(PreprocessContext ctx, string id) =>
+            !string.IsNullOrEmpty(id) && !ctx.KnownSprIds.ContainsKey(id) && IsSpriteGroupName(id);
+
+        private static bool IsSpriteGroupName(string id)
         {
-            if (string.IsNullOrEmpty(id) || ctx.KnownSprIds.ContainsKey(id)) return false;
             return id.Equals("all", StringComparison.OrdinalIgnoreCase) ||
                    id.Equals("#all", StringComparison.OrdinalIgnoreCase) ||
                    id.Equals("front", StringComparison.OrdinalIgnoreCase) ||
@@ -3450,6 +3452,10 @@ namespace Aris.Compiler
                 if (!KnownSprVerbs.Contains(verb) || verb.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
                     verb.Equals("autolayout", StringComparison.OrdinalIgnoreCase)) return;
                 id = tokens[head == "spr" ? 2 : 1].Value;
+                // SprFactory.ReadSpriteOperands accepts "s hide[D] <group>".
+                // A loaded "hideD" can still perform the actual back action.
+                if (head == "s" && (id.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                    id.Equals("hideD", StringComparison.OrdinalIgnoreCase)) && IsSpriteGroupName(verb)) return;
             }
             else
             {
@@ -3461,10 +3467,7 @@ namespace Aris.Compiler
                 }
             }
             // These group operands are resolved by SprFactory.GroupMask at playback.
-            switch (id.ToLowerInvariant())
-            {
-                case "all": case "#all": case "front": case "all_front": case "back": case "all_back": return;
-            }
+            if (IsSpriteGroupName(id)) return;
             if (!ctx.KnownSprIds.ContainsKey(id) && !ctx.CharProfiles.ContainsKey(id))
                 ctx.AddDiagnostic(sourceLine, "Warning", "UnknownCharacter", $"Unknown character '{id}'.", id);
         }

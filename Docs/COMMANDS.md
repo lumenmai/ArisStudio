@@ -122,7 +122,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 ## 3. 角色调度、官方 10 动作与视觉状态
 
-所有角色控制指令均以 `s <id> ...` 开头。
+单人显隐可写作 `s <id> <动作> [参数]` 或 `spr <动作> <id> [参数]`。例如 `s aru showD f3` 与 `spr showD aru f3` 等价。
 
 ### 3.1 入场、退场、侧滑与位移
 
@@ -132,7 +132,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> showD [slot]` | `0.0s` | 瞬时显示角色 |
 | `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色；记住退场前的落点、基础倍率与遮挡层级 `Z`。自动排位关闭且无新定位时，无参 `show/showD` 沿用原落点和倍率 |
 | `s <id> hideD` | `0.0s` | 瞬时隐藏角色，保留遮挡层级 `Z`。有有效来源槽时恢复该槽的默认位置与基础倍率 |
-| `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色 |
+| `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色。分排也可写 `s hide front`、`s hideD back`。若已加载同名角色 `hide` 或 `hideD`，用目标在前的 `s front hide`、`s back hideD` 避免歧义 |
 | `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、亮度（`hl <0..1>`）、滤镜或隐藏。批量筛选按来源槽位判定，`front` 仅作用于前排，`back` 仅作用于后排，另一排保持不变。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
 | `s <id> al [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
 | `s <id> ar [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的左侧屏外起点向右滑入，如 `f1` 从 `X = -2500 px` 滑至 `-925 px` |
