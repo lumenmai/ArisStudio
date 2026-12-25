@@ -46,9 +46,7 @@ internal static class Test
                 }
             }
             if (indexDir != null) runtime ??= Directory.GetParent(indexDir)?.FullName;
-            if (string.IsNullOrWhiteSpace(golden))
-                Console.WriteLine("Skipping golden snapshots. Set ARIS_GOLDEN_DIR to the directory containing manifest.json to enable them.");
-            else runtime ??= golden;
+            if (!string.IsNullOrWhiteSpace(golden)) runtime ??= golden;
             if (runtime == null)
             {
                 if (indexOnly || native != null) throw new ArgumentException("Specify --runtime <dir> for index or native checks.");
