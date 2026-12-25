@@ -94,6 +94,9 @@ namespace Aris.Compiler
             // from slot ownership, which stays at the source throughout a move.
             private readonly Dictionary<string, string> motionSlots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+            // Numeric X commands retain the base height. Keep this independent of local Y.
+            private readonly HashSet<string> outsideSourceRow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             public void ClearMotionSlots() => motionSlots.Clear();
 
             public void RememberMotion(string id, string target)
@@ -116,6 +119,7 @@ namespace Aris.Compiler
                 foreach (var pair in shown) result.shown.Add(pair.Key, pair.Value);
                 foreach (var pair in hidden) result.hidden.Add(pair.Key, pair.Value);
                 foreach (var id in movedAway) result.movedAway.Add(id);
+                result.outsideSourceRow.UnionWith(outsideSourceRow);
                 return result;
             }
 
@@ -145,6 +149,7 @@ namespace Aris.Compiler
                     if (visible != 0 && absent == 0 && aActive != 0 && bActive != 0 && aSafe && bSafe && (visible & 255) != 0)
                         mergedMovedAway.Add(id);
                 }
+                outsideSourceRow.IntersectWith(branch.outsideSourceRow);
                 movedAway.Clear();
                 foreach (var id in mergedMovedAway) movedAway.Add(id);
             }
@@ -158,7 +163,7 @@ namespace Aris.Compiler
                 }
             }
 
-            public void MoveSprite(string id, string target)
+            public void MoveSprite(string id, string target, float? baseY = null)
             {
                 motionSlots.Remove(id);
                 if (string.IsNullOrEmpty(target) || !shown.TryGetValue(id, out var current)) return;
@@ -168,6 +173,8 @@ namespace Aris.Compiler
                 var targetMask = ScenarioAdvanceRules.SlotMask(target);
                 if (targetMask != 0)
                 {
+                    if ((targetMask >= 32) != (namedCurrent >= 32)) outsideSourceRow.Add(id);
+                    else outsideSourceRow.Remove(id);
                     if (targetMask != namedCurrent) movedAway.Add(id);
                     else movedAway.Remove(id);
                     return;
@@ -176,7 +183,12 @@ namespace Aris.Compiler
                 if (float.TryParse(target, NumberStyles.Float, CultureInfo.InvariantCulture, out var targetX) &&
                     ScenarioAdvanceRules.TryGetSlotX(namedCurrent, out var slotX))
                 {
-                    if (Math.Abs(targetX - slotX) > 0.01f) movedAway.Add(id);
+                    if (baseY.HasValue)
+                    {
+                        if (ScenarioAdvanceRules.AwayFromSlot(namedCurrent, slotX, baseY)) outsideSourceRow.Add(id);
+                        else outsideSourceRow.Remove(id);
+                    }
+                    if (Math.Abs(targetX - slotX) > 0.01f || outsideSourceRow.Contains(id)) movedAway.Add(id);
                     else movedAway.Remove(id);
                 }
             }
@@ -184,6 +196,7 @@ namespace Aris.Compiler
             public void ShowSprite(string id, string slot = null, bool preset = false)
             {
                 motionSlots.Remove(id);
+                if (slot != null) outsideSourceRow.Remove(id);
                 int mask = ScenarioAdvanceRules.SlotMask(slot);
                 if (slot == null && autoLayout != true)
                     mask = Active(id) | Retained(id) | (autoLayout.HasValue ? 0 : Free);
@@ -2445,6 +2458,17 @@ namespace Aris.Compiler
             return true;
         }
 
+        public static bool TryReadMoveXY(string[] tokens, int start, out float x, out float y,
+            out float? speed, out float? duration)
+        {
+            x = y = 0f;
+            speed = duration = null;
+            return tokens.Length >= start + 2 && tokens.Length <= start + 3 &&
+                float.TryParse(tokens[start], NumberStyles.Float, CultureInfo.InvariantCulture, out x) &&
+                !float.IsNaN(x) && !float.IsInfinity(x) &&
+                TryReadMoveY(tokens, start + 1, out y, out speed, out duration);
+        }
+
         public static bool TryReadMoveY(string[] tokens, int start, out float y, out float? speed, out float? duration)
         {
             y = 0f;
@@ -2523,7 +2547,7 @@ namespace Aris.Compiler
                         var rawHead = parsedTokens[0].Value;
                         var hasCanonical = ctx.KnownSprIds.TryGetValue(rawHead, out var canonicalSprId);
                         var targetId = hasCanonical ? canonicalSprId : rawHead;
-                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId, parsedTokens.Count > 2 ? parsedTokens[2].Value : null, tokens.Length > 3 ? tokens[3] : null);
+                        TrackSpriteVisibility(ctx, parsedTokens[1].Value, targetId, tokens, 2);
                         if (hasCanonical && !string.Equals(rawHead, canonicalSprId, StringComparison.Ordinal))
                         {
                             return ReplaceTokenIfChanged(line, tokens, 0, canonicalSprId);
@@ -2805,7 +2829,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(targetArg, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : targetArg;
-                TrackSpriteVisibility(ctx, action, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null, tokens.Length > 4 ? tokens[4] : null);
+                TrackSpriteVisibility(ctx, action, targetId, tokens, 3);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
@@ -2841,7 +2865,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(second, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : second;
-                TrackSpriteVisibility(ctx, third, targetId, tokens.Length > 3 ? UnwrapBackticks(tokens[3]) : null, tokens.Length > 4 ? tokens[4] : null);
+                TrackSpriteVisibility(ctx, third, targetId, tokens, 3);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 1, FormatPreloadPathArg(canonicalId));
@@ -2862,8 +2886,16 @@ namespace Aris.Compiler
                    id.Equals("all_back", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id, string slot, string timing)
+        private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id, string[] tokens, int start)
         {
+            var slot = tokens.Length > start ? UnwrapBackticks(tokens[start]) : null;
+            var timing = tokens.Length > start + 1 ? tokens[start + 1] : null;
+            if (verb.Equals("movexy", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsSpriteGroupOperand(ctx, id) && TryReadMoveXY(tokens, start, out _, out var y, out _, out _))
+                    ctx.Stage.MoveSprite(id, slot, y);
+                return;
+            }
             if (string.IsNullOrEmpty(verb) || string.IsNullOrEmpty(id)) return;
 
             if (verb.Equals("show", StringComparison.OrdinalIgnoreCase) ||
@@ -2891,7 +2923,7 @@ namespace Aris.Compiler
                 {
                     var moving = verb.Equals("move", StringComparison.OrdinalIgnoreCase) || verb.Equals("movex", StringComparison.OrdinalIgnoreCase);
                     if (moving && !TryReadMoveTiming(timing, out _, out _)) return;
-                    ctx.Stage.MoveSprite(id, slot);
+                    ctx.Stage.MoveSprite(id, slot, verb.Equals("pos", StringComparison.OrdinalIgnoreCase) ? 0f : (float?)null);
                     if (moving)
                         ctx.Stage.RememberMotion(id, slot);
                 }
@@ -3449,6 +3481,9 @@ namespace Aris.Compiler
             if (tokens.Length <= verbIndex || (!explicitSprite && BuiltInCommandKeywords.Contains(cmd))) return;
             var verb = tokens[verbIndex].ToLowerInvariant();
             var start = explicitSprite ? 3 : 2;
+            if (verb == "movexy" && !TryReadMoveXY(tokens, start, out _, out _, out _, out _))
+                ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveXY",
+                    "Expected movexy <X> <base Y> [seconds with s suffix, or speed]. Skipping this movement.");
             if (verb == "movey" && !TryReadMoveY(tokens, start, out _, out _, out _))
                 ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveY",
                     "Expected movey <Y> [seconds with s suffix, or legacy speed]. Skipping this movement.");

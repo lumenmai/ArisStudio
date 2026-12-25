@@ -394,6 +394,8 @@ namespace ArisStudio.Spr
             ApplySynthesizedTransform();
         }
 
+        internal float EffectiveBaseY => xMoving ? moveSlotY : slotOffsetY;
+
         public void SetX(float x)
         {
             EnsureBaseStateInitialized();

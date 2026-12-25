@@ -189,6 +189,7 @@ namespace ArisStudio
                  compiledScript?.Instructions[limit].Opcode == "end");
             var dialogueIndex = -1;
             var dialogueHidden = false;
+            replayCoordinateMoves.Clear();
             var visitedRows = new HashSet<int>();
             for (var step = 0; step < stepCount; step++)
             {
@@ -250,7 +251,9 @@ namespace ArisStudio
                         Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
                     }
                 }
+                if (row.Owner != ScenarioAdvanceOwner.Immediate) FinishReplayCoordinateMoves();
             }
+            FinishReplayCoordinateMoves();
 
             ApplyDialogueDisplayMode();
 
@@ -818,6 +821,15 @@ namespace ArisStudio
             }
         }
 
+        // Immediate commands can cancel a tween before its first tick (e.g. x after movexy).
+        private readonly HashSet<string> replayCoordinateMoves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private void FinishReplayCoordinateMoves()
+        {
+            foreach (var id in replayCoordinateMoves) sprFactory.SnapPreviewMove(id);
+            replayCoordinateMoves.Clear();
+        }
+
         private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand, SprFactory.PortraitEntry portrait)
         {
             if (sprFactory == null) return;
@@ -826,6 +838,7 @@ namespace ArisStudio
             // turn an invalid quoted speed into a valid number only during jump replay.
             var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;
             if (tokens.Length > verbIndex && (tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase) ||
+                tokens[verbIndex].Equals("movexy", StringComparison.OrdinalIgnoreCase) ||
                 tokens[verbIndex].Equals("movex", StringComparison.OrdinalIgnoreCase) || tokens[verbIndex].Equals("move", StringComparison.OrdinalIgnoreCase)))
                 tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
 
@@ -927,6 +940,14 @@ namespace ArisStudio
                     {
                         sprFactory.SprCommand($"s {id} move {tokens[argStart]}");
                         sprFactory.SnapPreviewMove(id);
+                    }
+                    break;
+
+                case "movexy":
+                    if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveXY(tokens, argStart, out _, out _, out _, out _))
+                    {
+                        sprFactory.SprCommand($"s {id} movexy " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        replayCoordinateMoves.Add(id);
                     }
                     break;
 

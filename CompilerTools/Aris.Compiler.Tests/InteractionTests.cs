@@ -73,12 +73,17 @@ internal static class InteractionTests
         {
             Test.Require(ScriptPreprocessorCore.TryReadMoveTiming(time, out speed, out var duration) &&
                 speed == null && duration == float.Parse(time.TrimEnd('s', 'S'), System.Globalization.CultureInfo.InvariantCulture), time);
-            foreach (var command in new[] { "s a movex f1 ", "spr moveY a -4 ", "a move 2 " })
+            foreach (var command in new[] { "s a movex f1 ", "spr moveY a -4 ", "a move 2 ", "s a movexy -2 1.5 ", "spr moveXY a 0 0 ", "a movexy 2 1 " })
                 Test.Require(!Compile(pair + command + time).DiagnosticDetails.Any(d => d.Code.StartsWith("InvalidMove")), command);
         }
         foreach (var time in new[] { "-1s", "s", "NaNs", "1e99s", "1ss", "\"0s\"" })
-            foreach (var command in new[] { "s a movex f1 ", "spr moveY a -4 ", "a move 2 " })
+            foreach (var command in new[] { "s a movex f1 ", "spr moveY a -4 ", "a move 2 ", "s a movexy -2 1.5 ", "spr moveXY a 0 0 ", "a movexy 2 1 " })
                 Test.Require(Compile(pair + command + time).DiagnosticDetails.Count(d => d.Code.StartsWith("InvalidMove")) == 1, command + time);
+        foreach (var cmd in new[] { "s a movexy 1", "s a movexy b2 2", "a movexy 0 NaN", "spr movexy a 1 2 3 4" })
+            Test.Require(Compile(pair + cmd).DiagnosticDetails.Count(d => d.Code == "InvalidMoveXY") == 1, cmd);
+        Test.Require(ScriptPreprocessorCore.TryReadMoveXY(new[] { "2.25", "-1.5", "0.6s" }, 0,
+            out var destX, out var destY, out var rate, out var seconds) &&
+            destX == 2.25f && destY == -1.5f && rate == null && seconds == 0.6f, "world XY and duration");
         var entrances = Compile(pair + "show a b");
         Test.Require(entrances.ExpandedLines.SequenceEqual(Compile(pair + "show a\nshow b").ExpandedLines),
             "grouped show must only show its targets, like separate show commands");
@@ -537,6 +542,11 @@ internal static class InteractionTests
         CheckVisibility("s a show b2\ns a move f3 25\ns b ar b2\ns hideD front", true);
         CheckVisibility("s a show b2\ns a move f3 25\ns b ar b2\ns hideD back", false);
         CheckVisibility("s a show f3\ns a move f5 25\ns a move f3 25\ns b ar f3", false);
+        CheckVisibility("s a show f3\ns a movexy 0 2 0.6s\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a movexy 0 3 0s\ns a x 0\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a movexy 0 3 0s\ns a movex 0 1s\ns b ar f3", true);
+        CheckVisibility("s a show f3\ns a movexy 0 3 0s\ns a pos 0\ns b ar f3", false);
+        CheckVisibility("s a show f3\ns a movexy 0 0 0s\ns b ar f3", false);
         CheckVisibility("s a show f3\ns a movex 11.11 25\ns b ar f3", true);
         CheckVisibility("s a show f3\ns a movex 11.11 25\ns a movex 0 25\ns b ar f3", false);
         CheckVisibility("s a show f3\ns a pos f5\ns b ar f3", true);

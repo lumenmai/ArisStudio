@@ -115,7 +115,7 @@ namespace ArisStudio.Core
             "signal", "comm", "hologram", "silhouette", "black", "whitesilhouette", "white", "glitch", "filter",
             "emo", "emoInit",
             "empty", "idle", "jump", "hophop", "greeting",
-            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "close", "back", "closeD", "backD",
+            "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "moveXY", "close", "back", "closeD", "backD",
             "shake", "shakeX", "shakeY",
             "layout", "autolayout",
             "al", "ar", "dl", "dr",

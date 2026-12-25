@@ -57,6 +57,13 @@ namespace ArisStudio
             }
         }
 
+        public static bool AwayFromSlot(int source, float x, float? baseY = null)
+        {
+            if (!TryGetSlotX(source, out var slotX)) return false;
+            var slotY = source >= 32 ? ScenarioVocabulary.SlotBackYOffsetPx * WorldUnitsPerPixel : 0f;
+            return Math.Abs(x - slotX) > 0.01f || (baseY.HasValue && Math.Abs(baseY.Value - slotY) > 0.01f);
+        }
+
         // ControlInfo initializes the slot before applying its action and expression.
         // Permute only this actor's command indices. Keep source mappings and Q ordinals intact.
         public static int[] PortraitOrder(int start, int end,
@@ -98,7 +105,7 @@ namespace ArisStudio
             verb == "show" || verb == "showd" || verb == "ar" || verb == "al" || verb == "slot";
 
         private static bool IsPositioning(string verb) =>
-            verb == "move" || verb == "movex" || verb == "pos" || verb == "x";
+            verb == "move" || verb == "movex" || verb == "movexy" || verb == "pos" || verb == "x";
 
         private static bool IsPortraitControl(string verb) =>
             ScenarioVocabulary.KnownActionVerbs.Contains(verb) ||
