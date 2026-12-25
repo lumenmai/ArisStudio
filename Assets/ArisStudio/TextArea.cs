@@ -1735,6 +1735,9 @@ namespace ArisStudio
             var inlinePause = currentPreparsed.GetInlinePauseAt(currentPos);
             if (currentPos >= currentPreparsed.VisibleLength) return inlinePause;
 
+            if (revealedChar == '\n' && !isFramelessMode && currentPreparsed.IsBoxedLayoutBreak(currentPos - 1))
+                return inlinePause;
+
             return typingInterval + (revealedChar == '\n' ? NewlineExtraDelay : 0f) + inlinePause;
         }
 

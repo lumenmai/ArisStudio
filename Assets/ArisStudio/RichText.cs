@@ -280,6 +280,22 @@ namespace RichText
             return ProcessedText[visibleRawIndices[visibleIndex]];
         }
 
+        // MXPhoneticText handles a single break between ordinary chunks as layout.
+        // Keep its index for pauses and ruby. Edge/empty lines and ruby-internal
+        // breaks still go through the original LF timing path.
+        public bool IsBoxedLayoutBreak(int index)
+        {
+            if (index <= 0 || index + 1 >= VisibleLength || GetVisibleChar(index) != '\n' ||
+                GetVisibleChar(index - 1) == '\n' || GetVisibleChar(index + 1) == '\n')
+                return false;
+
+            foreach (var span in RubySpans)
+            {
+                if (span.StartVisibleIndex <= index && index < span.EndVisibleIndex) return false;
+            }
+            return true;
+        }
+
         public int GetRawIndex(int visibleIndex)
         {
             if (visibleIndex < 0 || visibleIndex >= visibleRawIndices.Length)
