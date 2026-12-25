@@ -28,6 +28,8 @@ namespace ArisStudio.Sound
         {
             [DataMember] public int version { get; set; }
             [DataMember] public Dictionary<string, Entry> bgm { get; set; }
+            [DataMember] public Dictionary<string, Entry> dataBgm { get; set; }
+            [DataMember] public Dictionary<string, Entry> dataBgmById { get; set; }
         }
 
         [DataContract]
@@ -38,6 +40,8 @@ namespace ArisStudio.Sound
         }
 
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Entry> dataEntries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Entry> byId = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         private string cachedPath;
         private DateTime modified;
         private long size;
@@ -49,6 +53,8 @@ namespace ArisStudio.Sound
 
             cachedPath = null;
             entries.Clear();
+            dataEntries.Clear();
+            byId.Clear();
             if (!info.Exists) return;
             var reader = new DataContractJsonSerializer(typeof(Metadata),
                 new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true });
@@ -60,6 +66,10 @@ namespace ArisStudio.Sound
                 var meta = (Metadata)reader.ReadObject(stream);
                 if (meta?.version == 1 && meta.bgm != null)
                     foreach (var pair in meta.bgm) entries[pair.Key.Replace('\\', '/')] = pair.Value;
+                if (meta?.version == 1 && meta.dataBgm != null)
+                    foreach (var pair in meta.dataBgm) dataEntries[pair.Key.Replace('\\', '/')] = pair.Value;
+                if (meta?.version == 1 && meta.dataBgmById != null)
+                    foreach (var pair in meta.dataBgmById) byId[pair.Key.Replace('\\', '/')] = pair.Value;
             }
             modified = info.LastWriteTimeUtc;
             size = info.Length;
@@ -74,12 +84,20 @@ namespace ArisStudio.Sound
                 ? Convert.ToDouble(value) : double.NaN;
         }
 
-        public CustomBgmLoop Find(string directory, string relativePath, AudioClip clip)
+        public CustomBgmLoop Find(string directory, string relativePath, AudioClip clip, bool data = false, int id = 0)
         {
             try
             {
                 Refresh(Path.Combine(Path.GetDirectoryName(directory), "custom_meta.json"));
-                if (!entries.TryGetValue(relativePath, out var entry) &&
+                Entry entry;
+                if (data)
+                {
+                    // Data overrides are exact relative filenames, never legacy Extra aliases.
+                    var path = relativePath.Replace('\\', '/');
+                    if ((id <= 0 || !byId.TryGetValue(id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" + path, out entry)) &&
+                        !dataEntries.TryGetValue(path, out entry)) return default;
+                }
+                else if (!entries.TryGetValue(relativePath, out entry) &&
                     !entries.TryGetValue(Path.GetFileName(relativePath), out entry) &&
                     !entries.TryGetValue(Path.GetFileNameWithoutExtension(relativePath), out entry)) return default;
                 if (entry == null) return default;
@@ -89,7 +107,9 @@ namespace ArisStudio.Sound
                 if (!double.IsFinite(start) || !double.IsFinite(end)) return default;
                 start = Math.Max(0, start);
                 if (end <= 0 || end >= clip.length) end = clip.length;
-                if ((float)(end - start) < 0.05f || (start <= 0.001 && end >= clip.length - 0.001)) return default;
+                if ((float)(end - start) < 0.05f) return default;
+                if (start <= 0.001 && end >= clip.length - 0.001)
+                    return data ? new CustomBgmLoop(clip, 0, clip.length) : default;
                 return new CustomBgmLoop(clip, start, end);
             }
             catch (Exception)
@@ -97,6 +117,8 @@ namespace ArisStudio.Sound
                 // Optional file, including an incomplete save. Retry on the next load or preview.
                 cachedPath = null;
                 entries.Clear();
+                dataEntries.Clear();
+                byId.Clear();
                 return default;
             }
         }

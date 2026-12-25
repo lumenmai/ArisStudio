@@ -656,6 +656,10 @@ end finish
 
 `bgm set`、`bgm play <id>`、`bgm crossfade` 和带目标的 `bgm loop` 均可使用官方 ID。`bgm loop 10034 reset` 恢复该 ID 的官方区间，`bgm stop fade 1` 将当前 BGM 淡出并停止。未知官方 ID 会报告对应的剧本源行并跳过该条指令。
 
+**工作区个人循环**。KeiEditor 将 `Data/Bgm/` 的个人设置写入 `Extra/custom_meta.json`。多 ID 曲目先按 `dataBgmById` 的「ID/含扩展名的相对路径」查找，单 ID、无 ID 和旧设置按 `dataBgm` 中的相对路径读取。文件名及别名使用文件名表指定的默认 ID，例如 `Theme_34` 对应 34，单独保存 10034 不影响 34。选择「全部 ID」再保存才统一修改。首次分开保存时，其他 ID 保留原来的文件级设置。
+
+个人区间在试听、播放与导出中到达终点后直接回到起点，各 ID 音量不变。剧本显式指定的循环优先。带目标的 `reset` 恢复对应表值，不删除个人设置。编辑器中设为全曲会保留个人覆盖。点「恢复官方循环」并保存才会移除所选项的个人设置，恢复全部时各 ID 使用各自的表值。
+
 **语音路径规则**：语音文件按角色存放于 `Data/Voice/<folder>/`（例如 `Data/Voice/JP_Aris/Aris_MemorialLobby_1.ogg`）。在 `load voice` 或 `voice=` 修饰符中填写相对 `Data/Voice/` 的路径（如 `JP_Aris/Aris_MemorialLobby_1.ogg`）。
 
 ### 8.2 L2D 记忆大厅 (`l2d`) 与动态背景 (`bg spine`)
