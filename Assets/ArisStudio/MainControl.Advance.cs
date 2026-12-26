@@ -232,7 +232,7 @@ namespace ArisStudio
                                     CultureInfo.InvariantCulture, out var seconds) && seconds == 0f);
                             target = isStatic ? t[2] : null;
                             break;
-                        case "crossfade": case "fade": case "show": case "hide": case "showD": case "hideD":
+                        case "reveal": case "crossfade": case "fade": case "show": case "hide": case "showD": case "hideD":
                             target = null;
                             break;
                         default: continue;

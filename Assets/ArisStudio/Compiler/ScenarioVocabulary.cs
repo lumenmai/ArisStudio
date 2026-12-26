@@ -69,7 +69,7 @@ namespace ArisStudio.Core
 
         public static readonly VocabularySet KnownBgVerbs = new VocabularySet(new[]
         {
-            "set", "change", "crossfade", "fade", "show", "hide", "showD", "hideD",
+            "set", "change", "reveal", "crossfade", "fade", "show", "hide", "showD", "hideD",
             "shakeX", "shakeY", "spine", "scale", "scroll", "reset"
         });
 

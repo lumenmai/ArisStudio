@@ -10,6 +10,21 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        var backgrounds = Compile("""
+            load bg reveal room
+            load bg 123 sky
+            load bg A night
+            load end
+            bg reveal
+            bg reveal 0.5
+            bg reveal A
+            bg reveal "123"
+            """);
+        Test.Require(backgrounds.Diagnostics.Count == 0 &&
+            backgrounds.ExpandedLines.Where(s => s.StartsWith("bg ")).SequenceEqual(
+                new[] { "bg set reveal", "bg set reveal 0.5", "bg reveal A", "bg reveal 123" }),
+            "bg reveal and legacy shorthand: " + string.Join(" | ", backgrounds.ExpandedLines));
+
         var visibility = Compile("""
             option showscript off
             choice(2, showscript=on):

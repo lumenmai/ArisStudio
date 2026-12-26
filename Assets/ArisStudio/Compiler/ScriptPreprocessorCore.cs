@@ -2997,7 +2997,16 @@ namespace Aris.Compiler
                 return line;
             }
 
-            if (!KnownBgVerbs.Contains(action))
+            // "bg reveal [seconds]" was a valid shorthand for a resource named reveal.
+            // A numeric reveal target must be quoted to distinguish it from those seconds.
+            var reveal = action.Equals("reveal", StringComparison.OrdinalIgnoreCase);
+            if (reveal && tokens.Length == 3 &&
+                !double.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                var id = EnsureImplicitBg(ctx, UnwrapBackticks(tokens[2]));
+                return "bg reveal " + FormatPreloadPathArg(id);
+            }
+            if (reveal || !KnownBgVerbs.Contains(action))
             {
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitBg(ctx, action));
                 return "bg set " + string.Join(" ", tokens, 1, tokens.Length - 1);

@@ -2100,6 +2100,7 @@ namespace ArisStudio
 
                             if (bgAction.Equals("set", StringComparison.OrdinalIgnoreCase) ||
                                 bgAction.Equals("change", StringComparison.OrdinalIgnoreCase) ||
+                                bgAction.Equals("reveal", StringComparison.OrdinalIgnoreCase) ||
                                 bgAction.Equals("crossfade", StringComparison.OrdinalIgnoreCase) ||
                                 bgAction.Equals("fade", StringComparison.OrdinalIgnoreCase) ||
                                 bgAction.Equals("show", StringComparison.OrdinalIgnoreCase) ||

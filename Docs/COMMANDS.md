@@ -225,8 +225,10 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 指令语法 | 默认时长 / 缓动 | 说明 |
 | :--- | :--- | :--- |
-| `bg set <id> [sec]` | `0.0s` | 省略时长时立即更换贴图，并将背景颜色设为不透明白色以显示原图。指定时长时交叉淡入，`0` 为瞬切 |
-| `bg fade <id> [sec=0.5]` | `0.5s` Linear | 平滑交叉淡入切换至目标背景 |
+| `bg set <id> [sec]` | `0.0s` | 省略时长或填 `0` 立即切换，恢复不透明原色。正数指定交叉淡入的秒数 |
+| `bg fade <id> [sec=0.5]` / `bg crossfade <id> [sec=0.5]` | `0.5s` Linear | 留空时默认使用 0.5 秒。填 0 会立即切换，填正数可指定交叉淡入的时长。 |
+| `bg reveal <id>` | `0.5s` Linear | 渐显新图。旧图立即消失，新图从透明逐渐显示，时长固定。数字素材名加引号，例如 `bg reveal "123"` |
+| `bg change <id>` | 即时 | 仅替换图片，保留当前颜色和透明度。已隐藏的背景仍然隐藏 |
 | `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
 | `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
 | `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放背景层 |
@@ -234,6 +236,10 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `bg reset [sec=1.0]` | `1.0s` Linear | 线性复位背景缩放、偏移与背景 ZMC（保留作者 `cam`） |
 | `bg shakeX <freq> <amp> <halfCycles>` | 官方 `0.6s` | 水平衰减震动（8 关键帧 Hermite）；传 `0 0 0` 为官方标准 `0.6s / 100px@1440p`，否则时长 = `halfCycles / freq` |
 | `bg shakeY <freq> <amp> <halfCycles>` | 官方 `0.6s` | 垂直衰减震动（规则同 `shakeX`） |
+
+静态背景的 `fade` 和 `crossfade` 是同一操作。KeiEditor 新建交叉淡入使用 `fade`，读取旧稿时保留原写法。正时长的 `set` 同样显示为「交叉淡入 · fade」。
+
+兼容旧稿，`bg reveal` 和 `bg reveal 0.5` 仍按名为 `reveal` 的背景简写处理。`bg reveal A` 只接收一个素材名。要在渐显完成后再出标题，紧接 `wait 0.5`。KeiEditor 的「背景淡出后淡入」模板依次生成 `bg hide` → `wait 1` → `bg reveal <id>`。等待从淡出开始计时，满 1 秒时换图。
 
 ### 5.2 插图与道具遮罩 (`cover`)
 
@@ -751,7 +757,7 @@ l2d hide aris_home restorebgm
 | `FalldownLeft` / `FalldownRight` | `1.783s`（默认保留，显式 Auto 约第 92 帧隐藏） | Official 60fps | 非阻塞 |
 | 20 种官方情绪气泡 | `1.033s` – `2.833s` | Official 60fps | 非阻塞 |
 | `bg set`（省略时长） | `0.000s` | 瞬时 | 非阻塞 |
-| `bg fade` / `bg show` / `bg hide` | `0.500s` | Linear | 非阻塞 |
+| `bg fade` / `bg reveal` / `bg show` / `bg hide` | `0.500s` | Linear | 非阻塞 |
 | `bg shakeX 0 0 0` / `bg shakeY 0 0 0` | `0.600s` | 8-key Hermite | 非阻塞 |
 | `bg scale/scroll/reset`、`cam`、`curtain` | `1.000s` | Linear | 非阻塞 |
 | `filter` / `filter bg`（常驻滤镜） | `0.000s`（瞬时） | `>0` 时 SmoothStep | 非阻塞 |

@@ -568,11 +568,16 @@ namespace ArisStudio
                 return;
             }
 
-            if (bgAction == "set" || bgAction == "fade" || bgAction == "crossfade" || bgAction == "change")
+            if (bgAction == "set" || bgAction == "reveal" || bgAction == "fade" || bgAction == "crossfade" || bgAction == "change")
             {
                 if (tokens.Length >= 3)
                 {
                     bgSprFactory?.HideActiveAllL2d();
+                    if (bgAction == "reveal")
+                    {
+                        imageFactory?.ImageCommand($"bg set `{tokens[2]}`");
+                        return;
+                    }
                     imageFactory?.ImageCommand($"bg change `{tokens[2]}`");
                     imageFactory?.ImageCommand("bg showD");
                 }

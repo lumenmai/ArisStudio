@@ -747,6 +747,7 @@ namespace ArisStudio.Image
                             StartBgCrossfade(l[2], fadeDuration);
                             break;
 
+                        case "reveal":
                         case "change":
                             if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
                             if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgChangeTmp)) break;
@@ -755,6 +756,7 @@ namespace ArisStudio.Image
                             bgHiding = false;
                             backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgChangeTmp.width, bgChangeTmp.height);
                             backgroundImage.texture = bgChangeTmp;
+                            if (l[1] == "reveal") goto case "show";
                             break;
 
                         case "show":
