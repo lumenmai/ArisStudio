@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using Aris.Compiler;
 using ArisStudio.Core;
 using ArisStudio.ScreenEffect;
 using Spine;
@@ -289,6 +290,21 @@ namespace ArisStudio.Image
             }
 
             private void ForgetOverlay(Spine.TrackEntry track) => interactionOverlays.Remove(track);
+        }
+
+        internal Dictionary<int, int> AnimationTracks;
+        internal void ReplayAnimationWait(float seconds)
+        {
+            foreach (var entry in bgSprList.Values)
+            {
+                var sa = entry.skeletonAnimation;
+                if (sa == null || !sa.isActiveAndEnabled || entry.isSpineBg || entry.allowSpineVoiceEvents) continue;
+                // Flush queued idle/empty entries after a seek without iterating over every skipped frame.
+                sa.Update(0);
+                sa.Update(seconds);
+                sa.Update(0);
+                sa.Update(0);
+            }
         }
 
         private readonly Dictionary<string, BgSprEntry> bgSprList = new Dictionary<string, BgSprEntry>(StringComparer.OrdinalIgnoreCase);
@@ -2854,7 +2870,7 @@ namespace ArisStudio.Image
                     break;
                 case "state":
                 case "anim":
-                    HandleState(InsertActiveL2dIdIfOmitted(tokens));
+                    HandleState(InsertActiveL2dIdIfOmitted(ScriptPreprocessorCore.AnimationTokens(commandText)));
                     break;
                 case "idle":
                     HandleIdle(tokens);
@@ -3679,47 +3695,9 @@ namespace ArisStudio.Image
             if (!TryGetEntry(tokens[2], out var entry)) return;
 
             var animName = tokens[3];
-            var loop = true;
-            var track = 0;
-            var loopSpecified = false;
-            var trackSpecified = false;
-
-            for (var i = 4; i < tokens.Length; i++)
-            {
-                var tok = tokens[i];
-                if (tok.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-                    tok.Equals("once", StringComparison.OrdinalIgnoreCase))
-                {
-                    loop = false;
-                    loopSpecified = true;
-                }
-                else if (tok.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                         tok.Equals("loop", StringComparison.OrdinalIgnoreCase))
-                {
-                    loop = true;
-                    loopSpecified = true;
-                }
-                else if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedInt))
-                {
-                    if (tokens.Length == 5 && parsedInt == 0)
-                    {
-                        loop = false;
-                        loopSpecified = true;
-                        track = 0;
-                        trackSpecified = true;
-                    }
-                    else if (!trackSpecified && parsedInt >= 0 && parsedInt <= 4)
-                    {
-                        track = parsedInt;
-                        trackSpecified = true;
-                    }
-                    else if (!loopSpecified && (parsedInt == 0 || parsedInt == 1))
-                    {
-                        loop = parsedInt != 0;
-                        loopSpecified = true;
-                    }
-                }
-            }
+            if (!ScriptPreprocessorCore.AnimationOptions(tokens, 4, true, out var logical, out var loop)) return;
+            int track = ScriptPreprocessorCore.AnimationSlot(AnimationTracks, logical);
+            if (track < 0) return;
 
             var skeletonData = GetSkeletonData(entry);
             var targetAnim = skeletonData != null ? skeletonData.FindAnimation(animName) : null;
@@ -4180,21 +4158,21 @@ namespace ArisStudio.Image
             if (tokens.Length < 3) return;
             if (!TryGetEntry(tokens[2], out var entry)) return;
 
-            StopPatMotion(entry);
-
             var state = entry.skeletonAnimation.AnimationState;
-            if (tokens.Length >= 4 &&
-                int.TryParse(tokens[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var track) &&
-                track >= 0)
+            if (tokens.Length > 3)
             {
+                if (tokens.Length != 4 || !ScriptPreprocessorCore.TryAnimationTrack(tokens[3], out var logical)) return;
+                int track = ScriptPreprocessorCore.AnimationSlot(AnimationTracks, logical);
+                if (track < 0 || state.GetCurrent(track) == null) return;
+                if (track == entry.patBodyTrack || track == entry.patFaceTrack) StopPatMotion(entry);
                 state.SetEmptyAnimation(track, 0.2f);
                 return;
             }
 
-            for (var t = 1; t <= 4; t++)
-            {
-                state.SetEmptyAnimation(t, 0.2f);
-            }
+            StopPatMotion(entry);
+            for (var t = 1; t < state.Tracks.Count; t++)
+                if (entry.interactionOverlays.Contains(state.GetCurrent(t)))
+                    state.SetEmptyAnimation(t, 0.2f);
         }
 
         private void HandleAnims(string[] tokens)

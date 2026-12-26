@@ -79,6 +79,8 @@ namespace ArisStudio.Spr
         private const float MaxBlinkInterval = 4.5f;
         private const float DoubleBlinkChance = 0.35f;
         private const float DoubleBlinkGap = 0.05f;
+        private Spine.Animation baseIdle, baseExpression;
+        private readonly HashSet<int> customTracks = new HashSet<int>();
         private const int EyeBlinkTrackIndex = 2;
 
         //Show, Hide
@@ -259,7 +261,7 @@ namespace ArisStudio.Spr
         // Update is called once per frame
         private void Update()
         {
-            if (isEyeClose && sa != null && sa.AnimationState != null && !string.IsNullOrEmpty(eyeCloseName))
+            if (isEyeClose && !customTracks.Contains(1) && !customTracks.Contains(EyeBlinkTrackIndex) && sa != null && sa.AnimationState != null && !string.IsNullOrEmpty(eyeCloseName))
             {
                 closeTimer += Time.deltaTime;
                 if (closeTimer >= nextBlinkInterval)
@@ -313,6 +315,7 @@ namespace ArisStudio.Spr
         public void SprInit(Material defMat, Material commMat, Material[] instanceAtlasPages)
         {
             sa = GetComponent<SkeletonAnimation>();
+            baseIdle = sa?.AnimationState?.GetCurrent(0)?.Animation;
             md = GetComponent<MeshRenderer>();
             defaultTemplateMaterial = defMat;
             commTemplateMaterial = commMat;
@@ -882,6 +885,8 @@ namespace ArisStudio.Spr
             {
                 if (sa != null)
                 {
+                    baseExpression = null;
+                    RestoreAnimationTracks();
                     sa.AnimationState?.ClearTrack(1);
                     sa.AnimationState?.ClearTrack(EyeBlinkTrackIndex);
                     if (sa.Skeleton != null)
@@ -951,6 +956,50 @@ namespace ArisStudio.Spr
             sa.Skeleton.SetSlotsToSetupPose();
         }
 
+        internal void PlayAnimationTrack(string name, int slot, bool loop)
+        {
+            if (!isSpr || slot < 0 || sa?.AnimationState == null) return;
+            var clip = sa.Skeleton.Data.FindAnimation(name);
+            if (clip == null)
+            {
+                Debug.LogWarning($"[ArisStudio] Spine animation not found: {name}");
+                return;
+            }
+            var state = sa.AnimationState;
+            if (slot == 1 && !customTracks.Contains(EyeBlinkTrackIndex))
+                state.ClearTrack(EyeBlinkTrackIndex);
+            customTracks.Add(slot);
+            state.ClearTrack(slot);
+            state.SetAnimation(slot, clip, loop);
+            // ClearTrack leaves unkeyed attachments and bones in their last pose.
+            sa.Skeleton.SetToSetupPose();
+            state.Apply(sa.Skeleton);
+        }
+
+        internal void RestoreAnimationTracks(int? slot = null)
+        {
+            if (customTracks.Count == 0 || sa?.AnimationState == null ||
+                (slot.HasValue && !customTracks.Contains(slot.Value))) return;
+            var state = sa.AnimationState;
+            foreach (int index in customTracks)
+            {
+                if (slot.HasValue && index != slot.Value) continue;
+                state.ClearTrack(index);
+                var original = index == 0 ? baseIdle : index == 1 ? baseExpression : null;
+                if (original != null) state.SetAnimation(index, original, true);
+            }
+            if (slot.HasValue) customTracks.Remove(slot.Value);
+            else customTracks.Clear();
+            if (!slot.HasValue || slot.Value <= 2) ResetBlinkTimer();
+            sa.Skeleton.SetToSetupPose();
+            state.Apply(sa.Skeleton);
+        }
+
+        internal void ReplayAnimationWait(float seconds)
+        {
+            if (customTracks.Count != 0 && sa != null) sa.Update(seconds);
+        }
+
         public void SetState(string stateName)
         {
             if (isSpr)
@@ -965,6 +1014,8 @@ namespace ArisStudio.Spr
                     return;
                 }
 
+                baseExpression = targetAnim;
+                RestoreAnimationTracks();
                 isEyeClose = false;
                 eyeCloseName = null;
                 ResetBlinkTimer();

@@ -87,6 +87,9 @@ namespace ArisStudio
             var processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
             localizedScriptFields = null;
             textsData = processed.ExpandedLines ?? Array.Empty<string>();
+            var trackMap = Aris.Compiler.ScriptPreprocessorCore.AnimationTrackMap(textsData);
+            if (sprFactory != null) sprFactory.AnimationTracks = trackMap;
+            if (bgSprFactory != null) bgSprFactory.AnimationTracks = trackMap;
             textsLength = textsData.Length;
             scenarioLines = processed.ScenarioLines;
             disabledSelections.Clear();
@@ -375,7 +378,15 @@ namespace ArisStudio
                 case "l2d":
                 {
                     var l2dVerb = tokens.Length >= 2 ? tokens[1].ToLowerInvariant() : string.Empty;
-                    if (l2dVerb == "talk")
+                    // A later track operation must see the talk entries first.
+                    if (pendingL2dTalk != null && (l2dVerb == "anim" || l2dVerb == "state" ||
+                        l2dVerb == "trackclear" || l2dVerb == "cleartrack" || l2dVerb == "pat"))
+                    {
+                        bgSprFactory?.BgSprCommand(pendingL2dTalk);
+                        pendingL2dTalk = null;
+                        voiceTriggeredInCurrentBeat = true;
+                    }
+                    if (l2dVerb == "talk" || l2dVerb == "act")
                     {
                         pendingL2dTalk = trimmed;
                     }
@@ -453,8 +464,16 @@ namespace ArisStudio
                         tokens[0].ToLowerInvariant() == "str" ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, replay: true);
                     pendingL2dTalk = null;
                     break;
-                case "changetxt":
                 case "wait":
+                    if (tokens.Length > 1 && float.TryParse(tokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) &&
+                        seconds > 0 && !float.IsInfinity(seconds))
+                    {
+                        sprFactory?.ReplayAnimationWait(seconds);
+                        bgSprFactory?.ReplayAnimationWait(seconds);
+                    }
+                    pendingL2dTalk = null;
+                    break;
+                case "changetxt":
                 case "jump":
                     pendingL2dTalk = null;
                     break;
@@ -790,6 +809,7 @@ namespace ArisStudio
 
             if (l2dVerb == "hide" || l2dVerb == "clear" ||
                 l2dVerb == "anim" || l2dVerb == "state" ||
+                l2dVerb == "trackclear" || l2dVerb == "cleartrack" ||
                 l2dVerb == "skin" || l2dVerb == "move" ||
                 l2dVerb == "scale" || l2dVerb == "idle" ||
                 l2dVerb == "bind" || l2dVerb == "unbind" ||
@@ -918,6 +938,12 @@ namespace ArisStudio
             // SprFactory splits numeric operands literally. SplitValues would silently
             // turn an invalid quoted speed into a valid number only during jump replay.
             var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;
+            if (tokens.Length > verbIndex && (tokens[verbIndex].Equals("spine", StringComparison.OrdinalIgnoreCase) ||
+                tokens[verbIndex].Equals("trackclear", StringComparison.OrdinalIgnoreCase)))
+            {
+                sprFactory.SprCommand(isImplicitSCommand ? "s " + trimmed : trimmed, portrait);
+                return;
+            }
             if (tokens.Length > verbIndex && (tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase) ||
                 tokens[verbIndex].Equals("movexy", StringComparison.OrdinalIgnoreCase) ||
                 tokens[verbIndex].Equals("movex", StringComparison.OrdinalIgnoreCase) || tokens[verbIndex].Equals("move", StringComparison.OrdinalIgnoreCase)))

@@ -1306,6 +1306,9 @@ namespace ArisStudio
                 }
                 localizedScriptFields = fields;
                 textsData = processed.ExpandedLines;
+                var trackMap = Aris.Compiler.ScriptPreprocessorCore.AnimationTrackMap(textsData);
+                if (sprFactory != null) sprFactory.AnimationTracks = trackMap;
+                if (bgSprFactory != null) bgSprFactory.AnimationTracks = trackMap;
                 textsLength = textsData.Length;
                 var sourceLineMap = processed.ExpandedToSourceLine ?? Array.Empty<int>();
                 totalSourceLines = sourceLineCount;

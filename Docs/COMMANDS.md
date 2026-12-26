@@ -178,6 +178,9 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 状态/属性 | 指令语法 | 免疫发言变暗 | 说明 |
 | :--- | :--- | :--- | :--- |
+| Spine 动画 | `s <id> spine <动画原名> [loop\|once] [track=N]` | 循环、轨道 1 | 仅限已加载的 Spine 立绘，精确区分 `01` 与 `010`。同轨替换，其他轨继续。单次保持结束姿态，两种方式都不阻塞。 |
+| 恢复指定轨道 | `s <id> trackclear track=N` | — | 解除指定轨的自定义动画。轨道 0 恢复加载时指定的待机，1 恢复上次普通表情，2 释放眨眼轨道，3 及以上清除叠加。 |
+| 恢复全部 | `s <id> trackclear all` | — | 清除该角色的全部自定义轨道。显式切换普通表情也会清除全部并改用新表情，未指定表情的对白保留轨道。自定义动画占用 1 或 2 时暂停自动眨眼。 |
 | 表情切换 | `s <id> state <expr>` | — | 切换 Spine 表情编号（如 `00`、`01`、`02`...`99`）；切换前自动重置插槽至 SetupPose 防止残留，默认态与以 `01` 结尾的表情会自动眨眼 |
 | 全息通讯 | `s <id> signal [on\|off]` | 否 | 全息扫描线（默认 `on`，`_GlitchFreq = 0.95`），非发言时压暗至 `0.41` |
 | 黑色剪影 | `s <id> silhouette [on\|off]` | 是 | 纯黑剪影填充（独立位标志，与 `white` 互不互斥，可独立开关） |
@@ -713,8 +716,9 @@ end finish
 | `l2d start <id> [hideui] [withvoice\|novoice\|voice=<paths>]` | 重新播放入场 Timeline / `Start_Idle_01` |
 | `l2d talk [id] <slot_or_anim> [loop\|once] [withvoice\|novoice\|voice=<paths>] [part=<n>]` | **核心对口型指令**：同步播放 `Talk_<slot>_M`（Track 0 身体）+ `Talk_<slot>_A`（Track 1 面部）与对应 `MemorialLobby` 分段语音，结束后 `0.8s` 平滑回到 `Idle_01`；支持 `01` 或 `01-1`（指定分段），活跃 `id` 可省略 |
 | `l2d pat [id] <slot_or_anim>` | 播放摸头互动动画（自动保留 Track 0 `Idle_01` 呼吸，并将 `Pat_01_M/A` 叠加至 Track 1/2 柔和循环摆动，绝不卡死立绘，绝不误触对话语音） |
-| `l2d anim [id] <anim_name> [loop\|once] [track=0..4]` | 在指定轨道直接播放精确 Spine 动画名 |
-| `l2d idle [id]` / `l2d trackclear <id> [track]` | `0.8s` 平滑回到 `Idle_01` / 清理叠加轨道 |
+| 轨道编号 | 立绘和大厅均使用非负整数（0～2147483647）。旧稿中的 `track=N` 和大于 4 的裸大厅编号现在会实际生效。大厅保留原互动规则，主轨循环播放非待机的 Look、Pat 或不超过 0.15 秒的短片时改在轨道 1 叠加。 |
+| `l2d anim [id] <anim_name> [loop\|once] [track=N]` | 默认主轨 0 循环。单次播放时主轨结束回待机，叠加轨结束淡出。可用裸编号。单独裸 `0` 仍为主轨单次，`track=0` 仅指定主轨。 |
+| `l2d idle [id]` / `l2d trackclear <id> [track]` | `0.8s` 平滑回到 `Idle_01` / 省略编号时清除所有互动及自定义叠加轨，保留主轨和待机同步动画。填写编号只清指定轨，0 为主轨。 |
 | `l2d skin <id> <skin_name>` / `l2d move <id> <x> <y> [sec=0.5]` / `l2d scale <id> <scale> [sec=0.5]` | 切换皮肤、位移或缩放 L2D |
 | `l2d bind <id> <bgm_file>` / `l2d unbind <id>` | 绑定或解绑 L2D 专属 BGM |
 | `l2d bindvoice <id> <slot> <voice_spec>` / `l2d unbindvoice <id> [slot]` | 绑定或清除 `Talk` 槽位语音（多段以 `+` 连接） |

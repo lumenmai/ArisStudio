@@ -2526,6 +2526,24 @@ namespace Aris.Compiler
             }
 
             var cmd = parsedTokens[0].Value.ToLowerInvariant();
+            int verbIndex = cmd == "spr" ? 1 : cmd == "s" ? 2 : !BuiltInCommandKeywords.Contains(cmd) && ctx.KnownSprIds.ContainsKey(parsedTokens[0].Value) ? 1 : -1;
+            if (verbIndex >= 0 && verbIndex < parsedTokens.Count)
+            {
+                var verb = parsedTokens[verbIndex].Value.ToLowerInvariant();
+                if (verb == "spine" || verb == "trackclear")
+                {
+                    int offset = cmd == "s" || cmd == "spr" ? 3 : 2;
+                    var args = AnimationTokens(line);
+                    if (args.Length <= offset || string.IsNullOrWhiteSpace(args[offset]) ||
+                        (verb == "spine" ? !AnimationOptions(args, offset + 1, false, out _, out _) :
+                        args.Length != offset + 1 || !(args[offset].Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                        args[offset].StartsWith("track=", StringComparison.OrdinalIgnoreCase) && TryAnimationTrack(args[offset], out _))))
+                    {
+                        ctx.AddDiagnostic(sourceLine, "Error", "InvalidSpineTrack", "Expected an animation with loop/once and track=N, or trackclear track=N/all.");
+                        return string.Empty;
+                    }
+                }
+            }
             switch (cmd)
             {
                 case "label":
@@ -4019,6 +4037,80 @@ namespace Aris.Compiler
             inner = line.Substring(i).Trim();
             return inner.Length > 0;
         }
+
+        public static string[] AnimationTokens(string line)
+        {
+            if (!TryTokenizeRespectingQuotes(line, out var tokens, out var broken) || broken) return Array.Empty<string>();
+            return tokens.ConvertAll(token => token.Value).ToArray();
+        }
+
+        public static bool TryAnimationTrack(string token, out int track)
+        {
+            if (token.StartsWith("track=", StringComparison.OrdinalIgnoreCase)) token = token.Substring(6);
+            return int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out track) && track >= 0;
+        }
+
+        public static bool AnimationOptions(string[] args, int start, bool lobby, out int track, out bool loop)
+        {
+            track = lobby ? 0 : 1;
+            loop = true;
+            bool hasTrack = false, hasMode = false;
+            for (var i = start; i < args.Length; i++)
+            {
+                var token = args[i].ToLowerInvariant();
+                if (token == "loop" || token == "once" || lobby && (token == "false" || token == "true"))
+                {
+                    if (hasMode) return false;
+                    hasMode = true;
+                    loop = token == "loop" || token == "true";
+                    continue;
+                }
+                bool named = token.StartsWith("track=", StringComparison.Ordinal);
+                if ((!named && !lobby) || !TryAnimationTrack(token, out var number)) return false;
+                // A lone bare zero is a legacy once flag. Named track=0 is always an index.
+                if (!named && (hasTrack || number == 0 && args.Length == start + 1))
+                {
+                    if (hasMode || number > 1) return false;
+                    loop = number != 0;
+                    hasMode = true;
+                }
+                else
+                {
+                    if (hasTrack) return false;
+                    track = number;
+                    hasTrack = true;
+                }
+            }
+            return true;
+        }
+
+        // Spine allocates up to the largest physical slot. Rank high IDs once per
+        // script, before playback, so branches and out-of-order commands never
+        // have to move or restart a live track. 0–4 include built-in overlays.
+        public static Dictionary<int, int> AnimationTrackMap(IEnumerable<string> lines)
+        {
+            var keys = new SortedSet<int>();
+            foreach (var line in lines)
+            {
+                if (line == null || line.IndexOf("track=", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    line.IndexOf("anim", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    line.IndexOf("state", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    line.IndexOf("track", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var args = AnimationTokens(UnwrapDelayedCommand(line));
+                if (args.Length < 3) continue;
+                bool lobby = args[0].Equals("l2d", StringComparison.OrdinalIgnoreCase) ||
+                    args[0].Equals("bgs", StringComparison.OrdinalIgnoreCase);
+                for (int i = 2; i < args.Length; i++)
+                    if ((lobby || args[i].StartsWith("track=", StringComparison.OrdinalIgnoreCase)) &&
+                        TryAnimationTrack(args[i], out var logical) && logical > 4) keys.Add(logical);
+            }
+            var map = new Dictionary<int, int>();
+            foreach (var key in keys) map.Add(key, map.Count + 5);
+            return map;
+        }
+
+        public static int AnimationSlot(Dictionary<int, int> map, int track) =>
+            track <= 4 ? track : map != null && map.TryGetValue(track, out var slot) ? slot : -1;
 
         private static List<Token> TokenizeRespectingQuotes(string line)
         {

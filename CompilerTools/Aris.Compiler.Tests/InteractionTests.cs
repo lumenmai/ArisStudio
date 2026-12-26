@@ -10,6 +10,17 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        var tracks = Compile("load spr aris aris_spr\nload end\ns aris spine 010 once track=2147483647\ns aris spine \"A B\" loop track=12\ns aris trackclear track=12\ns aris trackclear all");
+        var slots = ScriptPreprocessorCore.AnimationTrackMap(tracks.ExpandedLines);
+        Test.Require(tracks.Diagnostics.Count == 0 && slots.Count == 2 && slots[12] == 5 && slots[int.MaxValue] == 6,
+            "Compact logical tracks and quoted names: " + string.Join(" | ", tracks.ExpandedLines));
+        foreach (var bad in new[] { "spine 01 track=2147483648", "spine 01 track=-1", "spine 01 once loop", "trackclear", "trackclear all 1" })
+            Test.Require(Compile("load spr aris aris_spr\nload end\ns aris " + bad).DiagnosticDetails.Any(d => d.Code == "InvalidSpineTrack"), bad);
+        foreach (var (args, expected, repeat) in new[] { ("0", 0, false), ("track=0", 0, true), ("2 0", 2, false),
+            ("2 1", 2, true), ("false 2", 2, false), ("once track=12", 12, false), ("2147483647 true", int.MaxValue, true) })
+            Test.Require(ScriptPreprocessorCore.AnimationOptions(args.Split(' '), 0, true, out var slot, out var loop)
+                && slot == expected && repeat == loop, "l2d anim " + args);
+
         var backgrounds = Compile("""
             load bg reveal room
             load bg 123 sky

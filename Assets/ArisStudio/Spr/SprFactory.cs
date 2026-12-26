@@ -2048,6 +2048,13 @@ namespace ArisStudio.Spr
             }
         }
 
+        internal Dictionary<int, int> AnimationTracks;
+        internal void ReplayAnimationWait(float seconds)
+        {
+            foreach (var go in ssList.Values)
+                if (go != null && go.activeInHierarchy) go.GetComponent<SprState>()?.ReplayAnimationWait(seconds);
+        }
+
         public void SprCommand(string sprCommand) => SprCommand(sprCommand, null);
 
         internal void SprCommand(string sprCommand, PortraitEntry entry)
@@ -2436,6 +2443,24 @@ namespace ArisStudio.Spr
                     if (l.Length >= 4) sprGo.GetComponent<SprState>().SetSkin(l[3]);
                     break;
                 }
+                case "spine":
+                case "trackclear":
+                {
+                    var args = ScriptPreprocessorCore.AnimationTokens(string.Join(" ", l));
+                    if (args.Length < 4) break;
+                    var actor = sprGo.GetComponent<SprState>();
+                    if (normalizedVerb == "trackclear")
+                    {
+                        if (args.Length != 4) break;
+                        if (args[3].Equals("all", StringComparison.OrdinalIgnoreCase)) actor.RestoreAnimationTracks();
+                        else if (ScriptPreprocessorCore.TryAnimationTrack(args[3], out var logical))
+                            actor.RestoreAnimationTracks(ScriptPreprocessorCore.AnimationSlot(AnimationTracks, logical));
+                    }
+                    else if (ScriptPreprocessorCore.AnimationOptions(args, 4, false, out var track, out var loop))
+                        actor.PlayAnimationTrack(args[3], ScriptPreprocessorCore.AnimationSlot(AnimationTracks, track), loop);
+                    break;
+                }
+
                 case "state":
                 {
                     if (l.Length >= 4) sprGo.GetComponent<SprState>().SetState(l[3]);
