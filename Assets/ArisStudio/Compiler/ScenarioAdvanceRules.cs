@@ -112,7 +112,7 @@ namespace ArisStudio
             verb == "emo" || verb == "emoinit" || verb == "state" || verb == "skin" ||
             verb == "signal" || verb == "comm" || verb == "hologram" || verb == "silhouette" ||
             verb == "black" || verb == "white" || verb == "whitesilhouette" || verb == "glitch" ||
-            verb == "filter" || verb == "hl";
+            verb == "filter" || verb == "hl" || verb == "scale";
 
         // Match CheckScenarioLineCompletion: the first frame whose elapsed time,
         // compared as a float, reaches this individual wait. Live seeks have no frame clock.
@@ -149,7 +149,7 @@ namespace ArisStudio
                 case "th": return ScenarioAdvanceOwner.Text;
                 case "st":
                 case "stm":
-                case "str": return verb == "clear" ? ScenarioAdvanceOwner.Immediate : ScenarioAdvanceOwner.Text;
+                case "str": return verb == "clear" || Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(command) == "now" ? ScenarioAdvanceOwner.Immediate : ScenarioAdvanceOwner.Text;
                 case "trans":
                 case "transition":
                     return verb == "clear" || verb == "reset" ? ScenarioAdvanceOwner.Immediate : ScenarioAdvanceOwner.Transition;

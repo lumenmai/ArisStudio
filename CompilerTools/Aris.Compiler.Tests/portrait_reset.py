@@ -1,4 +1,4 @@
-"""Check cross-row resets with ffmpeg, Pillow, aris_spr and CharacterActions.json.
+"""Check cross-row re-entry and subtitle replay with ffmpeg, Pillow, aris_spr and CharacterActions.json.
 
 Run with --player <ArisStudio.exe> --out <new scratch directory>.
 Compare rendered poses against same-run references, including the old failure
@@ -31,12 +31,12 @@ def scenario():
         for verb in ('pos', 'x'):
             prefix = [start, 's a ' + verb + ' ' + target, 'wait 0.2']
             for exit_ in ('hideD', 'dl', 'dr', 'falldownLAuto', 'falldownRAuto'):
-                sample(f'{source} {verb} {exit_}', source, *prefix, 's a ' + exit_, 'wait 2', 's a showD', bound=source)
+                sample(f'{source} {verb} {exit_}', target, *prefix, 's a ' + exit_, 'wait 2', 's a showD', bound=source)
             fade = [*prefix, 's a hide', 'wait 1']
             for entry in ('show', 'showD', 'ar', 'al'):
                 expected = target if entry in ('show', 'showD') else source
                 sample(f'{source} {verb} hide {entry}', expected, *fade, 's a ' + entry, bound=source)
-            sample(f'{source} {verb} named reset', source, *fade, 's a hideD', 's a showD', bound=source)
+            sample(f'{source} {verb} named keep', target, *fade, 's a hideD', 's a showD', bound=source)
             sample(f'{source} {verb} skip hidden', target, *fade, 's all hideD', 's a showD', bound=source)
             sample(f'{source} {verb} explicit entry', target, *prefix, 's a hideD', 's a ar ' + target, bound=target)
     return '\n'.join(lines) + '\n', samples
@@ -88,6 +88,33 @@ def compare(folder, samples, ffmpeg):
         raise AssertionError('\n'.join(failures))
 
 
+def check_subtitle_replay(player, ffmpeg, folder):
+    """A historical title clears text. A mixed beat waits for its longest blocking slot."""
+    from background_replay import export
+
+    head = ['load spr a aris_spr', 'load end']
+    pair = ['  stm smooth next=done "甲"', '  st instant next=now "乙"']
+    visible = {}
+    for key, commands in (
+            ('chapter', ['st instant next=now "旧字幕不能残留"', 'banner "新章"']),
+            ('mixed', ['s a showD f3', 's a scale 0 2', 'beat:', *pair, 'end beat']),
+            ('reverse', ['s a showD f3', 's a scale 0 2', 'beat:', *reversed(pair), 'end beat'])):
+        script = head + commands + ['wait 0.6']
+        export(player, ffmpeg, folder, key, script, 30, len(script))
+        status = json.loads((folder / (key + '-status.json')).read_text(encoding='utf-8-sig'))
+        if status['phase'] != 'done':
+            raise RuntimeError(key)
+        # Exclude the top bar. Two subtitle glyphs are much smaller than the portrait.
+        pixels = subprocess.check_output([ffmpeg, '-v', 'error', '-i', folder / (key + '.mp4'),
+            '-ss', '0.15', '-vframes', '1', '-vf', 'crop=1280:634:0:86', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+        if len(pixels) != 1280 * 634:
+            raise AssertionError(f'{key}: missing frame')
+        visible[key] = sum(value > 24 for value in pixels)
+    if visible['chapter'] or not all(0 < visible[key] < 5000 for key in ('mixed', 'reverse')):
+        raise AssertionError(visible)
+    print('Subtitle replay pixels:', visible)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--player', type=Path, required=True)
@@ -114,6 +141,7 @@ def main():
     if json.loads(status.read_text(encoding='utf-8'))['phase'] != 'done':
         raise RuntimeError('Export failed')
     compare(folder, samples, ffmpeg)
+    check_subtitle_replay(player, ffmpeg, folder)
 
 
 if __name__ == '__main__':

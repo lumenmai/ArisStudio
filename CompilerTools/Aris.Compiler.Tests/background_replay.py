@@ -1,4 +1,4 @@
-"""S15.15: compare exports from frame zero and from a source line on a private AS player.
+"""S15.15 / S16.4: compare exports from frame zero and from a source line on a private AS player.
 
 Requires BG_CommitteeRoom_Night, BG_CommitteeRoom and ffmpeg. Use --out with a new
 directory, or --check with a previous run to recheck its logs and video frames.
@@ -91,6 +91,15 @@ def check(folder, player, ffmpeg):
             ('startWait-edge', mid + ['wait 0.1', change], 4, half - lit * 0.2),
             ('double-seek', mid + ['bg change BG_CommitteeRoom_Night', 'wait 0.1', change], 7, half),
         ]
+        # S16.4: alpha is sampled at change, including when hide takes over a
+        # partially transparent image. Compare the held frames to a known fade.
+        for label, prefix, expected in (
+            ('alpha', [initial, 'bg alpha 0 0.5', 'wait 0.25', change], half),
+            ('alpha-hide', [initial, 'bg alpha 0.5 0', 'bg hide', 'wait 0.25', change], half / 2),
+            ('alpha-zero', [initial, 'bg alpha 0 0', change], 0),
+        ):
+            for mode, start in (('full', 1), ('seek', len(prefix) + 1)):
+                cases.append((label + '-' + mode, prefix, start, expected))
         for verb in ('set', 'fade', 'crossfade', 'reveal'):
             key = ('revealEnd' if verb == 'reveal' else verb) + '-seek'
             cases.append((key, [initial, 'bg hideD', f'bg {verb} BG_CommitteeRoom'], 4, lit))

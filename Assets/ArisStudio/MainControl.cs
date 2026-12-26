@@ -591,7 +591,7 @@ namespace ArisStudio
                     if (IsScenarioTextTyping)
                     {
                         if (isTyping) textArea?.PlayAllText();
-                        if (subtitleOverlay != null && subtitleOverlay.IsTyping) subtitleOverlay.CompleteTyping();
+                        if (subtitleOverlay != null && subtitleOverlay.IsBlocking) subtitleOverlay.CompleteTyping(blockingOnly: true);
                         if (!fastForward) return;
                     }
                     FlushPendingDelayedCues();

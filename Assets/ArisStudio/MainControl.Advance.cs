@@ -83,7 +83,7 @@ namespace ArisStudio
                    line.Owner == ScenarioAdvanceOwner.Selection && !line.Executing && !line.PendingCause.HasValue;
         }
 
-        private bool IsScenarioTextTyping => isTyping || (subtitleOverlay != null && subtitleOverlay.IsTyping);
+        private bool IsScenarioTextTyping => isTyping || (subtitleOverlay != null && subtitleOverlay.IsBlocking);
         private static double ScenarioClock => VideoExportController.HasFrameClock
             ? VideoExportController.FrameTime
             : Time.realtimeSinceStartupAsDouble;

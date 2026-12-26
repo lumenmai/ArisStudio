@@ -2272,9 +2272,11 @@ namespace ArisStudio.Sound
                     {
                         se.SetVolume(globalVol);
                     }
-                    else if (l.Length >= 4 && TryParseFloat(l[3], out var channelVol))
+                    else if ((l.Length == 4 || l.Length == 5) && TryParseFloat(l[3], out var channelVol))
                     {
-                        se.SetChannelVolume(l[2], channelVol);
+                        var seconds = 0f;
+                        if (l.Length == 4 || TryParseFloat(l[4], out seconds))
+                            se.SetChannelVolume(l[2], channelVol, seconds);
                     }
                     break;
 

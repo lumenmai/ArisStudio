@@ -95,8 +95,29 @@ namespace ArisStudio.Sound
 
         private float userBaselineVolume = 1f;
 
+        private sealed class VolumeRamp
+        {
+            internal string Id;
+            internal float From, To, Duration, Elapsed;
+        }
+
+        private readonly List<VolumeRamp> volumeRamps = new List<VolumeRamp>();
+
+        internal void AdvanceChannelVolumes(float seconds)
+        {
+            for (int i = volumeRamps.Count - 1; i >= 0; i--)
+            {
+                var ramp = volumeRamps[i];
+                ramp.Elapsed += seconds;
+                var remaining = 1f - Mathf.Clamp01(ramp.Elapsed / ramp.Duration);
+                ApplyChannelVolume(ramp.Id, ramp.To + (ramp.From - ramp.To) * remaining * remaining);
+                if (remaining == 0f) volumeRamps.RemoveAt(i);
+            }
+        }
+
         private void Update()
         {
+            AdvanceChannelVolumes(VideoExportController.ScenarioRenderDelta);
             for (var i = 0; i < channels.Count; i++)
             {
                 var ch = channels[i];
@@ -135,6 +156,7 @@ namespace ArisStudio.Sound
                 }
             }
             idVolumes.Clear();
+            volumeRamps.Clear();
             lastUsedChannel = null;
             down = false;
             globalVolume = userBaselineVolume;
@@ -468,9 +490,18 @@ namespace ArisStudio.Sound
             ApplyVolumes();
         }
 
-        public void SetChannelVolume(string id, float v)
+        public void SetChannelVolume(string id, float v, float seconds = 0f)
         {
             EnsureInitialized();
+            if (!(seconds >= 0f) || float.IsInfinity(seconds) || !(v >= 0f && v <= 1f)) return;
+            volumeRamps.RemoveAll(ramp => ramp.Id == id);
+            var from = GetIdVolume(id);
+            if (seconds == 0f || from == v) ApplyChannelVolume(id, v);
+            else volumeRamps.Add(new VolumeRamp { Id = id, From = from, To = v, Duration = seconds });
+        }
+
+        private void ApplyChannelVolume(string id, float v)
+        {
             var clamped = Mathf.Clamp01(v);
             idVolumes[id] = clamped;
             OfflineAudioMixer.SetSeChannelVolume(id, clamped);
@@ -478,7 +509,7 @@ namespace ArisStudio.Sound
             for (var i = 0; i < channels.Count; i++)
             {
                 var ch = channels[i];
-                if (ch.activeId == id)
+                if (!ch.isUiSound && ch.activeId == id)
                 {
                     ch.channelVolume = clamped;
                     ch.source.volume = ComputeChannelSourceVolume(ch.channelVolume);

@@ -19,6 +19,7 @@ namespace ArisStudio.Spr
         private float? moveYSpeed;
         private float moveYStart, moveYElapsed, moveYDuration;
         private bool xMoving, yMoving;
+        private int lastMovementFrame;
 
         //Shake
         private float shakeOffsetX, shakeOffsetY;
@@ -32,6 +33,14 @@ namespace ArisStudio.Spr
         public const float OfficialCloseUpScale = 1.4f;
         private const float OfficialCloseUpOffsetY = -195f * OfficialScenarioSpace.WorldUnitsPerPixel;
         private bool isCloseUp;
+        private float customScale = 1f;
+        internal float CustomScale => customScale;
+
+        internal void SetCustomScale(float value)
+        {
+            customScale = value;
+            ApplySynthesizedTransform();
+        }
 
         // Placement, reset and motion share one back-row baseline.
         internal const float BackSlotY = ScenarioVocabulary.SlotBackYOffsetPx * OfficialScenarioSpace.WorldUnitsPerPixel;
@@ -84,7 +93,7 @@ namespace ArisStudio.Spr
         private Coroutine slideCoroutine;
         private float slideTargetX;
         private bool isSlideOutActive;
-        private float slideOutRestX;
+        private float slideOutRestX, slideOutRestY;
         private Action pendingSlideOnComplete;
 
         public bool IsCloseUp => isCloseUp;
@@ -127,6 +136,7 @@ namespace ArisStudio.Spr
             animOffsetY = 0f;
             animScaleYFactor = 1f;
             isCloseUp = false;
+            customScale = 1f;
             slotOffsetY = 0f;
             slotScale = 1f;
             logicalBaseX = initialLocalBaseX;
@@ -140,6 +150,7 @@ namespace ArisStudio.Spr
             var dirty = false;
             if (slideCoroutine != null)
             {
+                if (isSlideOutActive) slotOffsetY = slideOutRestY;
                 var settledX = isSlideOutActive ? slideOutRestX : slideTargetX;
                 StopSlideCoroutine();
                 logicalBaseX = settledX;
@@ -195,6 +206,7 @@ namespace ArisStudio.Spr
 
             if (slideCoroutine != null)
             {
+                if (isSlideOutActive) slotOffsetY = slideOutRestY;
                 var settledX = isSlideOutActive ? slideOutRestX : slideTargetX;
                 StopCoroutine(slideCoroutine);
                 slideCoroutine = null;
@@ -264,14 +276,15 @@ namespace ArisStudio.Spr
             pendingSlideOnComplete = null;
         }
 
-        private void Update()
+        internal void AdvanceMovement(float delta)
         {
+            lastMovementFrame = VideoExportController.FrameNumber;
             var dirty = false;
 
             if (xMoving)
             {
                 EnsureBaseStateInitialized();
-                moveXElapsed += VideoExportController.ScenarioRenderDelta;
+                moveXElapsed += delta;
                 if (moveXDuration <= 0f || moveXElapsed >= moveXDuration)
                 {
                     logicalBaseX = moveX;
@@ -290,7 +303,6 @@ namespace ArisStudio.Spr
             if (yMoving)
             {
                 EnsureBaseStateInitialized();
-                var delta = VideoExportController.ScenarioRenderDelta;
                 if (!moveYSpeed.HasValue)
                 {
                     moveYElapsed += delta;
@@ -311,6 +323,13 @@ namespace ArisStudio.Spr
                 dirty = true;
             }
 
+            if (dirty) ApplySynthesizedTransform();
+        }
+
+        private void Update()
+        {
+            AdvanceMovement(VideoExportController.ScenarioRenderDelta);
+            var dirty = false;
             if (xShaking)
             {
                 shakeTimeX += VideoExportController.ScenarioRenderDelta;
@@ -444,6 +463,7 @@ namespace ArisStudio.Spr
 
             moveXStart = startX;
             moveXElapsed = 0f;
+            lastMovementFrame = VideoExportController.FrameNumber;
             moveXDuration = duration ?? (speed > 0f
                 ? Mathf.Max(0.05f, dist / speed)
                 : OfficialSlideDuration);
@@ -469,17 +489,28 @@ namespace ArisStudio.Spr
         private static float SourceScale(int source) =>
             source >= 32 ? ScenarioVocabulary.SlotBackScale : ScenarioVocabulary.SlotFrontScale;
 
-        public void ResetToSourceSlot(int source)
+        internal void RestoreSlideOutPosition()
         {
-            if (!SourceSlot(source, out var slot)) return;
+            if (!isSlideOutActive) return;
+            slotOffsetY = slideOutRestY;
+            SetX(slideOutRestX);
+        }
+
+        // MainControl can dispatch an exit before this frame's Update. Sample
+        // that tick once, just as a replay of the elapsed wait would do.
+        private void SampleDeparture()
+        {
+            if ((xMoving || yMoving) && VideoExportController.HasFrameClock &&
+                lastMovementFrame < VideoExportController.FrameNumber)
+                AdvanceMovement(VideoExportController.ScenarioRenderDelta);
+        }
+
+        internal void HoldDeparturePosition()
+        {
             EnsureBaseStateInitialized();
+            SampleDeparture();
             StopSlideCoroutine();
             xMoving = yMoving = false;
-            logicalBaseX = slot.SlotPx * OfficialScenarioSpace.WorldUnitsPerPixel;
-            logicalBaseY = initialLocalBaseY;
-            slotOffsetY = source >= 32 ? BackSlotY : 0f;
-            slotScale = SourceScale(source);
-            ApplySynthesizedTransform();
         }
 
         private float SlideEndpoint(int source, bool entering, bool right, ref float restX)
@@ -487,10 +518,9 @@ namespace ArisStudio.Spr
             const float unit = OfficialScenarioSpace.WorldUnitsPerPixel;
             if (!SourceSlot(source, out var slot))
                 return (right ? DefaultSlideEndpointPx : -DefaultSlideEndpointPx) * unit;
-            restX = slot.SlotPx * unit;
-            // Keep the current local Y during exit. Reset it only once hidden.
             if (entering)
             {
+                restX = slot.SlotPx * unit;
                 yMoving = false;
                 logicalBaseY = initialLocalBaseY;
                 slotOffsetY = source >= 32 ? BackSlotY : 0f;
@@ -539,11 +569,12 @@ namespace ArisStudio.Spr
         {
             EnsureBaseStateInitialized();
             // dl/dr sample the active tween. The source slot only determines the
-            // outgoing endpoint and the position to restore after hiding.
+            // outgoing endpoint. Restore the sampled pose only after hiding.
+            SampleDeparture();
             var currentX = logicalBaseX;
             var restX = isSlideOutActive ? slideOutRestX : currentX;
-            StopSlideCoroutine();
-            xMoving = false;
+            if (!isSlideOutActive) slideOutRestY = slotOffsetY;
+            HoldDeparturePosition();
 
             var endX = SlideEndpoint(source, false, toRight, ref restX);
             var endY = source == 0 ? slotOffsetY : (source >= 32 ? BackSlotY : 0f);
@@ -552,6 +583,7 @@ namespace ArisStudio.Spr
             {
                 onComplete?.Invoke();
                 logicalBaseX = restX;
+                slotOffsetY = slideOutRestY;
                 ApplySynthesizedTransform();
                 return;
             }
@@ -586,6 +618,7 @@ namespace ArisStudio.Spr
             if (restoreToRestX)
             {
                 logicalBaseX = restX;
+                slotOffsetY = slideOutRestY;
                 ApplySynthesizedTransform();
             }
         }
@@ -605,6 +638,7 @@ namespace ArisStudio.Spr
             }
             moveYStart = logicalBaseY;
             moveYElapsed = 0f;
+            lastMovementFrame = VideoExportController.FrameNumber;
             yMoving = true;
         }
 
@@ -640,7 +674,7 @@ namespace ArisStudio.Spr
         private float ComputeSlotAndCloseDeltaY()
         {
             var pivotDistanceY = logicalBaseY - OfficialScenarioSpace.SlotPivotWorldY;
-            var compositeScale = slotScale * (isCloseUp ? OfficialCloseUpScale : 1f);
+            var compositeScale = slotScale * customScale * (isCloseUp ? OfficialCloseUpScale : 1f);
             return (compositeScale - 1f) * pivotDistanceY + slotOffsetY
                 + (isCloseUp ? OfficialCloseUpOffsetY : 0f);
         }
@@ -651,7 +685,7 @@ namespace ArisStudio.Spr
             if (tf == null) return;
             EnsureBaseStateInitialized();
 
-            var compositeScale = slotScale * (isCloseUp ? OfficialCloseUpScale : 1f);
+            var compositeScale = slotScale * customScale * (isCloseUp ? OfficialCloseUpScale : 1f);
             var slotAndCloseDeltaY = ComputeSlotAndCloseDeltaY();
 
             tf.localPosition = new Vector3(

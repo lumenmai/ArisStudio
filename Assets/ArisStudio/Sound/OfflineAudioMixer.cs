@@ -850,7 +850,7 @@ namespace ArisStudio.Sound
             var clamped = SanitizeGain(channelVol);
             for (var i = 0; i < SeVoices.Count; i++)
             {
-                if (!SeVoices[i].DirectEffectiveGain && SeVoices[i].Id == id)
+                if (!SeVoices[i].DirectEffectiveGain && !SeVoices[i].IsUiSound && !SeVoices[i].IsFx && SeVoices[i].Id == id)
                 {
                     SeVoices[i].ChannelVolume = clamped;
                 }

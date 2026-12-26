@@ -25,6 +25,27 @@ internal static class InteractionTests
                 new[] { "bg set reveal", "bg set reveal 0.5", "bg reveal A", "bg reveal 123" }),
             "bg reveal and legacy shorthand: " + string.Join(" | ", backgrounds.ExpandedLines));
 
+        var alpha = Compile("""
+            load bg alpha room
+            load cover alpha pic
+            load end
+            bg alpha
+            bg alpha 0.5
+            cover alpha 0.5
+            bg alpha 0 1
+            cover alpha alpha 0.4
+            """);
+        Test.Require(alpha.Diagnostics.Count == 0 &&
+            alpha.ExpandedLines.Where(s => s.StartsWith("bg ") || s.StartsWith("cover ")).SequenceEqual(
+                new[] { "bg set alpha", "bg set alpha 0.5", "cover set alpha 0.5", "bg alpha 0 1", "cover alpha alpha 0.4" }),
+            "alpha vs ID: " + string.Join(" | ", alpha.ExpandedLines));
+        foreach (var invalid in new[] { "bg alpha 1.2 1", "bg alpha NaN 0", "cover alpha A 1 -1", "bg alpha 1 2 3", "cover alpha \"\" 0 1", "cover alpha \"  \" 0 1" })
+        {
+            var bad = Compile(invalid);
+            Test.Require(bad.DiagnosticDetails.Any(d => d.Code == "InvalidImageAlpha") &&
+                !bad.ExpandedLines.Any(l => l.StartsWith("cover alpha ") || l.StartsWith("bg alpha ")), invalid);
+        }
+
         foreach (var fps in new[] { 30, 60 })
         {
             foreach (var waitSec in new[] { 0f, 0.1f, 0.25f, 0.4f, 0.5f, 0.8f })
@@ -615,6 +636,41 @@ internal static class InteractionTests
         var quotedAmbDelayed = Compile("at 0.5 amb \"load\" rain Rain.ogg");
         Test.Require(quotedAmbDelayed.Diagnostics.Count > 0,
             "delayed quoted amb \"load\" must emit diagnostic");
+
+        var legacyTweens = Compile("""
+            load spr a aris_spr
+            load se rain SE_Rain_02.wav
+            load end
+            s a showD f3
+            s a scale 1.5 0
+            s a hl 0.41 0.3
+            s back hl 1 1.5
+            se vol rain 0 2
+            st anchor=bottom serial next=now "雨停了。"
+            stm serial next=done "早上好。"
+            stm instant "next=now"
+            """);
+        Test.Require(legacyTweens.Diagnostics.Count == 0, string.Join("\n", legacyTweens.Diagnostics));
+        var bottom = legacyTweens.ExpandedLines.FindIndex(l => l.Contains("雨停了。"));
+        Test.Require(bottom >= 0 && legacyTweens.ScenarioLines[bottom].Owner == ScenarioAdvanceOwner.Immediate &&
+            (legacyTweens.ScenarioLines[bottom + 1].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
+            legacyTweens.ScenarioLines[bottom + 2].Owner == ScenarioAdvanceOwner.Text, "S16 subtitle modes");
+        foreach (var invalid in new[] { "s a scale -1", "s a hl 1.2 0", "se vol rain 0 -1" })
+            Test.Require(Compile(invalid).Diagnostics.Count > 0, "S16 invalid tween: " + invalid);
+
+        var pairs = Compile("""
+            load end
+            st [-1200 , -530] serial next=now "[ruby=あめ]雨[/ruby]#n[wa:100]停了。"
+            stm [0,0] size=0 next=done "文字"
+            str [1200,0] size=256 instant "[1,2]"
+            st "原稿 \"[1,2]\""
+            """);
+        Test.Require(pairs.Diagnostics.Count == 0, string.Join("\n", pairs.Diagnostics));
+        Test.Require(ScriptPreprocessorCore.TrySubtitlePosition(pairs.ExpandedLines.First(l => l.Contains("停了")),
+            out var paired, out var px, out var py) && paired && px == -1200 && py == -530, "subtitle unit coordinates");
+        foreach (var invalid in new[] { "[1]", "[1,2] x=1", "[1,2] 0", "[1,2] anchor=bottom", "[1,2] [1,2]",
+            "instant [1,2]", "[1,2] size=257", "[1,2] size=-1", "[NaN,1]", "[1,\"2\"]", "[1,2] size=2.5", "\"hi\" [1,2]" })
+            Test.Require(Compile($"st {invalid} \"text\"").Diagnostics.Count > 0, "invalid position: " + invalid);
 
         // S02: high-level dialogue/narrator `tc` modifier preserves highlight & modifiers, sets ContinueAfterTyping, clears inside beat:, and round-trips through ASB.
         var tcScript = """

@@ -200,7 +200,8 @@ namespace ArisStudio
                 int[] order = null;
                 PrepareBackgroundRecord(row);
                 var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
-                if (row.Transition.HasValue) imageFactory?.FinishBackgroundFade();
+                if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
+                var hasDoneSubtitle = false;
                 var phaseCommands = row.Transition.HasValue ? 1 : 0;
                 for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
                 {
@@ -216,6 +217,7 @@ namespace ArisStudio
                     if (tokens.Length == 0) continue;
                     try
                     {
+                        hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
                         ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
                         if (replayDialogue)
                         {
@@ -252,13 +254,29 @@ namespace ArisStudio
                         Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
                     }
                 }
-                if (row.Owner == ScenarioAdvanceOwner.Wait)
-                    imageFactory?.ReplayBackgroundWait(row.WaitSeconds);
-                else if (row.Owner != ScenarioAdvanceOwner.Immediate)
-                    imageFactory?.FinishBackgroundFade(); // No duration can be inferred for interactive rows.
-                if (row.Owner != ScenarioAdvanceOwner.Immediate) FinishReplayCoordinateMoves();
+                if (row.Owner == ScenarioAdvanceOwner.Immediate) continue;
+                // A completed subtitle has a known duration, unlike a user click.
+                var done = (row.Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
+                    row.Owner == ScenarioAdvanceOwner.Text && subtitleOverlay != null && hasDoneSubtitle;
+                var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
+                    done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
+                if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
+                if (float.IsInfinity(elapsed))
+                {
+                    imageFactory?.FinishBackgroundFade();
+                    imageFactory?.FinishOpacity();
+                    subtitleOverlay?.CompleteTyping();
+                    FinishReplayCoordinateMoves();
+                }
+                else
+                {
+                    imageFactory?.ReplayBackgroundWait(elapsed);
+                    subtitleOverlay?.ReplayWait(elapsed);
+                    if (replayCoordinateMoves.Count != 0) sprFactory?.AdvancePreviewMoves(elapsed);
+                }
+                sprFactory?.AdvancePortraitTweens(elapsed);
+                soundFactory?.se?.AdvanceChannelVolumes(elapsed);
             }
-            FinishReplayCoordinateMoves();
 
             if (imageFactory != null && imageFactory.HasBackgroundFade)
                 ResolveBackgroundFadeAtStart(limit);
@@ -304,6 +322,7 @@ namespace ArisStudio
                         if (command.Opcode != "bg" || command.Args.Length == 0) continue;
                         switch (command.Args[0].ToLowerInvariant())
                         {
+                            case "alpha":
                             case "change":
                                 // A later wait runs normally from the restored timer.
                                 // An immediate change must not pick up a startup frame.
@@ -348,7 +367,8 @@ namespace ArisStudio
                     break;
 
                 case "cover":
-                    ReplayCoverCommand(tokens);
+                    if (tokens.Length >= 4 && tokens[1] == "alpha") imageFactory?.ImageCommand(trimmed);
+                    else ReplayCoverCommand(tokens);
                     break;
 
                 case "bgs":
@@ -407,10 +427,12 @@ namespace ArisStudio
                 case "txt":
                 case "t":
                 case "tc":
+                    ClearSubtitleIfNotFadingOut();
                     pendingL2dTalk = null;
                     break;
 
                 case "th":
+                    ClearSubtitleIfNotFadingOut();
                     if (tokens.Length > 1)
                     {
                         sprFactory?.TextWithHl(tokens[1]);
@@ -419,23 +441,29 @@ namespace ArisStudio
                     break;
 
                 case "end":
+                    subtitleOverlay?.Clear();
                     if (tokens.Length > 1 && (tokens[1].Equals("finish", StringComparison.OrdinalIgnoreCase) ||
                         tokens[1].Equals("continue", StringComparison.OrdinalIgnoreCase)) &&
                         !CommandTokenizer.Tokenize(trimmed).Exists(t => !t.IsQuoted && t.Value.Equals("keepbgm", StringComparison.OrdinalIgnoreCase)))
                         soundFactory?.SoundCommand("bgm stop");
                     pendingL2dTalk = null;
                     break;
+                case "st": case "stm": case "str":
+                    HandleSubtitleCommand(trimmed, tokens[0].ToLowerInvariant() == "stm" ? TextAnchor.MiddleCenter :
+                        tokens[0].ToLowerInvariant() == "str" ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, replay: true);
+                    pendingL2dTalk = null;
+                    break;
                 case "changetxt":
                 case "wait":
                 case "jump":
-                case "st":
-                case "stm":
-                case "str":
+                    pendingL2dTalk = null;
+                    break;
                 case "button":
                 case "buttons":
                 case "banner":
                 case "banner2":
                 case "nextepisode":
+                    subtitleOverlay?.Clear();
                     pendingL2dTalk = null;
                     break;
 
@@ -504,13 +532,17 @@ namespace ArisStudio
                     }
                     break;
 
+                case "se":
+                    // Rebuild gain without replaying historical one-shots.
+                    if (tokens.Length >= 3 && (tokens[1].Equals("vol", StringComparison.OrdinalIgnoreCase) ||
+                        tokens[1].Equals("v", StringComparison.OrdinalIgnoreCase))) soundFactory?.SoundCommand(trimmed);
+                    break;
                 case "load":
                 case "char":
                 case "target":
                 case "bookmark":
                 case "loop":
                 case "label":
-                case "se":
                 case "voice":
                 case "transition":
                 case "trans":
@@ -605,6 +637,7 @@ namespace ArisStudio
         {
             if (tokens.Length < 2) return;
             var bgAction = tokens[1].ToLowerInvariant();
+            if (bgAction == "alpha") { imageFactory?.ImageCommand(trimmed); return; }
             if (bgAction == "spine")
             {
                 bgSprFactory?.SpineBgCommand(trimmed);
@@ -666,7 +699,7 @@ namespace ArisStudio
                 case "setd":
                     if (tokens.Length >= 3)
                     {
-                        imageFactory?.ImageCommand($"cover setD {tokens[2]}");
+                        imageFactory?.ImageCommand(tokens.Length >= 4 ? $"cover set {tokens[2]} 0" : $"cover setD {tokens[2]}");
                     }
                     break;
                 case "add":
@@ -959,7 +992,7 @@ namespace ArisStudio
                 case "falldownright":
                     if (Aris.Compiler.ScriptPreprocessorCore.IsDisappearingSpriteVerb(verb,
                             tokens.Length > argStart ? tokens[argStart] : null))
-                        sprFactory.SprCommand($"spr hideD {id}");
+                        sprFactory.ReplayDeparture(id);
                     else
                     {
                         sprFactory.SprCommand($"s {id} {verb}");
@@ -972,13 +1005,16 @@ namespace ArisStudio
                     break;
 
                 case "hided":
+                    sprFactory.SprCommand($"spr hideD {id}");
+                    break;
+
                 case "dl":
                 case "dr":
                 case "falldownlauto":
                 case "falldownrauto":
                 case "falldownleftauto":
                 case "falldownrightauto":
-                    sprFactory.SprCommand($"spr hideD {id}");
+                    sprFactory.ReplayDeparture(id);
                     break;
 
                 case "move":
@@ -986,8 +1022,8 @@ namespace ArisStudio
                     if (tokens.Length > argStart && Aris.Compiler.ScriptPreprocessorCore.TryReadMoveTiming(
                         tokens.Length > argStart + 1 ? tokens[argStart + 1] : null, out _, out _))
                     {
-                        sprFactory.SprCommand($"s {id} move {tokens[argStart]}");
-                        sprFactory.SnapPreviewMove(id);
+                        sprFactory.SprCommand($"s {id} move " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        replayCoordinateMoves.Add(id);
                     }
                     break;
 
@@ -1002,7 +1038,8 @@ namespace ArisStudio
                 case "movey":
                     if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveY(tokens, argStart, out _, out _, out _))
                     {
-                        sprFactory.SprCommand($"s {id} y {tokens[argStart]}");
+                        sprFactory.SprCommand($"s {id} movey " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        replayCoordinateMoves.Add(id);
                     }
                     break;
 
@@ -1024,6 +1061,7 @@ namespace ArisStudio
                 case "z":
                 case "state":
                 case "skin":
+                case "scale":
                 case "hl":
                 case "signal":
                 case "comm":

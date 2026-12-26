@@ -111,7 +111,7 @@ namespace ArisStudio.Core
 
         public static readonly VocabularySet KnownSprVerbs = new VocabularySet(new[]
         {
-            "show", "showD", "hide", "hideD", "hl", "skin", "state",
+            "show", "showD", "hide", "hideD", "scale", "hl", "skin", "state",
             "signal", "comm", "hologram", "silhouette", "black", "whitesilhouette", "white", "glitch", "filter",
             "emo", "emoInit",
             "empty", "idle", "jump", "hophop", "greeting",

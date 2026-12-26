@@ -619,7 +619,7 @@ namespace ArisStudio
             public bool AppearedAfterMode;
         }
 
-        private void HandleSubtitleCommand(string text, TextAnchor defaultAlignment, string localized = null)
+        private void HandleSubtitleCommand(string text, TextAnchor defaultAlignment, string localized = null, bool replay = false)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
 
@@ -628,6 +628,7 @@ namespace ArisStudio
             while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
             if (i >= text.Length) return;
 
+            if (!Aris.Compiler.ScriptPreprocessorCore.TrySubtitlePosition(text, out var paired, out var x, out var y)) return;
             var remainder = text.Substring(i).Trim();
             if (remainder.Equals("clear", StringComparison.OrdinalIgnoreCase))
             {
@@ -645,7 +646,8 @@ namespace ArisStudio
                     dur = parsedDur;
                 }
 
-                subtitleOverlay?.FadeOut(dur);
+                if (replay) subtitleOverlay?.Clear();
+                else subtitleOverlay?.FadeOut(dur);
                 return;
             }
 
@@ -670,7 +672,7 @@ namespace ArisStudio
                 return;
             }
 
-            OnEnterNewDialogueBeat();
+            if (!replay) OnEnterNewDialogueBeat();
 
             var closeIdx = -1;
             string content;
@@ -712,15 +714,13 @@ namespace ArisStudio
                 : combinedMeta.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
 
             var alignment = defaultAlignment;
-            var isCenteredLayout = defaultAlignment == TextAnchor.MiddleCenter;
-            var x = 0f;
-            var y = 0f;
+            var isCenteredLayout = paired || defaultAlignment == TextAnchor.MiddleCenter;
             var mode = "instant";
-            var fontSize = 46;
+            var fontSize = paired ? 60 : 46;
             var slotIndex = -1;
             var clearExisting = false;
-            var hasExplicitX = false;
-            var hasExplicitY = false;
+            var hasExplicitX = paired;
+            var hasExplicitY = paired;
             var hasExplicitSize = false;
             var sawMode = false;
             var numericTokens = new List<SubtitleNumericToken>();
@@ -839,6 +839,7 @@ namespace ArisStudio
                     if (candidateSize > 0)
                     {
                         fontSize = candidateSize;
+                        hasExplicitSize = true;
                     }
                 }
             }
@@ -889,8 +890,17 @@ namespace ArisStudio
                 }
             }
 
+            if (defaultAlignment == TextAnchor.MiddleLeft &&
+                Array.Exists(headerTokens, token => token.Equals("anchor=bottom", StringComparison.OrdinalIgnoreCase)))
+            {
+                alignment = TextAnchor.UpperLeft;
+                if (!hasExplicitSize) fontSize = 42;
+            }
+            if (paired && alignment != TextAnchor.MiddleCenter)
+                alignment = alignment == TextAnchor.MiddleRight ? TextAnchor.UpperRight : TextAnchor.UpperLeft;
             subtitleOverlay?.ShowSubtitle(x, y, alignment, mode, fontSize, content, slotIndex, clearExisting,
-                isStm: isCenteredLayout);
+                isStm: isCenteredLayout, independent: Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(text) == "now");
+            if (replay) return;
             if (!(isCenteredLayout && fontSize <= 0))
             {
                 var cleanSubtitle = RichText.StringExt.PreprocessScenarioText(content, out _, out _);

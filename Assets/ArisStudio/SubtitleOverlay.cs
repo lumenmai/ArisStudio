@@ -54,9 +54,12 @@ namespace ArisStudio
             public Coroutine ActiveCoroutine;
             public bool InUse;
             public bool IsTyping;
+            public bool Independent;
+            public float ReplaySeconds;
             public bool IsFadingIn;
             public long ActivationOrder;
             public bool IsStm;
+            public bool TopPivot;
             public bool UsesJapaneseReferenceFont;
             public bool HasInlineSize;
             public int StmOriginalFontSize;
@@ -85,21 +88,43 @@ namespace ArisStudio
         private long activationCounter;
         private int uiLayer;
 
-        public bool IsTyping
-        {
-            get
-            {
-                for (var i = 0; i < MaxSlots; i++)
-                {
-                    var slot = slots[i];
-                    if (slot != null && (slot.IsTyping || slot.IsFadingIn))
-                    {
-                        return true;
-                    }
-                }
+        public bool IsTyping => HasTyping(false);
+        public bool IsBlocking => HasTyping(true);
 
-                return false;
+        internal float BlockingDuration()
+        {
+            var longest = 0f;
+            foreach (var slot in slots)
+            {
+                if (slot == null || slot.Independent) continue;
+                if (slot.IsFadingIn) longest = Mathf.Max(longest, SmoothFadeDuration);
+                if (!slot.IsTyping) continue;
+                var text = slot.Preparsed;
+                var duration = text.GetInlinePauseAt(0);
+                var interval = ResolveTypingInterval();
+                for (var i = 0; i < text.VisibleLength; i++)
+                {
+                    if (i + 1 < text.VisibleLength)
+                        duration += interval + (text.GetVisibleChar(i) == '\n' ? LineIntervalTime : 0f);
+                    duration += text.GetInlinePauseAt(i + 1);
+                }
+                longest = Mathf.Max(longest, duration);
             }
+            return longest;
+        }
+
+        internal void ReplayWait(float seconds)
+        {
+            foreach (var slot in slots)
+                if (slot != null && (slot.IsTyping || slot.IsFadingIn)) slot.ReplaySeconds += seconds;
+        }
+
+        private bool HasTyping(bool blockingOnly)
+        {
+            foreach (var slot in slots)
+                if (slot != null && (!blockingOnly || !slot.Independent) && (slot.IsTyping || slot.IsFadingIn))
+                    return true;
+            return false;
         }
 
         public bool IsFadingOut => isFadingOut;
@@ -227,7 +252,7 @@ namespace ArisStudio
             string content,
             int slotIndex = -1,
             bool clearExisting = false,
-            bool isStm = false)
+            bool isStm = false, bool independent = false)
         {
             if (overlayRoot == null || overlayRect == null || rootCanvasGroup == null)
             {
@@ -241,7 +266,7 @@ namespace ArisStudio
 
             if (isStm && fontSize <= 0)
             {
-                Debug.LogWarning($"[Subtitle] Skipping stm with nonpositive size {fontSize}.");
+                if (fontSize < 0) Debug.LogWarning($"[Subtitle] Skipping stm with negative size {fontSize}.");
                 return;
             }
 
@@ -263,6 +288,8 @@ namespace ArisStudio
             slot.IsFadingIn = false;
             slot.InUse = true;
             slot.ActivationOrder = ++activationCounter;
+            slot.Independent = independent;
+            slot.ReplaySeconds = 0f;
             slot.IsStm = isStm;
             slot.UsesJapaneseReferenceFont = currentFontIsJapaneseReference;
             slot.StmPosition = new Vector2(x, y);
@@ -275,7 +302,12 @@ namespace ArisStudio
             }
             slot.Rect.SetAsLastSibling();
 
-            slot.Text.alignment = alignment;
+            // Keep the calibrated middle-aligned glyph baseline. The outer rect is anchored
+            // at the top of the full explicit line box, including the hidden tail during typing.
+            slot.TopPivot = isStm && (alignment == TextAnchor.UpperLeft || alignment == TextAnchor.UpperRight);
+            slot.Text.alignment = slot.TopPivot
+                ? (alignment == TextAnchor.UpperRight ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft)
+                : alignment;
             var resolvedSize = isStm ? Mathf.Min(fontSize, 256) : (fontSize > 0 ? fontSize : DefaultFontSize);
             slot.StmOriginalFontSize = resolvedSize;
             slot.Text.fontSize = resolvedSize;
@@ -352,12 +384,12 @@ namespace ArisStudio
             }
         }
 
-        public void CompleteTyping()
+        public void CompleteTyping(bool blockingOnly = false)
         {
             for (var i = 0; i < MaxSlots; i++)
             {
                 var slot = slots[i];
-                if (slot == null || (!slot.IsTyping && !slot.IsFadingIn))
+                if (slot == null || (blockingOnly && slot.Independent) || (!slot.IsTyping && !slot.IsFadingIn))
                 {
                     continue;
                 }
@@ -624,7 +656,7 @@ namespace ArisStudio
             slot.StmScale = fit;
             slot.Text.horizontalOverflow = HorizontalWrapMode.Overflow;
             var alignment = slot.Text.alignment;
-            slot.Rect.pivot = new Vector2(IsCenterAlignment(alignment) ? 0.5f : IsRightAlignment(alignment) ? 1f : 0f, 0.5f);
+            slot.Rect.pivot = new Vector2(IsCenterAlignment(alignment) ? 0.5f : IsRightAlignment(alignment) ? 1f : 0f, slot.TopPivot ? 1f : 0.5f);
             var clampedSize = Mathf.Clamp(slot.StmOriginalFontSize > 0 ? slot.StmOriginalFontSize : slot.Text.fontSize, 1, 256);
             var language = slot.UsesJapaneseReferenceFont ? JapaneseFontScale : 1f;
             // With inline <size>, apply JP 0.95x to the inherited em only so explicit spans stay at author NGUI size.
@@ -644,7 +676,14 @@ namespace ArisStudio
                 ? TextArea.CalibrateLineStep(slot.Text, stmLineStepGenerator, stepNgui / textScale, out _)
                 : 1f;
             slot.Rect.localScale = new Vector3(fit * textScale, fit * textScale * lineScale, 1f);
-            slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth / textScale, DefaultSlotHeight / (textScale * lineScale));
+            var height = DefaultSlotHeight;
+            if (slot.TopPivot)
+            {
+                var rows = 1;
+                foreach (var ch in slot.SourceText) if (ch == '\n') rows++;
+                height = rows * stepNgui;
+            }
+            slot.Rect.sizeDelta = new Vector2(DefaultSlotWidth / textScale, height / (textScale * lineScale));
             if (slot.Outline != null)
             {
                 slot.Outline.effectDistance = new Vector2(
@@ -670,6 +709,15 @@ namespace ArisStudio
             GetCanvasDimensions(out var canvasWidth, out var canvasHeight);
             TextArea.GetHorizontalSafeAreaInsets(canvasWidth, out var safeLeftInset, out var safeRightInset);
             GetVerticalSafeAreaInsets(canvasHeight, out var safeBottomInset, out var safeTopInset);
+
+            if (alignment == TextAnchor.UpperLeft)
+            {
+                // Legacy bottom text uses the 1920 x 1080 authoring canvas.
+                slot.Rect.pivot = new Vector2(0f, 1f);
+                slot.Rect.sizeDelta = new Vector2(Mathf.Max(1f, canvasWidth - 400f), 400f);
+                slot.Rect.anchoredPosition = new Vector2(-canvasWidth / 2f + 200f + x, -canvasHeight / 2f + 400f + y);
+                return;
+            }
 
             var minX = -canvasWidth * 0.5f + safeLeftInset + HorizontalEdgeMargin;
             var maxX = canvasWidth * 0.5f - safeRightInset - HorizontalEdgeMargin;
@@ -855,7 +903,8 @@ namespace ArisStudio
                     break;
                 }
 
-                timer += VideoExportController.ScenarioRenderDelta;
+                timer += VideoExportController.ScenarioRenderDelta + slot.ReplaySeconds;
+                slot.ReplaySeconds = 0f;
                 var prevPos = currentPos;
                 var revealedAny = false;
                 var finishedTrailingPause = false;
@@ -939,7 +988,8 @@ namespace ArisStudio
             var elapsed = 0f;
             while (elapsed < SmoothFadeDuration)
             {
-                elapsed += VideoExportController.ScenarioRenderDelta;
+                elapsed += VideoExportController.ScenarioRenderDelta + slot.ReplaySeconds;
+                slot.ReplaySeconds = 0f;
                 var progress = Mathf.Clamp01(elapsed / SmoothFadeDuration);
                 if (slot.CanvasGroup != null)
                 {

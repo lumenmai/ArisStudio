@@ -60,7 +60,7 @@ load end
 
 // 2) 节拍设置与正文演出
 auto default
-bg set bg_club 0.5
+bg crossfade bg_club 0.5
 bgm set bgm_daily
 ```
 
@@ -131,9 +131,9 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> show [slot]` | `0.7s` 平滑插值 | 角色材质 `_Color` 从黑色过渡到当前颜色。可选槽位 `f1`–`f5`、`b1`–`b3` |
 | `s <id> showD [slot]` | `0.0s` | 瞬时显示角色 |
 | `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色；记住退场前的落点、基础倍率与遮挡层级 `Z`。自动排位关闭且无新定位时，无参 `show/showD` 沿用原落点和倍率 |
-| `s <id> hideD` | `0.0s` | 瞬时隐藏角色，保留遮挡层级 `Z`。有有效来源槽时恢复该槽的默认位置与基础倍率 |
+| `s <id> hideD` | `0.0s` | 立即隐藏，保留与 `hide` 相同的落点、倍率、特写和层级 `Z` |
 | `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色。分排也可写 `s hide front`、`s hideD back`。若已加载同名角色 `hide` 或 `hideD`，用目标在前的 `s front hide`、`s back hideD` 避免歧义 |
-| `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、亮度（`hl <0..1>`）、滤镜或隐藏。批量筛选按来源槽位判定，`front` 仅作用于前排，`back` 仅作用于后排，另一排保持不变。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
+| `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、亮度（`hl <0..1> [秒]`）、滤镜或隐藏。批量筛选按来源槽位判定，`front` 仅作用于前排，`back` 仅作用于后排，另一排保持不变。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
 | `s <id> al [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
 | `s <id> ar [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的左侧屏外起点向右滑入，如 `f1` 从 `X = -2500 px` 滑至 `-925 px` |
 | `s <id> dl` | `0.6s` EaseOutQuad | 从当前位置滑至左侧屏外并隐藏，八个槽位的终点均为 `X = -3000 px` |
@@ -145,12 +145,13 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `s <id> movexy <x> <base_y> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | ArisStudio 扩展。X、基础 Y 是绝对世界坐标，右、上为正。按直线二次缓出，保留来源槽位、倍率、层级和渲染队列。正速度按二维距离除以速度计算，至少 `0.05s`，非正速度使用默认耗时。`0s` 瞬移。与 `y` / `movey` 的局部升降独立叠加。例如 `s a movexy 2.25 1.5 0.6s` |
 | `s <id> y <world_y>` | `0.0s` | 瞬时设置局部 Y 偏移 |
 | `s <id> z <depth>` | `0.0s` | 瞬时设置绝对遮挡层级（支持正负与小数，数值越大越靠近镜头，`0` 恢复默认排序；普通 `hide` 与瞬隐 `hideD` 均保留） |
-| `s <id> close [0]` / `s <id> closeD` | `0.0s` | 特写瞬时放大至当前槽位倍率的 **`1.4` 倍**，同时下移 **`195 px`**（官方坐标） |
+| `s <id> scale <倍率> [秒]` | 默认 `0s` | 自定义倍率非负，1 为原大小，0 不可见但仍在场。乘以基础倍率和特写倍率。0 秒立即生效，正数从当前值二次缓出，重复设置从当前值接续，不阻塞 |
+| `s <id> close [0]` / `s <id> closeD` | `0.0s` | 特写瞬时放大至当前基础倍率与自定义倍率乘积的 **`1.4` 倍**，同时下移 **`195 px`**（官方坐标） |
 | `s <id> back [0]` / `s <id> backD` | `0.0s` | 瞬时恢复原槽位倍率及位置 |
 
 同一具名槽位只能有一个活动角色。未移离原槽位时换人会停用原角色，同拍先激活新角色，再执行动作和气泡；若原角色已通过 `move`/`movex`/`movexy`/`pos`/`x` 移离其来源槽位（或世界 X 或基础 Y 与来源槽位对应坐标的差值 `> 0.01`），其他角色随后进入该空出槽位时仅转移槽位归属，不会隐式隐藏已移走角色，且保留其原有前/后排归属（移回来源槽位则恢复同槽替换规则）。
 
-仍有有效来源槽时，`hideD`、`dl/dr` 滑出完成和倒地 Auto 隐藏后均恢复来源位置与基础倍率（前排 `1.0`、后排 `0.8`）。无参 `ar/al` 也按来源槽滑入。显式登场位置优先。普通退场完成后，点名 `s a hideD` 仍会复位有效来源，`s all hideD` 跳过已隐藏角色。
+关闭自动排位且没有新定位时，`hide`、`hideD` 后无参 `show/showD` 沿用退场落点和基础倍率。`dl/dr` 滑出和倒地 Auto 隐藏后记住动作开始时的实际位置和基础倍率。比如从 `f3` 经 `pos b2` 重登用后排倍率 `0.8`，经 `move b2` 则保留 `1`。以上退场均保留自定义倍率、特写和 Z，缩放渐变继续计时。重复隐藏不复位。显式定位优先，无参 `ar/al` 有有效来源槽时仍按来源槽位置和倍率滑入。
 
 滑动坐标使用官方像素，以画面中心为 `X = 0`。`ar/al/dr/dl` 优先按逻辑来源槽查询端点；无绑定时左、右屏外坐标直接取 `-3000 px`、`3000 px`。
 
@@ -169,7 +170,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `Hophop` | `s <id> hophop` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
 | `Jump` | `s <id> jump` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
 
-普通倒地与 `Keep` 等效。显式 `falldownLAuto`、`falldownRAuto`、`falldownLeftAuto`、`falldownRightAuto` 或 `falldownL auto` / `falldownR auto` 在 Animator 退出时（约第 92 帧，`1.5333s`）隐藏，有有效来源槽时复位到该槽。
+普通倒地与 `Keep` 等效。显式 `falldownLAuto`、`falldownRAuto`、`falldownLeftAuto`、`falldownRightAuto` 或 `falldownL auto` / `falldownR auto` 在 Animator 退出时（约第 92 帧，`1.5333s`）隐藏，重登规则同滑出。
 
 > 提示：冒号对话修饰符 `<id>(shake): "..."` 与独立指令 `s <id> shake` 均直接触发 `0.483s` 官方受击大震 `UIAni_SC_Char_Shake_2`。
 
@@ -183,7 +184,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | 白色剪影 | `s <id> white [on\|off]` | 否 | 白色剪影（独立位标志，与 `silhouette` 互不互斥），非发言时压暗至 `0.41`，支持淡入淡出 |
 | 色差故障 | `s <id> glitch [on\|off]` | 否 | 官方 20-tap RGB 色差撕裂故障特效 |
 | 单角色滤镜 | `s <id> filter gray\|sepia\|none [amount]` | 否 | 仅对单个角色立绘施加灰阶或暖棕滤镜（`amount` 范围 `0..1`，默认 `1.0`；传 `none` 或 `0` 清除） |
-| 高亮亮度 | `s <id\|all\|front\|back> hl <0..1>` | — | 手动设置单人或全体/前排/后排亮度（`1.0` = 发言高亮，官方 `0.41` = 听众变暗；绑定立绘的冒号对话与 `th` 自动高亮发言人并压暗其余在场角色，旁白与未绑定立绘的 `t`/`tc` 保持场上当前亮度不变） |
+| 高亮亮度 | `s <id\|all\|front\|back> hl <0..1> [秒]` | — | 0 为黑，0.41 为压暗（编辑预设），1 为高亮。省略或填 0 秒立即生效，正数按二次缓出从当前亮度变化，不阻塞。绑定立绘的冒号对白和 `th` 自动接管亮度，旁白和普通 `t/tc` 不打断 |
 | Spine 皮肤 | `s <id> skin <skin_name>` | — | 切换立绘 Spine Skin（需先在 `characters_and_spr_index.json` 中确认支持） |
 
 ---
@@ -226,9 +227,10 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | 指令语法 | 默认时长 / 缓动 | 说明 |
 | :--- | :--- | :--- |
 | `bg set <id> [sec]` | `0.0s` | 省略时长或填 `0` 立即切换，恢复不透明原色。正数指定交叉淡入的秒数 |
-| `bg fade <id> [sec=0.5]` / `bg crossfade <id> [sec=0.5]` | `0.5s` Linear | 留空时默认使用 0.5 秒。填 0 会立即切换，填正数可指定交叉淡入的时长。 |
+| `bg crossfade <id> [sec=0.5]` / `bg fade <id> [sec=0.5]` | `0.5s` Linear | 留空时默认使用 0.5 秒。填 0 会立即切换，填正数可指定交叉淡入的时长。 |
 | `bg reveal <id>` | `0.5s` Linear | 渐显新图。旧图立即消失，新图从透明逐渐显示，时长固定。数字素材名加引号，例如 `bg reveal "123"` |
 | `bg change <id>` | 即时 | 仅替换图片，保留当前颜色和透明度。已隐藏的背景仍然隐藏。若正在执行 `bg show`、`bg hide` 或 `bg reveal`，换图时停止原淡变 |
+| `bg alpha <值> <秒>` | 非阻塞，时长必填 | 静态背景不透明度 0～1。0 完全透明，0.5 半透明，1 完全不透明。时长非负，0 立即生效，正值从当前值线性渐变 |
 | `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
 | `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
 | `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放背景层 |
@@ -239,7 +241,9 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 例如，`bg hide` → `wait 0.25` → `bg change B` 会在淡出约一半时换成 B，此后 B 保持该透明度。跳行和热预览按显式 `wait` 的秒数恢复换图进度。指定行导出按输出帧率对每段等待分别取到达指定时长的首帧。若中间需要点击或选择而无法推算停留时间，按淡变完成处理。
 
-静态背景的 `fade` 和 `crossfade` 是同一操作。KeiEditor 新建交叉淡入使用 `fade`，读取旧稿时保留原写法。正时长的 `set` 同样显示为「交叉淡入 · fade」。
+静态背景的 `crossfade` 与 `fade` 同义。KeiEditor 新建或主动编辑（含仅换素材）时，瞬切写 `bg set room`，交叉淡入写 `bg crossfade room 0.5`。旧 `fade`、正时长 `set` 按交叉淡入编辑，显式交叉淡入时长 0 仍写 0。未改动行保留原写法。渐显使用 `reveal`，不附时长。
+
+`bg alpha` 与 `cover alpha` 是项目扩展。设为 0 仍保留纹理、位置与缩放。已隐藏或不存在的图层不会被重新显示。新指令接管同一目标，不同图层可并行。背景交叉淡入中执行 `alpha` 先切到新图。`bg change` 保留换图瞬间的不透明度，`set` 或交叉淡入恢复完全不透明。`bg alpha`、`bg alpha 0.5`、`cover alpha`、`cover alpha 0.5` 仍是素材名为 alpha 的旧简写。
 
 兼容旧稿，`bg reveal` 和 `bg reveal 0.5` 仍按名为 `reveal` 的背景简写处理。`bg reveal A` 只接收一个素材名。要在渐显完成后再出标题，紧接 `wait 0.5`。KeiEditor 的「背景淡出后淡入」模板依次生成 `bg hide` → `wait 1` → `bg reveal <id>`。等待从淡出开始计时，满 1 秒时换图。
 
@@ -250,6 +254,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | 指令语法 | 默认时长 | 说明 |
 | :--- | ---: | :--- |
 | `cover set <id> [sec=0]` | `0s` | 默认瞬显主图，指定正秒数时淡入并缩放 |
+| `cover alpha <id> <值> [秒=0]` | 非阻塞 | 仅调整指定主图或叠加图的不透明度。范围 0～1，时长非负。省略时长或填 0 立即生效，正值线性渐变 |
 | `cover setD <id>` | `0.00s` | 瞬时显示主 Cover 图 |
 | `cover add <id> [x=0] [y=0] [scale=1.0] [sec=0.22]` / `cover addD <id>` | `0.22s` / `0.00s` | 叠加或瞬时叠加显示额外 Cover 图层 |
 | `cover show [id [sec=0]]` / `cover showD [id]` | `0s` | 无 ID 时恢复主图。指定 ID 时替换主图，`show` 可指定秒数淡入。省略时长的 `set/show` 对已显示且未淡出的同名同图去重，保留位置与缩放 |
@@ -424,7 +429,7 @@ beat:
   transition 1122508889
   s hideD all
   text hide
-  bg set BG_CommitteeRoom_Night_Blur 0
+  bg set BG_CommitteeRoom_Night_Blur
   bgm set Theme_02
 end beat
 ```
@@ -434,7 +439,7 @@ end beat
 - 数字编码类型按各阶段的官方资源列解析效果族，并保留表中的两段时长。编码 1–12 均支持两段式换景，其中编码 7–9 对应 `HorSwipe_M`。未知 ID、数字类型缺少对应资源列或效果不受支持均会报告源行错误。
 - 全部 15 个官方 `bgoverlap` ID 均支持，也可手写 `transition bgoverlap <出幕秒> <收幕秒>`。例如 `375948222` 对应 `0.2 0.001`。出幕时在旧背景上方、立绘下方线性淡入本拍目标图，中点执行背景与人物等指令，随后同一张叠图线性淡出，结束后推进。目标不可用、本拍没有背景指令，或含多个背景替换、独立渐变时，叠层透明，两段时长仍生效。
 - 显式写法的两段时长均为有限的非负秒数。用 `0` 可立即完成该段；即使两段均为 `0`，仍保留中点提交帧，例如 `transition fade 0 0`。
-- 一个换景块只接受一条转场和即时舞台指令。背景要立即切换时使用 `bg set <id> 0`，需要立即隐藏用 `hideD`。音频的起播、淡变等仍按各自指令执行。块内不能使用等待、延迟、文字推进、交互、跳转或其它持有推进权的指令。
+- 一个换景块只接受一条转场和即时舞台指令。背景要立即切换时使用 `bg set <id>`，需要立即隐藏用 `hideD`。音频的起播、淡变等仍按各自指令执行。块内不能使用等待、延迟、文字推进、交互、跳转或其它持有推进权的指令。
 - `fade` 为线性黑幕，`fade_white` 为线性白幕。也可用 `CircleTransition`、`HorSwipe_LtoR`、`HorSwipe_RtoL`、`VerSwipe_BtoT`、`VerSwipe_TtoB`、`NoiseTransition`、`TimePass` 调用成对的遮罩曲线。遮罩型名称可带 `UI_FX_` 前缀，省略 `_In` / `_Out` 后缀。
 - 快进完成当前换景；跳章或重新定位时清理在途遮罩。传入块内行号时从块头开始。
 
@@ -473,7 +478,7 @@ end beat
 transition HorSwipe_LtoR_In
 wait 1.0
 s hideD all
-bg set bg_next 0
+bg set bg_next
 transition HorSwipe_LtoR_Out
 wait 1.0
 ```
@@ -513,7 +518,7 @@ wait 1.0
   - `text interval <sec>`：逐字打字间隔，默认 `0.04s`。普通标点使用基础间隔，`[wa:毫秒]` 指定的停顿另计。
     - 有框对白和旁白中，两段正文之间的单个 `#n`、`<br>` 或已解析的换行只负责排版。`甲#n乙` 与 `甲乙` 的字间隔相同。默认速度下，`甲[wa:240]#n乙` 可保留旧版的 `0.28s` 跨行节奏。
     - 无框对白、独立逐字字幕、首尾换行、连续换行和注音标记内部的换行保留旧规则。打字器读到这类换行且后面还有文字时，换行本身占一个字间隔并额外停留 `0.20s`。
-  - `text hide`：结束当前打字并隐藏底部对话框
+  - 隐藏对话框 · `text hide` 结束当前打字并隐藏对话框，保留无框字幕。`ui hide text` 只暂时隐藏界面，可用 `ui show text` 恢复。
   - 富文本与内联标记：
     - Unity 富文本：`\n`、`#n` 或 `<br>` 换行、`<b>...</b>`、`<i>...</i>`、`<color=#RRGGBB>...</color>`、`<size=N>...</size>`
     - 使用国服字面时，整段对白或日志正文由单一 `<b>...</b>` 包裹会使用真实粗体字面。段内局部加粗仍使用 Unity 富文本样式。
@@ -573,11 +578,18 @@ target after
 | `banner "<标题>"` | `3.00s`，有后续指令时再淡出 `0.50s` | 官方 `UIAni_Scenario_Title` 单行章节标题卡（全舞台毛玻璃模糊/暗幕/白横幅纵向展开/文字微推缩放，模糊区间 `0–3.0s`，动画结束自动推进，手动模式同样生效）。毛玻璃在激活首帧对当前舞台做一次性静态抓拍；若执行前尚未设置背景、已切入黑幕，或前接非零时长的背景淡入尚未 `wait` 完成，则抓拍底为纯深灰/纯黑 |
 | `banner2 "<章节号>" "<主标题>"` | `3.00s`，有后续指令时再淡出 `0.50s` | 官方 `UIAni_Scenario_Title` 双行标题卡（上方章节号带黄色短横线，下方显示主标题，模糊区间 `0–3.0s`，动画结束自动推进，手动模式同样生效）。毛玻璃在激活首帧对当前舞台做一次性静态抓拍；若执行前尚未设置背景、已切入黑幕，或前接非零时长的背景淡入尚未 `wait` 完成，则抓拍底为纯深灰/纯黑 |
 | `nextepisode "<幕号>" "<标题>" [bg=<bg_id>]` | `3.35s` 自动推进 | 官方 `UIAni_Scenario_NextEpisode` 下一幕过场卡（模糊区间 `0.1–0.4667s`，上下黑幕 `0.567s` 拉开 + 可选预览图 `1.8x→1.0x` 冲击缩放入场 + 白横幅展开 + ~2s 停留 + `2.90..3.35s` 平滑收黑自动衔接下一幕，支持点击跳过；亦支持单标题 `nextepisode "<标题>"`） |
-| `st [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发左对齐无框屏幕大字（自动分配空闲槽位叠加显示，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；支持 `x=` `y=` `size=` `mode=` `slot=0..9` `align=left\|center\|right` `solo` 及 `[ruby=...]` 注音，自适应 21:9/4:3 SafeArea） |
-| `stm [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽居中字幕。坐标和字号使用 2960×1440 参考画布的单位，随画幅等比适配。Y 向上为正，`#n` 显式换行。1920×1080 下，字号 64 对应约 41.5 px，该字号的行间基线步长约 57 px。 |
-| `str [x] [y] [instant\|serial\|smooth] [size] "<文本>"` | 阻塞 | 10 槽并发右对齐无框屏幕大字 |
-| `st fadeout [2.0]` | `2.0s` 淡出，等待输入或 Auto 推进 | 以 EaseOutQuad 平滑淡出全部活跃无框字幕。可在同一 `beat:` 内与正数等待合用，由等待时长决定下一行何时开始 |
-| `st clear` | `0.0s` | 立即清除全部 10 槽无框字幕 |
+| `st [x] [y] [instant\|serial\|smooth] [size] [next=now\|done] "<文本>"` | 默认等待推进 | 10 槽并发左对齐无框屏幕大字（自动分配空闲槽位叠加显示，默认字号 `46`，`smooth` 为 `2.0s` EaseOutQuad 淡入；支持 `x=` `y=` `size=` `mode=` `slot=0..9` `align=left\|center\|right` `solo` 及 `[ruby=...]` 注音，自适应 21:9/4:3 SafeArea） |
+| `st [-1200,-530] size=60 serial next=now "雨停了。"` | 字号默认 60 | 带方括号的坐标对紧跟指令名。左上锚定。右上用 `str [1200,0]`，居中用 `stm [0,0]`。 |
+| `stm [y] [instant\|serial\|smooth] [size] [next=now\|done] "<文本>"` | 默认等待推进 | 10 槽居中字幕。坐标和字号使用 2960×1440 参考画布的单位，随画幅等比适配。Y 向上为正，`#n` 显式换行。1920×1080 下，字号 64 对应约 41.5 px，该字号的行间基线步长约 57 px。 |
+| `str [x] [y] [instant\|serial\|smooth] [size] [next=now\|done] "<文本>"` | 默认等待推进 | 10 槽并发右对齐无框屏幕大字 |
+| `st fadeout [2.0]` | `2.0s` 淡出，等待输入或 Auto 推进 | 淡出字幕，按 EaseOutQuad 先快后慢地渐隐全部无框字幕。0 秒立即清空。可在同一 `beat:` 内与正数等待合用，由等待时长决定下一行何时开始 |
+| `st clear` | `0.0s` | 清空字幕，立即清空全部 10 个槽位的无框字幕 |
+
+**坐标对。** 方括号和逗号都要写。X、Y 为有限数值，原点在舞台中心，向右、向上为正。按 2960×1440 等比适配，缩放取有效宽度除以 2960 与有效高度除以 1440 中的较小值。左对齐预设用 `st [-1200,0]`，底部用 `st [-1200,-530]`。字号取 0～256 的整数，0 不绘制、不占槽。仅用 `#n` 换行，超出画面会裁切。允许逗号两侧有空格，不可重复或与裸坐标、`x=`、`y=`、`anchor=bottom` 混用。引号内的坐标按正文处理。
+
+**旧稿。** 旧版曾忽略指令名后完整的坐标对，现在会生效。去掉坐标对可恢复原布局。无坐标对时普通字幕默认字号 46，`st` 和 `str` 保留作者画布、安全边距和自动折行，`stm` 保留参考画布和原有位置参数规则。
+
+省略 `next` 时等待点击或自动推进。`next=now` 在字幕开始显示时就继续，`next=done` 等逐字或渐显结束再继续，立即显示时两者相同。`st anchor=bottom serial next=now "雨停了。"` 使用底部区域，左右各留 200、高 400，左上对齐，默认字号 42。居中示例为 `stm serial next=done "早安。"`。
 
 > 说明：连续调用 `st` / `stm` / `str` 会在最多 10 个槽位上并发叠加展示（传 `solo` 或 `clear=true` 可单条覆盖清空）；若未正在执行 `st fadeout`，进入常规对话、按钮、章节卡或结局时会自动清除静止的无框字幕。
 
@@ -662,7 +674,8 @@ end finish
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
 | SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
-| SE | `se stop [id]` / `se pause [id]` / `se vol [id] <0..1>` / `se once [id]` | 停止、暂停、调音量或取消循环（省略 `id` 作用于全部通道） |
+| SE | `se stop [id]` / `se pause [id]` / `se once [id]` / `se play` | 停止、暂停、取消循环或恢复。无参 `once` 只取消最后使用通道的循环，无参 `play` 恢复所有已暂停通道，无参停止或暂停作用于全部 |
+| SE 音量 | `se vol <0..1>` / `se vol <id> <0..1> [秒]` | 全局立即生效。指定 ID 时同 ID 的现有及后续实例共享音量，其他 ID 独立。1 为原音量，0 静音不停播。省略或填 0 秒立即生效，正数从当前值二次缓出，不阻塞。例 `se vol rain 0 2` |
 | Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 与离线导出仅等待非循环语音结束，循环语音不阻塞推进。已播语音可在对话记录中重播 |
 | Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
 
@@ -754,7 +767,7 @@ l2d hide aris_home restorebgm
 | :--- | ---: | :--- | :--- |
 | `s <id> show` / `s <id> hide` | `0.700s` / `0.700s` | SmoothStep | 非阻塞 |
 | `s <id> al` / `ar` / `dl` / `dr` | `0.600s` | EaseOutQuad | 非阻塞 |
-| `s <id> close` / `back`（槽位倍率 × `1.4`、Y 偏移 `-195 px` / 恢复槽位） | `0.000s` | 瞬时 | 非阻塞 |
+| `s <id> close` / `back`（基础倍率 × 自定义倍率 × `1.4`、Y 偏移 `-195 px` / 取消特写） | `0.000s` | 瞬时 | 非阻塞 |
 | `Jump` / `Shake` / `Hophop` / `Greeting` / `Stiff` | `0.333s` / `0.483s` / `0.650s` / `0.717s` / `0.783s` | Official 60fps | 非阻塞 |
 | `FalldownLeft` / `FalldownRight` | `1.783s`（默认保留，显式 Auto 约第 92 帧隐藏） | Official 60fps | 非阻塞 |
 | 20 种官方情绪气泡 | `1.033s` – `2.833s` | Official 60fps | 非阻塞 |
@@ -768,7 +781,7 @@ l2d hide aris_home restorebgm
 | `label` 地点牌 | `3.500s` | TweenAlpha | 非阻塞 |
 | `banner` / `banner2`（`UIAni_Scenario_Title`） | `3.000s`，有后续指令时再淡出 `0.500s` | Official 60fps | 动画结束自动推进（含手动模式） |
 | `nextepisode`（`UIAni_Scenario_NextEpisode`） | `3.350s` | Official 60fps | 自动推进（可点击跳过） |
-| `stm smooth` / `st fadeout` | `2.000s` / `2.000s` | EaseOutQuad | `stm` 阻塞 |
+| `stm smooth` / `st fadeout` | `2.000s` / `2.000s` | EaseOutQuad | `stm` 默认等待推进，支持 `next=now` 和 `next=done` |
 | `bgm set` 切歌旧曲自动淡出 | `0.500s` | Linear | 旧曲停止后起播新曲，剧情可继续执行 |
 | `l2d talk` 结束回 `Idle_01` | `0.800s` | Spine Mix | 非阻塞 |
 | `auto`（`long` / `default` / `short` / `veryshort`） | `3.0s` / `1.5s` / `0.75s` / `0.375s` | Timer | 自动推进 |

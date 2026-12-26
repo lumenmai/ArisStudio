@@ -137,23 +137,45 @@ namespace ArisStudio.Spr
             }
         }
 
-        internal void SnapPreviewMove(string id)
+        internal void SnapPreviewMove(string id) => VisitPreviewMove(id, move => move.SnapTransitionsToEnd());
+
+        internal void ReplayDeparture(string id)
         {
+            VisitPreviewMove(id, move => move.HoldDeparturePosition());
+            SprCommand($"spr hideD {id}");
+        }
+
+        internal void AdvancePreviewMoves(float seconds)
+        {
+            foreach (var go in ssList.Values)
+                if (go != null) go.GetComponent<SprMove>()?.AdvanceMovement(seconds);
+            foreach (var request in loading.Values)
+                request.Commands.Add(go => go.GetComponent<SprMove>()?.AdvanceMovement(seconds));
+        }
+
+        private void VisitPreviewMove(string id, Action<SprMove> visit)
+        {
+            void Apply(GameObject sprite)
+            {
+                var move = sprite.GetComponent<SprMove>();
+                if (move != null) visit(move);
+            }
+
             if (TryResolveBatchTargets(id, out var group, out _))
             {
-                foreach (var member in group) SnapPreviewMove(member);
+                foreach (var member in group) VisitPreviewMove(member, visit);
                 return;
             }
             if (ssList.TryGetValue(id, out var go) && go != null)
-                go.GetComponent<SprMove>()?.SnapTransitionsToEnd();
+                Apply(go);
             else if (loading.TryGetValue(id, out var request))
-                request.Commands.Add(sprite => sprite.GetComponent<SprMove>()?.SnapTransitionsToEnd());
+                request.Commands.Add(Apply);
         }
 
         internal void ReplayHide(string id)
         {
             // Capture group membership before hide removes it from the visible list.
-            // Finish only this fade. hideD would also reset the controller's position.
+            // Finish only this fade. Scale and lighting have their own timers.
             IEnumerable<string> members = new[] { id };
             if (TryResolveBatchTargets(id, out var targets, out var all))
                 members = all ? ssList.Keys : targets;
@@ -553,6 +575,7 @@ namespace ArisStudio.Spr
 
         internal void ResetPreviewBindings()
         {
+            portraitTweens.Clear();
             portraitIndex = null;
             controllerTargets.Clear();
             portraitLayers.Clear();
@@ -1656,7 +1679,7 @@ namespace ArisStudio.Spr
                 if (!ssList.TryGetValue(s, out var sprGo) || sprGo == null) continue;
                 var sprState = sprGo.GetComponent<SprState>();
                 if (sprState == null) continue;
-                sprState.HighLight(NonSpeakerBrightness);
+                SetLighting(sprState, NonSpeakerBrightness);
             }
         }
 
@@ -1685,11 +1708,11 @@ namespace ArisStudio.Spr
                 if (sprState == null) continue;
                 if (isSpeaker)
                 {
-                    sprState.HighLight(1);
+                    SetLighting(sprState, 1f);
                 }
                 else
                 {
-                    sprState.HighLight(NonSpeakerBrightness);
+                    SetLighting(sprState, NonSpeakerBrightness);
                 }
             }
         }
@@ -1921,20 +1944,7 @@ namespace ArisStudio.Spr
             if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
 
             controllerTargets.TryGetValue(id, out var source);
-            sprMove.SlideOutToSide(toRight, () =>
-            {
-                SetSpriteVisibilityDirect(sprGo, false);
-                // Restore DefaultPos only after the last visible frame of the slide.
-                if (controllerTargets.TryGetValue(id, out var bound) && bound == source)
-                    sprMove.ResetToSourceSlot(source);
-            }, source: source);
-        }
-
-        private void HideImmediate(string id, GameObject go)
-        {
-            if (controllerTargets.TryGetValue(id, out var source))
-                go.GetComponent<SprMove>()?.ResetToSourceSlot(source);
-            SetSpriteVisibilityDirect(go, false);
+            sprMove.SlideOutToSide(toRight, () => SetSpriteVisibilityDirect(sprGo, false), source: source);
         }
 
         private void FallDownSprite(string id, GameObject sprGo, bool toRight, bool autoHide, PortraitEntry entry)
@@ -1944,9 +1954,10 @@ namespace ArisStudio.Spr
 
             if (autoHide)
             {
+                sprGo.GetComponent<SprMove>()?.HoldDeparturePosition();
                 sprAnim.FallDown(toRight, () =>
                 {
-                    HideImmediate(id, sprGo);
+                    SetSpriteVisibilityDirect(sprGo, false);
                     RemoveFromShowList(id);
                     if (autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                 }, restoreBaselineOnComplete: true, record: entry?.Applied);
@@ -2067,6 +2078,43 @@ namespace ArisStudio.Spr
             else sprGo.SetActive(visible);
         }
 
+        // Hidden portraits cannot run Update. Keep their independent curves on
+        // the factory so time advances while hidden and even at scale zero.
+        private sealed class PortraitTween
+        {
+            internal Component Owner;
+            internal Action<float> Apply;
+            internal float From, To, Seconds, Elapsed;
+        }
+
+        private readonly List<PortraitTween> portraitTweens = new List<PortraitTween>();
+
+        private void SetLighting(SprState state, float value, float seconds = 0f) =>
+            TweenPortrait(state, state.HighlightValue, value, seconds, state.HighLight);
+
+        private void TweenPortrait(Component owner, float from, float to, float seconds, Action<float> apply)
+        {
+            for (int i = portraitTweens.Count - 1; i >= 0; --i)
+                if (portraitTweens[i].Owner == owner) portraitTweens.RemoveAt(i);
+            if (seconds <= 0f || from == to) { apply(to); return; }
+            portraitTweens.Add(new PortraitTween { Owner = owner, From = from, To = to, Seconds = seconds, Apply = apply });
+        }
+
+        private void Update() => AdvancePortraitTweens(VideoExportController.ScenarioRenderDelta);
+
+        internal void AdvancePortraitTweens(float delta)
+        {
+            for (int i = portraitTweens.Count - 1; i >= 0; --i)
+            {
+                var tween = portraitTweens[i];
+                tween.Elapsed += delta;
+                bool done = tween.Elapsed >= tween.Seconds;
+                if (done || !tween.Owner) portraitTweens.RemoveAt(i);
+                if (tween.Owner) tween.Apply(done ? tween.To : Mathf.Lerp(tween.From, tween.To,
+                    OfficialScenarioSpace.EaseOutQuad(tween.Elapsed / tween.Seconds)));
+            }
+        }
+
         private void HideAllSprites(bool direct)
         {
             foreach (var kv in ssList)
@@ -2075,7 +2123,7 @@ namespace ArisStudio.Spr
 
                 if (direct)
                 {
-                    HideImmediate(kv.Key, kv.Value);
+                    SetSpriteVisibilityDirect(kv.Value, false);
                 }
                 else
                 {
@@ -2328,6 +2376,7 @@ namespace ArisStudio.Spr
                     var sprMove = sprGo.GetComponent<SprMove>();
                     if (sprMove != null && !hasExplicitPos)
                     {
+                        sprMove.RestoreSlideOutPosition();
                         if (!group && autoLayoutEnabled)
                         {
                             // Unpositioned entrance under autolayout brings a previously back-row sprite
@@ -2365,16 +2414,20 @@ namespace ArisStudio.Spr
                 }
                 case "hided":
                 {
-                    HideImmediate(id, sprGo);
+                    SetSpriteVisibilityDirect(sprGo, false);
                     RemoveFromShowList(id);
                     if (!group && autoLayoutEnabled && showList.Count > 0) ApplyLayout(autoLayoutSpeed);
                     break;
                 }
+                case "scale":
                 case "hl":
                 {
-                    if (l.Length >= 4 && TryParseFloat(l[3], out var hlVal))
+                    if (!ScriptPreprocessorCore.TryReadTween(l, normalizedVerb == "hl", out var value, out var duration)) break;
+                    if (normalizedVerb == "hl") SetLighting(sprGo.GetComponent<SprState>(), value, duration);
+                    else
                     {
-                        sprGo.GetComponent<SprState>().HighLight(hlVal);
+                        var move = sprGo.GetComponent<SprMove>();
+                        TweenPortrait(move, move.CustomScale, value, duration, move.SetCustomScale);
                     }
                     break;
                 }

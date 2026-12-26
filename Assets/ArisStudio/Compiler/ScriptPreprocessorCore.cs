@@ -672,11 +672,38 @@ namespace Aris.Compiler
                 if (command.Owner > owner) owner = command.Owner;
                 if (command.LastVideoRelease >= 0) lastVideoRelease = i;
             }
-            if (sourceStart != sourceEnd) markers &= ~ScenarioLineMarkers.ContinueAfterTyping;
+            if (sourceStart != sourceEnd)
+            {
+                markers &= ~ScenarioLineMarkers.ContinueAfterTyping;
+                for (int i = start; i < end; ++i)
+                    if (SubtitleAdvance(ctx.Result.ExpandedLines[i]) == "done" &&
+                        (markers & ScenarioLineMarkers.ExplicitInput) == 0)
+                        markers |= ScenarioLineMarkers.ContinueAfterTyping;
+            }
             if (transition.HasValue) owner = ScenarioAdvanceOwner.Transition;
             var info = new ScenarioLineInfo(start, end, sourceStart, sourceEnd, seconds, markers, owner,
                 lastVideoRelease, transition);
             for (var i = start; i < end; i++) ctx.Result.ScenarioLines[i] = info;
+        }
+
+        public static string SubtitleAdvance(string command)
+        {
+            switch (ScenarioAdvanceRules.Keyword(command))
+            {
+                case "st": case "stm": case "str": break;
+                default: return null;
+            }
+            var tokens = TokenizeRespectingQuotes(command);
+            if (tokens.Count < 3 || (!tokens[1].IsFullyQuoted &&
+                (tokens[1].Value.Equals("clear", StringComparison.OrdinalIgnoreCase) ||
+                 tokens[1].Value.Equals("fadeout", StringComparison.OrdinalIgnoreCase)))) return null;
+            foreach (var token in tokens)
+            {
+                if (token.IsFullyQuoted) continue;
+                if (token.Value.Equals("next=now", StringComparison.OrdinalIgnoreCase)) return "now";
+                if (token.Value.Equals("next=done", StringComparison.OrdinalIgnoreCase)) return "done";
+            }
+            return null;
         }
 
         private static ScenarioLineMarkers GetLineMarkers(string command)
@@ -685,6 +712,8 @@ namespace Aris.Compiler
             switch (ScenarioAdvanceRules.Keyword(command))
             {
                 case "next": return ScenarioLineMarkers.ExplicitInput;
+                case "st": case "stm": case "str":
+                    return SubtitleAdvance(command) == "done" ? ScenarioLineMarkers.ContinueAfterTyping : ScenarioLineMarkers.None;
                 case "tc": return ScenarioLineMarkers.ContinueAfterTyping;
                 default: return ScenarioLineMarkers.None;
             }
@@ -2518,18 +2547,31 @@ namespace Aris.Compiler
                 case "str":
                     return NormalizeSubtitleCommandLine(line, sourceLine, ctx);
                 case "spr":
+                    if (tokens.Length >= 3 && !ValidatePortraitTween(ctx, tokens, 1, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessSprCommand(ctx, line, tokens) : line;
                 case "s":
+                    if (tokens.Length >= 3 && !ValidatePortraitTween(ctx, tokens, 2, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessSCommand(ctx, line, tokens) : line;
                 case "bg":
+                    if (tokens.Length >= 4 && tokens[1].Equals("alpha", StringComparison.OrdinalIgnoreCase) &&
+                        !ValidateImageAlpha(ctx, tokens, 2, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessBgCommand(ctx, line, tokens) : line;
                 case "spinebg":
                     return tokens.Length >= 2 ? ProcessSpineBgTokens(ctx, line, tokens, 1) : line;
                 case "cover":
+                    if (tokens.Length >= 4 && tokens[1].Equals("alpha", StringComparison.OrdinalIgnoreCase) &&
+                        !ValidateImageAlpha(ctx, tokens, 3, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens) : line;
                 case "bgm":
                     return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens, sourceLine) : line;
                 case "se":
+                    if (tokens.Length >= 4 && (tokens[1].Equals("v", StringComparison.OrdinalIgnoreCase) ||
+                        tokens[1].Equals("vol", StringComparison.OrdinalIgnoreCase)) &&
+                        !TryReadTween(tokens, true, out _, out _))
+                    {
+                        ctx.AddDiagnostic(sourceLine, "Warning", "InvalidSeVolume", "Expected volume 0..1 and optional non-negative seconds.", "se");
+                        return string.Empty;
+                    }
                     return tokens.Length >= 2 ? ProcessSeCommand(ctx, line, tokens) : line;
                 case "voice":
                     return tokens.Length >= 2 ? ProcessVoiceCommand(ctx, line, tokens) : line;
@@ -2758,6 +2800,57 @@ namespace Aris.Compiler
             return sb.ToString();
         }
 
+        // Match the command header only. Brackets inside quoted dialogue belong to rich text.
+        public static bool TrySubtitlePosition(string line, out bool paired, out float x, out float y)
+        {
+            paired = false;
+            x = y = 0;
+            if (line.IndexOfAny(new[] { '[', ']' }) < 0) return true;
+            TryTokenizeRespectingQuotes(line, out var tokens, out var unclosed);
+            if (!tokens.Exists(token => !token.IsFullyQuoted &&
+                (token.Value.Contains("[") || token.Value.Contains("]")))) return true;
+            if (unclosed || tokens.Count < 3 || tokens[1].IsFullyQuoted) return false;
+            // Tokenization unescapes even embedded quotes, e.g. [1,"2"]. Check the raw prefix too.
+            var start = line.IndexOf('[');
+            var end = line.IndexOf(']');
+            if (start < 0 || end < start || line.Substring(0, end).IndexOfAny(new[] { '"', (char)96 }) >= 0 ||
+                char.IsWhiteSpace(line[start + 1]) || char.IsWhiteSpace(line[end - 1]) ||
+                (end + 1 < line.Length && !char.IsWhiteSpace(line[end + 1]))) return false;
+            var head = tokens[1].Value;
+            var index = 2;
+            while (!head.EndsWith("]", StringComparison.Ordinal) && index < tokens.Count &&
+                !tokens[index].IsFullyQuoted && index < 4) head += " " + tokens[index++].Value;
+            if (!head.StartsWith("[", StringComparison.Ordinal) || !head.EndsWith("]", StringComparison.Ordinal)) return false;
+            var coords = head.Substring(1, head.Length - 2).Split(',');
+            if (coords.Length != 2 ||
+                !float.TryParse(coords[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
+                !float.TryParse(coords[1], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
+                float.IsNaN(x) || float.IsInfinity(x) || float.IsNaN(y) || float.IsInfinity(y)) return false;
+            var body = false;
+            var sized = false;
+            for (; index < tokens.Count; index++)
+            {
+                var token = tokens[index];
+                if (token.IsFullyQuoted)
+                {
+                    if (body) return false;
+                    body = true;
+                    continue;
+                }
+                var arg = token.Value.ToLowerInvariant();
+                if (arg.Contains("[") || arg.Contains("]") || arg.StartsWith("x=") || arg.StartsWith("y=") ||
+                    arg.StartsWith("anchor=") || float.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+                if (arg.StartsWith("size="))
+                {
+                    if (sized || !int.TryParse(arg.Substring(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out var size)
+                        || size < 0 || size > 256) return false;
+                    sized = true;
+                }
+            }
+            paired = body;
+            return body;
+        }
+
         private static string NormalizeSubtitleCommandLine(string line, int sourceLine, PreprocessContext ctx)
         {
             TryTokenizeRespectingQuotes(line, out var tokens, out var hasUnclosedQuote);
@@ -2766,6 +2859,12 @@ namespace Aris.Compiler
                 ctx.AddDiagnostic(sourceLine, "Warning", "UnclosedQuote", "Unclosed quote in subtitle command.", "subtitle");
             }
 
+            if (!TrySubtitlePosition(line, out _, out _, out _))
+            {
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidSubtitlePosition",
+                    "Expected one [x,y] immediately after st/str/stm, size=0..256 and no legacy coordinates.", "subtitle");
+                return string.Empty;
+            }
             if (tokens.Count < 2) return line;
             if (tokens.Count >= 2 && tokens[1].Value.Equals("clear", StringComparison.OrdinalIgnoreCase))
             {
@@ -2801,6 +2900,26 @@ namespace Aris.Compiler
             }
 
             return sb.ToString();
+        }
+
+        private static bool ValidatePortraitTween(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
+        {
+            var verb = tokens[index].ToLowerInvariant();
+            if (verb != "hl" && verb != "scale") return true;
+            if (TryReadTween(tokens, verb == "hl", out _, out _)) return true;
+            ctx.AddDiagnostic(sourceLine, "Warning", "InvalidPortraitTween",
+                "Expected non-negative scale or brightness 0..1 and optional non-negative seconds.", verb);
+            return false;
+        }
+
+        public static bool TryReadTween(string[] args, bool unitRange, out float value, out float seconds)
+        {
+            value = seconds = 0;
+            return (args.Length == 4 || args.Length == 5) &&
+                float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                value >= 0 && !float.IsInfinity(value) && (!unitRange || value <= 1) &&
+                (args.Length == 4 || (float.TryParse(args[4], NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) &&
+                    seconds >= 0 && !float.IsInfinity(seconds)));
         }
 
         private static string ProcessSprCommand(PreprocessContext ctx, string line, string[] tokens)
@@ -2976,6 +3095,18 @@ namespace Aris.Compiler
             return value;
         }
 
+        private static bool ValidateImageAlpha(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
+        {
+            if ((index == 3 && string.IsNullOrWhiteSpace(UnwrapBackticks(tokens[2]))) ||
+                tokens.Length > index + 2 || !TryReadTransitionSeconds(tokens[index], out var alpha) || alpha > 1f ||
+                (tokens.Length == index + 2 && !TryReadTransitionSeconds(tokens[index + 1], out _)))
+            {
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidImageAlpha", "Expected a valid target, opacity 0..1 and non-negative seconds.");
+                return false;
+            }
+            return true;
+        }
+
         private static string ProcessBgCommand(PreprocessContext ctx, string line, string[] tokens)
         {
             var action = UnwrapBackticks(tokens[1]);
@@ -2996,6 +3127,10 @@ namespace Aris.Compiler
                 }
                 return line;
             }
+
+            // Shorter forms still name a resource called alpha.
+            if (action.Equals("alpha", StringComparison.OrdinalIgnoreCase) && tokens.Length >= 4)
+                return "bg alpha " + string.Join(" ", tokens, 2, tokens.Length - 2);
 
             // "bg reveal [seconds]" was a valid shorthand for a resource named reveal.
             // A numeric reveal target must be quoted to distinguish it from those seconds.
@@ -3070,6 +3205,13 @@ namespace Aris.Compiler
                 ctx.KnownCoverIds.TryGetValue(UnwrapBackticks(tokens[2]), out var hideCanonicalId))
             {
                 return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(hideCanonicalId));
+            }
+
+            if (action.Equals("alpha", StringComparison.OrdinalIgnoreCase) && tokens.Length >= 4)
+            {
+                var id = UnwrapBackticks(tokens[2]);
+                if (ctx.KnownCoverIds.TryGetValue(id, out var known)) id = known;
+                return "cover alpha " + FormatPreloadPathArg(id) + " " + string.Join(" ", tokens, 3, tokens.Length - 3);
             }
 
             if (!KnownCoverVerbs.Contains(action))

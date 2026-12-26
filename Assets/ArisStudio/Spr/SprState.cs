@@ -918,6 +918,8 @@ namespace ArisStudio.Spr
             }
         }
 
+        internal float HighlightValue => currentHighlight;
+
         public void HighLight(float f)
         {
             currentHighlight = Mathf.Clamp01(f);
