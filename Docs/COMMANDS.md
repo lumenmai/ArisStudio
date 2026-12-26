@@ -233,7 +233,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `bg alpha <值> <秒>` | 非阻塞，时长必填 | 静态背景不透明度 0～1。0 完全透明，0.5 半透明，1 完全不透明。时长非负，0 立即生效，正值从当前值线性渐变 |
 | `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
 | `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
-| `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放背景层 |
+| `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放静态或动态背景，保留偏移。倍率 1 为原大小，0 缩到不可见且保留对象，可再放大。正数小于 0.01 按 0.01 显示。时长 0 立即生效 |
 | `bg scroll <x> <y> [sec=1.0]` / `bg scroll <fromX> <fromY> <toX> <toY> [sec=1.0]` | `1.0s` Linear | 按 1920×1080 等比 Fit 线性滚动背景偏移（四参支持起点到终点区间滚动） |
 | `bg reset [sec=1.0]` | `1.0s` Linear | 线性复位背景缩放、偏移与背景 ZMC（保留作者 `cam`） |
 | `bg shakeX <freq> <amp> <halfCycles>` | 官方 `0.6s` | 水平衰减震动（8 关键帧 Hermite）；传 `0 0 0` 为官方标准 `0.6s / 100px@1440p`，否则时长 = `halfCycles / freq` |
@@ -260,7 +260,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `cover show [id [sec=0]]` / `cover showD [id]` | `0s` | 无 ID 时恢复主图。指定 ID 时替换主图，`show` 可指定秒数淡入。省略时长的 `set/show` 对已显示且未淡出的同名同图去重，保留位置与缩放 |
 | `cover move [id] <x> <y> [sec=0.35]` | `0.35s` | 平滑移动指定（或主）Cover 位置 |
 | `cover pos [id] <x> <y>` | `0.00s` | 瞬时设置 Cover 位置 |
-| `cover scale [id] <scale> [sec=0.25]` | `0.25s` | 平滑缩放 Cover |
+| `cover scale [id] <scale> [sec=0.25]` | `0.25s` | 平滑缩放主图或指定插图，保留位置。倍率 1 为原大小，0 缩到不可见且保留对象，可再放大。正数小于 0.01 按 0.01 显示。时长 0 立即生效。省略 ID 时作用于主图，指定插图请使用非数字别名，数字会被解释为倍率 |
 | `cover hide [id] [sec=0]` / `cover hideD [id]` | `0s` | 默认瞬隐。可写 `cover hide 0.5` 淡出主图，已加载的同名数字 ID 优先。指定 ID 时隐藏匹配图层 |
 | `cover clear` | `0.00s` | 立即清除全部 Cover 图层 |
 

@@ -159,6 +159,7 @@ namespace ArisStudio.Image
             public Vector3 toScale;
             public bool hideOnEnd;
             public bool opacityTakenOver;
+            public bool scaleTakenOver;
         }
 
         Dictionary<string, Texture2D> backgroundList = new Dictionary<string, Texture2D>();
@@ -264,7 +265,7 @@ namespace ArisStudio.Image
                     if (target != null && coverFadeTargets.TryGetValue(target, out var endState))
                     {
                         if (!endState.opacityTakenOver) WriteOpacity(target, endState.toAlpha);
-                        target.rectTransform.localScale = endState.toScale;
+                        if (!endState.scaleTakenOver) target.rectTransform.localScale = endState.toScale;
                         if (endState.hideOnEnd)
                         {
                             FinishCoverHide(target);
@@ -982,7 +983,10 @@ namespace ArisStudio.Image
                                 coverImage.rectTransform.anchoredPosition = defaultCoverAnchoredPos + savedOffset;
                                 coverImage.texture = previous;
                                 var targetScale = coverTargetScales.TryGetValue(coverImage, out var savedScale) ? savedScale : defaultCoverScale;
-                                FadeCoverIn(coverImage, targetScale, 0f);
+                                // A pending scale tween must not make a collapsed cover visible again.
+                        if (targetScale.x == 0f)
+                            StopCoverCoroutineSlot(coverScaleCoroutines, coverScaleTweenTargets, coverImage);
+                        FadeCoverIn(coverImage, targetScale, 0f);
                             }
                             break;
                         case "hide":
@@ -1359,6 +1363,9 @@ namespace ArisStudio.Image
             bgSpr.SetBgTransformOffset(scenarioPosition + worldOffset, scaleMul * scenarioScale);
         }
 
+        // Explicit zero collapses the image. Keep the historical floor for every nonzero value.
+        private static float ImageScale(float value) => value == 0f ? 0f : Mathf.Max(0.01f, value);
+
         private void HandleBgScale(string[] tokens)
         {
             CaptureBgDefaults();
@@ -1371,7 +1378,7 @@ namespace ArisStudio.Image
                 dur = Mathf.Max(0f, parsedDur);
             }
 
-            var targetScale = defaultBgScale * Mathf.Max(0.01f, scale);
+            var targetScale = defaultBgScale * ImageScale(scale);
             StartBgScaleTween(targetScale, dur);
         }
 
@@ -1794,7 +1801,15 @@ namespace ArisStudio.Image
                 dur = Mathf.Max(0f, pd);
             }
 
-            var destScale = defaultCoverScale * Mathf.Max(0.01f, s);
+            var destScale = defaultCoverScale * ImageScale(s);
+            // A fade also animates scale. When collapsing or restoring a collapsed cover,
+            // keep the fade's alpha and lifetime but let the scale command own its transform.
+            if (coverFadeTargets.TryGetValue(target, out var fade) &&
+                (s == 0f || fade.toScale.x == 0f || target.rectTransform.localScale.x == 0f))
+            {
+                fade.scaleTakenOver = true;
+                coverFadeTargets[target] = fade;
+            }
             coverTargetScales[target] = destScale;
             StopCoverCoroutineSlot(coverScaleCoroutines, coverScaleTweenTargets, target);
             if (dur <= 0f || !target.gameObject.activeInHierarchy)
@@ -1871,7 +1886,7 @@ namespace ArisStudio.Image
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 if (coverFadeTargets.TryGetValue(target, out var state) && !state.opacityTakenOver)
                     WriteOpacity(target, Mathf.Lerp(fromAlpha, toAlpha, t));
-                target.rectTransform.localScale = Vector3.LerpUnclamped(fromScale, toScale, t);
+                if (!state.scaleTakenOver) target.rectTransform.localScale = Vector3.LerpUnclamped(fromScale, toScale, t);
                 yield return null;
             }
 
@@ -1879,7 +1894,7 @@ namespace ArisStudio.Image
             {
                 if (coverFadeTargets.TryGetValue(target, out var state) && !state.opacityTakenOver)
                     WriteOpacity(target, toAlpha);
-                target.rectTransform.localScale = toScale;
+                if (!state.scaleTakenOver) target.rectTransform.localScale = toScale;
                 if (hideOnEnd)
                 {
                     FinishCoverHide(target);
