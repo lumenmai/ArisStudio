@@ -200,6 +200,7 @@ namespace ArisStudio
                 int[] order = null;
                 PrepareBackgroundRecord(row);
                 var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
+                if (row.Transition.HasValue) imageFactory?.FinishBackgroundFade();
                 var phaseCommands = row.Transition.HasValue ? 1 : 0;
                 for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
                 {
@@ -251,9 +252,16 @@ namespace ArisStudio
                         Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
                     }
                 }
+                if (row.Owner == ScenarioAdvanceOwner.Wait)
+                    imageFactory?.ReplayBackgroundWait(row.WaitSeconds);
+                else if (row.Owner != ScenarioAdvanceOwner.Immediate)
+                    imageFactory?.FinishBackgroundFade(); // No duration can be inferred for interactive rows.
                 if (row.Owner != ScenarioAdvanceOwner.Immediate) FinishReplayCoordinateMoves();
             }
             FinishReplayCoordinateMoves();
+
+            if (imageFactory != null && imageFactory.HasBackgroundFade)
+                ResolveBackgroundFadeAtStart(limit);
 
             ApplyDialogueDisplayMode();
 
@@ -277,6 +285,41 @@ namespace ArisStudio
                 bgSprFactory?.BgSprCommand(pendingL2dTalk);
                 voiceTriggeredInCurrentBeat = true;
             }
+        }
+
+        // A target can point at a label or at any command in a beat. Only look
+        // ahead while this fade can still be interrupted by a static change.
+        private void ResolveBackgroundFadeAtStart(int start)
+        {
+            var waitsBeforeChange = false;
+            if (compiledScript?.Instructions.Count == textsLength)
+            {
+                for (var i = start; i < textsLength;)
+                {
+                    var row = GetScenarioLine(i);
+                    if (row.Transition.HasValue) break;
+                    for (; i < row.End; i++)
+                    {
+                        var command = compiledScript.Instructions[i];
+                        if (command.Opcode != "bg" || command.Args.Length == 0) continue;
+                        switch (command.Args[0].ToLowerInvariant())
+                        {
+                            case "change":
+                                // A later wait runs normally from the restored timer.
+                                // An immediate change must not pick up a startup frame.
+                                if (!waitsBeforeChange) imageFactory.FreezeBackgroundFade();
+                                return;
+                            case "show": case "hide": case "showd": case "hided":
+                            case "set": case "fade": case "crossfade": case "reveal":
+                                imageFactory.FinishBackgroundFade();
+                                return;
+                        }
+                    }
+                    if (row.Owner == ScenarioAdvanceOwner.Wait) waitsBeforeChange = true;
+                    else if (row.Owner != ScenarioAdvanceOwner.Immediate) break;
+                }
+            }
+            imageFactory.FinishBackgroundFade();
         }
 
         // Replays one already-tokenized source line onto the persistent stage state.
@@ -457,7 +500,7 @@ namespace ArisStudio
                     {
                         cameraController?.CameraCommand(trimmed);
                         cameraController?.SnapActiveTransitionsToEnd();
-                        imageFactory?.SnapActiveTransitionsToEnd();
+                        imageFactory?.SnapActiveTransitionsToEnd(keepBackgroundFade: true);
                     }
                     break;
 
@@ -573,9 +616,9 @@ namespace ArisStudio
                 if (tokens.Length >= 3)
                 {
                     bgSprFactory?.HideActiveAllL2d();
-                    if (bgAction == "reveal")
+                    if (bgAction == "reveal" || bgAction == "change")
                     {
-                        imageFactory?.ImageCommand($"bg set `{tokens[2]}`");
+                        imageFactory?.ImageCommand($"bg {bgAction} `{tokens[2]}`");
                         return;
                     }
                     imageFactory?.ImageCommand($"bg change `{tokens[2]}`");
@@ -585,12 +628,12 @@ namespace ArisStudio
             else if (bgAction == "show" || bgAction == "showd")
             {
                 bgSprFactory?.HideActiveAllL2d();
-                imageFactory?.ImageCommand("bg showD");
+                imageFactory?.ImageCommand(bgAction == "show" ? "bg show" : "bg showD");
             }
             else if (bgAction == "hide" || bgAction == "hided")
             {
                 bgSprFactory?.HideActiveAllL2d();
-                imageFactory?.ImageCommand("bg hideD");
+                imageFactory?.ImageCommand(bgAction == "hide" ? "bg hide" : "bg hideD");
             }
             else if (bgAction == "scale" && tokens.Length >= 3)
             {

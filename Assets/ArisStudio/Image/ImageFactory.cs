@@ -108,7 +108,9 @@ namespace ArisStudio.Image
             coverMoveCoroutines.Count > 0 ||
             coverScaleCoroutines.Count > 0;
 
-        public void SnapActiveTransitionsToEnd()
+        public void SnapActiveTransitionsToEnd() => SnapActiveTransitionsToEnd(false);
+
+        internal void SnapActiveTransitionsToEnd(bool keepBackgroundFade)
         {
             if (bgCrossfadeCoroutine != null)
             {
@@ -128,24 +130,7 @@ namespace ArisStudio.Image
                 }
             }
 
-            if (bgShowing)
-            {
-                bgShowing = false;
-                bgShowTimer = 0f;
-                if (backgroundImage != null)
-                {
-                    backgroundImage.color = new Color(1f, 1f, 1f, 1f);
-                }
-            }
-            else if (bgHiding)
-            {
-                bgHiding = false;
-                bgShowTimer = 0f;
-                if (backgroundImage != null)
-                {
-                    backgroundImage.color = new Color(1f, 1f, 1f, 0f);
-                }
-            }
+            if (!keepBackgroundFade) FinishBackgroundFade();
 
             if (bgScaleCoroutine != null)
             {
@@ -290,34 +275,43 @@ namespace ArisStudio.Image
             CheckBackSideCanvasResize();
             CheckCoverCanvasResize();
 
-            if (bgShowing)
+            if (bgShowing || bgHiding) AdvanceBackgroundFade(VideoExportController.ScenarioScaledDelta);
+        }
+
+        // A replay advances only explicit waits. ImageCommand("bg change ...") stops
+        // the fade without altering its current color, exactly as during normal playback.
+        internal bool HasBackgroundFade => bgShowing || bgHiding;
+
+        internal void ReplayBackgroundWait(float seconds)
+        {
+            if (HasBackgroundFade)
+                AdvanceBackgroundFade(ScenarioAdvanceRules.ReplayWaitSeconds(seconds, VideoExportController.ExportFrameRate));
+        }
+
+        private void AdvanceBackgroundFade(float delta)
+        {
+            bgShowTimer += delta;
+            if (bgShowTimer >= BgChangeShowTime)
             {
-                bgShowTimer += VideoExportController.ScenarioScaledDelta;
-                if (bgShowTimer >= BgChangeShowTime)
-                {
-                    bgShowTimer = 0f;
-                    backgroundImage.color = new Color(1f, 1f, 1f, 1f);
-                    bgShowing = false;
-                }
-                else
-                {
-                    backgroundImage.color = new Color(1f, 1f, 1f, Mathf.Clamp01(bgShowTimer / BgChangeShowTime));
-                }
+                FinishBackgroundFade();
+                return;
             }
-            else if (bgHiding)
-            {
-                bgShowTimer += VideoExportController.ScenarioScaledDelta;
-                if (bgShowTimer >= BgChangeShowTime)
-                {
-                    bgShowTimer = 0f;
-                    backgroundImage.color = new Color(1f, 1f, 1f, 0f);
-                    bgHiding = false;
-                }
-                else
-                {
-                    backgroundImage.color = new Color(1f, 1f, 1f, 1f - Mathf.Clamp01(bgShowTimer / BgChangeShowTime));
-                }
-            }
+            var progress = Mathf.Clamp01(bgShowTimer / BgChangeShowTime);
+            backgroundImage.color = new Color(1f, 1f, 1f, bgShowing ? progress : 1f - progress);
+        }
+
+        internal void FinishBackgroundFade()
+        {
+            if (!bgShowing && !bgHiding) return;
+            if (backgroundImage != null)
+                backgroundImage.color = new Color(1f, 1f, 1f, bgShowing ? 1f : 0f);
+            FreezeBackgroundFade();
+        }
+
+        internal void FreezeBackgroundFade()
+        {
+            bgShowing = bgHiding = false;
+            bgShowTimer = 0f;
         }
 
         public void SetImageDataPath(string rootPath)
@@ -752,8 +746,7 @@ namespace ArisStudio.Image
                             if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
                             if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgChangeTmp)) break;
                             StopBgCrossfade(clearOverlay: true);
-                            bgShowing = false;
-                            bgHiding = false;
+                            FreezeBackgroundFade();
                             backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgChangeTmp.width, bgChangeTmp.height);
                             backgroundImage.texture = bgChangeTmp;
                             if (l[1] == "reveal") goto case "show";

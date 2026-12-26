@@ -228,7 +228,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `bg set <id> [sec]` | `0.0s` | 省略时长或填 `0` 立即切换，恢复不透明原色。正数指定交叉淡入的秒数 |
 | `bg fade <id> [sec=0.5]` / `bg crossfade <id> [sec=0.5]` | `0.5s` Linear | 留空时默认使用 0.5 秒。填 0 会立即切换，填正数可指定交叉淡入的时长。 |
 | `bg reveal <id>` | `0.5s` Linear | 渐显新图。旧图立即消失，新图从透明逐渐显示，时长固定。数字素材名加引号，例如 `bg reveal "123"` |
-| `bg change <id>` | 即时 | 仅替换图片，保留当前颜色和透明度。已隐藏的背景仍然隐藏 |
+| `bg change <id>` | 即时 | 仅替换图片，保留当前颜色和透明度。已隐藏的背景仍然隐藏。若正在执行 `bg show`、`bg hide` 或 `bg reveal`，换图时停止原淡变 |
 | `bg show` / `bg showD` | `0.5s` / `0.0s` | 淡入或瞬时显示当前背景 |
 | `bg hide` / `bg hideD` | `0.5s` / `0.0s` | 淡出至黑或瞬时隐藏当前背景 |
 | `bg scale <scale> [sec=1.0]` | `1.0s` Linear | 线性缩放背景层 |
@@ -236,6 +236,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `bg reset [sec=1.0]` | `1.0s` Linear | 线性复位背景缩放、偏移与背景 ZMC（保留作者 `cam`） |
 | `bg shakeX <freq> <amp> <halfCycles>` | 官方 `0.6s` | 水平衰减震动（8 关键帧 Hermite）；传 `0 0 0` 为官方标准 `0.6s / 100px@1440p`，否则时长 = `halfCycles / freq` |
 | `bg shakeY <freq> <amp> <halfCycles>` | 官方 `0.6s` | 垂直衰减震动（规则同 `shakeX`） |
+
+例如，`bg hide` → `wait 0.25` → `bg change B` 会在淡出约一半时换成 B，此后 B 保持该透明度。跳行和热预览按显式 `wait` 的秒数恢复换图进度。指定行导出按输出帧率对每段等待分别取到达指定时长的首帧。若中间需要点击或选择而无法推算停留时间，按淡变完成处理。
 
 静态背景的 `fade` 和 `crossfade` 是同一操作。KeiEditor 新建交叉淡入使用 `fade`，读取旧稿时保留原写法。正时长的 `set` 同样显示为「交叉淡入 · fade」。
 

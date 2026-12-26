@@ -114,6 +114,16 @@ namespace ArisStudio
             verb == "black" || verb == "white" || verb == "whitesilhouette" || verb == "glitch" ||
             verb == "filter" || verb == "hl";
 
+        // Match CheckScenarioLineCompletion: the first frame whose elapsed time,
+        // compared as a float, reaches this individual wait. Live seeks have no frame clock.
+        public static float ReplayWaitSeconds(float seconds, int fps)
+        {
+            if (fps <= 0 || seconds <= 0f) return seconds;
+            var frames = Math.Floor((double)seconds * fps);
+            var elapsed = (float)(frames / fps);
+            return elapsed >= seconds ? elapsed : (float)((frames + 1) / fps);
+        }
+
         public static float NormalizeZmcDuration(float duration, bool semicolon) =>
             duration <= 0f ? 0f : semicolon ? duration / 1000f : duration;
 

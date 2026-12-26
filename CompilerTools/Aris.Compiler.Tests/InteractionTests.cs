@@ -25,6 +25,21 @@ internal static class InteractionTests
                 new[] { "bg set reveal", "bg set reveal 0.5", "bg reveal A", "bg reveal 123" }),
             "bg reveal and legacy shorthand: " + string.Join(" | ", backgrounds.ExpandedLines));
 
+        foreach (var fps in new[] { 30, 60 })
+        {
+            foreach (var waitSec in new[] { 0f, 0.1f, 0.25f, 0.4f, 0.5f, 0.8f })
+            {
+                // Independent oracle: normal playback compares at each frame.
+                int frame = 0;
+                while ((float)((double)frame / fps) < waitSec) frame++;
+                Test.Equal((float)((double)frame / fps), ScenarioAdvanceRules.ReplayWaitSeconds(waitSec, fps),
+                    $"background replay wait {waitSec} at {fps} fps");
+            }
+        }
+        Test.Equal(0.25f, ScenarioAdvanceRules.ReplayWaitSeconds(0.25f, 0), "live seek uses script seconds");
+        Test.Equal(16f / 60, 2 * ScenarioAdvanceRules.ReplayWaitSeconds(0.125f, 60),
+            "successive waits each start on a frame boundary");
+
         var visibility = Compile("""
             option showscript off
             choice(2, showscript=on):
