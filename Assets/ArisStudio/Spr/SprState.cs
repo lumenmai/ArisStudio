@@ -85,6 +85,14 @@ namespace ArisStudio.Spr
 
         //Show, Hide
         private PortraitFade portraitFade;
+        internal float AuthorOpacity { get; private set; } = 1f;
+
+        internal void SetAuthorOpacity(float value)
+        {
+            AuthorOpacity = Mathf.Clamp01(value);
+            if (!isSpr && cs != null) cs.SetAuthorOpacity(AuthorOpacity);
+            else ApplyCurrentVisualState();
+        }
         private ScenarioColorFilter? scenarioColorFilter;
         private Color displayColor = Color.white;
 
@@ -633,6 +641,7 @@ namespace ArisStudio.Spr
         private void ApplyCurrentVisualState()
         {
             displayColor = portraitFade.Evaluate(VisibleColor);
+            displayColor.a *= AuthorOpacity;
             if (md == null) return;
             if (isGlitch)
             {
@@ -831,7 +840,7 @@ namespace ArisStudio.Spr
             if (isSpr)
             {
                 var target = sa != null ? sa.gameObject : gameObject;
-                portraitFade.Begin(false, displayColor, target.activeSelf);
+                portraitFade.Begin(false, new Color(displayColor.r, displayColor.g, displayColor.b, 1f), target.activeSelf);
             }
             else if (cs != null)
             {
@@ -876,6 +885,7 @@ namespace ArisStudio.Spr
         public void ResetPreviewVisualState()
         {
             portraitFade.Stop();
+            AuthorOpacity = 1f;
             currentHighlight = 1f;
             colorFilterMode = 0;
             colorFilterAmount = 0f;
@@ -921,6 +931,7 @@ namespace ArisStudio.Spr
                 cs.SetSilhouette(false);
                 cs.SetWhiteSilhouette(false);
                 cs.SetSignal(initialIsComm);
+                cs.SetAuthorOpacity(1f);
                 cs.HighLight(1f);
             }
         }

@@ -66,8 +66,32 @@ internal static class InteractionTests
             """);
         Test.Require(alpha.Diagnostics.Count == 0 &&
             alpha.ExpandedLines.Where(s => s.StartsWith("bg ") || s.StartsWith("cover ")).SequenceEqual(
-                new[] { "bg set alpha", "bg set alpha 0.5", "cover set alpha 0.5", "bg alpha 0 1", "cover alpha alpha 0.4" }),
+                new[] { "bg set alpha", "bg alpha 0.5", "cover set alpha 0.5", "bg alpha 0 1", "cover alpha alpha 0.4" }),
             "alpha vs ID: " + string.Join(" | ", alpha.ExpandedLines));
+        var properties = Compile("""
+            load spr a aris_spr
+            load spr b midori_spr
+            load pic P cover card.png layer=fg
+            load end
+            spr alpha a+b 0.5 1
+            spr alpha front 0
+            bg hl 0.5
+            bg "hl" 2
+            cover hl
+            cover hl 0.5
+            cover hl A 0.2 1
+            pic hl P 0.2
+            text bgAlpha 0.5
+            """);
+        foreach (var expected in new[] { "spr alpha a 0.5 1", "spr alpha b 0.5 1", "spr alpha front 0", "bg hl 0.5", "bg set hl 2",
+            "cover set hl", "cover set hl 0.5", "cover hl A 0.2 1", "pic hl P 0.2", "text bgAlpha 0.5" })
+            Test.Require(properties.ExpandedLines.Contains(expected), expected + ": " + string.Join(" | ", properties.ExpandedLines));
+        foreach (var badProperty in new[] { "bg alpha 2", "bg hl 2", "bg hl 1.00000001", "bg alpha \"0.5\"", "cover alpha A \"0.5\"", "cover hl A -1", "text bgAlpha -1", "text bgAlpha 1 -2", "text bgAlpha", "spr alpha a 2" })
+        {
+            var rejected = Compile("load spr a aris_spr\nload end\n" + badProperty);
+            Test.Require(rejected.Diagnostics.Count > 0 && !rejected.ExpandedLines.Contains(badProperty) &&
+                !rejected.ExpandedLines.Any(line => line.StartsWith("bg set ")), badProperty);
+        }
         foreach (var invalid in new[] { "bg alpha 1.2 1", "bg alpha NaN 0", "cover alpha A 1 -1", "bg alpha 1 2 3", "cover alpha \"\" 0 1", "cover alpha \"  \" 0 1" })
         {
             var bad = Compile(invalid);

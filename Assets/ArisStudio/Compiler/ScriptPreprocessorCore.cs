@@ -2601,14 +2601,14 @@ namespace Aris.Compiler
                 case "move":
                     if (t.Count < 5 || !PictureNumber(t[i++].Value, out cmd.X) || !PictureNumber(t[i++].Value, out cmd.Y)) return false;
                     break;
-                case "alpha": case "scale":
+                case "hl": case "alpha": case "scale":
                     if (t.Count < 4 || !PictureNumber(t[i++].Value, out cmd.Value) || cmd.Value < 0 ||
-                        (cmd.Action == "alpha" && cmd.Value > 1)) return false;
+                        (cmd.Action != "scale" && !IsUnitValue(t[i - 1].Value))) return false;
                     break;
                 default: return false;
             }
             if (cmd.Action == "showd" || cmd.Action == "hided") return i == t.Count;
-            cmd.Seconds = cmd.Action == "alpha" ? 0 : 0.5f;
+            cmd.Seconds = cmd.Action == "alpha" || cmd.Action == "hl" ? 0 : 0.5f;
             return i == t.Count || (i + 1 == t.Count && PictureNumber(t[i].Value, out cmd.Seconds) && cmd.Seconds >= 0);
         }
 
@@ -2706,7 +2706,7 @@ namespace Aris.Compiler
             switch (op)
             {
                 case "show": case "showd": case "hide": case "hided": case "move":
-                case "alpha": case "scale": case "shakex": case "shakey": case "shakerandom": return true;
+                case "hl": case "alpha": case "scale": case "shakex": case "shakey": case "shakerandom": return true;
                 default: return false;
             }
         }
@@ -2726,8 +2726,8 @@ namespace Aris.Compiler
                 case "movexy": return Number(0) && Number(1) && Timing(2);
                 case "slot": case "pos": return n == 1 && Position();
                 case "x": case "y": case "z": return n == 1 && Number(0);
-                case "hl": case "scale":
-                    return Number(0) && PictureNumber(Arg(0), out var value) && value >= 0 && (op != "hl" || value <= 1) &&
+                case "hl": case "alpha": case "scale":
+                    return Number(0) && PictureNumber(Arg(0), out var value) && value >= 0 && (op == "scale" || IsUnitValue(Arg(0))) &&
                         (n == 1 || (n == 2 && Number(1) && PictureNumber(Arg(1), out var seconds) && seconds >= 0));
                 case "emo": case "state": case "skin": case "filter": return n == 1 && !string.IsNullOrWhiteSpace(Arg(0));
                 case "shakerandom": return TryShake(args.ConvertAll(t => t.Value).ToArray(), 3, out _);
@@ -2860,15 +2860,17 @@ namespace Aris.Compiler
                 case "s":
                     if (tokens.Length >= 3 && !ValidatePortraitTween(ctx, tokens, 2, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessSCommand(ctx, line, tokens) : line;
+                case "text" when tokens.Length >= 2 && tokens[1].Equals("bgAlpha", StringComparison.OrdinalIgnoreCase):
+                    return ValidateVisualProperty(ctx, tokens, 2, sourceLine) ? line : string.Empty;
                 case "bg":
-                    if (tokens.Length >= 4 && tokens[1].Equals("alpha", StringComparison.OrdinalIgnoreCase) &&
-                        !ValidateImageAlpha(ctx, tokens, 2, sourceLine)) return string.Empty;
+                    if (tokens.Length >= 3 && IsImageProperty(tokens[1]) &&
+                        !ValidateVisualProperty(ctx, tokens, 2, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessBgCommand(ctx, line, tokens) : line;
                 case "spinebg":
                     return tokens.Length >= 2 ? ProcessSpineBgTokens(ctx, line, tokens, 1) : line;
                 case "cover":
-                    if (tokens.Length >= 4 && tokens[1].Equals("alpha", StringComparison.OrdinalIgnoreCase) &&
-                        !ValidateImageAlpha(ctx, tokens, 3, sourceLine)) return string.Empty;
+                    if (tokens.Length >= 4 && IsImageProperty(tokens[1]) &&
+                        !ValidateVisualProperty(ctx, tokens, 3, sourceLine)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens) : line;
                 case "bgm":
                     return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens, sourceLine) : line;
@@ -3213,10 +3215,10 @@ namespace Aris.Compiler
         private static bool ValidatePortraitTween(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
         {
             var verb = tokens[index].ToLowerInvariant();
-            if (verb != "hl" && verb != "scale") return true;
-            if (TryReadTween(tokens, verb == "hl", out _, out _)) return true;
+            if (verb != "hl" && verb != "alpha" && verb != "scale") return true;
+            if (TryReadTween(tokens, verb != "scale", out _, out _)) return true;
             ctx.AddDiagnostic(sourceLine, "Warning", "InvalidPortraitTween",
-                "Expected non-negative scale or brightness 0..1 and optional non-negative seconds.", verb);
+                "Expected non-negative scale or brightness/opacity 0..1 and optional non-negative seconds.", verb);
             return false;
         }
 
@@ -3225,7 +3227,7 @@ namespace Aris.Compiler
             value = seconds = 0;
             return (args.Length == 4 || args.Length == 5) &&
                 float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
-                value >= 0 && !float.IsInfinity(value) && (!unitRange || value <= 1) &&
+                value >= 0 && !float.IsInfinity(value) && (!unitRange || IsUnitValue(args[3])) &&
                 (args.Length == 4 || (float.TryParse(args[4], NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) &&
                     seconds >= 0 && !float.IsInfinity(seconds)));
         }
@@ -3403,13 +3405,21 @@ namespace Aris.Compiler
             return value;
         }
 
-        private static bool ValidateImageAlpha(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
+        public static bool IsImageProperty(string action) =>
+            action.Equals("alpha", StringComparison.OrdinalIgnoreCase) || action.Equals("hl", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsUnitValue(string token) =>
+            double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
+            value >= 0 && value <= 1;
+
+        private static bool ValidateVisualProperty(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
         {
-            if ((index == 3 && string.IsNullOrWhiteSpace(UnwrapBackticks(tokens[2]))) ||
-                tokens.Length > index + 2 || !TryReadTransitionSeconds(tokens[index], out var alpha) || alpha > 1f ||
+            if (tokens.Length <= index || (index == 3 && string.IsNullOrWhiteSpace(UnwrapBackticks(tokens[2]))) ||
+                tokens.Length > index + 2 || !IsUnitValue(tokens[index]) ||
                 (tokens.Length == index + 2 && !TryReadTransitionSeconds(tokens[index + 1], out _)))
             {
-                ctx.AddDiagnostic(sourceLine, "Error", "InvalidImageAlpha", "Expected a valid target, opacity 0..1 and non-negative seconds.");
+                ctx.AddDiagnostic(sourceLine, "Error", tokens[1].Equals("hl", StringComparison.OrdinalIgnoreCase) ? "InvalidImageBrightness" : "InvalidImageAlpha",
+                    "Expected a valid target, value 0..1 and non-negative seconds.");
                 return false;
             }
             return true;
@@ -3436,9 +3446,9 @@ namespace Aris.Compiler
                 return line;
             }
 
-            // Shorter forms still name a resource called alpha.
-            if (action.Equals("alpha", StringComparison.OrdinalIgnoreCase) && tokens.Length >= 4)
-                return "bg alpha " + string.Join(" ", tokens, 2, tokens.Length - 2);
+            // Quoted names and bare verbs still select the literal asset.
+            if (IsImageProperty(tokens[1]) && tokens.Length >= 3)
+                return "bg " + action.ToLowerInvariant() + " " + string.Join(" ", tokens, 2, tokens.Length - 2);
 
             // "bg reveal [seconds]" was a valid shorthand for a resource named reveal.
             // A numeric reveal target must be quoted to distinguish it from those seconds.
@@ -3515,11 +3525,11 @@ namespace Aris.Compiler
                 return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(hideCanonicalId));
             }
 
-            if (action.Equals("alpha", StringComparison.OrdinalIgnoreCase) && tokens.Length >= 4)
+            if (IsImageProperty(tokens[1]) && tokens.Length >= 4)
             {
                 var id = UnwrapBackticks(tokens[2]);
                 if (ctx.KnownCoverIds.TryGetValue(id, out var known)) id = known;
-                return "cover alpha " + FormatPreloadPathArg(id) + " " + string.Join(" ", tokens, 3, tokens.Length - 3);
+                return "cover " + action.ToLowerInvariant() + " " + FormatPreloadPathArg(id) + " " + string.Join(" ", tokens, 3, tokens.Length - 3);
             }
 
             if (!KnownCoverVerbs.Contains(action))

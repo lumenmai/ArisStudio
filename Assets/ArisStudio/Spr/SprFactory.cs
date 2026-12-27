@@ -2152,7 +2152,7 @@ namespace ArisStudio.Spr
         private void TweenPortrait(Component owner, float from, float to, float seconds, Action<float> apply)
         {
             for (int i = portraitTweens.Count - 1; i >= 0; --i)
-                if (portraitTweens[i].Owner == owner) portraitTweens.RemoveAt(i);
+                if (portraitTweens[i].Owner == owner && portraitTweens[i].Apply == apply) portraitTweens.RemoveAt(i);
             if (seconds <= 0f || from == to) { apply(to); return; }
             portraitTweens.Add(new PortraitTween { Owner = owner, From = from, To = to, Seconds = seconds, Apply = apply });
         }
@@ -2478,9 +2478,15 @@ namespace ArisStudio.Spr
                 }
                 case "scale":
                 case "hl":
+                case "alpha":
                 {
-                    if (!ScriptPreprocessorCore.TryReadTween(l, normalizedVerb == "hl", out var value, out var duration)) break;
+                    if (!ScriptPreprocessorCore.TryReadTween(l, normalizedVerb != "scale", out var value, out var duration)) break;
                     if (normalizedVerb == "hl") SetLighting(sprGo.GetComponent<SprState>(), value, duration);
+                    else if (normalizedVerb == "alpha")
+                    {
+                        var state = sprGo.GetComponent<SprState>();
+                        TweenPortrait(state, state.AuthorOpacity, value, duration, state.SetAuthorOpacity);
+                    }
                     else
                     {
                         var move = sprGo.GetComponent<SprMove>();

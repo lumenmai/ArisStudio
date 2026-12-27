@@ -31,49 +31,86 @@ namespace ArisStudio.Image
         private bool bgShowing, bgHiding, bgHidden;
         private float bgHideFrom;
 
-        // Alpha never owns a transform or releases a texture. A transparent
-        // picture can be made opaque again without loading or showing it.
-        private sealed class Opacity
+        // Fades own visibility only. The two author channels survive hiding and
+        // can be interrupted independently, including while a cover scales in.
+        private sealed class ImageAppearance
+        {
+            internal float Alpha = 1, Light = 1, Visibility = 1;
+            internal void Render(RawImage image) => image.color = new Color(Light, Light, Light, Alpha * Visibility);
+        }
+
+        private sealed class PropertyTween
         {
             internal RawImage Image;
+            internal bool Light;
             internal float From, To, Elapsed, Seconds;
         }
-        private readonly List<Opacity> opacity = new List<Opacity>();
-        internal bool HasOpacity => opacity.Count != 0;
 
-        private void CancelOpacity(RawImage image)
+        private readonly Dictionary<RawImage, ImageAppearance> appearances = new Dictionary<RawImage, ImageAppearance>();
+        private readonly List<PropertyTween> properties = new List<PropertyTween>();
+        internal bool HasOpacity => properties.Count != 0;
+
+        private ImageAppearance Appearance(RawImage image)
         {
-            for (int i = opacity.Count - 1; i >= 0; --i)
-                if (opacity[i].Image == image) opacity.RemoveAt(i);
+            if (!appearances.TryGetValue(image, out var state)) appearances[image] = state = new ImageAppearance();
+            return state;
         }
 
-        private static void WriteOpacity(RawImage target, float alpha)
+        private void CancelProperties(RawImage image, bool? light = null)
         {
-            var color = target.color;
-            color.a = alpha;
-            target.color = color;
+            for (int i = properties.Count - 1; i >= 0; --i)
+                if (properties[i].Image == image && (!light.HasValue || properties[i].Light == light)) properties.RemoveAt(i);
         }
 
-        private void AdvanceOpacity(float delta)
+        // Hot preview reuses textures, but starts a new script with fresh author values.
+        internal void ResetPreviewBackground()
         {
-            for (int i = opacity.Count - 1; i >= 0; --i)
+            ResetAppearance(backgroundImage);
+            ImageCommand("bg hideD");
+            ResetBgTransform(0f);
+        }
+
+        private void ResetAppearance(RawImage image)
+        {
+            CancelProperties(image);
+            appearances.Remove(image);
+        }
+
+        private void SetVisibility(RawImage image, float value)
+        {
+            var state = Appearance(image);
+            state.Visibility = value;
+            state.Render(image);
+        }
+
+        private void ApplyProperty(RawImage image, bool light, float value)
+        {
+            var state = Appearance(image);
+            if (light) state.Light = value;
+            else state.Alpha = value;
+            state.Render(image);
+        }
+
+        internal void AdvanceOpacity(float delta)
+        {
+            for (int i = properties.Count - 1; i >= 0; --i)
             {
-                var tween = opacity[i];
+                var tween = properties[i];
                 tween.Elapsed += delta;
                 if (tween.Image != null)
-                    WriteOpacity(tween.Image, Mathf.Lerp(tween.From, tween.To, tween.Elapsed / tween.Seconds));
-                if (tween.Image == null || tween.Elapsed >= tween.Seconds) opacity.RemoveAt(i);
+                    ApplyProperty(tween.Image, tween.Light, Mathf.Lerp(tween.From, tween.To, tween.Elapsed / tween.Seconds));
+                if (tween.Image == null || tween.Elapsed >= tween.Seconds) properties.RemoveAt(i);
             }
         }
 
         internal void FinishOpacity() { AdvanceOpacity(float.MaxValue); AdvancePictures(float.MaxValue); }
 
-        private void SetOpacity(string[] args, bool bg)
+        private void SetImageProperty(string[] args, bool bg)
         {
             int index = bg ? 2 : 3;
             float seconds = 0f;
-            if (args.Length < 4 || args.Length > index + 2 ||
-                !TryParseFloat(args[index], out var alpha) || !(alpha >= 0f && alpha <= 1f) ||
+            if (args.Length <= index || args.Length > index + 2 ||
+                !TryParseFloat(args[index], out var value) || !(value >= 0f && value <= 1f) ||
                 (args.Length > index + 1 && (!TryParseFloat(args[index + 1], out seconds) ||
                                              !(seconds >= 0f && seconds <= float.MaxValue)))) return;
             if (bg && bgCrossfadeCoroutine != null)
@@ -94,18 +131,13 @@ namespace ArisStudio.Image
                 Debug.LogWarning(bg ? "bg alpha: no visible background" : "cover alpha: no visible cover " + args[2]);
                 return;
             }
-            if (bg) FreezeBackgroundFade();
-            else if (coverFadeTargets.TryGetValue(target, out var entrance))
-            {
-                // The entrance still owns its scale until the original end time.
-                entrance.opacityTakenOver = true;
-                coverFadeTargets[target] = entrance;
-            }
-            CancelOpacity(target);
-            if (seconds == 0f) WriteOpacity(target, alpha);
-            else opacity.Add(new Opacity { Image = target, From = target.color.a, To = alpha, Seconds = seconds });
+            bool light = args[1] == "hl";
+            CancelProperties(target, light);
+            var state = Appearance(target);
+            if (seconds == 0f) ApplyProperty(target, light, value);
+            else properties.Add(new PropertyTween { Image = target, Light = light,
+                From = light ? state.Light : state.Alpha, To = value, Seconds = seconds });
         }
-
 
         private RawImage bgOverlayImage;
         private RawImage stagedOverlap;
@@ -158,7 +190,6 @@ namespace ArisStudio.Image
             public float toAlpha;
             public Vector3 toScale;
             public bool hideOnEnd;
-            public bool opacityTakenOver;
             public bool scaleTakenOver;
         }
 
@@ -264,7 +295,7 @@ namespace ArisStudio.Image
                     }
                     if (target != null && coverFadeTargets.TryGetValue(target, out var endState))
                     {
-                        if (!endState.opacityTakenOver) WriteOpacity(target, endState.toAlpha);
+                        SetVisibility(target, endState.toAlpha);
                         if (!endState.scaleTakenOver) target.rectTransform.localScale = endState.toScale;
                         if (endState.hideOnEnd)
                         {
@@ -314,7 +345,8 @@ namespace ArisStudio.Image
             bgScaleCoroutine = null;
             bgScrollCoroutine = null;
             bgCrossfadeTargetTexture = null;
-            opacity.Clear();
+            properties.Clear();
+            appearances.Clear();
             bgHidden = true;
             coverFadeCoroutines.Clear();
             coverMoveCoroutines.Clear();
@@ -371,7 +403,6 @@ namespace ArisStudio.Image
         {
             var delta = ScenarioAdvanceRules.ReplayWaitSeconds(seconds, VideoExportController.ExportFrameRate);
             if (HasBackgroundFade) AdvanceBackgroundFade(delta);
-            if (HasOpacity) AdvanceOpacity(delta);
         }
 
         private void AdvanceBackgroundFade(float delta)
@@ -383,7 +414,7 @@ namespace ArisStudio.Image
                 return;
             }
             var progress = Mathf.Clamp01(bgShowTimer / BgChangeShowTime);
-            backgroundImage.color = new Color(1f, 1f, 1f, bgShowing ? progress : bgHideFrom * (1f - progress));
+            SetVisibility(backgroundImage, bgShowing ? progress : bgHideFrom * (1f - progress));
         }
 
         internal void FinishBackgroundFade()
@@ -391,7 +422,7 @@ namespace ArisStudio.Image
             if (!bgShowing && !bgHiding) return;
             bgHidden = bgHiding;
             if (backgroundImage != null)
-                backgroundImage.color = new Color(1f, 1f, 1f, bgShowing ? 1f : 0f);
+                SetVisibility(backgroundImage, bgShowing ? 1f : 0f);
             FreezeBackgroundFade();
         }
 
@@ -419,7 +450,8 @@ namespace ArisStudio.Image
             bgScaleCoroutine = null;
             bgScrollCoroutine = null;
             bgCrossfadeTargetTexture = null;
-            opacity.Clear();
+            properties.Clear();
+            appearances.Clear();
             bgHidden = true;
             coverFadeCoroutines.Clear();
             coverMoveCoroutines.Clear();
@@ -692,9 +724,9 @@ namespace ArisStudio.Image
         private sealed class Picture
         {
             internal RawImage Image;
-            internal PictureTrack X, Y, Scale, Alpha, Visibility;
+            internal PictureTrack X, Y, Scale, Alpha, Light, Visibility;
             internal StageShake Horizontal, Vertical, Random;
-            internal bool Active => Horizontal.Active || Vertical.Active || Random.Active || X.Active || Y.Active || Scale.Active || Alpha.Active || Visibility.Active;
+            internal bool Active => Horizontal.Active || Vertical.Active || Random.Active || X.Active || Y.Active || Scale.Active || Light.Active || Alpha.Active || Visibility.Active;
             internal void Render()
             {
                 var texture = Image.texture;
@@ -708,7 +740,7 @@ namespace ArisStudio.Image
                 rect.anchoredPosition = new Vector2(X.Current + Horizontal.Sample(1).x + offset.x,
                     Y.Current + Vertical.Sample(2).y + offset.y) * fit;
                 rect.sizeDelta = new Vector2(texture.width, texture.height) * (fit * Scale.Current);
-                WriteOpacity(Image, alpha);
+                Image.color = new Color(Light.Current, Light.Current, Light.Current, alpha);
             }
         }
 
@@ -744,6 +776,7 @@ namespace ArisStudio.Image
             var item = new Picture { Image = image };
             item.Scale.Set(1);
             item.Alpha.Set(1);
+            item.Light.Set(1);
             pictures.Add(id, item);
             StartCoroutine(LoadPictureRequest(id, file, source == "bg" ? "Background" : "Cover", item));
         }
@@ -784,6 +817,7 @@ namespace ArisStudio.Image
                     else item.Random = shake;
                     break;
                 case "scale": item.Scale.Set(cmd.Value, cmd.Seconds); break;
+                case "hl": item.Light.Set(cmd.Value, cmd.Seconds); break;
                 case "alpha": item.Alpha.Set(cmd.Value, cmd.Seconds); break;
             }
             item.Render();
@@ -797,6 +831,7 @@ namespace ArisStudio.Image
                 item.Y.Advance(delta);
                 item.Scale.Advance(delta);
                 item.Alpha.Advance(delta);
+                item.Light.Advance(delta);
                 item.Visibility.Advance(delta);
                 item.Horizontal.Advance(delta);
                 item.Vertical.Advance(delta);
@@ -955,7 +990,7 @@ namespace ArisStudio.Image
                 case "bg":
                     switch (l[1])
                     {
-                        case "alpha": SetOpacity(l, true); break;
+                        case "hl": case "alpha": SetImageProperty(l, true); break;
                         case "set":
                             if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
 
@@ -966,7 +1001,7 @@ namespace ArisStudio.Image
                             }
 
                             if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgSetTmp)) break;
-                            CancelOpacity(backgroundImage);
+                            ResetAppearance(backgroundImage);
                             bgHidden = false;
                             StopBgCrossfade(clearOverlay: true);
                             bgShowing = false;
@@ -992,7 +1027,14 @@ namespace ArisStudio.Image
                         case "change":
                             if (!HasRequiredArg(l, 3, "background id", imageCommand)) break;
                             if (!TryGetLoadedTexture(backgroundList, "Background", l[2], out var bgChangeTmp)) break;
-                            CancelOpacity(backgroundImage);
+                            if (l[1] == "reveal") ResetAppearance(backgroundImage);
+                            else
+                            {
+                                CancelProperties(backgroundImage);
+                                // During a crossfade the renderer still shows the outgoing layer.
+                                // change inherits the incoming layer's author values.
+                                if (bgCrossfadeCoroutine != null) Appearance(backgroundImage).Render(backgroundImage);
+                            }
                             StopBgCrossfade(clearOverlay: true);
                             FreezeBackgroundFade();
                             backgroundImage.rectTransform.sizeDelta = ComputeBgAspectFillSize(bgChangeTmp.width, bgChangeTmp.height);
@@ -1001,39 +1043,35 @@ namespace ArisStudio.Image
                             break;
 
                         case "show":
-                            CancelOpacity(backgroundImage);
                             bgHidden = false;
                             StopBgCrossfade(clearOverlay: true);
-                            backgroundImage.color = new Color(1, 1, 1, 0);
+                            SetVisibility(backgroundImage, 0);
                             bgShowTimer = 0f;
                             bgHiding = false;
                             bgShowing = true;
                             break;
                         case "hide":
-                            CancelOpacity(backgroundImage);
                             bgHidden = false;
                             StopBgCrossfade(clearOverlay: true);
                             bgShowTimer = 0f;
                             bgShowing = false;
-                            bgHideFrom = backgroundImage.color.a;
+                            bgHideFrom = Appearance(backgroundImage).Visibility;
                             bgHiding = true;
                             break;
 
                         case "showD":
-                            CancelOpacity(backgroundImage);
                             bgHidden = false;
                             StopBgCrossfade(clearOverlay: true);
                             bgShowing = false;
                             bgHiding = false;
-                            backgroundImage.color = new Color(1, 1, 1, 1);
+                            SetVisibility(backgroundImage, 1);
                             break;
                         case "hideD":
-                            CancelOpacity(backgroundImage);
                             bgHidden = true;
                             StopBgCrossfade(clearOverlay: true);
                             bgShowing = false;
                             bgHiding = false;
-                            backgroundImage.color = new Color(1, 1, 1, 0);
+                            SetVisibility(backgroundImage, 0);
                             break;
 
                         case "shakeX":
@@ -1083,7 +1121,7 @@ namespace ArisStudio.Image
                 case "cover":
                     switch (l[1])
                     {
-                        case "alpha": SetOpacity(l, false); break;
+                        case "hl": case "alpha": SetImageProperty(l, false); break;
                         case "set":
                         case "setD":
                         case "show" when l.Length >= 3:
@@ -1092,12 +1130,19 @@ namespace ArisStudio.Image
                             if (!HasRequiredArg(l, 3, "cover id", imageCommand)) break;
                             CaptureCoverDefaults();
                             if (!TryGetLoadedTexture(coverList, "Cover", l[2], out var coverTmp)) break;
+                            if (primaryCoverId != l[2]) ResetAppearance(coverImage);
                             if (activeCovers.TryGetValue(l[2], out var extra))
                             {
                                 activeCovers.Remove(l[2]);
                                 if (extra != null)
                                 {
                                     StopCoverCoroutines(extra);
+                                    // Promotion changes the renderer, not the author's values or their clocks.
+                                    if (appearances.TryGetValue(extra, out var promoted))
+                                        appearances[coverImage] = promoted;
+                                    foreach (var tween in properties)
+                                        if (tween.Image == extra) tween.Image = coverImage;
+                                    appearances.Remove(extra);
                                     coverTargetScales.Remove(extra);
                                     coverAuthorOffsets.Remove(extra);
                                     Destroy(extra.gameObject);
@@ -1326,7 +1371,7 @@ namespace ArisStudio.Image
             bgHiding = false;
             bgShowTimer = 0f;
 
-            CancelOpacity(backgroundImage);
+            ResetAppearance(backgroundImage);
             bgHidden = false;
             if (duration <= 0f)
             {
@@ -1432,15 +1477,7 @@ namespace ArisStudio.Image
             bgOverlayImage.color = new Color(1, 1, 1, 0);
             bgOverlayImage.gameObject.SetActive(true);
 
-            // 保持底层旧图始终不透明 (alpha = 1)，仅上层新图从 0 -> 1 淡入，消除中点 25% 透黑。
-            var hasVisibleBaseBg = backgroundImage.texture != null &&
-                                   backgroundImage.color.a > 0.001f &&
-                                   (backgroundImage.color.r > 0.001f || backgroundImage.color.g > 0.001f || backgroundImage.color.b > 0.001f);
-            if (hasVisibleBaseBg)
-            {
-                backgroundImage.color = Color.white;
-            }
-
+            // The outgoing image keeps its sampled tint and opacity until covered.
             var elapsed = 0f;
             while (elapsed < duration)
             {
@@ -1981,18 +2018,17 @@ namespace ArisStudio.Image
         private void FadeCoverIn(RawImage target, Vector3 targetScale, float duration)
         {
             if (target == null) return;
-            CancelOpacity(target);
             StopCoverCoroutineSlot(coverFadeCoroutines, coverFadeTargets, target);
             target.gameObject.SetActive(true);
 
             if (duration <= 0f || !gameObject.activeInHierarchy)
             {
                 target.rectTransform.localScale = targetScale;
-                target.color = Color.white;
+                SetVisibility(target, 1f);
                 return;
             }
 
-            target.color = new Color(1f, 1f, 1f, 0f);
+            SetVisibility(target, 0f);
             target.rectTransform.localScale = targetScale * 0.94f;
             coverFadeTargets[target] = new CoverFadeTarget
             {
@@ -2012,7 +2048,6 @@ namespace ArisStudio.Image
         private void FadeCoverOut(RawImage target, float duration)
         {
             if (target == null) return;
-            CancelOpacity(target);
             StopCoverCoroutineSlot(coverFadeCoroutines, coverFadeTargets, target);
 
             if (duration <= 0f || !target.gameObject.activeInHierarchy || !gameObject.activeInHierarchy)
@@ -2022,7 +2057,7 @@ namespace ArisStudio.Image
                 return;
             }
 
-            var startAlpha = target.color.a;
+            var startAlpha = Appearance(target).Visibility;
             var curScale = target.rectTransform.localScale;
             var endScale = curScale * 0.97f;
             coverFadeTargets[target] = new CoverFadeTarget
@@ -2041,16 +2076,16 @@ namespace ArisStudio.Image
             {
                 elapsed += VideoExportController.ScenarioScaledDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
-                if (coverFadeTargets.TryGetValue(target, out var state) && !state.opacityTakenOver)
-                    WriteOpacity(target, Mathf.Lerp(fromAlpha, toAlpha, t));
+                if (coverFadeTargets.TryGetValue(target, out var state))
+                    SetVisibility(target, Mathf.Lerp(fromAlpha, toAlpha, t));
                 if (!state.scaleTakenOver) target.rectTransform.localScale = Vector3.LerpUnclamped(fromScale, toScale, t);
                 yield return null;
             }
 
             if (target != null)
             {
-                if (coverFadeTargets.TryGetValue(target, out var state) && !state.opacityTakenOver)
-                    WriteOpacity(target, toAlpha);
+                if (coverFadeTargets.TryGetValue(target, out var state))
+                    SetVisibility(target, toAlpha);
                 if (!state.scaleTakenOver) target.rectTransform.localScale = toScale;
                 if (hideOnEnd)
                 {
@@ -2115,7 +2150,6 @@ namespace ArisStudio.Image
 
         private void StopCoverCoroutines(RawImage target)
         {
-            CancelOpacity(target);
             StopCoverCoroutineSlot(coverFadeCoroutines, coverFadeTargets, target);
             StopCoverCoroutineSlot(coverMoveCoroutines, coverMoveTargets, target);
             StopCoverCoroutineSlot(coverScaleCoroutines, coverScaleTweenTargets, target);
@@ -2126,6 +2160,7 @@ namespace ArisStudio.Image
             if (coverImage != null)
             {
                 StopCoverCoroutines(coverImage);
+                ResetAppearance(coverImage);
                 coverImage.color = Color.white;
                 FinishCoverHide(coverImage);
                 if (coverDefaultsCaptured)
@@ -2141,6 +2176,7 @@ namespace ArisStudio.Image
                 if (kv.Value != null)
                 {
                     StopCoverCoroutines(kv.Value);
+                    ResetAppearance(kv.Value);
                     Destroy(kv.Value.gameObject);
                 }
             }

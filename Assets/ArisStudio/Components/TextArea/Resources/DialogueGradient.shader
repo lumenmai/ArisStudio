@@ -2,6 +2,7 @@ Shader "Hidden/ArisStudio/DialogueGradient"
 {
     Properties { [PerRendererData] _MainTex ("Gradient", 2D) = "white" {}
         [HideInInspector] _Glyph ("Title glyph", Float) = 0
+        [HideInInspector] _AuthorOpacity ("Dialogue background opacity", Float) = 1
         [HideInInspector] _VertexAlpha ("Override vertex alpha", Float) = -1
         [HideInInspector] _FramePixelsPerUnit ("Frame scale", Float) = 1
         [Toggle] _Additive ("Add in linear light", Float) = 0
@@ -19,7 +20,7 @@ Shader "Hidden/ArisStudio/DialogueGradient"
             #pragma fragment frag
             #include "UnityCG.cginc"
 
-            float _TextureRGB, _Glyph, _Additive, _FramePixelsPerUnit, _VertexAlpha;
+            float _TextureRGB, _Glyph, _Additive, _FramePixelsPerUnit, _VertexAlpha, _AuthorOpacity;
             float4 _MainTex_TexelSize;
             sampler2D _MainTex, _GrabTexture;
             struct Varyings
@@ -57,7 +58,7 @@ Shader "Hidden/ArisStudio/DialogueGradient"
             {
                 float4 bg = tex2Dproj(_GrabTexture, UNITY_PROJ_COORD(i.grab));
                 float4 tex = tex2D(_MainTex, i.uv);
-                float alpha = i.tint.a * tex.a;
+                float alpha = i.tint.a * tex.a * _AuthorOpacity;
                 if (_Glyph > 0.5 && alpha == 0) discard;
                 float3 tint = i.tint.rgb;
                 if (_TextureRGB > 0.5)

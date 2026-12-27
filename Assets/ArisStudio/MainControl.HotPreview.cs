@@ -66,8 +66,7 @@ namespace ArisStudio
             sprFactory?.SprCommand("s hideD all");
             sprFactory?.ResetPreviewBindings();
             sprFactory?.SprCommand("spr autolayout off");
-            imageFactory?.ImageCommand("bg hideD");
-            imageFactory?.ResetBgTransform(0f);
+            imageFactory?.ResetPreviewBackground();
             imageFactory?.ImageCommand("cover clear");
             bgSprFactory?.HideAllForHotPreview();
             screenEffectFactory?.Initialize();
@@ -182,10 +181,26 @@ namespace ArisStudio
             void AdvanceOffsets(float seconds)
             {
                 imageFactory?.AdvancePictures(seconds);
+                imageFactory?.AdvanceOpacity(seconds);
+                textArea?.AdvanceBackgroundOpacity(seconds);
                 sprFactory?.AdvancePreviewShakes(seconds);
+            }
+            bool IsVisualProperty(string command)
+            {
+                var parts = CommandTokenizer.SplitValues(command);
+                if (parts.Length < 3) return false;
+                var kind = ScenarioAdvanceRules.Keyword(command);
+                return kind == "text" ? parts[1].Equals("bgAlpha", StringComparison.OrdinalIgnoreCase) :
+                    (kind == "bg" || kind == "cover") && Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(parts[1]);
             }
             void DispatchOffset(string command, SprFactory.PortraitEntry entrance)
             {
+                if (IsVisualProperty(command))
+                {
+                    if (ScenarioAdvanceRules.Keyword(command) == "text") textArea?.TextCommand(command);
+                    else imageFactory?.ImageCommand(command);
+                    return;
+                }
                 // A cue that already fired belongs to the reconstructed state. Future
                 // entrances keep their original show/slide animation and beat order.
                 if (IsReplayablePortraitCue(command))
@@ -251,7 +266,7 @@ namespace ArisStudio
                 int[] order = null;
                 PrepareBackgroundRecord(row);
                 var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
-                if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); sprFactory?.AdvancePreviewShakes(float.PositiveInfinity); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
+                if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); textArea?.AdvanceBackgroundOpacity(float.PositiveInfinity); sprFactory?.AdvancePreviewShakes(float.PositiveInfinity); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
                 var hasDoneSubtitle = false;
                 var phaseCommands = row.Transition.HasValue ? 1 : 0;
                 for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
@@ -271,7 +286,7 @@ namespace ArisStudio
                         hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
                         if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
                             ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
-                            (ScenarioAdvanceRules.Keyword(leaf) == "pic" ||
+                            (ScenarioAdvanceRules.Keyword(leaf) == "pic" || IsVisualProperty(leaf) ||
                              IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf)))
                         {
                             var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
@@ -409,7 +424,7 @@ namespace ArisStudio
                         if (command.Opcode != "bg" || command.Args.Length == 0) continue;
                         switch (command.Args[0].ToLowerInvariant())
                         {
-                            case "alpha":
+                            case "alpha": case "hl": return;
                             case "change":
                                 // A later wait runs normally from the restored timer.
                                 // An immediate change must not pick up a startup frame.
@@ -455,7 +470,7 @@ namespace ArisStudio
                     break;
 
                 case "cover":
-                    if (tokens.Length >= 4 && tokens[1] == "alpha") imageFactory?.ImageCommand(trimmed);
+                    if (tokens.Length >= 4 && Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(tokens[1])) imageFactory?.ImageCommand(trimmed);
                     else ReplayCoverCommand(tokens);
                     break;
 
@@ -741,7 +756,7 @@ namespace ArisStudio
         {
             if (tokens.Length < 2) return;
             var bgAction = tokens[1].ToLowerInvariant();
-            if (bgAction == "alpha") { imageFactory?.ImageCommand(trimmed); return; }
+            if (Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(bgAction)) { imageFactory?.ImageCommand(trimmed); return; }
             if (bgAction == "spine")
             {
                 bgSprFactory?.SpineBgCommand(trimmed);
@@ -758,8 +773,8 @@ namespace ArisStudio
                         imageFactory?.ImageCommand($"bg {bgAction} `{tokens[2]}`");
                         return;
                     }
-                    imageFactory?.ImageCommand($"bg change `{tokens[2]}`");
-                    imageFactory?.ImageCommand("bg showD");
+                    // A completed switch owns a fresh layer. Only change inherits the prior tint.
+                    imageFactory?.ImageCommand($"bg set {CommandTokenizer.TargetToken(tokens[2])}");
                 }
             }
             else if (bgAction == "show" || bgAction == "showd")
@@ -1044,7 +1059,7 @@ namespace ArisStudio
                 case "hide": case "hided": case "dl": case "dr":
                 case "move": case "movex": case "movey": case "movexy":
                 case "pos": case "slot": case "x": case "y": case "z":
-                case "hl": case "state": case "emo": case "emoinit": return true;
+                case "alpha": case "hl": case "state": case "emo": case "emoinit": return true;
                 default: return verb.StartsWith("falldown", StringComparison.Ordinal);
             }
         }
@@ -1227,6 +1242,7 @@ namespace ArisStudio
                 case "skin":
                 case "scale":
                 case "hl":
+                case "alpha":
                 case "signal":
                 case "comm":
                 case "hologram":
@@ -1273,7 +1289,7 @@ namespace ArisStudio
             {
                 textArea?.TextCommand($"text lang {tokens[2]}");
             }
-            else if (tokens[1].Equals("font", StringComparison.OrdinalIgnoreCase))
+            else if (tokens[1].Equals("font", StringComparison.OrdinalIgnoreCase) || tokens[1].Equals("bgAlpha", StringComparison.OrdinalIgnoreCase))
             {
                 textArea?.TextCommand(command);
             }

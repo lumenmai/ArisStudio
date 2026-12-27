@@ -12,6 +12,13 @@ namespace ArisStudio.Spr
         private Dictionary<string, Sprite> charState;
 
         private PortraitFade portraitFade;
+        internal float AuthorOpacity { get; private set; } = 1f;
+
+        internal void SetAuthorOpacity(float value)
+        {
+            AuthorOpacity = Mathf.Clamp01(value);
+            ApplyCurrentVisualState();
+        }
         private ScenarioColorFilter? scenarioColorFilter;
         private Color displayColor = Color.white;
         private bool isComm;
@@ -225,6 +232,7 @@ namespace ArisStudio.Spr
         private void ApplyCurrentVisualState()
         {
             displayColor = portraitFade.Evaluate(VisibleColor);
+            displayColor.a *= AuthorOpacity;
             if (sd == null) return;
             var mat = sd.sharedMaterial;
             if (isGlitch)
@@ -394,7 +402,7 @@ namespace ArisStudio.Spr
 
         public void Hide()
         {
-            portraitFade.Begin(false, displayColor, gameObject.activeSelf);
+            portraitFade.Begin(false, new Color(displayColor.r, displayColor.g, displayColor.b, 1f), gameObject.activeSelf);
         }
 
         public void CancelTransitionState(bool setVisible)

@@ -197,8 +197,35 @@ namespace ArisStudio
             SetAutoSecondsFromScript(clamped);
         }
 
+        // Multiply the final linear blend weight, leaving the official vertex colour intact.
+        private float backgroundOpacity = 1f, backgroundFrom, backgroundTo, backgroundDuration, backgroundElapsed;
+
+        private void SetBackgroundOpacity(float value, float seconds)
+        {
+            backgroundFrom = backgroundOpacity;
+            backgroundTo = value;
+            backgroundDuration = seconds;
+            backgroundElapsed = 0;
+            if (seconds == 0) ApplyBackgroundOpacity(value);
+        }
+
+        private void ApplyBackgroundOpacity(float value)
+        {
+            backgroundOpacity = value;
+            if (dialogueGradientBgImage != null && dialogueGradientBgImage.material.HasProperty("_AuthorOpacity"))
+                dialogueGradientBgImage.material.SetFloat("_AuthorOpacity", value);
+        }
+
+        internal void AdvanceBackgroundOpacity(float seconds)
+        {
+            if (backgroundElapsed >= backgroundDuration) return;
+            backgroundElapsed += seconds;
+            ApplyBackgroundOpacity(Mathf.Lerp(backgroundFrom, backgroundTo, backgroundElapsed / backgroundDuration));
+        }
+
         public void ResetScriptTextOverrides(bool isVideoExport)
         {
+            SetBackgroundOpacity(1f, 0f);
             explicitBoxSize = null;
             if (tContent != null)
             {
@@ -637,6 +664,7 @@ namespace ArisStudio
             if (shader != null && shader.isSupported)
             {
                 var material = new Material(shader);
+                material.SetFloat("_AuthorOpacity", backgroundOpacity);
                 dialogueGradientBgImage.material = material;
                 RuntimeAssetRegistry.Shared.RegisterOrReplaceObject(ScopeTextVisual, "GradientMaterial", material);
             }
@@ -2608,6 +2636,14 @@ namespace ArisStudio
                     }
                     break;
 
+                case "bgalpha":
+                    float duration = 0;
+                    if ((l.Length == 3 || l.Length == 4) &&
+                        float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value >= 0 && value <= 1 &&
+                        (l.Length == 3 || float.TryParse(l[3], NumberStyles.Float, CultureInfo.InvariantCulture, out duration) &&
+                            duration >= 0 && !float.IsInfinity(duration)))
+                        SetBackgroundOpacity(value, duration);
+                    break;
                 case "interval":
                     if (l.Length >= 3 &&
                         float.TryParse(l[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedInterval) &&

@@ -475,6 +475,8 @@ namespace ArisStudio
 
         private void Update()
         {
+            // The dialogue GameObject can be inactive between lines.
+            textArea?.AdvanceBackgroundOpacity(VideoExportController.ScenarioScaledDelta);
             UiImages.Tick();
             if (IsScenarioStartupPending ||
                 (VideoExportController.IsActive && (HasPendingExportAudioLoads || IsPreparingScenarioVideo)))
