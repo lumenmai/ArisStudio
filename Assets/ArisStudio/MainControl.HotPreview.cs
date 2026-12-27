@@ -178,23 +178,33 @@ namespace ArisStudio
             // Persistent FX/filter commands are collected and replayed in source order after the main pass,
             // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
             var fxReplayCommands = new List<string>();
-            var delayedPictures = new List<(float remaining, string command)>();
-            void AdvancePictureCues(float seconds)
+            var delayedOffsets = new List<(float remaining, string command)>();
+            void AdvanceOffsets(float seconds)
+            {
+                imageFactory?.AdvancePictures(seconds);
+                sprFactory?.AdvancePreviewShakes(seconds);
+            }
+            void DispatchOffset(string command)
+            {
+                if (ScenarioAdvanceRules.Keyword(command) == "pic") imageFactory?.RunPicture(command);
+                else sprFactory?.SprCommand(IsImplicitShake(command) ? "s " + command : command);
+            }
+            void AdvanceOffsetCues(float seconds)
             {
                 float advanced = 0;
-                while (delayedPictures.Count > 0 && delayedPictures[0].remaining <= seconds)
+                while (delayedOffsets.Count > 0 && delayedOffsets[0].remaining <= seconds)
                 {
-                    var cue = delayedPictures[0];
-                    delayedPictures.RemoveAt(0);
-                    imageFactory?.AdvancePictures(cue.remaining - advanced);
-                    imageFactory?.RunPicture(cue.command);
+                    var cue = delayedOffsets[0];
+                    delayedOffsets.RemoveAt(0);
+                    AdvanceOffsets(cue.remaining - advanced);
+                    DispatchOffset(cue.command);
                     advanced = cue.remaining;
                 }
-                imageFactory?.AdvancePictures(seconds - advanced);
-                for (int i = 0; i < delayedPictures.Count; i++)
+                AdvanceOffsets(seconds - advanced);
+                for (int i = 0; i < delayedOffsets.Count; i++)
                 {
-                    var cue = delayedPictures[i];
-                    delayedPictures[i] = (cue.remaining - seconds, cue.command);
+                    var cue = delayedOffsets[i];
+                    delayedOffsets[i] = (cue.remaining - seconds, cue.command);
                 }
             }
             string pendingL2dTalk = null;
@@ -222,7 +232,7 @@ namespace ArisStudio
                 int[] order = null;
                 PrepareBackgroundRecord(row);
                 var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
-                if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
+                if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); sprFactory?.AdvancePreviewShakes(float.PositiveInfinity); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
                 var hasDoneSubtitle = false;
                 var phaseCommands = row.Transition.HasValue ? 1 : 0;
                 for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
@@ -242,17 +252,27 @@ namespace ArisStudio
                         hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
                         if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
                             ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
-                            ScenarioAdvanceRules.Keyword(leaf) == "pic")
+                            (ScenarioAdvanceRules.Keyword(leaf) == "pic" ||
+                             IsPortraitShake(leaf)))
                         {
                             float delay = 0;
                             var inner = trimmed;
                             while (ScenarioAdvanceRules.IsDelayed(inner) &&
-                                   ScenarioAdvanceRules.TryReadDelay(inner, out var duration, out inner)) delay += duration;
-                            if (delay <= 0) imageFactory?.RunPicture(leaf);
+                                   ScenarioAdvanceRules.TryReadDelay(inner, out var duration, out inner))
+                            {
+                                // Positive delayed shakes resume after Update. Their first rendered
+                                // offset therefore lands one frame after the delay coroutine resumes.
+                                var fps = VideoExportController.ExportFrameRate;
+                                delay += fps > 0 && duration > 0 && IsShakeCommand(leaf)
+                                    ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
+                            }
+                            if (delay > 0 && VideoExportController.ExportFrameRate > 0 && IsShakeCommand(leaf))
+                                delay += 1f / VideoExportController.ExportFrameRate;
+                            if (delay <= 0) DispatchOffset(leaf);
                             else
                             {
-                                int insertion = delayedPictures.FindIndex(cue => cue.remaining > delay);
-                                delayedPictures.Insert(insertion < 0 ? delayedPictures.Count : insertion, (delay, leaf));
+                                int insertion = delayedOffsets.FindIndex(cue => cue.remaining > delay);
+                                delayedOffsets.Insert(insertion < 0 ? delayedOffsets.Count : insertion, (delay, leaf));
                             }
                             continue;
                         }
@@ -298,7 +318,7 @@ namespace ArisStudio
                     row.Owner == ScenarioAdvanceOwner.Text && subtitleOverlay != null && hasDoneSubtitle;
                 var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
                     done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
-                AdvancePictureCues(float.IsInfinity(elapsed) ? elapsed :
+                AdvanceOffsetCues(float.IsInfinity(elapsed) ? elapsed :
                     ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate));
                 if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
                 if (float.IsInfinity(elapsed))
@@ -336,9 +356,15 @@ namespace ArisStudio
                 }
             }
 
-            foreach (var cue in delayedPictures)
-                HandleDelayedCommand("at " + cue.remaining.ToString("R", CultureInfo.InvariantCulture) + " " + cue.command,
+            foreach (var cue in delayedOffsets)
+            {
+                var fps = VideoExportController.ExportFrameRate;
+                // Live scheduling will supply the post-Update frame itself.
+                var remaining = fps > 0 && IsShakeCommand(cue.command)
+                    ? Mathf.Max(0, cue.remaining - 1f / fps) : cue.remaining;
+                HandleDelayedCommand("at " + remaining.ToString("R", CultureInfo.InvariantCulture) + " " + cue.command,
                     string.Empty, null, null);
+            }
             ReplayFxCommands(fxReplayCommands);
 
             if (!string.IsNullOrEmpty(pendingL2dTalk))
@@ -972,6 +998,27 @@ namespace ArisStudio
             replayCoordinateMoves.Clear();
         }
 
+        private static bool IsImplicitShake(string line) =>
+            !ScenarioVocabulary.BuiltInCommandKeywords.Contains(ScenarioAdvanceRules.Keyword(line));
+
+        private static bool IsPortraitShake(string line)
+        {
+            var head = ScenarioAdvanceRules.Keyword(line);
+            if (head != "s" && head != "spr" && !IsImplicitShake(line)) return false;
+            var words = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            int index = head == "s" ? 2 : 1;
+            if (words.Length <= index) return false;
+            switch (words[index].ToLowerInvariant())
+            {
+                case "shakex": case "shakey": case "shakerandom": return true;
+                default: return false;
+            }
+        }
+
+        private static bool IsShakeCommand(string line) => IsPortraitShake(line) ||
+            (ScenarioAdvanceRules.Keyword(line) == "pic" &&
+             Aris.Compiler.ScriptPreprocessorCore.TryPicture(line, out var pic) && pic.Action.StartsWith("shake", StringComparison.Ordinal));
+
         private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand, SprFactory.PortraitEntry portrait)
         {
             if (sprFactory == null) return;
@@ -980,7 +1027,7 @@ namespace ArisStudio
             // turn an invalid quoted speed into a valid number only during jump replay.
             var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;
             if (tokens.Length > verbIndex && (tokens[verbIndex].Equals("spine", StringComparison.OrdinalIgnoreCase) ||
-                tokens[verbIndex].Equals("trackclear", StringComparison.OrdinalIgnoreCase)))
+                tokens[verbIndex].Equals("trackclear", StringComparison.OrdinalIgnoreCase) || IsPortraitShake(trimmed)))
             {
                 sprFactory.SprCommand(isImplicitSCommand ? "s " + trimmed : trimmed, portrait);
                 return;
@@ -1021,8 +1068,6 @@ namespace ArisStudio
                 case "greeting":
                 case "stiff":
                 case "shake":
-                case "shakex":
-                case "shakey":
                     break;
 
                 case "ar":

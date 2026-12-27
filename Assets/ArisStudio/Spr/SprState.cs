@@ -827,6 +827,7 @@ namespace ArisStudio.Spr
 
         public void Hide()
         {
+            GetComponent<SprMove>()?.StopShakes();
             if (isSpr)
             {
                 var target = sa != null ? sa.gameObject : gameObject;
@@ -840,6 +841,7 @@ namespace ArisStudio.Spr
 
         public void CancelTransitionState(bool setVisible)
         {
+            if (!setVisible) GetComponent<SprMove>()?.StopShakes();
             if (isSpr)
             {
                 portraitFade.Stop();

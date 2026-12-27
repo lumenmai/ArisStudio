@@ -116,7 +116,7 @@ namespace ArisStudio.Core
             "emo", "emoInit",
             "empty", "idle", "jump", "hophop", "greeting",
             "pos", "slot", "x", "y", "z", "move", "moveX", "moveY", "moveXY", "close", "back", "closeD", "backD",
-            "shake", "shakeX", "shakeY",
+            "shake", "shakeX", "shakeY", "shakeRandom",
             "layout", "autolayout",
             "al", "ar", "dl", "dr",
             "falldownL", "falldownR", "falldownLeft", "falldownRight",

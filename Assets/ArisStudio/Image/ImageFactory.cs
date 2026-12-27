@@ -668,6 +668,7 @@ namespace ArisStudio.Image
         {
             internal float Current;
             private float from, target, duration, elapsed;
+            internal float Target => target;
             internal bool Active => elapsed < duration;
 
             internal void Set(float value, float seconds = 0)
@@ -692,7 +693,8 @@ namespace ArisStudio.Image
         {
             internal RawImage Image;
             internal PictureTrack X, Y, Scale, Alpha, Visibility;
-            internal bool Active => X.Active || Y.Active || Scale.Active || Alpha.Active || Visibility.Active;
+            internal StageShake Horizontal, Vertical, Random;
+            internal bool Active => Horizontal.Active || Vertical.Active || Random.Active || X.Active || Y.Active || Scale.Active || Alpha.Active || Visibility.Active;
             internal void Render()
             {
                 var texture = Image.texture;
@@ -702,7 +704,9 @@ namespace ArisStudio.Image
                 var alpha = Alpha.Current * Visibility.Current;
                 Image.enabled = texture != null && alpha > 0 && Scale.Current > 0;
                 if (!Image.enabled) return;
-                rect.anchoredPosition = new Vector2(X.Current, Y.Current) * fit;
+                var offset = Random.Sample();
+                rect.anchoredPosition = new Vector2(X.Current + Horizontal.Sample(1).x + offset.x,
+                    Y.Current + Vertical.Sample(2).y + offset.y) * fit;
                 rect.sizeDelta = new Vector2(texture.width, texture.height) * (fit * Scale.Current);
                 WriteOpacity(Image, alpha);
             }
@@ -768,7 +772,17 @@ namespace ArisStudio.Image
             switch (cmd.Action)
             {
                 case "show": case "showd": item.Visibility.Set(1, cmd.Seconds); break;
-                case "hide": case "hided": item.Visibility.Set(0, cmd.Seconds); break;
+                case "hide": case "hided":
+                    item.Horizontal = item.Vertical = item.Random = default;
+                    item.Visibility.Set(0, cmd.Seconds);
+                    break;
+                case "shakex": case "shakey": case "shakerandom":
+                    if (item.Visibility.Target <= 0) break;
+                    var shake = new StageShake(cmd.Id, cmd.Shake);
+                    if (cmd.Action == "shakex") item.Horizontal = shake;
+                    else if (cmd.Action == "shakey") item.Vertical = shake;
+                    else item.Random = shake;
+                    break;
                 case "scale": item.Scale.Set(cmd.Value, cmd.Seconds); break;
                 case "alpha": item.Alpha.Set(cmd.Value, cmd.Seconds); break;
             }
@@ -784,6 +798,9 @@ namespace ArisStudio.Image
                 item.Scale.Advance(delta);
                 item.Alpha.Advance(delta);
                 item.Visibility.Advance(delta);
+                item.Horizontal.Advance(delta);
+                item.Vertical.Advance(delta);
+                item.Random.Advance(delta);
                 item.Render();
             }
         }

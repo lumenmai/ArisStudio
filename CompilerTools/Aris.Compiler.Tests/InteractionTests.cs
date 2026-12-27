@@ -10,6 +10,24 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        const string shakeCast = "load spr aris aris_spr\nload pic A bg BG_Room layer=bg\nload end\n";
+        foreach (var args in new[] { "0", "20 0", "20 .5 6", "32 2 9" })
+            Test.Require(Compile(shakeCast + "s aris shakeRandom " + args + "\npic A shakeX " + args +
+                "\nat 1 pic A shakeY " + args + "\naris shakeRandom " + args + "\nspr shakeRandom aris " + args)
+                .Diagnostics.Count == 0, "shake " + args);
+        foreach (var args in new[] { "", "-1", "1 -1", "1 2 0", "1 .4 1.5", "1 NaN", "1 2 3 4" })
+        {
+            Test.Require(Compile(shakeCast + "s aris shakeRandom " + args).DiagnosticDetails.Any(d => d.Code == "InvalidShake"), args);
+            Test.Require(!ScriptPreprocessorCore.TryPicture("pic A shakeRandom " + args, out _), args);
+        }
+        Test.Require(ScriptPreprocessorCore.TryPicture("pic A shakeX 30", out var sample), "defaults");
+        var pulse = new StageShake("A", sample.Shake);
+        pulse.Advance(1f/12);
+        Test.Require(Math.Abs(pulse.Sample(1).x - 30) < .001 && pulse.Sample(1).y == 0, "first peak");
+        pulse.Advance(1f/6);
+        Test.Require(Math.Abs(pulse.Sample(2).y + 20) < .001 && pulse.Sample(2).x == 0, "second peak");
+        pulse.Advance(.25f);
+        Test.Require(!pulse.Active && pulse.Sample() == (0, 0), "return to base");
         var tracks = Compile("load spr aris aris_spr\nload end\ns aris spine 010 once track=2147483647\ns aris spine \"A B\" loop track=12\ns aris trackclear track=12\ns aris trackclear all");
         var slots = ScriptPreprocessorCore.AnimationTrackMap(tracks.ExpandedLines);
         Test.Require(tracks.Diagnostics.Count == 0 && slots.Count == 2 && slots[12] == 5 && slots[int.MaxValue] == 6,

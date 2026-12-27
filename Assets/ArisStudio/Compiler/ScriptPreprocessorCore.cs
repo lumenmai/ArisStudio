@@ -2535,10 +2535,28 @@ namespace Aris.Compiler
                    (layer == "layer=bg" || layer == "layer=mg" || layer == "layer=fg");
         }
 
+        public struct ShakeParameters
+        {
+            public float Strength, Seconds;
+            public int Frequency;
+        }
+
+        public static bool TryShake(string[] args, int start, out ShakeParameters shake)
+        {
+            shake = new ShakeParameters { Seconds = 0.5f, Frequency = 6 };
+            var count = args.Length - start;
+            return count >= 1 && count <= 3 &&
+                PictureNumber(args[start], out shake.Strength) && shake.Strength >= 0 &&
+                (count < 2 || PictureNumber(args[start + 1], out shake.Seconds) && shake.Seconds >= 0) &&
+                (count < 3 || int.TryParse(args[start + 2], NumberStyles.None, CultureInfo.InvariantCulture,
+                    out shake.Frequency) && shake.Frequency > 0);
+        }
+
         public struct PictureCommand
         {
             public string Id, Action;
             public float X, Y, Value, Seconds;
+            public ShakeParameters Shake;
             public bool Positioned;
         }
 
@@ -2555,6 +2573,9 @@ namespace Aris.Compiler
             int i = 3;
             switch (cmd.Action)
             {
+                case "shakex": case "shakey": case "shakerandom":
+                    for (var j = 3; j < t.Count; j++) if (t[j].IsFullyQuoted) return false;
+                    return TryShake(t.ConvertAll(token => token.Value).ToArray(), 3, out cmd.Shake);
                 case "show": case "showd":
                     if (i < t.Count && t[i].Value.StartsWith("[", StringComparison.Ordinal))
                     {
@@ -2602,6 +2623,11 @@ namespace Aris.Compiler
             if (verbIndex >= 0 && verbIndex < parsedTokens.Count)
             {
                 var verb = parsedTokens[verbIndex].Value.ToLowerInvariant();
+                if (verb == "shakerandom" && !TryShake(tokens, cmd == "s" || cmd == "spr" ? 3 : 2, out _))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidShake", "Expected nonnegative strength, optional nonnegative seconds and positive integer frequency.");
+                    return string.Empty;
+                }
                 if (verb == "spine" || verb == "trackclear")
                 {
                     int offset = cmd == "s" || cmd == "spr" ? 3 : 2;

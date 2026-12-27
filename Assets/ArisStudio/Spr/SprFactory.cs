@@ -145,6 +145,23 @@ namespace ArisStudio.Spr
             SprCommand($"spr hideD {id}");
         }
 
+        internal void AdvancePreviewShakes(float seconds)
+        {
+            void Advance(GameObject go)
+            {
+                var move = go.GetComponent<SprMove>();
+                if (move == null) return;
+                if (float.IsInfinity(seconds)) move.StopShakes();
+                else
+                {
+                    move.AdvanceRandomShake(seconds);
+                    move.AdvanceAxes(seconds);
+                }
+            }
+            foreach (var go in ssList.Values) if (go != null) Advance(go);
+            foreach (var request in loading.Values) request.Commands.Add(Advance);
+        }
+
         internal void AdvancePreviewMoves(float seconds)
         {
             foreach (var go in ssList.Values)
@@ -2595,6 +2612,10 @@ namespace ArisStudio.Spr
                     sprGo.GetComponent<SprMove>().Back();
                     break;
                 }
+                case "shakerandom":
+                    if (showList.Contains(id) && ScriptPreprocessorCore.TryShake(l, 3, out var shake))
+                        sprGo.GetComponent<SprMove>()?.SetRandomShake(new StageShake(id.ToLowerInvariant(), shake));
+                    break;
                 case "shakex":
                 {
                     if (l.Length >= 6 &&

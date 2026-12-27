@@ -23,6 +23,31 @@ namespace ArisStudio.Spr
 
         //Shake
         private float shakeOffsetX, shakeOffsetY;
+        private StageShake randomShake;
+
+        internal void StopShakes()
+        {
+            if (!randomShake.Active && !xShaking && !yShaking) return;
+            randomShake = default;
+            xShaking = yShaking = false;
+            shakeOffsetX = shakeOffsetY = 0;
+            ApplySynthesizedTransform();
+        }
+
+        internal void SetRandomShake(StageShake shake)
+        {
+            if (!randomShake.Active && !shake.Active) return;
+            randomShake = shake;
+            ApplySynthesizedTransform();
+        }
+
+        internal void AdvanceRandomShake(float delta)
+        {
+            if (!randomShake.Active) return;
+            randomShake.Advance(delta);
+            ApplySynthesizedTransform();
+        }
+
         private float shakeTimeX;
         private float shakeTimeY;
         private float shakeXa, shakeYa;
@@ -101,7 +126,7 @@ namespace ArisStudio.Spr
         public float SlotScale => slotScale;
         public bool IsBackRow => slotScale < 0.999f;
         public bool HasActiveTransition =>
-            xMoving || yMoving || xShaking || yShaking || slideCoroutine != null;
+            xMoving || yMoving || xShaking || yShaking || randomShake.Active || slideCoroutine != null;
 
         private void Awake()
         {
@@ -125,6 +150,7 @@ namespace ArisStudio.Spr
         public void ResetPreviewTransform()
         {
             EnsureBaseStateInitialized();
+            randomShake = default;
             StopSlideCoroutine();
             xMoving = false;
             yMoving = false;
@@ -200,6 +226,7 @@ namespace ArisStudio.Spr
 
         public void SnapTransitionsToEnd()
         {
+            StopShakes();
             EnsureBaseStateInitialized();
             Action slideCallback = null;
             var dirty = false;
@@ -329,10 +356,16 @@ namespace ArisStudio.Spr
         private void Update()
         {
             AdvanceMovement(VideoExportController.ScenarioRenderDelta);
+            AdvanceRandomShake(VideoExportController.ScenarioScaledDelta);
+            AdvanceAxes(VideoExportController.ScenarioRenderDelta);
+        }
+
+        internal void AdvanceAxes(float delta)
+        {
             var dirty = false;
             if (xShaking)
             {
-                shakeTimeX += VideoExportController.ScenarioRenderDelta;
+                shakeTimeX += delta;
                 if (shakeTimeX * shakeXa > shakeXt)
                 {
                     shakeOffsetX = 0f;
@@ -350,7 +383,7 @@ namespace ArisStudio.Spr
 
             if (yShaking)
             {
-                shakeTimeY += VideoExportController.ScenarioRenderDelta;
+                shakeTimeY += delta;
                 if (shakeTimeY * shakeYa > shakeYt)
                 {
                     shakeOffsetY = 0f;
@@ -688,9 +721,11 @@ namespace ArisStudio.Spr
             var compositeScale = slotScale * customScale * (isCloseUp ? OfficialCloseUpScale : 1f);
             var slotAndCloseDeltaY = ComputeSlotAndCloseDeltaY();
 
+            var shake = randomShake.Sample();
+            const float units = 20f / 1080f;
             tf.localPosition = new Vector3(
-                logicalBaseX + shakeOffsetX + animOffsetX,
-                logicalBaseY + slotAndCloseDeltaY + shakeOffsetY + animOffsetY,
+                logicalBaseX + shakeOffsetX + animOffsetX + shake.x * units,
+                logicalBaseY + slotAndCloseDeltaY + shakeOffsetY + animOffsetY + shake.y * units,
                 initialLocalBaseZ);
 
             var ls = tf.localScale;
@@ -709,6 +744,7 @@ namespace ArisStudio.Spr
             shakeTimeX = 0f;
             shakeOffsetX = 0f;
             xShaking = true;
+            ApplySynthesizedTransform();
         }
 
         public void ShakeY(float ya, float yh, float yt)
@@ -720,6 +756,7 @@ namespace ArisStudio.Spr
             shakeTimeY = 0f;
             shakeOffsetY = 0f;
             yShaking = true;
+            ApplySynthesizedTransform();
         }
     }
 }

@@ -5,6 +5,63 @@ using ArisStudio.Core;
 
 namespace ArisStudio
 {
+    // Independent author-space offsets. Same sampler as script/shake.ts.
+    // Old DOTween weights segment i by i, then interpolates linearly.
+    // Invert the triangular sum to seek without allocating a path per shake.
+    public struct StageShake
+    {
+        private double elapsed, seconds, count, strength;
+        private uint seed;
+        public bool Active => elapsed < seconds;
+
+        public StageShake(string id, Aris.Compiler.ScriptPreprocessorCore.ShakeParameters args)
+        {
+            elapsed = 0;
+            seconds = args.Strength == 0 ? 0 : args.Seconds;
+            strength = args.Strength;
+            count = Math.Max(2, Math.Truncate((float)(args.Frequency * args.Seconds)));
+            if (double.IsInfinity(count)) count = (double)args.Frequency * args.Seconds;
+            seed = 2166136261u;
+            foreach (char c in id) seed = unchecked((seed ^ c) * 16777619u);
+        }
+
+        public void Advance(float delta)
+        {
+            if (Active) elapsed += delta;
+        }
+
+        private void Point(double i, int axis, out double x, out double y)
+        {
+            x = y = 0;
+            if (i <= 0 || i >= count) return;
+            double amplitude = strength * (1 - (i - 1) / count);
+            if (i % 2 == 0) amplitude = -amplitude;
+            if (axis == 1) x = amplitude;
+            else if (axis == 2) y = amplitude;
+            else
+            {
+                // ID and segment determine a reproducible planar direction. Never perturb Z.
+                uint h = unchecked(seed + (uint)(i % 4294967296d) * 0x9e3779b9u);
+                h = unchecked((h ^ (h >> 16)) * 0x7feb352du);
+                h = unchecked((h ^ (h >> 15)) * 0x846ca68bu);
+                double angle = (seed / 4294967296d + ((h ^ (h >> 16)) / 4294967296d - .5) * .25) * 2 * Math.PI;
+                x = amplitude * Math.Cos(angle);
+                y = amplitude * Math.Sin(angle);
+            }
+        }
+
+        public (float x, float y) Sample(int axis = 0)
+        {
+            if (!Active) return (0, 0);
+            var t = elapsed / seconds * count * (count + 1);
+            var i = Math.Floor((Math.Sqrt(1 + 4 * t) - 1) / 2);
+            var mix = Math.Max(0, Math.Min(1, (t - i * (i + 1)) / (2 * (i + 1))));
+            Point(i, axis, out var x, out var y);
+            Point(i + 1, axis, out var endX, out var endY);
+            return ((float)(x + (endX - x) * mix), (float)(y + (endY - y) * mix));
+        }
+    }
+
     // Later entries take precedence within a row. The interactive owners precede positive
     // waits in the official predicate. The visual owners below Wait have a local tie-break.
     public enum ScenarioAdvanceOwner
