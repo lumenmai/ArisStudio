@@ -142,7 +142,7 @@ namespace ArisStudio.Spr
         internal void ReplayDeparture(string id)
         {
             VisitPreviewMove(id, move => move.HoldDeparturePosition());
-            SprCommand($"spr hideD {id}");
+            SprCommand($"spr hideD {CommandTokenizer.TargetToken(id)}");
         }
 
         internal void AdvancePreviewShakes(float seconds)
@@ -196,7 +196,7 @@ namespace ArisStudio.Spr
             IEnumerable<string> members = new[] { id };
             if (TryResolveBatchTargets(id, out var targets, out var all))
                 members = all ? ssList.Keys : targets;
-            SprCommand($"spr hide {id}");
+            SprCommand($"spr hide {CommandTokenizer.TargetToken(id)}");
             foreach (var member in members)
             {
                 if (ssList.TryGetValue(member, out var go) && go != null && go.activeSelf)
@@ -2073,6 +2073,38 @@ namespace ArisStudio.Spr
                 if (go != null && go.activeInHierarchy) go.GetComponent<SprState>()?.ReplayAnimationWait(seconds);
         }
 
+        // Only the explicit target may span words. Keep the original spelling of
+        // numeric arguments, including quotes which make a speed invalid.
+        internal static string[] SplitSpriteOperands(string line)
+        {
+            var separators = new[] { ' ', '\t' };
+            var parts = line.Split(separators, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 3) return parts;
+            int target = parts[0].Equals("spr", StringComparison.OrdinalIgnoreCase) ? 2 :
+                parts[0].Equals("s", StringComparison.OrdinalIgnoreCase) ? 1 : -1;
+            if (target < 0 || (parts[target][0] != '"' && parts[target][0] != '`')) return parts;
+            int start = 0;
+            for (int i = 0; i <= target; ++i)
+            {
+                while (start < line.Length && (line[start] == ' ' || line[start] == '\t')) start++;
+                if (i < target) start += parts[i].Length;
+            }
+            char quote = line[start];
+            for (int i = start + 1; i < line.Length; ++i)
+            {
+                if (quote == '"' && line[i] == '\\') { i++; continue; }
+                if (line[i] != quote) continue;
+                if (i + 1 < line.Length && line[i + 1] != ' ' && line[i + 1] != '\t') return parts;
+                string id = CommandTokenizer.SplitValues(line.Substring(start, i - start + 1))[0];
+                var tail = line.Substring(i + 1).Split(separators, StringSplitOptions.RemoveEmptyEntries);
+                Array.Resize(ref parts, target + 1 + tail.Length);
+                parts[target] = id;
+                Array.Copy(tail, 0, parts, target + 1, tail.Length);
+                return parts;
+            }
+            return parts;
+        }
+
         public void SprCommand(string sprCommand) => SprCommand(sprCommand, null);
 
         internal void SprCommand(string sprCommand, PortraitEntry entry)
@@ -2082,7 +2114,7 @@ namespace ArisStudio.Spr
             var trimmed = sprCommand.TrimStart();
             if (trimmed.StartsWith("//", StringComparison.Ordinal)) return;
 
-            var tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var tokens = SplitSpriteOperands(trimmed);
             if (tokens.Length < 2) return;
             var legacy = tokens[0].Equals("spr", StringComparison.OrdinalIgnoreCase);
             if (!legacy && !tokens[0].Equals("s", StringComparison.OrdinalIgnoreCase)) return;
@@ -2464,18 +2496,21 @@ namespace ArisStudio.Spr
                 case "spine":
                 case "trackclear":
                 {
-                    var args = ScriptPreprocessorCore.AnimationTokens(string.Join(" ", l));
-                    if (args.Length < 4) break;
+                    // The actor is already decoded. Retokenize only the animation
+                    // arguments so a space in its ID cannot shift the track.
+                    if (l.Length < 4) break;
+                    var args = ScriptPreprocessorCore.AnimationTokens(string.Join(" ", l, 3, l.Length - 3));
+                    if (args.Length == 0) break;
                     var actor = sprGo.GetComponent<SprState>();
                     if (normalizedVerb == "trackclear")
                     {
-                        if (args.Length != 4) break;
-                        if (args[3].Equals("all", StringComparison.OrdinalIgnoreCase)) actor.RestoreAnimationTracks();
-                        else if (ScriptPreprocessorCore.TryAnimationTrack(args[3], out var logical))
+                        if (args.Length != 1) break;
+                        if (args[0].Equals("all", StringComparison.OrdinalIgnoreCase)) actor.RestoreAnimationTracks();
+                        else if (ScriptPreprocessorCore.TryAnimationTrack(args[0], out var logical))
                             actor.RestoreAnimationTracks(ScriptPreprocessorCore.AnimationSlot(AnimationTracks, logical));
                     }
-                    else if (ScriptPreprocessorCore.AnimationOptions(args, 4, false, out var track, out var loop))
-                        actor.PlayAnimationTrack(args[3], ScriptPreprocessorCore.AnimationSlot(AnimationTracks, track), loop);
+                    else if (ScriptPreprocessorCore.AnimationOptions(args, 1, false, out var track, out var loop))
+                        actor.PlayAnimationTrack(args[0], ScriptPreprocessorCore.AnimationSlot(AnimationTracks, track), loop);
                     break;
                 }
 

@@ -37,6 +37,9 @@ namespace ArisStudio.Core
             return result;
         }
 
+        internal static string TargetToken(string id) => id.IndexOfAny(new[] { ' ', '\t', '"', '`' }) < 0 ? id :
+                "\"" + id.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
         public static string[] SplitValues(string line)
         {
             var tokens = Tokenize(line);

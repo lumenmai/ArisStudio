@@ -45,6 +45,10 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 
 ### 1.2 显式加载与隐式加载规则
 
+- 新建素材代号和角色 ID 使用 `[A-Za-z][A-Za-z0-9_]*`。直接引用代号，文件名和正文按需加引号。仅避开所在位置的冲突，例如角色 ID 不占用批量目标 `front`，音效可写 `load se stop "门铃 1.wav"` 和 `se play stop`。官方 BGM 编号照常使用。
+- 完整写法示例有 `bg set room`、`bg crossfade room 0.5`、`cover set photo`、`bgm set daily`、`voice play greeting`、`amb play rain` 和 `s aru hide`。旧稿保留简写读法。显式角色目标如 `s "My Room" hide`、`spr hide "My Room"` 在顺播与跳行中均表示一个角色。多个目标的简写仍以空格分隔。
+- 旧数字背景在渐显时写 `bg reveal "123"`，延迟时同样加引号。插图 `move`、`pos` 和 `scale` 的数字首参即使加引号也按坐标或倍率解析，请给目标另取代号。`cover hide` 保留已加载数字 ID 优先。
+
 - 推荐在文件头部统一用 `char` 声明全部出场角色，并用 `load` 显式声明背景、BGM、SE、Voice 与 L2D，确保剧本可读性与零歧义。
 - `bg set <stem>`、`bgm set <stem>`、`se play <stem>`、`voice play <rel_path>`、`l2d show <Asset_home>` 支持预处理器自动查找并隐式预加载，但跨子目录语音或需要自定义短 ID 时仍应使用 `load`。
 

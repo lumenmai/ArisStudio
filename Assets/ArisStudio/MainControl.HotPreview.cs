@@ -779,24 +779,28 @@ namespace ArisStudio
         {
             if (tokens.Length < 2) return;
             var coverAction = tokens[1].ToLowerInvariant();
+            // Quote only the reconstructed target. Test numeric overloads on the
+            // original values just like ImageFactory does during playback.
+            var target = tokens.Length > 2 ? CommandTokenizer.TargetToken(tokens[2]) : "";
+            var tail = tokens.Length > 3 ? " " + string.Join(" ", tokens, 3, tokens.Length - 3) : "";
             switch (coverAction)
             {
                 case "set":
                 case "setd":
                     if (tokens.Length >= 3)
                     {
-                        imageFactory?.ImageCommand(tokens.Length >= 4 ? $"cover set {tokens[2]} 0" : $"cover setD {tokens[2]}");
+                        imageFactory?.ImageCommand(tokens.Length >= 4 ? $"cover set {target} 0" : $"cover setD {target}");
                     }
                     break;
                 case "add":
                 case "addd":
-                    if (tokens.Length >= 3) imageFactory?.ImageCommand($"cover addD {string.Join(" ", tokens, 2, tokens.Length - 2)}");
+                    if (tokens.Length >= 3) imageFactory?.ImageCommand($"cover addD {target}{tail}");
                     break;
                 case "show":
                 case "showd":
                     if (tokens.Length >= 3)
                     {
-                        imageFactory?.ImageCommand($"cover showD {string.Join(" ", tokens, 2, tokens.Length - 2)}");
+                        imageFactory?.ImageCommand($"cover showD {target}{tail}");
                     }
                     else
                     {
@@ -805,15 +809,15 @@ namespace ArisStudio
                     break;
                 case "hide":
                 case "hided":
-                    imageFactory?.ImageCommand(tokens.Length >= 3 ? $"cover hideD {tokens[2]}" : "cover hideD");
+                    imageFactory?.ImageCommand(tokens.Length >= 3 ? $"cover hideD {target}" : "cover hideD");
                     break;
                 case "pos":
                 case "move":
                     if (tokens.Length >= 4)
                     {
                         var args = tokens.Length >= 5 && !float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _)
-                            ? $"{tokens[2]} {tokens[3]} {tokens[4]} 0"
-                            : $"{tokens[2]} {tokens[3]} 0";
+                            ? $"{target} {tokens[3]} {tokens[4]} 0"
+                            : $"{target} {tokens[3]} 0";
                         imageFactory?.ImageCommand($"cover pos {args}");
                     }
                     break;
@@ -821,8 +825,8 @@ namespace ArisStudio
                     if (tokens.Length >= 3)
                     {
                         var args = tokens.Length >= 4 && !float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _)
-                            ? $"{tokens[2]} {tokens[3]} 0"
-                            : $"{tokens[2]} 0";
+                            ? $"{target} {tokens[3]} 0"
+                            : $"{target} 0";
                         imageFactory?.ImageCommand($"cover scale {args}");
                     }
                     break;
@@ -1005,7 +1009,7 @@ namespace ArisStudio
         {
             var head = ScenarioAdvanceRules.Keyword(line);
             if (head != "s" && head != "spr" && !IsImplicitShake(line)) return false;
-            var words = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var words = SprFactory.SplitSpriteOperands(line);
             int index = head == "s" ? 2 : 1;
             if (words.Length <= index) return false;
             switch (words[index].ToLowerInvariant())
@@ -1035,7 +1039,7 @@ namespace ArisStudio
             if (tokens.Length > verbIndex && (tokens[verbIndex].Equals("movey", StringComparison.OrdinalIgnoreCase) ||
                 tokens[verbIndex].Equals("movexy", StringComparison.OrdinalIgnoreCase) ||
                 tokens[verbIndex].Equals("movex", StringComparison.OrdinalIgnoreCase) || tokens[verbIndex].Equals("move", StringComparison.OrdinalIgnoreCase)))
-                tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                tokens = SprFactory.SplitSpriteOperands(trimmed);
 
             if (!isImplicitSCommand)
             {
@@ -1059,6 +1063,7 @@ namespace ArisStudio
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(verb)) return;
 
+            var targetId = CommandTokenizer.TargetToken(id);
             switch (verb)
             {
                 case "emo":
@@ -1073,28 +1078,28 @@ namespace ArisStudio
                 case "ar":
                 case "al":
                     sprFactory.SprCommand(tokens.Length > argStart
-                        ? $"s {id} {verb} {tokens[argStart]}"
-                        : $"s {id} {verb}", portrait);
+                        ? $"s {targetId} {verb} {tokens[argStart]}"
+                        : $"s {targetId} {verb}", portrait);
                     sprFactory.SnapPreviewMove(id);
                     break;
 
                 case "show":
                 case "showd":
                     sprFactory.SprCommand(tokens.Length > argStart
-                        ? $"spr showD {id} {tokens[argStart]}"
-                        : $"spr showD {id}", portrait);
+                        ? $"spr showD {targetId} {tokens[argStart]}"
+                        : $"spr showD {targetId}", portrait);
                     break;
 
                 case "empty":
                 case "idle":
-                    sprFactory.SprCommand($"s {id} empty");
+                    sprFactory.SprCommand($"s {targetId} empty");
                     break;
 
                 case "falldownlkeep":
                 case "falldownrkeep":
                 case "falldownleftkeep":
                 case "falldownrightkeep":
-                    sprFactory.SprCommand($"s {id} {verb}");
+                    sprFactory.SprCommand($"s {targetId} {verb}");
                     sprFactory.SnapActiveTransitionsToEnd();
                     break;
 
@@ -1107,7 +1112,7 @@ namespace ArisStudio
                         sprFactory.ReplayDeparture(id);
                     else
                     {
-                        sprFactory.SprCommand($"s {id} {verb}");
+                        sprFactory.SprCommand($"s {targetId} {verb}");
                         sprFactory.SnapActiveTransitionsToEnd();
                     }
                     break;
@@ -1117,7 +1122,7 @@ namespace ArisStudio
                     break;
 
                 case "hided":
-                    sprFactory.SprCommand($"spr hideD {id}");
+                    sprFactory.SprCommand($"spr hideD {targetId}");
                     break;
 
                 case "dl":
@@ -1134,7 +1139,7 @@ namespace ArisStudio
                     if (tokens.Length > argStart && Aris.Compiler.ScriptPreprocessorCore.TryReadMoveTiming(
                         tokens.Length > argStart + 1 ? tokens[argStart + 1] : null, out _, out _))
                     {
-                        sprFactory.SprCommand($"s {id} move " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        sprFactory.SprCommand($"s {targetId} move " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
                         replayCoordinateMoves.Add(id);
                     }
                     break;
@@ -1142,7 +1147,7 @@ namespace ArisStudio
                 case "movexy":
                     if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveXY(tokens, argStart, out _, out _, out _, out _))
                     {
-                        sprFactory.SprCommand($"s {id} movexy " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        sprFactory.SprCommand($"s {targetId} movexy " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
                         replayCoordinateMoves.Add(id);
                     }
                     break;
@@ -1150,7 +1155,7 @@ namespace ArisStudio
                 case "movey":
                     if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveY(tokens, argStart, out _, out _, out _))
                     {
-                        sprFactory.SprCommand($"s {id} movey " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        sprFactory.SprCommand($"s {targetId} movey " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
                         replayCoordinateMoves.Add(id);
                     }
                     break;
@@ -1158,12 +1163,12 @@ namespace ArisStudio
                 case "close":
                 case "closed":
                     // Jump replay: land instantly, never replay the 0.7s zoom animation.
-                    sprFactory.SprCommand($"s {id} closeD");
+                    sprFactory.SprCommand($"s {targetId} closeD");
                     break;
 
                 case "back":
                 case "backd":
-                    sprFactory.SprCommand($"s {id} backD");
+                    sprFactory.SprCommand($"s {targetId} backD");
                     break;
 
                 case "pos":
@@ -1185,8 +1190,8 @@ namespace ArisStudio
                 case "white":
                 case "filter":
                     sprFactory.SprCommand(tokens.Length > argStart
-                        ? $"s {id} {verb} {string.Join(" ", tokens, argStart, tokens.Length - argStart)}"
-                        : $"s {id} {verb}", portrait);
+                        ? $"s {targetId} {verb} {string.Join(" ", tokens, argStart, tokens.Length - argStart)}"
+                        : $"s {targetId} {verb}", portrait);
                     break;
             }
         }
