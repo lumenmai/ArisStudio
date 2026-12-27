@@ -37,6 +37,7 @@ namespace Aris.Compiler
             public string Value;
             public bool IsFullyQuoted;
             public char QuoteChar;
+            public int QuoteEnd;
         }
 
         private struct SourceLineEntry
@@ -2568,8 +2569,17 @@ namespace Aris.Compiler
         {
             cmd = default;
             if (!TryTokenizeRespectingQuotes(line, out var t, out var unclosed) || unclosed || t.Count < 3) return false;
-            cmd.Id = t[1].Value;
-            cmd.Action = t[2].Value.ToLowerInvariant();
+            return TryPicture(t, true, out cmd) || TryPicture(t, false, out cmd);
+        }
+
+        // Choose the order by the entire syntax, before looking up the target.
+        private static bool TryPicture(List<Token> t, bool standard, out PictureCommand cmd)
+        {
+            cmd = default;
+            if (t.Count < 3 || (standard && t[1].IsFullyQuoted)) return false;
+            cmd.Id = t[standard ? 2 : 1].Value;
+            if (string.IsNullOrWhiteSpace(cmd.Id)) return false;
+            cmd.Action = t[standard ? 1 : 2].Value.ToLowerInvariant();
             int i = 3;
             switch (cmd.Action)
             {
@@ -2601,13 +2611,71 @@ namespace Aris.Compiler
             return i == t.Count || (i + 1 == t.Count && PictureNumber(t[i].Value, out cmd.Seconds) && cmd.Seconds >= 0);
         }
 
+        // Lower the slot once so playback, jumping and offline rendering share
+        // the existing positional command. A quoted "a@f1" is one literal ID.
+        private static void ExpandSpriteSlot(List<Token> args, ref string line)
+        {
+            if (args.Count < 3 || args[1].IsFullyQuoted) return;
+            var verb = args[1].Value.ToLowerInvariant();
+            var moving = verb == "move" || verb == "movex";
+            if (!moving && verb != "show" && verb != "showd" && verb != "al" && verb != "ar" &&
+                verb != "pos" && verb != "slot") return;
+            var target = args[2];
+            var token = target.Value;
+            if (target.IsFullyQuoted)
+            {
+                if (target.QuoteEnd >= line.Length || line[target.QuoteEnd] != '@' ||
+                    args.Count < 4 || args[3].IsFullyQuoted || !args[3].Value.StartsWith("@", StringComparison.Ordinal)) return;
+                token += args[3].Value;
+            }
+            var at = token.LastIndexOf('@');
+            if (at < 1 || (!target.IsFullyQuoted && (token.IndexOf('+') >= 0 || token.IndexOf('@') != at))) return;
+            var slot = token.Substring(at + 1).ToLowerInvariant();
+            if (!ScenarioVocabulary.CanonicalSlots.Contains(slot)) return;
+            var end = target.IsFullyQuoted ? 4 : 3;
+            if (args.Count != end && (!moving || args.Count != end + 1 || args[end].IsFullyQuoted ||
+                !TryReadMoveTiming(args[end].Value, out _, out _))) return;
+            target.Value = token.Substring(0, at);
+            args[2] = target;
+            var position = new Token { Value = slot };
+            if (target.IsFullyQuoted) args[3] = position;
+            else args.Insert(3, position);
+            // Keep the quoted identifier exactly as written, including escapes and literal backticks.
+            var prefix = target.IsFullyQuoted ? line.Substring(0, target.QuoteEnd) :
+                "spr " + args[1].Value + " " + target.Value;
+            line = prefix + " " + slot + (args.Count == 5 ? " " + args[4].Value : "");
+        }
+
         private static string ProcessCommandLine(PreprocessContext ctx, string line, int sourceLine)
         {
             if (string.IsNullOrEmpty(line)) return line;
 
-            if (!TryTokenizeRespectingQuotes(line, out var parsedTokens, out _) || parsedTokens.Count == 0)
+            if (!TryTokenizeRespectingQuotes(line, out var parsedTokens, out var unclosed) || parsedTokens.Count == 0)
             {
                 return line;
+            }
+
+            var cmd = parsedTokens[0].Value.ToLowerInvariant();
+            if (cmd == "spr" && !unclosed) ExpandSpriteSlot(parsedTokens, ref line);
+            if (cmd == "pic" && parsedTokens.Count > 1)
+            {
+                var first = parsedTokens[1];
+                var actor = !first.IsFullyQuoted && KnownSprVerbs.Contains(first.Value);
+                var standard = TryPicture(parsedTokens, true, out var picture);
+                if (!unclosed && (standard || TryPicture(parsedTokens, false, out picture)) &&
+                    ctx.Pictures.Contains(picture.Id) && !ctx.DuplicatePictures.Contains(picture.Id))
+                {
+                    if (!standard && actor && ctx.KnownSprIds.ContainsKey("pic") && first.Value.Equals("state", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.AddDiagnostic(sourceLine, "Error", "AmbiguousPicture", "Use pic <action> state for the picture or spr state pic <expression> for the character.");
+                        return string.Empty;
+                    }
+                    return line;
+                }
+                if (!standard && actor && (!ctx.Pictures.Contains(first.Value) || ctx.KnownSprIds.ContainsKey("pic")))
+                    return ProcessCommandLine(ctx, "s " + parsedTokens[0].Value + line.Substring(parsedTokens[0].Value.Length), sourceLine);
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidPicture", "Unknown picture ID or invalid picture arguments.");
+                return string.Empty;
             }
 
             var tokens = new string[parsedTokens.Count];
@@ -2618,7 +2686,6 @@ namespace Aris.Compiler
                     : parsedTokens[t].Value;
             }
 
-            var cmd = parsedTokens[0].Value.ToLowerInvariant();
             int verbIndex = cmd == "spr" ? 1 : cmd == "s" ? 2 : !BuiltInCommandKeywords.Contains(cmd) && ctx.KnownSprIds.ContainsKey(parsedTokens[0].Value) ? 1 : -1;
             if (verbIndex >= 0 && verbIndex < parsedTokens.Count)
             {
@@ -2641,30 +2708,6 @@ namespace Aris.Compiler
                         return string.Empty;
                     }
                 }
-            }
-            // Resolve this overload once, before queue planning, delayed dispatch and replay.
-            if (cmd == "pic" && parsedTokens.Count > 1)
-            {
-                var id = parsedTokens[1].Value;
-                var picture = ctx.Pictures.Contains(id) && !ctx.DuplicatePictures.Contains(id);
-                var actor = !parsedTokens[1].IsFullyQuoted && KnownSprVerbs.Contains(id);
-                if (picture && TryPicture(line, out var action))
-                {
-                    if (actor && ctx.KnownSprIds.ContainsKey("pic") && id.Equals("state", StringComparison.OrdinalIgnoreCase))
-                    {
-                        ctx.AddDiagnostic(sourceLine, "Error", "AmbiguousPicture", "Quote the picture ID or use s pic for the character.");
-                        return string.Empty;
-                    }
-                    return line;
-                }
-                if (actor && (!picture || ctx.KnownSprIds.ContainsKey("pic")))
-                {
-                    var target = ctx.KnownSprIds.TryGetValue("pic", out var canonical) ? canonical : parsedTokens[0].Value;
-                    TrackSpriteVisibility(ctx, id, target, tokens, 2);
-                    return "s " + target + line.Substring(parsedTokens[0].Value.Length);
-                }
-                ctx.AddDiagnostic(sourceLine, "Error", "InvalidPicture", "Unknown picture ID or invalid picture arguments.");
-                return string.Empty;
             }
             switch (cmd)
             {
@@ -3769,7 +3812,8 @@ namespace Aris.Compiler
             // Validate after expansion so dialogue actions and delayed commands follow SprFactory too.
             if (string.IsNullOrEmpty(line) || line.IndexOf("move", StringComparison.OrdinalIgnoreCase) < 0 ||
                 line.StartsWith("//", StringComparison.Ordinal)) return;
-            var tokens = line.Split(WhitespaceSeparators, StringSplitOptions.RemoveEmptyEntries);
+            if (!TryTokenizeRespectingQuotes(line, out var operands, out _) || operands.Count == 0) return;
+            var tokens = operands.ConvertAll(t => t.IsFullyQuoted ? "`" + t.Value + "`" : t.Value).ToArray();
             var cmd = tokens[0].ToLowerInvariant();
             var explicitSprite = cmd == "s" || cmd == "spr";
             var verbIndex = cmd == "s" ? 2 : 1;
@@ -4274,6 +4318,7 @@ namespace Aris.Compiler
                     {
                         Value = sb.ToString(),
                         IsFullyQuoted = true,
+                        QuoteEnd = i,
                         QuoteChar = quote
                     });
                 }

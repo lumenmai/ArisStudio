@@ -240,9 +240,29 @@ internal static class InteractionTests
         Test.Require(speech.ExpandedLines.Where(cmd => cmd.StartsWith("voice play ")).SequenceEqual(
             Enumerable.Repeat("voice play line once", 3)), "dialogue, narration and chorus override voice loop");
         const string pictures = "load spr pic hero\nload pic state cover A.png layer=mg\nload pic move bg B.png layer=fg\nload end\n";
-        var mixedPictures = Compile(pictures + "pic showD f3\npic move f2\npic move scale 1.2 0.5\npic \"state\" hide\nat 1 pic move showD\npic: \"Hello\"");
-        Test.Require(mixedPictures.ExpandedLines.Contains("s pic showD f3") && mixedPictures.ExpandedLines.Contains("s pic move f2") &&
-            mixedPictures.ExpandedLines.Contains("pic move scale 1.2 0.5") && mixedPictures.ExpandedLines.Contains("pic \"state\" hide") &&
+        // Only a complete verb-first form wins. Declaration order cannot change the parse.
+        foreach (string loads in new[] { "", "load pic show bg B layer=bg\n", "load pic hide bg A layer=bg\nload pic show bg B layer=bg\n" })
+        {
+            var command = Compile("load spr pic hero\n" + loads + "load end\npic show hide");
+            Test.Require(command.DiagnosticDetails.Any(d => d.Code == "InvalidPicture") == !loads.Contains("load pic hide"), "missing new target must not reverse the command");
+        }
+        Test.Require(ScriptPreprocessorCore.TryPicture("pic show hide", out var showPic) && showPic.Id == "hide" && showPic.Action == "show", "new picture order");
+        Test.Require(ScriptPreprocessorCore.TryPicture("pic move scale 1.2 0.5", out var movePic) && movePic.Id == "scale" && movePic.Action == "move", "move vs scale");
+        Test.Require(ScriptPreprocessorCore.TryPicture("pic \"show\" hide", out var oldPic) && oldPic.Id == "show" && oldPic.Action == "hide", "quoted legacy picture");
+        var collision = Compile("load spr pic hero\nload pic poster bg A layer=fg\nload pic shakeRandom bg B layer=bg\nload pic trackclear bg C layer=bg\nload end\npic shakeRandom poster 20\nat 1 pic shakeRandom poster 20\npic \"shakeRandom\" show\npic \"trackclear\" show");
+        Test.Require(!collision.DiagnosticDetails.Any(d => d.Severity == "Error") && collision.ExpandedLines.Contains("pic shakeRandom poster 20"), "picture before actor validation");
+        var slotCases = Compile("load spr aru hero\nload spr \"My Room\" hero\nload end\nspr show aru@f3\nspr showD aru@b2\nspr move aru@f2 0.6s\nat 1 spr pos aru@b1\nspr move \"My Room\" f2 0.5s\nspr show \"My Room\"@b2");
+        foreach (var cmd in new[] { "spr show aru f3", "spr showD aru b2", "spr move aru f2 0.6s", "at 1 spr pos aru b1" })
+            Test.Require(slotCases.ExpandedLines.Contains(cmd), cmd + ": " + string.Join(" | ", slotCases.ExpandedLines));
+        Test.Require(slotCases.ExpandedLines.Contains("spr show \"My Room\" b2"), "external suffix on a quoted target");
+        Test.Require(Compile("load end\nspr show \"A`B\"@f3").ExpandedLines.Contains("spr show \"A`B\" f3"), "preserve literal backtick");
+        foreach (var unchanged in new[] { "spr show \"aru@f3\"", "spr show \"My Room\" @f3", "spr show aru@f6", "spr move aru@f2 -1s" })
+            Test.Require(Compile("load end\n" + unchanged).ExpandedLines.Contains(unchanged), "do not split " + unchanged);
+        Test.Require(!slotCases.DiagnosticDetails.Any(d => d.Code.StartsWith("InvalidMove")), "quoted actor movement");
+        Test.Require(Compile(pictures + "pic showD f3").DiagnosticDetails.Any(d => d.Code == "InvalidPicture"), "no actor fallback when new picture target is missing");
+        var mixedPictures = Compile(pictures + "spr showD pic f3\npic move f2\npic scale move 1.2 0.5\npic \"state\" hide\nat 1 pic move showD\npic: \"Hello\"");
+        Test.Require(mixedPictures.ExpandedLines.Contains("spr showD pic f3") && mixedPictures.ExpandedLines.Contains("s pic move f2") &&
+            mixedPictures.ExpandedLines.Contains("pic scale move 1.2 0.5") && mixedPictures.ExpandedLines.Contains("pic \"state\" hide") &&
             mixedPictures.ExpandedLines.Contains("at 1 pic move showD") && !mixedPictures.DiagnosticDetails.Any(d => d.Severity == "Error"),
             "picture vs portrait dispatch: " + string.Join(" | ", mixedPictures.ExpandedLines) + string.Join(" | ", mixedPictures.Diagnostics));
         Test.Require(Compile(pictures + "pic state hide").DiagnosticDetails.Any(d => d.Code == "AmbiguousPicture"),

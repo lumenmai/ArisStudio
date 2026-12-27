@@ -29,7 +29,7 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `load sprC <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
 | `load custom <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 加载自定义 Spine 立绘，可显式指定缩放、待机动画名与贴图列表 |
 | `load customC <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 同 `load custom`，启用 `signal` 全息扫描线材质 |
-| `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘。已加载的 `03.png` 可用 `s <id> state 03.png` 或 `s <id> state 03` 切换，对白表情同样支持两种写法 |
+| `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘。已加载的 `03.png` 可用 `spr state <id> 03.png` 或 `spr state <id> 03` 切换，对白表情同样支持两种写法 |
 | `load charC <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 同 `load char`，启用 `signal` 全息扫描线材质 |
 | `load bgm <id> <filename>` | `Data/Bgm/` | 预加载背景音乐（`.ogg` / `.wav` / `.mp3`） |
 | `load amb <id> <filename>` | `Data/Ambience/`（回退 `SoundEffect/`、`Bgm/`） | 预加载独立循环环境音轨（不受 `se stop` 影响） |
@@ -46,7 +46,7 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 ### 1.2 显式加载与隐式加载规则
 
 - 新建素材代号和角色 ID 使用 `[A-Za-z][A-Za-z0-9_]*`。直接引用代号，文件名和正文按需加引号。仅避开所在位置的冲突，例如角色 ID 不占用批量目标 `front`，音效可写 `load se stop "门铃 1.wav"` 和 `se play stop`。官方 BGM 编号照常使用。
-- 完整写法示例有 `bg set room`、`bg crossfade room 0.5`、`cover set photo`、`bgm set daily`、`voice play greeting`、`amb play rain` 和 `s aru hide`。旧稿保留简写读法。显式角色目标如 `s "My Room" hide`、`spr hide "My Room"` 在顺播与跳行中均表示一个角色。多个目标的简写仍以空格分隔。
+- 完整写法示例有 `bg set room`、`bg crossfade room 0.5`、`cover set photo`、`bgm set daily`、`voice play greeting`、`amb play rain` 和 `spr hide aru`。旧稿保留简写读法。显式角色目标如 `s "My Room" hide`、`spr hide "My Room"` 在顺播与跳行中均表示一个角色。多个目标的简写仍以空格分隔。
 - 旧数字背景在渐显时写 `bg reveal "123"`，延迟时同样加引号。插图 `move`、`pos` 和 `scale` 的数字首参即使加引号也按坐标或倍率解析，请给目标另取代号。`cover hide` 保留已加载数字 ID 优先。
 
 - 推荐在文件头部统一用 `char` 声明全部出场角色，并用 `load` 显式声明背景、BGM、SE、Voice 与 L2D，确保剧本可读性与零歧义。
@@ -127,32 +127,32 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 ## 3. 角色调度、官方 10 动作与视觉状态
 
-单人显隐可写作 `s <id> <动作> [参数]` 或 `spr <动作> <id> [参数]`。例如 `s aru showD f3` 与 `spr showD aru f3` 等价。
+新稿按 `spr <动作> <id> [参数]` 排列。指定槽位时用 `@` 连接角色 ID 和前排 f1–f5 或后排 b1–b3。例如 `spr show aru@f3`、`spr showD aru@b2`、`spr move aru@f2 0.6s`。不指定站位写 `spr show aru`。坐标仍单独填写，如 `spr move aru 2.5 0.6s`。旧稿 `s aru showD f3` 和 `spr showD aru f3` 仍可播放。`spr show "My Room"@f3` 指定站位，引号内的 `"aru@f3"` 则是完整 ID。
 
 ### 3.1 入场、退场、侧滑与位移
 
 | 指令语法 | 时长 / 缓动 | 说明 |
 | :--- | :--- | :--- |
-| `s <id> show [slot]` | `0.7s` 平滑插值 | 角色材质 `_Color` 从黑色过渡到当前颜色。可选槽位 `f1`–`f5`、`b1`–`b3` |
-| `s <id> showD [slot]` | `0.0s` | 瞬时显示角色 |
-| `s <id> hide` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色；记住退场前的落点、基础倍率与遮挡层级 `Z`。自动排位关闭且无新定位时，无参 `show/showD` 沿用原落点和倍率 |
-| `s <id> hideD` | `0.0s` | 立即隐藏，保留与 `hide` 相同的落点、倍率、特写和层级 `Z` |
-| `s hide all` / `s hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色。分排也可写 `s hide front`、`s hideD back`。若已加载同名角色 `hide` 或 `hideD`，用目标在前的 `s front hide`、`s back hideD` 避免歧义 |
-| `s all\|front\|back <action> [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、亮度（`hl <0..1> [秒]`）、滤镜或隐藏。批量筛选按来源槽位判定，`front` 仅作用于前排，`back` 仅作用于后排，另一排保持不变。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
-| `s <id> al [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
-| `s <id> ar [slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的左侧屏外起点向右滑入，如 `f1` 从 `X = -2500 px` 滑至 `-925 px` |
-| `s <id> dl` | `0.6s` EaseOutQuad | 从当前位置滑至左侧屏外并隐藏，八个槽位的终点均为 `X = -3000 px` |
-| `s <id> dr` | `0.6s` EaseOutQuad | 滑至逻辑来源槽对应的右侧屏外终点并隐藏，如 `f1` 为 `X = 3500 px`、`b2` 为 `3000 px` |
-| `s <id> pos <slot\|x>` | `0.0s` | 瞬时将角色定位到官方槽位或世界 X 坐标（定位到槽位时按目标槽位应用缩放，`pos` 不保留原缩放；移动指令保留原缩放）。已在场角色保留 `Q` 与来源槽位归属；移离来源槽位后，若其他角色随后进入该空出槽位，将仅转移槽位归属而不隐藏已移走角色（仍保留原排位用于 `front`/`back` 批量隐藏） |
-| `s <id> move <slot\|x> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | 目标为槽位时插值 X、Y，世界 X 参数只改变 X。裸数字为速度（推荐 `20..35`），带 `s` 后缀为耗时（`0s` 瞬移），省略默认 `0.6s`。保留来源槽位、缩放、`DefaultPos` 与渲染队列 `Q`；移离来源槽位后若其他角色进入该空出槽位，不会隐藏已移走角色 |
-| `s <id> movex <slot\|x> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | 同 `move`。具名槽位同时改变 X 与基础 Y，数值 X 只改变 X，支持裸数字速度、`<sec>s` 耗时或省参默认 `0.6s`，保留来源槽位、`DefaultPos` 与 `Q`；移离来源槽位后若其他角色进入该空出槽位，不会隐藏已移走角色 |
-| `s <id> movey <world_y> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | 沿 Y 轴平滑移动到指定局部 Y 偏移；支持裸数字速度、`<sec>s` 耗时或省略参数使用默认 `0.6s` |
-| `s <id> movexy <x> <base_y> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | ArisStudio 扩展。X、基础 Y 是绝对世界坐标，右、上为正。按直线二次缓出，保留来源槽位、倍率、层级和渲染队列。正速度按二维距离除以速度计算，至少 `0.05s`，非正速度使用默认耗时。`0s` 瞬移。与 `y` / `movey` 的局部升降独立叠加。例如 `s a movexy 2.25 1.5 0.6s` |
-| `s <id> y <world_y>` | `0.0s` | 瞬时设置局部 Y 偏移 |
-| `s <id> z <depth>` | `0.0s` | 瞬时设置绝对遮挡层级（支持正负与小数，数值越大越靠近镜头，`0` 恢复默认排序；普通 `hide` 与瞬隐 `hideD` 均保留） |
-| `s <id> scale <倍率> [秒]` | 默认 `0s` | 自定义倍率非负，1 为原大小，0 不可见但仍在场。乘以基础倍率和特写倍率。0 秒立即生效，正数从当前值二次缓出，重复设置从当前值接续，不阻塞 |
-| `s <id> close [0]` / `s <id> closeD` | `0.0s` | 特写瞬时放大至当前基础倍率与自定义倍率乘积的 **`1.4` 倍**，同时下移 **`195 px`**（官方坐标） |
-| `s <id> back [0]` / `s <id> backD` | `0.0s` | 瞬时恢复原槽位倍率及位置 |
+| `spr show <id>[@slot]` | `0.7s` 平滑插值 | 角色材质 `_Color` 从黑色过渡到当前颜色。可选槽位 `f1`–`f5`、`b1`–`b3` |
+| `spr showD <id>[@slot]` | `0.0s` | 瞬时显示角色 |
+| `spr hide <id>` | `0.7s` 平滑插值 | 角色材质 `_Color` 过渡到近黑色，随后隐藏角色；记住退场前的落点、基础倍率与遮挡层级 `Z`。自动排位关闭且无新定位时，无参 `show/showD` 沿用原落点和倍率 |
+| `spr hideD <id>` | `0.0s` | 立即隐藏，保留与 `hide` 相同的落点、倍率、特写和层级 `Z` |
+| `spr hide all` / `spr hideD all` | `0.7s` / `0.0s` | 平滑变暗后隐藏或瞬时隐藏全部在场角色。分排也可写 `s hide front`、`s hideD back`。若已加载同名角色 `hide` 或 `hideD`，用目标在前的 `s front hide`、`s back hideD` 避免歧义 |
+| `spr <action> all\|front\|back [args]` | 随子动作 | 批量对全部 / 前排 / 后排在场角色执行动作、表情、情绪、亮度（`hl <0..1> [秒]`）、滤镜或隐藏。批量筛选按来源槽位判定，`front` 仅作用于前排，`back` 仅作用于后排，另一排保持不变。无具名槽位的自由坐标角色按前排处理（兼容 `#all`/`all_front`/`all_back`） |
+| `spr al <id>[@slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的右侧屏外起点向左滑入，如 `f3` 从 `X = 2331 px` 滑至 `0` |
+| `spr ar <id>[@slot]` | `0.6s` EaseOutQuad | 从逻辑来源槽对应的左侧屏外起点向右滑入，如 `f1` 从 `X = -2500 px` 滑至 `-925 px` |
+| `spr dl <id>` | `0.6s` EaseOutQuad | 从当前位置滑至左侧屏外并隐藏，八个槽位的终点均为 `X = -3000 px` |
+| `spr dr <id>` | `0.6s` EaseOutQuad | 滑至逻辑来源槽对应的右侧屏外终点并隐藏，如 `f1` 为 `X = 3500 px`、`b2` 为 `3000 px` |
+| `spr pos <id>@<slot>` 或 `spr pos <id> <x>` | `0.0s` | 瞬时将角色定位到官方槽位或世界 X 坐标（定位到槽位时按目标槽位应用缩放，`pos` 不保留原缩放；移动指令保留原缩放）。已在场角色保留 `Q` 与来源槽位归属；移离来源槽位后，若其他角色随后进入该空出槽位，将仅转移槽位归属而不隐藏已移走角色（仍保留原排位用于 `front`/`back` 批量隐藏） |
+| `spr move <id>@<slot>` 或 `spr move <id> <x> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | 目标为槽位时插值 X、Y，世界 X 参数只改变 X。裸数字为速度（推荐 `20..35`），带 `s` 后缀为耗时（`0s` 瞬移），省略默认 `0.6s`。保留来源槽位、缩放、`DefaultPos` 与渲染队列 `Q`；移离来源槽位后若其他角色进入该空出槽位，不会隐藏已移走角色 |
+| `spr movex <id>@<slot>` 或 `spr movex <id> <x> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | 同 `move`。具名槽位同时改变 X 与基础 Y，数值 X 只改变 X，支持裸数字速度、`<sec>s` 耗时或省参默认 `0.6s`，保留来源槽位、`DefaultPos` 与 `Q`；移离来源槽位后若其他角色进入该空出槽位，不会隐藏已移走角色 |
+| `spr movey <id> <world_y> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | 沿 Y 轴平滑移动到指定局部 Y 偏移；支持裸数字速度、`<sec>s` 耗时或省略参数使用默认 `0.6s` |
+| `spr movexy <id> <x> <base_y> [speed\|<sec>s]` | 速度或耗时（省参 `0.6s`） | ArisStudio 扩展。X、基础 Y 是绝对世界坐标，右、上为正。按直线二次缓出，保留来源槽位、倍率、层级和渲染队列。正速度按二维距离除以速度计算，至少 `0.05s`，非正速度使用默认耗时。`0s` 瞬移。与 `y` / `movey` 的局部升降独立叠加。例如 `spr movexy a 2.25 1.5 0.6s` |
+| `spr y <id> <world_y>` | `0.0s` | 瞬时设置局部 Y 偏移 |
+| `spr z <id> <depth>` | `0.0s` | 瞬时设置绝对遮挡层级（支持正负与小数，数值越大越靠近镜头，`0` 恢复默认排序；普通 `hide` 与瞬隐 `hideD` 均保留） |
+| `spr scale <id> <倍率> [秒]` | 默认 `0s` | 自定义倍率非负，1 为原大小，0 不可见但仍在场。乘以基础倍率和特写倍率。0 秒立即生效，正数从当前值二次缓出，重复设置从当前值接续，不阻塞 |
+| `spr close <id> [0]` / `spr closeD <id>` | `0.0s` | 特写瞬时放大至当前基础倍率与自定义倍率乘积的 **`1.4` 倍**，同时下移 **`195 px`**（官方坐标） |
+| `spr back <id> [0]` / `spr backD <id>` | `0.0s` | 瞬时恢复原槽位倍率及位置 |
 
 同一具名槽位只能有一个活动角色。未移离原槽位时换人会停用原角色，同拍先激活新角色，再执行动作和气泡；若原角色已通过 `move`/`movex`/`movexy`/`pos`/`x` 移离其来源槽位（或世界 X 或基础 Y 与来源槽位对应坐标的差值 `> 0.01`），其他角色随后进入该空出槽位时仅转移槽位归属，不会隐式隐藏已移走角色，且保留其原有前/后排归属（移回来源槽位则恢复同槽替换规则）。
 
@@ -164,22 +164,22 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 官方动作名 | 指令语法 | 对应官方 Clip | 时长 | 自动隐藏 | 演出效果 |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| `Idle` | `s <id> empty` | `Empty` | `0.000s` | 否 | 重置当前程序动作姿态，恢复自然待机 |
-| `Shake` | `s <id> shake` | `UIAni_SC_Char_Shake_2` | `0.483s` | 否 | 受击/震惊水平衰减大震（`0 -> -40 -> +40 -> -10 -> +10 -> -5 -> +5 -> 0 px`） |
-| `Greeting` | `s <id> greeting` | `UIAni_SC_Char_Greeting` | `0.717s` | 否 | 礼貌鞠躬/点头（`Y: 0 -> -100 px -> 0`，微压缩 `scale.y 0.99`） |
-| `FalldownLeft` | `s <id> falldownL` / `falldownLeft` | `UIAni_SC_Char_FallDownL` | `1.783s` | 否 | 向左摇晃倾倒（最大 `-41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`），保持末姿并保留在场 |
-| `FalldownRight` | `s <id> falldownR` / `falldownRight` | `UIAni_SC_Char_FallDownR` | `1.783s` | 否 | 向右摇晃倾倒（最大 `+41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`），保持末姿并保留在场 |
-| `FalldownLeftKeep` | `s <id> falldownLKeep` | `UIAni_SC_Char_FallDownL` | `1.783s` | 否 | 向左倒地后保持末姿并保留在场（需手动 `hide` 或复位） |
-| `FalldownRightKeep` | `s <id> falldownRKeep` | `UIAni_SC_Char_FallDownR` | `1.783s` | 否 | 向右倒地后保持末姿并保留在场（需手动 `hide` 或复位） |
-| `Stiff` | `s <id> stiff` | `UIAni_SC_Char_Shake_1` | `0.783s` | 否 | 紧张/害怕高频微颤（`X ±7 px` 快速抖动） |
-| `Hophop` | `s <id> hophop` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
-| `Jump` | `s <id> jump` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
+| `Idle` | `spr empty <id>` | `Empty` | `0.000s` | 否 | 重置当前程序动作姿态，恢复自然待机 |
+| `Shake` | `spr shake <id>` | `UIAni_SC_Char_Shake_2` | `0.483s` | 否 | 受击/震惊水平衰减大震（`0 -> -40 -> +40 -> -10 -> +10 -> -5 -> +5 -> 0 px`） |
+| `Greeting` | `spr greeting <id>` | `UIAni_SC_Char_Greeting` | `0.717s` | 否 | 礼貌鞠躬/点头（`Y: 0 -> -100 px -> 0`，微压缩 `scale.y 0.99`） |
+| `FalldownLeft` | `spr falldownL <id>` / `falldownLeft` | `UIAni_SC_Char_FallDownL` | `1.783s` | 否 | 向左摇晃倾倒（最大 `-41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`），保持末姿并保留在场 |
+| `FalldownRight` | `spr falldownR <id>` / `falldownRight` | `UIAni_SC_Char_FallDownR` | `1.783s` | 否 | 向右摇晃倾倒（最大 `+41.7°`），`0.867s` 后坠出屏外（`Y=-2388 px`），保持末姿并保留在场 |
+| `FalldownLeftKeep` | `spr falldownLKeep <id>` | `UIAni_SC_Char_FallDownL` | `1.783s` | 否 | 向左倒地后保持末姿并保留在场（需手动 `hide` 或复位） |
+| `FalldownRightKeep` | `spr falldownRKeep <id>` | `UIAni_SC_Char_FallDownR` | `1.783s` | 否 | 向右倒地后保持末姿并保留在场（需手动 `hide` 或复位） |
+| `Stiff` | `spr stiff <id>` | `UIAni_SC_Char_Shake_1` | `0.783s` | 否 | 紧张/害怕高频微颤（`X ±7 px` 快速抖动） |
+| `Hophop` | `spr hophop <id>` | `UIAni_SC_Char_Flipping` | `0.650s` | 否 | 愉悦连续双跳（连续两次 `+64 px` 弹跳） |
+| `Jump` | `spr jump <id>` | `UIAni_SC_Char_Jump` | `0.333s` | 否 | 干脆单次轻跳（`Y: 0 -> 58.72 -> 64 -> 10 -> 0 px`） |
 
 普通倒地与 `Keep` 等效。显式 `falldownLAuto`、`falldownRAuto`、`falldownLeftAuto`、`falldownRightAuto` 或 `falldownL auto` / `falldownR auto` 在 Animator 退出时（约第 92 帧，`1.5333s`）隐藏，重登规则同滑出。
 
-> 提示：冒号对话修饰符 `<id>(shake): "..."` 与独立指令 `s <id> shake` 均直接触发 `0.483s` 官方受击大震 `UIAni_SC_Char_Shake_2`。
+> 提示：冒号对话修饰符 `<id>(shake): "..."` 与独立指令 `spr shake <id>` 均直接触发 `0.483s` 官方受击大震 `UIAni_SC_Char_Shake_2`。
 
-**独立随机震动（AS 扩展）**　`s <id> shakeRandom <强度> [秒=0.5] [频率=6]`，例如 `s aris shakeRandom 20 0.5 6`。也可用 `spr shakeRandom aris 20` 或已声明角色的简写。不能放进对白动作。原有 `shake`、`stiff` 与对白 `(shake)` 保持官方动作。原有角色单轴 `shakeX`、`shakeY` 仍按频率、幅度、半周期数读取。
+**独立随机震动（AS 扩展）**　`spr shakeRandom <id> <强度> [秒=0.5] [频率=6]`，例如 `spr shakeRandom aris 20 0.5 6`。也可用 `spr shakeRandom aris 20` 或已声明角色的简写。不能放进对白动作。原有 `shake`、`stiff` 与对白 `(shake)` 保持官方动作。原有角色单轴 `shakeX`、`shakeY` 仍按频率、幅度、半周期数读取。
 
 角色随机和独立图片震动使用 1920×1080 舞台单位。强度必填，积木预填 20。强度和时长非负，任一为 0 时立即停止该方向。频率为正整数，正时长分为 `max(2, trunc(频率 × 秒数))` 段，各段用时按 1、2、3…递增，强度逐段减弱，末段归位。频率 9、2 秒分为 18 段。随机方向按 ID 可复播。三种偏移互相叠加，可与移动同时执行，不阻塞。重发只替换同种偏移，隐藏全部停止，重显不残留。不会改变 Z 或移动终点。
 
@@ -187,23 +187,23 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 状态/属性 | 指令语法 | 免疫发言变暗 | 说明 |
 | :--- | :--- | :--- | :--- |
-| Spine 动画 | `s <id> spine <动画原名> [loop\|once] [track=N]` | 循环、轨道 1 | 仅限已加载的 Spine 立绘，精确区分 `01` 与 `010`。同轨替换，其他轨继续。单次保持结束姿态，两种方式都不阻塞。 |
-| 恢复指定轨道 | `s <id> trackclear track=N` | — | 解除指定轨的自定义动画。轨道 0 恢复加载时指定的待机，1 恢复上次普通表情，2 释放眨眼轨道，3 及以上清除叠加。 |
-| 恢复全部 | `s <id> trackclear all` | — | 清除该角色的全部自定义轨道。显式切换普通表情也会清除全部并改用新表情，未指定表情的对白保留轨道。自定义动画占用 1 或 2 时暂停自动眨眼。 |
-| 表情切换 | `s <id> state <expr>` | — | 切换 Spine 表情编号（如 `00`、`01`、`02`...`99`）；切换前自动重置插槽至 SetupPose 防止残留，默认态与以 `01` 结尾的表情会自动眨眼 |
-| 全息通讯 | `s <id> signal [on\|off]` | 否 | 全息扫描线（默认 `on`，`_GlitchFreq = 0.95`），非发言时压暗至 `0.41` |
-| 黑色剪影 | `s <id> silhouette [on\|off]` | 是 | 纯黑剪影填充（独立位标志，与 `white` 互不互斥，可独立开关） |
-| 白色剪影 | `s <id> white [on\|off]` | 否 | 白色剪影（独立位标志，与 `silhouette` 互不互斥），非发言时压暗至 `0.41`，支持淡入淡出 |
-| 色差故障 | `s <id> glitch [on\|off]` | 否 | 官方 20-tap RGB 色差撕裂故障特效 |
-| 单角色滤镜 | `s <id> filter gray\|sepia\|none [amount]` | 否 | 仅对单个角色立绘施加灰阶或暖棕滤镜（`amount` 范围 `0..1`，默认 `1.0`；传 `none` 或 `0` 清除） |
+| Spine 动画 | `spr spine <id> <动画原名> [loop\|once] [track=N]` | 循环、轨道 1 | 仅限已加载的 Spine 立绘，精确区分 `01` 与 `010`。同轨替换，其他轨继续。单次保持结束姿态，两种方式都不阻塞。 |
+| 恢复指定轨道 | `spr trackclear <id> track=N` | — | 解除指定轨的自定义动画。轨道 0 恢复加载时指定的待机，1 恢复上次普通表情，2 释放眨眼轨道，3 及以上清除叠加。 |
+| 恢复全部 | `spr trackclear <id> all` | — | 清除该角色的全部自定义轨道。显式切换普通表情也会清除全部并改用新表情，未指定表情的对白保留轨道。自定义动画占用 1 或 2 时暂停自动眨眼。 |
+| 表情切换 | `spr state <id> <expr>` | — | 切换 Spine 表情编号（如 `00`、`01`、`02`...`99`）；切换前自动重置插槽至 SetupPose 防止残留，默认态与以 `01` 结尾的表情会自动眨眼 |
+| 全息通讯 | `spr signal <id> [on\|off]` | 否 | 全息扫描线（默认 `on`，`_GlitchFreq = 0.95`），非发言时压暗至 `0.41` |
+| 黑色剪影 | `spr silhouette <id> [on\|off]` | 是 | 纯黑剪影填充（独立位标志，与 `white` 互不互斥，可独立开关） |
+| 白色剪影 | `spr white <id> [on\|off]` | 否 | 白色剪影（独立位标志，与 `silhouette` 互不互斥），非发言时压暗至 `0.41`，支持淡入淡出 |
+| 色差故障 | `spr glitch <id> [on\|off]` | 否 | 官方 20-tap RGB 色差撕裂故障特效 |
+| 单角色滤镜 | `spr filter <id> gray\|sepia\|none [amount]` | 否 | 仅对单个角色立绘施加灰阶或暖棕滤镜（`amount` 范围 `0..1`，默认 `1.0`；传 `none` 或 `0` 清除） |
 | 高亮亮度 | `s <id\|all\|front\|back> hl <0..1> [秒]` | — | 0 为黑，0.41 为压暗（编辑预设），1 为高亮。省略或填 0 秒立即生效，正数按二次缓出从当前亮度变化，不阻塞。绑定立绘的冒号对白和 `th` 自动接管亮度，旁白和普通 `t/tc` 不打断 |
-| Spine 皮肤 | `s <id> skin <skin_name>` | — | 切换立绘 Spine Skin（需先在 `characters_and_spr_index.json` 中确认支持） |
+| Spine 皮肤 | `spr skin <id> <skin_name>` | — | 切换立绘 Spine Skin（需先在 `characters_and_spr_index.json` 中确认支持） |
 
 ---
 
 ## 4. 官方 20 情绪气泡
 
-触发方式：独立指令 `s <id> emo <EmoticonName>`，或写在冒号对话修饰符内 `<id>(<expr>, <EmoticonName>): "..."`。全部 20 个官方情绪气泡均已绑定 **20/20 独立官方音效**（兼容旧脚本别名 `Action`→`Respond`、`Anxiety`→`Upset`、`Idea`→`Dot`）。
+触发方式：独立指令 `spr emo <id> <EmoticonName>`，或写在冒号对话修饰符内 `<id>(<expr>, <EmoticonName>): "..."`。全部 20 个官方情绪气泡均已绑定 **20/20 独立官方音效**（兼容旧脚本别名 `Action`→`Respond`、`Anxiety`→`Upset`、`Idea`→`Dot`）。
 
 气泡从触发时开始计时，等待和对白期间继续播放，到时自行消失。同一角色再次触发气泡会替换上一枚，其他角色的气泡独立计时。
 
@@ -286,27 +286,27 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 load pic A cover "纸条 1.png" layer=mg
 load pic B bg "窗户.png" layer=mg
 load end
-pic A showD [-450,0]
-pic B show 0.5
+pic showD A [-450,0]
+pic show B 0.5
 wait 1
-pic B hideD
-pic A move 0 120 0.5
+pic hideD B
+pic move A 0 120 0.5
 ```
 
 图层从后到前为背景 `bg`、中景 `mg`、前景 `fg`。逻辑画布 1920×1080 等比适配，原图像素乘倍率，锚点在图片中心。舞台中心为 (0,0)，向右和向上为正。显隐、位置、倍率与不透明度可并行调整，调整同一属性时从当前值接续。渐变不阻塞后续指令，先快后慢（OutQuad）。时长为非负秒数，0 立即完成。
 
 | 写法 | 效果 |
 | --- | --- |
-| `pic <ID> showD` 或 `pic <ID> show [秒]` | 立即显示或淡入（默认 0.5 秒）。可紧跟操作写一对坐标，例如 `pic A show [-300,120] 0.5`。省略位置沿用原落点，首次在中心 |
-| `pic <ID> hideD` 或 `pic <ID> hide [秒]` | 立即隐藏或淡出（默认 0.5 秒），保留位置、倍率和不透明度。隐藏期间仍能调整 |
-| `pic <ID> move X Y [秒]` | 移动到绝对坐标，默认 0.5 秒 |
-| `pic <ID> shakeX 强度 [秒] [频率]` | 左右震动，仅此 ID。例 `pic A shakeX 32 2 9` |
-| `pic <ID> shakeY 强度 [秒] [频率]` | 上下震动，省略时长和频率时为 0.5 秒、6 |
-| `pic <ID> shakeRandom 强度 [秒] [频率]` | 随机震动。三个操作均按 §3.2 的扩展规则执行 |
-| `pic <ID> scale 倍率 [秒]` | 非负倍率，初始 1，0 不可见且可恢复。默认 0.5 秒 |
-| `pic <ID> alpha 不透明度 [秒]` | 0～1，初始 1，默认 0 秒。与显隐系数相乘，重显不重置 |
+| `pic showD <ID>` 或 `pic show <ID> [秒]` | 立即显示或淡入（默认 0.5 秒）。可紧跟目标写一对坐标，例如 `pic show A [-300,120] 0.5`。省略位置沿用原落点，首次在中心 |
+| `pic hideD <ID>` 或 `pic hide <ID> [秒]` | 立即隐藏或淡出（默认 0.5 秒），保留位置、倍率和不透明度。隐藏期间仍能调整 |
+| `pic move <ID> X Y [秒]` | 移动到绝对坐标，默认 0.5 秒 |
+| `pic shakeX <ID> 强度 [秒] [频率]` | 左右震动，仅此 ID。例 `pic shakeX A 32 2 9` |
+| `pic shakeY <ID> 强度 [秒] [频率]` | 上下震动，省略时长和频率时为 0.5 秒、6 |
+| `pic shakeRandom <ID> 强度 [秒] [频率]` | 随机震动。三个操作均按 §3.2 的扩展规则执行 |
+| `pic scale <ID> 倍率 [秒]` | 非负倍率，初始 1，0 不可见且可恢复。默认 0.5 秒 |
+| `pic alpha <ID> 不透明度 [秒]` | 0～1，初始 1，默认 0 秒。与显隐系数相乘，重显不重置 |
 
-旧稿中名为 `pic` 的角色仍可发言和使用动作简写。新增同名图片声明后，完整图片指令会生效。若角色 `pic` 和图片 `state` 同时存在，`pic state hide` 有歧义，改用 `s pic state hide` 指定角色，或 `pic "state" hide` 指定图片。图片 ID 可与背景、插图的别名相同。
+**0.4.2 兼容变化。** 完整的新写法优先，目标缺失时也不改用旧解。`pic show hide` 显示图片 hide，要隐藏图片 show 写 `pic hide show`。`pic move scale 1.2 0.5` 移动图片 scale。`pic showD f3` 显示图片 f3，角色 pic 的登场请写 `spr showD pic@f3`。新写法不完整时仍可识别旧稿，例如 `pic move showD` 显示图片 move。旧稿 `pic "show" hide` 仍隐藏图片 show。角色 pic 与图片 state 同时存在时，`pic state hide` 有歧义，请分别用 `spr state pic hide` 或 `pic hide state`。普通打开旧稿保留原文。
 
 ### 5.3 全屏幕布 (`curtain`)
 
@@ -469,7 +469,7 @@ pic A move 0 120 0.5
 ```text
 beat:
   transition 1122508889
-  s hideD all
+  spr hideD all
   text hide
   bg set BG_CommitteeRoom_Night_Blur
   bgm set Theme_02
@@ -519,7 +519,7 @@ end beat
 ```text
 transition HorSwipe_LtoR_In
 wait 1.0
-s hideD all
+spr hideD all
 bg set bg_next
 transition HorSwipe_LtoR_Out
 wait 1.0
@@ -532,8 +532,8 @@ wait 1.0
 ### 7.1 对话系统
 
 - **推荐高级语法**（预处理器自动展开为槽位、表情、情绪、动作、语音与 `th` 高亮）：
-  - 角色发言：`<id>: "台词内容"`（透明语法糖：绑定立绘的 `char` / `load spr|char|custom` 角色展开为高亮对白 `th`，自动高亮发言人并压暗其余在场角色至 `0.41`；未绑定立绘的临时署名、显式 `spr=none` NPC 与旁白展开为普通对白 `t`，仅显示文字、不改变场上任何立绘亮度。若需已绑定角色发言也不自动切明暗，可直接使用底层 `t` 配合 `s <id> hl` 手动控灯）
-  - 同一角色用 `al`、`ar`、`move` 或 `movex` 指定目标槽位后，紧接的对白重复该槽位时保留移动。例如 `s a al f5` 后接 `a(03, f5): "到了。"` 会继续滑入。使用 `movexy` 后，紧接的对白请留空站位，例如 `a(03): "到了。"`。改选其他槽位或单独写 `s a pos f5` 会立即定位。
+  - 角色发言：`<id>: "台词内容"`（透明语法糖：绑定立绘的 `char` / `load spr|char|custom` 角色展开为高亮对白 `th`，自动高亮发言人并压暗其余在场角色至 `0.41`；未绑定立绘的临时署名、显式 `spr=none` NPC 与旁白展开为普通对白 `t`，仅显示文字、不改变场上任何立绘亮度。若需已绑定角色发言也不自动切明暗，可直接使用底层 `t` 配合 `spr hl <id>` 手动控灯）
+  - 同一角色用 `al`、`ar`、`move` 或 `movex` 指定目标槽位后，紧接的对白重复该槽位时保留移动。例如 `spr al a@f5` 后接 `a(03, f5): "到了。"` 会继续滑入。使用 `movexy` 后，紧接的对白请留空站位，例如 `a(03): "到了。"`。改选其他槽位或单独写 `spr pos a@f5` 会立即定位。
   - 多人齐声发言：`<id1>+<id2>+...[(...)]: "台词内容"`（只对在场角色调整亮度，所列角色为 `1.0`，其余为 `0.41`；省略 `name=` 时自动以 `&` 拼接显示名，省略 `club=` 时取首个非空社团）；`all[(name="...", club="...")]: "台词内容"`（同时高亮全部在场角色，姓名和社团默认留空。例如 `all(name="大家"): "收到！"`）
   - 对白（含多人齐声）和旁白单独使用 `voice=` 时，展开为 `voice play <id> once`，单次播放，不继承此前的 `voice loop` 设置。与 `talk=` 同用时由 `l2d talk` 同步播放语音。
   - 带修饰符发言：`<id>(<expr>, <Emoticon>, <action>, pos=<slot>, voice=<id_or_rel_path>, talk=<l2d_slot>, name="<临时名>", club="<临时社团>", tc): "台词内容"`（黑影或未揭名阶段推荐用全角 `name="？？？", club=""` 与 `voice=` 同行绑定；中文剧情严禁使用半角 `???`。加入 `tc` 修饰符后，该行保留发言角色高亮及全部修饰符，打字完成后立即自动继续下一行，不等待点击、自动推进延时或语音结束；在 `beat:` 块内按整拍规则决定。若自定义表情名恰为 `tc`，请用 `state=tc` 显式指定）
@@ -640,7 +640,7 @@ target after
 | 指令语法 | 说明 |
 | :--- | :--- |
 | `wait <sec>` | 等待有限的非负秒数。独立使用时占一行，在 beat 内声明整行等待 |
-| `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令 |
+| `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令。跳行或指定行导出时，立绘登场和滑入扣除已过的显式等待，未到时继续等待。已触发的登场按落稳状态重建 |
 | `next` | 等待显式输入。Auto 开启时仍需输入。只接受进入本行后下一帧起的输入。离线导出按导出的 Auto 秒数模拟输入 |
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |
@@ -715,7 +715,7 @@ end finish
 | Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`）；与 `load` 一致，须独立成行，不可置于 `beat:` 或 `at`/`delay` 内 |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
-| SE | `se play <id> [loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
+| SE | `se play <id> [once\|loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
 | SE | `se stop [id]` / `se pause [id]` / `se once [id]` / `se play` | 停止、暂停、取消循环或恢复。无参 `once` 只取消最后使用通道的循环，无参 `play` 恢复所有已暂停通道，无参停止或暂停作用于全部 |
 | SE 音量 | `se vol <0..1>` / `se vol <id> <0..1> [秒]` | 全局立即生效。指定 ID 时同 ID 的现有及后续实例共享音量，其他 ID 独立。1 为原音量，0 静音不停播。省略或填 0 秒立即生效，正数从当前值二次缓出，不阻塞。例 `se vol rain 0 2` |
 | Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 与离线导出仅等待非循环语音结束，循环语音不阻塞推进。已播语音可在对话记录中重播 |
@@ -742,7 +742,7 @@ end finish
 进入 L2D 时的引擎自动行为：
 大厅自动配乐、`l2d bind` 和 `bgm=` 均使用 Memory 模式，包括 `Extra/Bgm/` 自定义曲目。旧曲从当前音量淡出 `0.5s` 并停轨，再从头播放新曲，同曲也重播。没有有效循环区间时，新曲从零线性淡入 `0.5s`。已有有效区间时直接起播。`Data/Bgm/` 的个人全曲设置算作显式覆盖，`Extra/Bgm/` 从头到尾的全曲设置按无区间处理。个人区间下限为 `0.05s`，与剧本区间下限分开。纯背景 `bg` 模式不触发自动配乐。
 
-1. `l2d show` 自动瞬时隐藏全部在场立绘（等效 `s hideD all`）。
+1. `l2d show` 自动瞬时隐藏全部在场立绘（等效 `spr hideD all`）。
 2. 记忆大厅沿用当前对白模式，默认显示底部渐变对话框。需要沿用旧版记忆大厅的无框对白时，在 `l2d show` 前声明 `text mode frameless`，在该段结束后用 `text mode auto` 恢复默认样式。
 3. 若 `Data/L2D/` 下存在同名 `*_timeline.json`（且未传 `nointro` 或 `bg`），自动执行官方多轨入场时间轴（Scene 切入 -> Home 主体 -> 定时 SFX -> Spine Event 对口型语音 -> UI 显隐）；**紧接写 `l2d wait`** 即可等待过场播完（支持点击/空格跳过）。
 
@@ -808,9 +808,9 @@ l2d hide aris_home restorebgm
 
 | 功能模块 | 官方时长 | 缓动曲线 | 是否阻塞 |
 | :--- | ---: | :--- | :--- |
-| `s <id> show` / `s <id> hide` | `0.700s` / `0.700s` | SmoothStep | 非阻塞 |
-| `s <id> al` / `ar` / `dl` / `dr` | `0.600s` | EaseOutQuad | 非阻塞 |
-| `s <id> close` / `back`（基础倍率 × 自定义倍率 × `1.4`、Y 偏移 `-195 px` / 取消特写） | `0.000s` | 瞬时 | 非阻塞 |
+| `spr show <id>` / `spr hide <id>` | `0.700s` / `0.700s` | SmoothStep | 非阻塞 |
+| `spr al <id>` / `ar` / `dl` / `dr` | `0.600s` | EaseOutQuad | 非阻塞 |
+| `spr close <id>` / `back`（基础倍率 × 自定义倍率 × `1.4`、Y 偏移 `-195 px` / 取消特写） | `0.000s` | 瞬时 | 非阻塞 |
 | `Jump` / `Shake` / `Hophop` / `Greeting` / `Stiff` | `0.333s` / `0.483s` / `0.650s` / `0.717s` / `0.783s` | Official 60fps | 非阻塞 |
 | `FalldownLeft` / `FalldownRight` | `1.783s`（默认保留，显式 Auto 约第 92 帧隐藏） | Official 60fps | 非阻塞 |
 | 20 种官方情绪气泡 | `1.033s` – `2.833s` | Official 60fps | 非阻塞 |

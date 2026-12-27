@@ -337,7 +337,7 @@ namespace ArisStudio.Spr
             }
         }
 
-        private static bool IsEntrance(string verb) =>
+        internal static bool IsEntrance(string verb) =>
             verb == "show" || verb == "showd" || verb == "al" || verb == "ar";
 
         // Reserve all valid target keys before dispatch (including actions skipped by seek,
