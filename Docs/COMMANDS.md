@@ -129,6 +129,10 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 新稿按 `spr <动作> <id> [参数]` 排列。指定槽位时用 `@` 连接角色 ID 和前排 f1–f5 或后排 b1–b3。例如 `spr show aru@f3`、`spr showD aru@b2`、`spr move aru@f2 0.6s`。不指定站位写 `spr show aru`。坐标仍单独填写，如 `spr move aru 2.5 0.6s`。旧稿 `s aru showD f3` 和 `spr showD aru f3` 仍可播放。`spr show "My Room"@f3` 指定站位，引号内的 `"aru@f3"` 则是完整 ID。
 
+**同拍操作多个目标。** 在标准写法的目标位置用 `+` 连接已声明的角色，不在加号两侧留空格。`spr show aru@f1+kei@f3` 逐人指定槽位，`spr showD aru+kei` 沿用各自位置。`spr move aru@f2+kei@f4 0.6s` 共用时长，移动时不能一人写槽位、另一人省略槽位。`spr hl aru+kei 0.41 0.3`、`spr emo aru+kei Heart`、`spr state aru+kei 03`、`spr hideD aru+kei` 依次对两人执行同一操作。`at 1` 加在整条指令前，两人一起延迟 1 秒。全体、前排和后排单独使用，不能混入名单。
+
+**旧稿兼容。** 本版开始，标准 `spr` 和 `pic` 操作中未加引号的 `A+B` 表示两个目标。若原来只有一个名为 `A+B` 的对象，写成 `"A+B"`。目标留空、重复、未声明或站位无效时整行不执行。旧稿 `show aru@f1 kei@f3` 仍可播放，可在当前草稿中主动转换。旧 `show aru 3`（未声明名为 `3` 的角色）和 `show aru@3` 的 3 是横坐标，槽位写 `@f3`。`left` 等英文位置词不指定槽位，请核对原意。
+
 ### 3.1 入场、退场、侧滑与位移
 
 | 指令语法 | 时长 / 缓动 | 说明 |
@@ -280,7 +284,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 #### 独立图片（`pic`）
 
-`bg` 用于换景，`cover` 管理原有主插图与附图。`pic` 用于自由摆放静态图片。每张图需在 `load end` 前声明，初始隐藏。同层按声明顺序叠加，后声明的在上。重显不置顶，换背景或 `cover clear` 不清除独立图片。
+`bg` 用于换景，`cover` 管理原有主插图与附图。`pic` 用于自由摆放静态图片。每张图需在 `load end` 前声明，初始隐藏。同层按声明顺序叠加，后声明的在上。重显不置顶，换背景或 `cover clear` 不清除独立图片。`pic hide A+B` 同拍淡出两张已声明的图片，`pic hide "A+B"` 只淡出同名的一张。位置、时长或操作不同时，分别编辑每张图。
 
 ```text
 load pic A cover "纸条 1.png" layer=mg
@@ -640,7 +644,7 @@ target after
 | 指令语法 | 说明 |
 | :--- | :--- |
 | `wait <sec>` | 等待有限的非负秒数。独立使用时占一行，在 beat 内声明整行等待 |
-| `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令。跳行或指定行导出时，立绘登场和滑入扣除已过的显式等待，未到时继续等待。已触发的登场按落稳状态重建 |
+| `at <sec> <command>` | 非阻塞定时触发，延迟 `<sec>` 秒后异步执行单条指令。跳行或指定行导出时，单人和多人立绘的登退场、移动、亮度、表情和气泡均扣除已过的显式等待，未到时继续等待。已触发的登场、移动和亮度按落稳状态重建，已触发的气泡不重播 |
 | `next` | 等待显式输入。Auto 开启时仍需输入。只接受进入本行后下一帧起的输入。离线导出按导出的 Auto 秒数模拟输入 |
 | `=` | 手动暂停断点，等待点击或 Auto 计时器推进 |
 | `auto long\|default\|short\|veryshort\|<sec>` | 设置 Auto 推进等待时长：官方四档分别为 **`3.0s`** / **`1.5s`** / **`0.75s`** / **`0.375s`** |

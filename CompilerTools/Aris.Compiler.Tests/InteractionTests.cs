@@ -625,6 +625,17 @@ internal static class InteractionTests
               (2, "front", "hided", 287, true), (3, "a", "showd", 2 | 32, false) }) == null,
             "the previous row is also affected by a group hide during a rebind");
 
+        var cast = Compile(pair + "at 1 spr showD a@f1+b@b2\nspr move a@f3+b@f4 0.6s\nspr hl a+b 0.41 0.3");
+        Test.Require(cast.Diagnostics.Count == 0 && cast.ExpandedLines.TakeLast(6).SequenceEqual(new[] {
+            "at 1 spr showD a f1", "at 1 spr showD b b2", "spr move a f3 0.6s", "spr move b f4 0.6s",
+            "spr hl a 0.41 0.3", "spr hl b 0.41 0.3" }), "one record, ordered targets and shared timing");
+        foreach (var bad in new[] { "a+", "a++b", "a+b@f9", "a+A", "a+missing", "a+front" })
+        {
+            var rejected = Compile(pair + "spr show " + bad);
+            Test.Require(rejected.Diagnostics.Count > 0 && !rejected.ExpandedLines.Any(l => l.StartsWith("spr show ")),
+                "reject entire target list " + bad);
+        }
+
         void CheckVisibility(string commands, bool visible)
         {
             // Probe an unrelated slot so a matching move cannot elide the pos.

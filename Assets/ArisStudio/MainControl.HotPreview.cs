@@ -188,7 +188,7 @@ namespace ArisStudio
             {
                 // A cue that already fired belongs to the reconstructed state. Future
                 // entrances keep their original show/slide animation and beat order.
-                if (IsDelayedEntrance(command))
+                if (IsReplayablePortraitCue(command))
                 {
                     ReplaySpriteCommand(command, CommandTokenizer.SplitValues(command),
                         ScenarioAdvanceRules.Keyword(command) == "spr", IsImplicitPortraitCommand(command), entrance);
@@ -197,18 +197,29 @@ namespace ArisStudio
                 if (ScenarioAdvanceRules.Keyword(command) == "pic") imageFactory?.RunPicture(command);
                 else sprFactory?.SprCommand(IsImplicitPortraitCommand(command) ? "s " + command : command);
             }
-            void AdvanceOffsetCues(float seconds)
+            void AdvanceOffsetCues(float seconds, float elapsed)
             {
                 float advanced = 0;
+                float portraitElapsed = 0;
+                void AdvancePortraits(float to)
+                {
+                    var segment = to - portraitElapsed;
+                    if (segment <= 0) return;
+                    if (!float.IsInfinity(segment) && replayCoordinateMoves.Count != 0) sprFactory?.AdvancePreviewMoves(segment);
+                    sprFactory?.AdvancePortraitTweens(segment);
+                    portraitElapsed = to;
+                }
                 while (delayedOffsets.Count > 0 && delayedOffsets[0].remaining <= seconds)
                 {
                     var cue = delayedOffsets[0];
                     delayedOffsets.RemoveAt(0);
                     AdvanceOffsets(cue.remaining - advanced);
+                    if (IsReplayablePortraitCue(cue.command)) AdvancePortraits(Math.Min(elapsed, cue.remaining));
                     DispatchOffset(cue.command, cue.entrance);
                     advanced = cue.remaining;
                 }
                 AdvanceOffsets(seconds - advanced);
+                AdvancePortraits(elapsed);
                 for (int i = 0; i < delayedOffsets.Count; i++)
                 {
                     var cue = delayedOffsets[i];
@@ -261,7 +272,7 @@ namespace ArisStudio
                         if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
                             ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
                             (ScenarioAdvanceRules.Keyword(leaf) == "pic" ||
-                             IsPortraitShake(leaf) || IsDelayedEntrance(leaf)))
+                             IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf)))
                         {
                             var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
                             float delay = 0;
@@ -272,7 +283,7 @@ namespace ArisStudio
                                 // Positive delayed shakes resume after Update. Their first rendered
                                 // offset therefore lands one frame after the delay coroutine resumes.
                                 var fps = VideoExportController.ExportFrameRate;
-                                delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsDelayedEntrance(leaf))
+                                delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsReplayablePortraitCue(leaf))
                                     ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
                             }
                             if (delay > 0 && VideoExportController.ExportFrameRate > 0 && IsShakeCommand(leaf))
@@ -328,7 +339,7 @@ namespace ArisStudio
                 var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
                     done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
                 AdvanceOffsetCues(float.IsInfinity(elapsed) ? elapsed :
-                    ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate));
+                    ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate), elapsed);
                 if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
                 if (float.IsInfinity(elapsed))
                 {
@@ -341,9 +352,7 @@ namespace ArisStudio
                 {
                     imageFactory?.ReplayBackgroundWait(elapsed);
                     subtitleOverlay?.ReplayWait(elapsed);
-                    if (replayCoordinateMoves.Count != 0) sprFactory?.AdvancePreviewMoves(elapsed);
                 }
-                sprFactory?.AdvancePortraitTweens(elapsed);
                 soundFactory?.se?.AdvanceChannelVolumes(elapsed);
             }
 
@@ -1014,13 +1023,30 @@ namespace ArisStudio
         private static bool IsImplicitPortraitCommand(string line) =>
             !ScenarioVocabulary.BuiltInCommandKeywords.Contains(ScenarioAdvanceRules.Keyword(line));
 
-        private static bool IsDelayedEntrance(string line)
+        private bool IsDelayedEntrance(string line) => IsReplayablePortraitCue(line, true);
+
+        private bool IsReplayablePortraitCue(string line, bool entranceOnly = false)
         {
             var head = ScenarioAdvanceRules.Keyword(line);
             if (head == "pic" || (head != "s" && head != "spr" && !IsImplicitPortraitCommand(line))) return false;
             var words = SprFactory.SplitSpriteOperands(line);
             if (words.Length < (head == "s" || head == "spr" ? 3 : 2)) return false;
-            return SprFactory.IsEntrance(words[head == "s" ? 2 : 1].ToLowerInvariant());
+            var verb = words[head == "s" ? 2 : 1].ToLowerInvariant();
+            if (head == "s" && sprFactory != null)
+            {
+                sprFactory.ReadSpriteOperands(words, false, out _, out var resolved);
+                verb = resolved.ToLowerInvariant();
+            }
+            if (SprFactory.IsEntrance(verb)) return true;
+            if (entranceOnly) return false;
+            switch (verb)
+            {
+                case "hide": case "hided": case "dl": case "dr":
+                case "move": case "movex": case "movey": case "movexy":
+                case "pos": case "slot": case "x": case "y": case "z":
+                case "hl": case "state": case "emo": case "emoinit": return true;
+                default: return verb.StartsWith("falldown", StringComparison.Ordinal);
+            }
         }
 
         private static bool IsPortraitShake(string line)

@@ -1170,6 +1170,7 @@ namespace Aris.Compiler
                 return;
             }
 
+            if (ExpandTargetList(ctx, line, sourceLine, outLines)) return;
             var rewritten = ProcessCommandLine(ctx, line, sourceLine);
             outLines.Add(rewritten);
         }
@@ -2609,6 +2610,130 @@ namespace Aris.Compiler
             if (cmd.Action == "showd" || cmd.Action == "hided") return i == t.Count;
             cmd.Seconds = cmd.Action == "alpha" ? 0 : 0.5f;
             return i == t.Count || (i + 1 == t.Count && PictureNumber(t[i].Value, out cmd.Seconds) && cmd.Seconds >= 0);
+        }
+
+        // Only the third operand can be a list. Scan it before tokenization so
+        // "+" inside a quoted ID, a signed coordinate and dialogue stay literal.
+        private static bool ExpandTargetList(PreprocessContext ctx, string line, int sourceLine, List<string> output)
+        {
+            if (line.IndexOf('+') < 0 || (!StartsWithKeyword(line, "spr") && !StartsWithKeyword(line, "pic"))) return false;
+            var picture = StartsWithKeyword(line, "pic");
+            var i = 3;
+            while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
+            var start = i;
+            while (i < line.Length && !char.IsWhiteSpace(line[i])) i++;
+            var op = line.Substring(start, i - start).ToLowerInvariant();
+            if (picture ? !IsPictureListVerb(op) : !KnownSprVerbs.Contains(op) || op == "layout" || op == "autolayout") return false;
+            while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
+            var prefix = line.Substring(0, i);
+            var parts = new List<string>();
+            start = i;
+            var quote = '\0';
+            for (; i < line.Length; i++)
+            {
+                var ch = line[i];
+                if (quote != '\0')
+                {
+                    if (ch == '\\' && i + 1 < line.Length) i++;
+                    else if (ch == quote) quote = '\0';
+                }
+                else if (ch == '"' || ch == '`') quote = ch;
+                else if (char.IsWhiteSpace(ch)) break;
+                else if (ch == '+')
+                {
+                    parts.Add(line.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+            if (parts.Count == 0) return false;
+            parts.Add(line.Substring(start, i - start));
+            var tail = line.Substring(i);
+            var list = string.Join("+", parts);
+            bool Reject()
+            {
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidTargetList",
+                    "Invalid, missing or repeated target or invalid shared arguments. Quote a literal ID containing '+'.");
+                return true;
+            }
+            if (picture ? ctx.Pictures.Contains(list) : ctx.KnownSprIds.ContainsKey(list))
+                ctx.AddDiagnostic(sourceLine, "Warning", "LiteralPlusId", $"Multiple targets. Use \"{list}\" for a single ID.");
+            var seen = new HashSet<string>(picture ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+            var commands = new List<string>();
+            bool? bindsSlot = null;
+            foreach (var part in parts)
+            {
+                if (!TryTokenizeRespectingQuotes(part, out var words, out var open) || open || words.Count == 0) return Reject();
+                var first = words[0];
+                var at = first.IsFullyQuoted ? first.QuoteEnd : part.IndexOf('@');
+                if (at < 0) at = part.Length;
+                var bound = at < part.Length;
+                var id = first.IsFullyQuoted ? first.Value : part.Substring(0, at);
+                if (id.Trim().Length == 0 || !seen.Add(id) ||
+                    (!first.IsFullyQuoted && (part.Contains("\"") || part.Contains("`"))) ||
+                    (bound && (picture || part[at] != '@' || !ScenarioVocabulary.CanonicalSlots.Contains(part.Substring(at + 1).ToLowerInvariant()))))
+                    return Reject();
+                var single = prefix + part + tail;
+                if (!TryTokenizeRespectingQuotes(single, out var args, out open) || open) return Reject();
+                if (picture)
+                {
+                    if (!ctx.Pictures.Contains(id) || ctx.DuplicatePictures.Contains(id) || !TryPicture(args, true, out _)) return Reject();
+                }
+                else
+                {
+                    if (IsSpriteGroupName(id) || !ctx.KnownSprIds.ContainsKey(id) ||
+                        (ctx.CharProfiles.TryGetValue(id, out var profile) && !profile.HasSprite)) return Reject();
+                    // A shared number cannot be a speed for one actor and X for another.
+                    if ((op == "move" || op == "movex") && bindsSlot.HasValue && bindsSlot.Value != bound) return Reject();
+                    bindsSlot = bound;
+                    if (bound)
+                    {
+                        var lowered = single;
+                        ExpandSpriteSlot(args, ref lowered);
+                        if (lowered == single) return Reject();
+                        single = lowered;
+                    }
+                    if (!ValidSharedSpriteArgs(op, args)) return Reject();
+                }
+                commands.Add(single);
+            }
+            // Do not touch stage state until every member of the record passed.
+            foreach (var command in commands) output.Add(ProcessCommandLine(ctx, command, sourceLine));
+            return true;
+        }
+
+        private static bool IsPictureListVerb(string op)
+        {
+            switch (op)
+            {
+                case "show": case "showd": case "hide": case "hided": case "move":
+                case "alpha": case "scale": case "shakex": case "shakey": case "shakerandom": return true;
+                default: return false;
+            }
+        }
+
+        private static bool ValidSharedSpriteArgs(string op, List<Token> args)
+        {
+            int n = args.Count - 3;
+            string Arg(int j) => j < n ? args[j + 3].Value : null;
+            bool Number(int j) => j < n && !args[j + 3].IsFullyQuoted && PictureNumber(Arg(j), out _);
+            bool Position() => Number(0) || (n > 0 && !args[3].IsFullyQuoted && ScenarioVocabulary.CanonicalSlots.Contains(Arg(0).ToLowerInvariant()));
+            bool Timing(int j) => n == j || (n == j + 1 && !args[j + 3].IsFullyQuoted && TryReadMoveTiming(Arg(j), out _, out _));
+            switch (op)
+            {
+                case "show": case "showd": case "al": case "ar": return n == 0 || (n == 1 && Position());
+                case "move": case "movex": return Position() && Timing(1);
+                case "movey": return Number(0) && Timing(1);
+                case "movexy": return Number(0) && Number(1) && Timing(2);
+                case "slot": case "pos": return n == 1 && Position();
+                case "x": case "y": case "z": return n == 1 && Number(0);
+                case "hl": case "scale":
+                    return Number(0) && PictureNumber(Arg(0), out var value) && value >= 0 && (op != "hl" || value <= 1) &&
+                        (n == 1 || (n == 2 && Number(1) && PictureNumber(Arg(1), out var seconds) && seconds >= 0));
+                case "emo": case "state": case "skin": case "filter": return n == 1 && !string.IsNullOrWhiteSpace(Arg(0));
+                case "shakerandom": return TryShake(args.ConvertAll(t => t.Value).ToArray(), 3, out _);
+                case "shakex": case "shakey": return n == 3 && Number(0) && Number(1) && Number(2);
+                default: return n == 0 && op != "spine" && op != "trackclear";
+            }
         }
 
         // Lower the slot once so playback, jumping and offline rendering share
