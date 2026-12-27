@@ -726,11 +726,16 @@ end finish
 | Ambience | `amb load <id> <filename>` / `load amb <id> <filename>` | 预加载独立循环环境音轨（优先 `Data/Ambience/`，回退 `SoundEffect/`、`Bgm/`）；与 `load` 一致，须独立成行，不可置于 `beat:` 或 `at`/`delay` 内 |
 | Ambience | `amb play <id> [fadeSec=0.5] [vol=1.0]` / `amb crossfade <id> [fadeSec=1.0] [vol]` | 淡入或双通道交叉淡入播放独立环境音（雨声、蝉鸣、人群等，**不受 `se stop` 影响**） |
 | Ambience | `amb pause` / `amb resume` / `amb stop [fadeSec=0.5]` / `amb vol <0..1> [fadeSec=0.3]` | 暂停、恢复、平滑淡出停止或调整环境音音量 |
-| SE | `se play <id> [once\|loop]` / `se loop <id>` | 播放音效（支持多通道叠放）或持续循环播放 |
+| SE | `se play <id> [once\|loop]` / `se loop <id>` | 省略方式沿用该 ID 的设置，初始单次。显式 once 或 loop 仅覆盖本次。起播替换同 ID 全部循环（含暂停），单次和其他 ID 可叠放 |
+| SE | `se mode <id> once\|loop` | 设置该 ID 已有及后续实例的播放方式。保持播放位置及暂停状态，单次播完当前一轮即停。停止保留设置，重载或换稿清空 |
 | SE | `se stop [id]` / `se pause [id]` / `se once [id]` / `se play` | 停止、暂停、取消循环或恢复。无参 `once` 只取消最后使用通道的循环，无参 `play` 恢复所有已暂停通道，无参停止或暂停作用于全部 |
 | SE 音量 | `se vol <0..1>` / `se vol <id> <0..1> [秒]` | 全局立即生效。指定 ID 时同 ID 的现有及后续实例共享音量，其他 ID 独立。1 为原音量，0 静音不停播。省略或填 0 秒立即生效，正数从当前值二次缓出，不阻塞。例 `se vol rain 0 2` |
-| Voice | `voice play <id> [once\|loop]` | 播放角色语音。Auto 与离线导出仅等待非循环语音结束，循环语音不阻塞推进。已播语音可在对话记录中重播 |
+| Voice | `voice play <id> [once\|loop]` | 播放角色语音。默认沿用语音通道的方式，初始单次。显式 once 或 loop 同时改变后续语音的默认方式。旧稿 voice set 仍可读取。Auto 与离线导出仅等待非循环语音结束，循环语音不阻塞推进。已播语音可在对话记录中重播 |
 | Voice | `voice stop` / `voice pause` / `voice vol <0..1>` | 停止、暂停或调整语音音量 |
+
+**0.4.2 音效兼容变化**　`se mode rain loop` 现在设置 rain，不再播放名为 mode 的音效。缺少方式、方式非法或多写参数时报错并跳过。`se mode`、`se mode once`、`se mode loop` 和带引号的素材名仍按旧义播放。指定同名素材可写 `se play mode once`。`se rain` 和 `se set rain` 仍按单次播放。`se loop rain` 立即循环起播，`se once rain` 仅取消当前实例的循环，无参 loop 和 once 操作最后使用的通道。
+
+从指定行试播或导出会恢复在播循环和暂停状态。明确等待计入播放位置，暂停时进度不变。无法确定停留时长的对白结束后，在播循环从新一轮开始。历史单次音效不会自动补播。
 
 实时播放与离线混音都会乘以该曲官方 `Volume`（如 ID `23` 为 `0.85`，`999` 为 `0`）。起止增益同为零时跳过等待，切入静音曲前仍会淡出有声旧曲。
 

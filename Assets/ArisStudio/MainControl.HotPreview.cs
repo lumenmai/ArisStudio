@@ -178,8 +178,18 @@ namespace ArisStudio
             // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
             var fxReplayCommands = new List<string>();
             var delayedOffsets = new List<(float remaining, string command, SprFactory.PortraitEntry entrance)>();
+            var seReplay = soundFactory?.BeginSeReplay();
+            void ReplaySound(string command, string[] tokens)
+            {
+                if (tokens.Length < 2) return;
+                var verb = tokens[1].ToLowerInvariant();
+                if (verb == "vol" || verb == "v") soundFactory?.SoundCommand(command);
+                else seReplay?.Apply(tokens);
+            }
             void AdvanceOffsets(float seconds)
             {
+                seReplay?.Advance(seconds);
+                soundFactory?.se?.AdvanceChannelVolumes(seconds);
                 imageFactory?.AdvancePictures(seconds);
                 imageFactory?.AdvanceOpacity(seconds);
                 textArea?.AdvanceBackgroundOpacity(seconds);
@@ -195,6 +205,11 @@ namespace ArisStudio
             }
             void DispatchOffset(string command, SprFactory.PortraitEntry entrance)
             {
+                if (ScenarioAdvanceRules.Keyword(command) == "se")
+                {
+                    ReplaySound(command, CommandTokenizer.SplitValues(command));
+                    return;
+                }
                 if (IsVisualProperty(command))
                 {
                     if (ScenarioAdvanceRules.Keyword(command) == "text") textArea?.TextCommand(command);
@@ -286,7 +301,7 @@ namespace ArisStudio
                         hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
                         if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
                             ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
-                            (ScenarioAdvanceRules.Keyword(leaf) == "pic" || IsVisualProperty(leaf) ||
+                            (ScenarioAdvanceRules.Keyword(leaf) == "pic" || ScenarioAdvanceRules.Keyword(leaf) == "se" || IsVisualProperty(leaf) ||
                              IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf)))
                         {
                             var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
@@ -311,6 +326,13 @@ namespace ArisStudio
                             }
                             continue;
                         }
+                        if (tokens[0].Equals("se", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ReplaySound(trimmed, tokens);
+                            continue;
+                        }
+                        if (tokens.Length >= 2 && tokens[0].Equals("video", StringComparison.OrdinalIgnoreCase) &&
+                            tokens[1].Equals("play", StringComparison.OrdinalIgnoreCase)) seReplay?.Apply(new[] { "se", "stop" });
                         ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
                         if (replayDialogue)
                         {
@@ -368,8 +390,8 @@ namespace ArisStudio
                     imageFactory?.ReplayBackgroundWait(elapsed);
                     subtitleOverlay?.ReplayWait(elapsed);
                 }
-                soundFactory?.se?.AdvanceChannelVolumes(elapsed);
             }
+            seReplay?.Restore();
 
             if (imageFactory != null && imageFactory.HasBackgroundFade)
                 ResolveBackgroundFadeAtStart(limit);
@@ -651,11 +673,6 @@ namespace ArisStudio
                     }
                     break;
 
-                case "se":
-                    // Rebuild gain without replaying historical one-shots.
-                    if (tokens.Length >= 3 && (tokens[1].Equals("vol", StringComparison.OrdinalIgnoreCase) ||
-                        tokens[1].Equals("v", StringComparison.OrdinalIgnoreCase))) soundFactory?.SoundCommand(trimmed);
-                    break;
                 case "load":
                 case "char":
                 case "target":

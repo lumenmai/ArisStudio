@@ -25,6 +25,7 @@ namespace ArisStudio.Sound
 
         private readonly List<SeChannel> channels = new List<SeChannel>();
         private readonly Dictionary<string, float> idVolumes = new Dictionary<string, float>();
+        private readonly Dictionary<string, bool> loopModes = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private SeChannel lastUsedChannel;
         private int nextStartOrder;
         private float globalVolume = 1f;
@@ -127,8 +128,13 @@ namespace ArisStudio.Sound
                 }
             }
 
+            AdvanceDown(Time.deltaTime);
+        }
+
+        private void AdvanceDown(float seconds)
+        {
             if (!down) return;
-            downTime += Time.deltaTime;
+            downTime += seconds;
 
             if (downTime >= ChangeDownTime || downTime / ChangeDownTime >= 0.95f)
             {
@@ -156,6 +162,7 @@ namespace ArisStudio.Sound
                 }
             }
             idVolumes.Clear();
+            loopModes.Clear();
             volumeRamps.Clear();
             lastUsedChannel = null;
             down = false;
@@ -193,32 +200,33 @@ namespace ArisStudio.Sound
             PlaySoundEffect(ac != null ? ac.name : string.Empty, ac, false);
         }
 
+        public bool DefaultLoop(string id) => loopModes.TryGetValue(id, out var loop) && loop;
+
+        public void SetMode(string id, bool loop)
+        {
+            loopModes[id] = loop;
+            foreach (var ch in channels)
+            {
+                if (!ch.isUiSound && ch.activeId == id && (ch.source.isPlaying || ch.isPaused))
+                    ch.source.loop = loop;
+            }
+            OfflineAudioMixer.SetSeMode(id, loop);
+        }
+
         public void PlaySoundEffect(string id, AudioClip ac, bool loop = false)
         {
             if (ac == null) return;
             EnsureInitialized();
             down = false;
+            // One mode change may have made several overlapping one-shots loop.
+            foreach (var ch in channels)
+                if (!ch.isUiSound && ch.activeId == id && ch.source.loop) StopChannel(ch);
+            StartEffect(id, ac, loop, 0, false, false);
+        }
 
-            SeChannel target = null;
-            for (var i = 0; i < channels.Count; i++)
-            {
-                var ch = channels[i];
-                if (ch.activeId == id && ch.source.loop && (ch.source.isPlaying || ch.isPaused))
-                {
-                    target = ch;
-                    break;
-                }
-            }
-
-            if (target == null)
-            {
-                target = AcquireChannel();
-            }
-            else
-            {
-                target.source.Stop();
-            }
-
+        private void StartEffect(string id, AudioClip ac, bool loop, int sample, bool paused, bool restoring)
+        {
+            var target = AcquireChannel();
             target.activeId = id;
             target.isUiSound = false;
             target.channelVolume = GetIdVolume(id);
@@ -226,10 +234,13 @@ namespace ArisStudio.Sound
             target.source.loop = loop;
             target.source.pitch = 1f;
             target.source.volume = ComputeChannelSourceVolume(target.channelVolume);
-            target.isPaused = false;
+            target.isPaused = paused;
             target.startOrder = ++nextStartOrder;
+            if (sample > 0) target.source.timeSamples = sample;
             target.source.Play();
-            OfflineAudioMixer.PlaySeChannel(id, ac, loop, target.channelVolume, 1f);
+            if (paused) target.source.Pause();
+            OfflineAudioMixer.PlaySeChannel(id, ac, loop, target.channelVolume, 1f,
+                restoring: restoring, sample: sample, paused: paused);
 
             lastUsedChannel = target;
         }
@@ -254,6 +265,107 @@ namespace ArisStudio.Sound
             OfflineAudioMixer.PlaySeChannel(id, clip, false, target.channelVolume, target.source.pitch, isUiSound: true);
 
             lastUsedChannel = target;
+        }
+
+        // During a seek, simulate source positions without playing past one-shots.
+        // Only paused sources and live loops are materialized at the target.
+        internal sealed class Replay
+        {
+            private sealed class Instance
+            {
+                public string Id;
+                public AudioClip Clip;
+                public double Position;
+                public bool Loop;
+                public bool Paused;
+            }
+
+            private readonly List<Instance> voices = new List<Instance>();
+            private readonly SoundEffect owner;
+            private readonly IReadOnlyDictionary<string, AudioClip> clips;
+            private Instance last;
+
+            public Replay(SoundEffect owner, IReadOnlyDictionary<string, AudioClip> clips)
+            {
+                this.owner = owner;
+                this.clips = clips;
+            }
+
+            public void Apply(string[] tokens)
+            {
+                if (tokens.Length < 2) return;
+                var verb = tokens[1];
+                var id = tokens.Length > 2 ? tokens[2] : null;
+                bool loop = tokens.Length > 3 && tokens[3].Equals("loop", StringComparison.OrdinalIgnoreCase);
+                switch (verb)
+                {
+                    case "mode":
+                        if (id == null || tokens.Length != 4) return;
+                        owner.loopModes[id] = loop;
+                        foreach (var v in voices) if (v.Id == id) v.Loop = loop;
+                        return;
+                    case "pause":
+                        foreach (var v in voices) if (id == null || v.Id == id) v.Paused = true;
+                        return;
+                    case "down":
+                        owner.Down();
+                        return;
+                    case "stop":
+                        voices.RemoveAll(v => id == null || v.Id == id);
+                        return;
+                    case "once":
+                        foreach (var v in voices) if (id == null ? v == last : v.Id == id) v.Loop = false;
+                        return;
+                    case "play" when id == null:
+                        foreach (var v in voices) v.Paused = false;
+                        return;
+                    case "loop" when id == null:
+                        if (last != null) last.Loop = true;
+                        return;
+                    case "set":
+                    case "play":
+                    case "loop":
+                        if (id == null || !clips.TryGetValue(id, out var clip) || clip == null || clip.samples <= 0) return;
+                        owner.down = false;
+                        voices.RemoveAll(v => v.Id == id && v.Loop);
+                        if (voices.Count >= MaxChannels)
+                        {
+                            int oldest = voices.FindIndex(v => !v.Loop);
+                            voices.RemoveAt(Math.Max(0, oldest));
+                        }
+                        loop |= verb == "loop" || (verb == "play" && tokens.Length == 3 && owner.DefaultLoop(id));
+                        last = new Instance { Id = id, Clip = clip, Loop = loop };
+                        voices.Add(last);
+                        return;
+                }
+            }
+
+            public void Advance(float seconds)
+            {
+                owner.AdvanceDown(seconds);
+                for (var i = voices.Count - 1; i >= 0; i--)
+                {
+                    var voice = voices[i];
+                    if (voice.Paused) continue;
+                    var frames = voice.Clip.samples;
+                    voice.Position += Math.Round((double)seconds * voice.Clip.frequency);
+                    if (voice.Position < frames) continue;
+                    if (!voice.Loop) voices.RemoveAt(i);
+                    else voice.Position = double.IsInfinity(voice.Position) ? 0 : voice.Position % frames;
+                }
+            }
+
+            public void Restore()
+            {
+                foreach (var v in voices)
+                {
+                    if (!v.Loop && !v.Paused) continue;
+                    owner.StartEffect(v.Id, v.Clip, v.Loop, (int)v.Position, v.Paused, true);
+                }
+                // Skipping a historical one-shot must not retarget a bare once/loop.
+                if (last == null || !voices.Contains(last) || (!last.Loop && !last.Paused))
+                    owner.lastUsedChannel = null;
+            }
         }
 
         private SeChannel AcquireChannel()
@@ -443,8 +555,8 @@ namespace ArisStudio.Sound
             if (lastUsedChannel != null)
             {
                 lastUsedChannel.source.loop = true;
+                OfflineAudioMixer.SetSeLoopLast();
             }
-            OfflineAudioMixer.SetSeLoopLast();
         }
 
         public void Once()
@@ -453,8 +565,8 @@ namespace ArisStudio.Sound
             if (lastUsedChannel != null)
             {
                 lastUsedChannel.source.loop = false;
+                OfflineAudioMixer.SetSeOnce();
             }
-            OfflineAudioMixer.SetSeOnce();
         }
 
         public void Once(string id)

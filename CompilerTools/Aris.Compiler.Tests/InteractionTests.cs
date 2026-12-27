@@ -735,6 +735,32 @@ internal static class InteractionTests
         Test.Require(quotedAmbDelayed.Diagnostics.Count > 0,
             "delayed quoted amb \"load\" must emit diagnostic");
 
+        var modes = Compile("""
+            load se rain SE_Rain_02.wav
+            load se mode SE_Rain_02.wav
+            load end
+            se mode RAIN LOOP
+            se play rain
+            se rain
+            se mode
+            se mode loop
+            se "mode" once
+            se mode "rain" once
+            at 1 se mode rain loop
+            """);
+        Test.Require(modes.ExpandedLines.Where(s => s.StartsWith("se ")).SequenceEqual(new[] {
+            "se mode rain loop", "se play rain", "se play rain once", "se play mode once",
+            "se play mode loop", "se play mode once", "se mode rain once"
+        }) && modes.ExpandedLines.Any(s => s.EndsWith("se mode rain loop") && !s.StartsWith("se ")),
+            "SE mode, explicit one-shot shorthand, literal mode asset and delayed preset");
+
+        foreach (var badMode in new[] { "se mode rain", "se mode rain bad", "se mode rain loop extra", "se mode rain \"once\"" })
+        {
+            var rejectedMode = Compile(badMode);
+            Test.Require(rejectedMode.DiagnosticDetails.Any(d => d.Code == "InvalidSeMode") &&
+                !rejectedMode.ExpandedLines.Any(s => s.StartsWith("se ")), "Malformed SE mode must not play mode");
+        }
+
         var legacyTweens = Compile("""
             load spr a aris_spr
             load se rain SE_Rain_02.wav

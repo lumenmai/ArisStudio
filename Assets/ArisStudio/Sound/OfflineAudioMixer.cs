@@ -667,17 +667,18 @@ namespace ArisStudio.Sound
             seGlobalVolume = SanitizeGain(globalVol);
         }
 
-        public static void PlaySeChannel(string id, AudioClip clip, bool loop, float channelVolume, float pitch, bool isUiSound = false)
+        public static void PlaySeChannel(string id, AudioClip clip, bool loop, float channelVolume, float pitch, bool isUiSound = false,
+            bool restoring = false, int sample = 0, bool paused = false)
         {
             if (!isRecording || clip == null) return;
             var cached = GetOrDecodeClip(clip);
             if (cached == null) return;
 
-            if (loop && !string.IsNullOrEmpty(id))
+            if (!restoring && !isUiSound && !string.IsNullOrEmpty(id))
             {
                 for (var i = SeVoices.Count - 1; i >= 0; i--)
                 {
-                    if (SeVoices[i].Loop && SeVoices[i].Id == id)
+                    if (IsScenarioSe(SeVoices[i], id) && SeVoices[i].Loop)
                     {
                         SeVoices.RemoveAt(i);
                     }
@@ -692,9 +693,9 @@ namespace ArisStudio.Sound
             {
                 Id = id,
                 Clip = cached,
-                FramePos = 0.0,
+                FramePos = sample,
                 Loop = loop,
-                Paused = false,
+                Paused = paused,
                 ChannelVolume = safeVol,
                 Pitch = SanitizePitch(pitch),
                 LastGain = gain,
@@ -904,6 +905,21 @@ namespace ArisStudio.Sound
                 {
                     SeVoices.RemoveAt(i);
                 }
+            }
+        }
+
+        private static bool IsScenarioSe(SeVoice voice, string id) =>
+            !voice.IsUiSound && !voice.IsFx && !voice.DirectEffectiveGain && voice.Id == id;
+
+        public static void SetSeMode(string id, bool loop)
+        {
+            if (!isRecording) return;
+            foreach (var voice in SeVoices)
+            {
+                if (!IsScenarioSe(voice, id)) continue;
+                // A finished one-shot is removed on the next mixing pass.
+                if (!voice.Loop && voice.FramePos >= voice.Clip.Frames) continue;
+                voice.Loop = loop;
             }
         }
 

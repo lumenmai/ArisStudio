@@ -87,7 +87,7 @@ namespace ArisStudio.Core
 
         public static readonly VocabularySet KnownSeVerbs = new VocabularySet(new[]
         {
-            "set", "play", "loop", "stop", "pause", "v", "vol", "once", "down"
+            "set", "play", "mode", "loop", "stop", "pause", "v", "vol", "once", "down"
         });
 
         public static readonly VocabularySet KnownVoiceVerbs = new VocabularySet(new[]

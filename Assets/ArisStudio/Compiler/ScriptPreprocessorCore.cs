@@ -2882,7 +2882,7 @@ namespace Aris.Compiler
                         ctx.AddDiagnostic(sourceLine, "Warning", "InvalidSeVolume", "Expected volume 0..1 and optional non-negative seconds.", "se");
                         return string.Empty;
                     }
-                    return tokens.Length >= 2 ? ProcessSeCommand(ctx, line, tokens) : line;
+                    return tokens.Length >= 2 ? ProcessSeCommand(ctx, line, tokens, sourceLine) : line;
                 case "voice":
                     return tokens.Length >= 2 ? ProcessVoiceCommand(ctx, line, tokens) : line;
                 case "amb":
@@ -3640,7 +3640,7 @@ namespace Aris.Compiler
             return line;
         }
 
-        private static string ProcessSeCommand(PreprocessContext ctx, string line, string[] tokens)
+        private static string ProcessSeCommand(PreprocessContext ctx, string line, string[] tokens, int sourceLine)
         {
             var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
@@ -3668,10 +3668,27 @@ namespace Aris.Compiler
                 return line;
             }
 
-            if (!KnownSeVerbs.Contains(action))
+            // The old shorthand also accepts an asset literally named "mode".
+            if (tokens[1].Equals("mode", StringComparison.OrdinalIgnoreCase) && tokens.Length == 4 &&
+                (tokens[3].Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                 tokens[3].Equals("once", StringComparison.OrdinalIgnoreCase)) &&
+                !string.IsNullOrWhiteSpace(UnwrapBackticks(tokens[2])))
+            {
+                var id = UnwrapBackticks(tokens[2]);
+                if (ctx.KnownSeIds.TryGetValue(id, out var canonical)) id = canonical;
+                return "se mode " + FormatPreloadPathArg(id) + " " + tokens[3].ToLowerInvariant();
+            }
+            if (tokens[1].Equals("mode", StringComparison.OrdinalIgnoreCase) && tokens.Length >= 3 &&
+                !(tokens.Length == 3 && (tokens[2].Equals("loop", StringComparison.OrdinalIgnoreCase) ||
+                  tokens[2].Equals("once", StringComparison.OrdinalIgnoreCase))))
+            {
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidSeMode", "Expected se mode <id> once|loop. Use se play mode for the sound named mode.", "se");
+                return string.Empty;
+            }
+            if (!KnownSeVerbs.Contains(action) || action.Equals("mode", StringComparison.OrdinalIgnoreCase))
             {
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitSe(ctx, action));
-                return "se play " + string.Join(" ", tokens, 1, tokens.Length - 1);
+                return "se play " + string.Join(" ", tokens, 1, tokens.Length - 1) + (tokens.Length == 2 ? " once" : "");
             }
 
             return line;

@@ -1540,7 +1540,9 @@ namespace ArisStudio.Sound
 
         public void SoundCommand(string soundCommand)
         {
-            var l = soundCommand.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var l = soundCommand.StartsWith("se ", StringComparison.OrdinalIgnoreCase)
+                ? CommandTokenizer.SplitValues(soundCommand)
+                : soundCommand.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (l.Length < 2) return;
 
             switch (l[0].ToLowerInvariant())
@@ -2192,10 +2194,16 @@ namespace ArisStudio.Sound
             }
         }
 
+        internal SoundEffect.Replay BeginSeReplay() => se == null ? null : new SoundEffect.Replay(se, soundEffectList);
+
         private void HandleSeCommand(string[] l)
         {
             switch (l[1])
             {
+                case "mode":
+                    if (l.Length == 4) se.SetMode(l[2], l[3].Equals("loop", StringComparison.OrdinalIgnoreCase));
+                    break;
+
                 case "set":
                     if (l.Length < 3) break;
                     if (!soundEffectList.TryGetValue(l[2], out var setClip))
@@ -2222,7 +2230,7 @@ namespace ArisStudio.Sound
                         break;
                     }
 
-                    var playLoop = l.Length >= 4 && l[3].Equals("loop", StringComparison.OrdinalIgnoreCase);
+                    var playLoop = l.Length >= 4 ? l[3].Equals("loop", StringComparison.OrdinalIgnoreCase) : se.DefaultLoop(l[2]);
                     se.PlaySoundEffect(l[2], playClip, playLoop);
                     debugConsole?.PrintLog($"Play SoundEffect: <color=lime>{l[2]}</color>");
                     break;
