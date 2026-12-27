@@ -162,7 +162,7 @@ namespace ArisStudio
             verb == "show" || verb == "showd" || verb == "ar" || verb == "al" || verb == "slot";
 
         private static bool IsPositioning(string verb) =>
-            verb == "move" || verb == "movex" || verb == "movexy" || verb == "pos" || verb == "x";
+            verb == "move" || verb == "movex" || verb == "movexy" || verb == "offset" || verb == "pos" || verb == "x";
 
         private static bool IsPortraitControl(string verb) =>
             ScenarioVocabulary.KnownActionVerbs.Contains(verb) ||

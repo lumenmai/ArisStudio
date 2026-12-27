@@ -734,12 +734,14 @@ namespace ArisStudio.Image
                 var bounds = ((RectTransform)rect.parent).rect;
                 var fit = Mathf.Min(bounds.width / 1920f, bounds.height / 1080f);
                 var alpha = Alpha.Current * Visibility.Current;
-                Image.enabled = texture != null && alpha > 0 && Scale.Current > 0;
+                Image.enabled = texture != null && alpha > 0 && Scale.Current != 0;
                 if (!Image.enabled) return;
                 var offset = Random.Sample();
                 rect.anchoredPosition = new Vector2(X.Current + Horizontal.Sample(1).x + offset.x,
                     Y.Current + Vertical.Sample(2).y + offset.y) * fit;
-                rect.sizeDelta = new Vector2(texture.width, texture.height) * (fit * Scale.Current);
+                rect.sizeDelta = new Vector2(texture.width, texture.height) * (fit * Mathf.Abs(Scale.Current));
+                var sign = Mathf.Sign(Scale.Current);
+                rect.localScale = new Vector3(sign, sign, 1f);
                 Image.color = new Color(Light.Current, Light.Current, Light.Current, alpha);
             }
         }
@@ -796,11 +798,13 @@ namespace ArisStudio.Image
         {
             if (!Aris.Compiler.ScriptPreprocessorCore.TryPicture(line, out var cmd) ||
                 !pictures.TryGetValue(cmd.Id, out var item)) return;
-            if (cmd.Positioned || cmd.Action == "move")
+            if (cmd.Positioned || cmd.Action == "move" || cmd.Action == "offset")
             {
                 var duration = cmd.Positioned ? 0 : cmd.Seconds;
-                item.X.Set(cmd.X, duration);
-                item.Y.Set(cmd.Y, duration);
+                var x = cmd.Action == "offset" ? item.X.Current + cmd.X : cmd.X;
+                var y = cmd.Action == "offset" ? item.Y.Current + cmd.Y : cmd.Y;
+                item.X.Set(x, duration);
+                item.Y.Set(y, duration);
             }
             switch (cmd.Action)
             {
@@ -1111,6 +1115,9 @@ namespace ArisStudio.Image
                         case "scroll":
                             HandleBgScroll(l);
                             break;
+                        case "offset":
+                            HandleBgOffset(l);
+                            break;
                         case "reset":
                             HandleBgReset(l);
                             break;
@@ -1218,6 +1225,9 @@ namespace ArisStudio.Image
                         case "pos":
                         case "move":
                             HandleCoverMove(l, isInstantDefault: l[1] == "pos");
+                            break;
+                        case "offset":
+                            HandleCoverMove(l, isInstantDefault: true, relative: true);
                             break;
                         case "scale":
                             HandleCoverScale(l);
@@ -1558,7 +1568,7 @@ namespace ArisStudio.Image
         }
 
         // Explicit zero collapses the image. Keep the historical floor for every nonzero value.
-        private static float ImageScale(float value) => value == 0f ? 0f : Mathf.Max(0.01f, value);
+        private static float ImageScale(float value) => value == 0f ? 0f : Mathf.Sign(value) * Mathf.Max(0.01f, Mathf.Abs(value));
 
         private void HandleBgScale(string[] tokens)
         {
@@ -1572,7 +1582,7 @@ namespace ArisStudio.Image
                 dur = Mathf.Max(0f, parsedDur);
             }
 
-            var targetScale = defaultBgScale * ImageScale(scale);
+            var targetScale = ScaleXY(defaultBgScale, scale);
             StartBgScaleTween(targetScale, dur);
         }
 
@@ -1638,6 +1648,19 @@ namespace ArisStudio.Image
             StartBgScrollTween(new Vector2(x, y), singleDur);
         }
 
+        private void HandleBgOffset(string[] tokens)
+        {
+            if (!Aris.Compiler.ScriptPreprocessorCore.TryReadOffset(tokens, 2, out var dx, out var dy, out var duration)) return;
+            CaptureBgDefaults();
+            StartBgScrollTween(currentBgScrollLogical + new Vector2(dx, dy), duration);
+        }
+
+        private static Vector3 ScaleXY(Vector3 basis, float value)
+        {
+            var factor = ImageScale(value);
+            return new Vector3(basis.x * factor, basis.y * factor, basis.z);
+        }
+
         private static bool TryParseFloat(string s, out float value)
         {
             return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
@@ -1673,6 +1696,37 @@ namespace ArisStudio.Image
             }
         }
 
+        // During line reconstruction Unity has not advanced a frame. Step the same
+        // interpolators with script waits, then let Unity resume them at that point.
+        private readonly Dictionary<Coroutine, IEnumerator> replayTransforms = new Dictionary<Coroutine, IEnumerator>();
+        private bool replayingTransforms;
+        private float replayDelta;
+        private float TransformDelta => replayingTransforms ? replayDelta : VideoExportController.ScenarioScaledDelta;
+
+        internal void BeginTransformReplay() { replayingTransforms = true; replayDelta = 0; }
+        internal void EndTransformReplay() { replayingTransforms = false; replayTransforms.Clear(); }
+
+        private Coroutine StartTransform(IEnumerator tween)
+        {
+            var handle = StartCoroutine(tween);
+            if (replayingTransforms && handle != null) replayTransforms[handle] = tween;
+            return handle;
+        }
+
+        internal void AdvanceTransforms(float seconds)
+        {
+            if (seconds <= 0 || replayTransforms.Count == 0) return;
+            replayDelta = seconds;
+            foreach (var pair in replayTransforms)
+            {
+                // Ignore superseded or cancelled tweens, including hidden covers.
+                if (pair.Key == bgScaleCoroutine || pair.Key == bgScrollCoroutine ||
+                    coverMoveCoroutines.ContainsValue(pair.Key) || coverScaleCoroutines.ContainsValue(pair.Key))
+                    pair.Value.MoveNext();
+            }
+            replayDelta = 0;
+        }
+
         private void StartBgScaleTween(Vector3 targetScale, float duration)
         {
             if (bgScaleCoroutine != null)
@@ -1689,7 +1743,7 @@ namespace ArisStudio.Image
                 return;
             }
 
-            bgScaleCoroutine = StartCoroutine(TweenBgScaleLinearCoroutine(targetScale, duration));
+            bgScaleCoroutine = StartTransform(TweenBgScaleLinearCoroutine(targetScale, duration));
         }
 
         private void StartBgScrollTween(Vector2 targetLogicalOffset, float duration)
@@ -1708,7 +1762,7 @@ namespace ArisStudio.Image
                 return;
             }
 
-            bgScrollCoroutine = StartCoroutine(TweenBgScrollLinearCoroutine(targetLogicalOffset, duration));
+            bgScrollCoroutine = StartTransform(TweenBgScrollLinearCoroutine(targetLogicalOffset, duration));
         }
 
         private IEnumerator TweenBgScaleLinearCoroutine(Vector3 targetScale, float duration)
@@ -1717,7 +1771,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && backgroundImage != null)
             {
-                elapsed += VideoExportController.ScenarioScaledDelta;
+                elapsed += TransformDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ApplyBgScale(Vector3.LerpUnclamped(startScale, targetScale, t));
                 yield return null;
@@ -1736,7 +1790,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && backgroundImage != null)
             {
-                elapsed += VideoExportController.ScenarioScaledDelta;
+                elapsed += TransformDelta;
                 var t = Mathf.Clamp01(elapsed / duration);
                 ApplyBgScrollLogicalOffset(Vector2.LerpUnclamped(startLogical, targetLogicalOffset, t));
                 yield return null;
@@ -1924,7 +1978,7 @@ namespace ArisStudio.Image
             return activeCovers.TryGetValue(coverId, out var extra) ? extra : null;
         }
 
-        private void HandleCoverMove(string[] tokens, bool isInstantDefault)
+        private void HandleCoverMove(string[] tokens, bool isInstantDefault, bool relative = false)
         {
             CaptureCoverDefaults();
             if (tokens.Length < 4) return;
@@ -1956,6 +2010,11 @@ namespace ArisStudio.Image
             }
 
             var offset = new Vector2(x, y);
+            if (relative)
+            {
+                if (!Aris.Compiler.ScriptPreprocessorCore.TryReadOffset(tokens, coordIdx, out _, out _, out dur)) return;
+                offset += target.rectTransform.anchoredPosition - defaultCoverAnchoredPos;
+            }
             coverAuthorOffsets[target] = offset;
             var dest = defaultCoverAnchoredPos + offset;
             StopCoverCoroutineSlot(coverMoveCoroutines, coverMoveTargets, target);
@@ -1965,7 +2024,7 @@ namespace ArisStudio.Image
                 return;
             }
             coverMoveTargets[target] = dest;
-            coverMoveCoroutines[target] = StartCoroutine(TweenCoverPositionCoroutine(target, offset, dur));
+            coverMoveCoroutines[target] = StartTransform(TweenCoverPositionCoroutine(target, offset, dur));
         }
 
         private void HandleCoverScale(string[] tokens)
@@ -1995,11 +2054,11 @@ namespace ArisStudio.Image
                 dur = Mathf.Max(0f, pd);
             }
 
-            var destScale = defaultCoverScale * ImageScale(s);
-            // A fade also animates scale. When collapsing or restoring a collapsed cover,
+            var destScale = ScaleXY(defaultCoverScale, s);
+            // A fade also animates scale. When collapsing, flipping or restoring a cover,
             // keep the fade's alpha and lifetime but let the scale command own its transform.
             if (coverFadeTargets.TryGetValue(target, out var fade) &&
-                (s == 0f || fade.toScale.x == 0f || target.rectTransform.localScale.x == 0f))
+                (s <= 0f || fade.toScale.x <= 0f || target.rectTransform.localScale.x <= 0f))
             {
                 fade.scaleTakenOver = true;
                 coverFadeTargets[target] = fade;
@@ -2012,7 +2071,7 @@ namespace ArisStudio.Image
                 return;
             }
             coverScaleTweenTargets[target] = destScale;
-            coverScaleCoroutines[target] = StartCoroutine(TweenCoverScaleCoroutine(target, destScale, dur));
+            coverScaleCoroutines[target] = StartTransform(TweenCoverScaleCoroutine(target, destScale, dur));
         }
 
         private void FadeCoverIn(RawImage target, Vector3 targetScale, float duration)
@@ -2103,7 +2162,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && target != null)
             {
-                elapsed += VideoExportController.ScenarioScaledDelta;
+                elapsed += TransformDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 var dest = defaultCoverAnchoredPos + targetOffset;
                 coverMoveTargets[target] = dest;
@@ -2124,7 +2183,7 @@ namespace ArisStudio.Image
             var elapsed = 0f;
             while (elapsed < duration && target != null)
             {
-                elapsed += VideoExportController.ScenarioScaledDelta;
+                elapsed += TransformDelta;
                 var t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
                 target.rectTransform.localScale = Vector3.LerpUnclamped(start, dest, t);
                 yield return null;

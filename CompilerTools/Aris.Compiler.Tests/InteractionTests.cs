@@ -779,9 +779,21 @@ internal static class InteractionTests
         Test.Require(bottom >= 0 && legacyTweens.ScenarioLines[bottom].Owner == ScenarioAdvanceOwner.Immediate &&
             (legacyTweens.ScenarioLines[bottom + 1].Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
             legacyTweens.ScenarioLines[bottom + 2].Owner == ScenarioAdvanceOwner.Text, "S16 subtitle modes");
-        foreach (var invalid in new[] { "s a scale -1", "s a hl 1.2 0", "se vol rain 0 -1" })
+        foreach (var line in new[] { "s a scale -1", "spr offset a 2 -1 0", "s a offset 2 0", "bg offset 12 -3 1", "cover offset A 2 0" })
+            Test.Require(Compile("load spr a aris_spr\nload end\n" + line).Diagnostics.Count == 0, "S16.22 signed transforms: " + line);
+        foreach (var invalid in new[] { "s a scale NaN", "s a offset 1", "s a offset 1 2 -1", "s a offset 0 0 1s", "s a hl 1.2 0", "se vol rain 0 -1" })
             Test.Require(Compile(invalid).Diagnostics.Count > 0, "S16 invalid tween: " + invalid);
 
+        foreach (var line in new[] { "cover offset \"123\" 20 30 0", "bg offset 0 0 -1", "cover offset room 1 2 3 4" })
+            Test.Require(Compile(line).DiagnosticDetails.Any(d => d.Code == "InvalidImageOffset"), "Invalid image offset: " + line);
+        foreach (var line in new[] { "bg offset 0.2", "cover offset 0.25" })
+            Test.Require(Compile(line).ExpandedLines.Any(s => s.Contains(" set offset ")), "Legacy offset asset: " + line);
+        foreach (var delta in new[] { "offset 2 0", "offset 0 1" })
+        {
+            var displaced = Compile("load spr a aris_spr\nload spr b aris_spr\nload end\ns a showD f3\ns a " + delta +
+                "\ns b showD f3\na(pos=b3): \"After\"");
+            Test.Require(displaced.ExpandedLines.Any(s => s == "s a pos b3"), "Offset releases a slot: " + delta);
+        }
         var pairs = Compile("""
             load end
             st [-1200 , -530] serial next=now "[ruby=あめ]雨[/ruby]#n[wa:100]停了。"

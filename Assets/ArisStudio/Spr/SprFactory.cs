@@ -62,11 +62,11 @@ namespace ArisStudio.Spr
         private sealed class PortraitLoad
         {
             internal bool Showing;
-            internal float? BaseY;
+            internal float? BaseX, BaseY;
             internal void Cancel()
             {
                 Showing = false;
-                BaseY = null;
+                BaseX = BaseY = null;
                 Commands.Clear();
             }
             internal readonly List<Action<GameObject>> Commands = new List<Action<GameObject>>();
@@ -2376,14 +2376,27 @@ namespace ArisStudio.Spr
             }
             else
             {
-                if (IsEntrance(verb)) { request.Showing = true; request.BaseY = null; }
+                if (IsEntrance(verb)) { request.Showing = true; request.BaseX = request.BaseY = null; }
                 int? target = IsEntrance(verb) || (verb == "slot" && request.Showing)
                     ? ResolvePortraitTarget(id, args, group) : (int?)null;
+                if (target.HasValue && ScenarioAdvanceRules.TryGetSlotX(target.Value, out var sourceX))
+                {
+                    request.BaseX = sourceX;
+                    request.BaseY = target.Value >= 32 ? ScenarioVocabulary.SlotBackYOffsetPx * ScenarioAdvanceRules.WorldUnitsPerPixel : 0f;
+                }
+                if (!group && request.Showing && request.BaseX.HasValue && verb == "offset" &&
+                    ScriptPreprocessorCore.TryReadOffset(args, 3, out var dx, out var dy, out _))
+                {
+                    request.BaseX += dx;
+                    request.BaseY = (request.BaseY ?? 0f) + dy;
+                    UpdateMovedAwayState(id, request.BaseX.Value, 0, request.BaseY);
+                }
                 if (!group && request.Showing && args.Length >= 4 &&
                     (verb == "move" || verb == "movex" || verb == "pos" || verb == "x"))
                 {
                     if (TryParseTargetX(args[3], verb == "pos", out var targetX, out var slotY, out var isNamedSlot, out _, out _))
                     {
+                        request.BaseX = targetX;
                         if (isNamedSlot || verb == "pos") request.BaseY = slotY;
                         UpdateMovedAwayState(id, targetX, isNamedSlot ? ScenarioAdvanceRules.SlotMask(args[3]) : 0, request.BaseY);
                     }
@@ -2391,6 +2404,7 @@ namespace ArisStudio.Spr
                 if (!group && request.Showing && verb == "movexy" &&
                     ScriptPreprocessorCore.TryReadMoveXY(args, 3, out var xyX, out var xyY, out _, out _))
                 {
+                    request.BaseX = xyX;
                     request.BaseY = xyY;
                     UpdateMovedAwayState(id, xyX, 0, xyY);
                 }
@@ -2640,6 +2654,17 @@ namespace ArisStudio.Spr
                     if (ScriptPreprocessorCore.TryReadMoveY(l, 3, out var yVal, out var speed, out var duration))
                     {
                         sprGo.GetComponent<SprMove>().Move2Y(yVal, speed, duration);
+                    }
+                    break;
+                }
+                case "offset":
+                {
+                    if (ScriptPreprocessorCore.TryReadOffset(l, 3, out var dx, out var dy, out var seconds))
+                    {
+                        var move = sprGo.GetComponent<SprMove>();
+                        move?.Offset(dx, dy, seconds);
+                        if (!group && move != null) UpdateMovedAwayState(id, move.GetEffectiveX(), 0, move.EffectiveBaseY);
+                        positionedSprites.Add(id);
                     }
                     break;
                 }

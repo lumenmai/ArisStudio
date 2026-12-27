@@ -70,13 +70,13 @@ namespace ArisStudio.Core
         public static readonly VocabularySet KnownBgVerbs = new VocabularySet(new[]
         {
             "set", "change", "reveal", "crossfade", "fade", "show", "hide", "showD", "hideD",
-            "shakeX", "shakeY", "spine", "scale", "scroll", "reset"
+            "shakeX", "shakeY", "spine", "scale", "scroll", "offset", "reset"
         });
 
         public static readonly VocabularySet KnownCoverVerbs = new VocabularySet(new[]
         {
             "set", "setD", "add", "addD", "show", "showD", "hide", "hideD",
-            "pos", "move", "scale", "clear"
+            "pos", "move", "offset", "scale", "clear"
         });
 
         public static readonly VocabularySet KnownBgmVerbs = new VocabularySet(new[]
@@ -111,7 +111,7 @@ namespace ArisStudio.Core
 
         public static readonly VocabularySet KnownSprVerbs = new VocabularySet(new[]
         {
-            "show", "showD", "hide", "hideD", "scale", "hl", "alpha", "skin", "state", "spine", "trackclear",
+            "show", "showD", "hide", "hideD", "scale", "hl", "alpha", "skin", "state", "spine", "trackclear", "offset",
             "signal", "comm", "hologram", "silhouette", "black", "whitesilhouette", "white", "glitch", "filter",
             "emo", "emoInit",
             "empty", "idle", "jump", "hophop", "greeting",

@@ -428,6 +428,14 @@ namespace ArisStudio.Spr
             return logicalBaseY + ComputeSlotAndCloseDeltaY();
         }
 
+        // Relative movement starts at the sampled base, excluding slot, shake and close-up offsets.
+        public void Offset(float dx, float dy, float seconds)
+        {
+            EnsureBaseStateInitialized();
+            xMoving = false;
+            Move2X(logicalBaseX + dx, 0f, slotOffsetY + dy, seconds);
+        }
+
         /// <summary>由 SprAnimation 写入当前动作帧的瞬时位移与 Y 缩放，与基础坐标/槽位/特写解耦合成。</summary>
         public void SetAnimationOffset(float offsetX, float offsetY, float scaleYFactor = 1f)
         {

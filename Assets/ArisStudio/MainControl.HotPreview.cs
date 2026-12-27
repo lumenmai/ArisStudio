@@ -191,6 +191,7 @@ namespace ArisStudio
                 seReplay?.Advance(seconds);
                 soundFactory?.se?.AdvanceChannelVolumes(seconds);
                 imageFactory?.AdvancePictures(seconds);
+                imageFactory?.AdvanceTransforms(seconds);
                 imageFactory?.AdvanceOpacity(seconds);
                 textArea?.AdvanceBackgroundOpacity(seconds);
                 sprFactory?.AdvancePreviewShakes(seconds);
@@ -198,8 +199,13 @@ namespace ArisStudio
             bool IsVisualProperty(string command)
             {
                 var parts = CommandTokenizer.SplitValues(command);
-                if (parts.Length < 3) return false;
+                if (parts.Length < 2) return false;
                 var kind = ScenarioAdvanceRules.Keyword(command);
+                var action = parts[1].ToLowerInvariant();
+                if (action == "reset" && (kind == "cam" || kind == "camera" || kind == "bg")) return true;
+                if (parts.Length < 3) return false;
+                if ((kind == "bg" || kind == "cover") && (action == "offset" || action == "scale" ||
+                    (kind == "bg" ? action == "scroll" : action == "move" || action == "pos"))) return true;
                 return kind == "text" ? parts[1].Equals("bgAlpha", StringComparison.OrdinalIgnoreCase) :
                     (kind == "bg" || kind == "cover") && Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(parts[1]);
             }
@@ -213,6 +219,11 @@ namespace ArisStudio
                 if (IsVisualProperty(command))
                 {
                     if (ScenarioAdvanceRules.Keyword(command) == "text") textArea?.TextCommand(command);
+                    else if (ScenarioAdvanceRules.Keyword(command) == "cam" || ScenarioAdvanceRules.Keyword(command) == "camera")
+                    {
+                        cameraController?.CameraCommand(command);
+                        cameraController?.SnapActiveTransitionsToEnd();
+                    }
                     else imageFactory?.ImageCommand(command);
                     return;
                 }
@@ -271,126 +282,131 @@ namespace ArisStudio
             var dialogueIndex = -1;
             var dialogueHidden = false;
             replayCoordinateMoves.Clear();
-            var visitedRows = new HashSet<int>();
-            for (var step = 0; step < stepCount; step++)
+            imageFactory?.BeginTransformReplay();
+            try
             {
-                var index = replayIndices != null ? replayIndices[step] : step;
-                if (index < 0 || index >= limit) continue;
-                var row = GetScenarioLine(index);
-                if (!visitedRows.Add(row.Start)) continue;
-                int[] order = null;
-                PrepareBackgroundRecord(row);
-                var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
-                if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); textArea?.AdvanceBackgroundOpacity(float.PositiveInfinity); sprFactory?.AdvancePreviewShakes(float.PositiveInfinity); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
-                var hasDoneSubtitle = false;
-                var phaseCommands = row.Transition.HasValue ? 1 : 0;
-                for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
+                var visitedRows = new HashSet<int>();
+                for (var step = 0; step < stepCount; step++)
                 {
-                    var i = order?[cursor - row.Start] ?? cursor;
-                    var trimmed = textsData[i].Trim();
-                    if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
-                    if (trimmed.StartsWith("=", StringComparison.Ordinal))
+                    var index = replayIndices != null ? replayIndices[step] : step;
+                    if (index < 0 || index >= limit) continue;
+                    var row = GetScenarioLine(index);
+                    if (!visitedRows.Add(row.Start)) continue;
+                    int[] order = null;
+                    PrepareBackgroundRecord(row);
+                    var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
+                    if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); textArea?.AdvanceBackgroundOpacity(float.PositiveInfinity); sprFactory?.AdvancePreviewShakes(float.PositiveInfinity); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
+                    var hasDoneSubtitle = false;
+                    var phaseCommands = row.Transition.HasValue ? 1 : 0;
+                    for (var cursor = row.Start + phaseCommands; cursor < row.End - phaseCommands && cursor < limit; cursor++)
                     {
-                        pendingL2dTalk = null;
-                        continue;
-                    }
-                    var tokens = CommandTokenizer.SplitValues(trimmed);
-                    if (tokens.Length == 0) continue;
-                    try
-                    {
-                        hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
-                        if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
-                            ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
-                            (ScenarioAdvanceRules.Keyword(leaf) == "pic" || ScenarioAdvanceRules.Keyword(leaf) == "se" || IsVisualProperty(leaf) ||
-                             IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf)))
+                        var i = order?[cursor - row.Start] ?? cursor;
+                        var trimmed = textsData[i].Trim();
+                        if (trimmed.Length == 0 || trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
+                        if (trimmed.StartsWith("=", StringComparison.Ordinal))
                         {
-                            var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
-                            float delay = 0;
-                            var inner = trimmed;
-                            while (ScenarioAdvanceRules.IsDelayed(inner) &&
-                                   ScenarioAdvanceRules.TryReadDelay(inner, out var duration, out inner))
-                            {
-                                // Positive delayed shakes resume after Update. Their first rendered
-                                // offset therefore lands one frame after the delay coroutine resumes.
-                                var fps = VideoExportController.ExportFrameRate;
-                                delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsReplayablePortraitCue(leaf))
-                                    ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
-                            }
-                            if (delay > 0 && VideoExportController.ExportFrameRate > 0 && IsShakeCommand(leaf))
-                                delay += 1f / VideoExportController.ExportFrameRate;
-                            if (delay <= 0) DispatchOffset(leaf, entrance);
-                            else
-                            {
-                                int insertion = delayedOffsets.FindIndex(cue => cue.remaining > delay);
-                                delayedOffsets.Insert(insertion < 0 ? delayedOffsets.Count : insertion, (delay, leaf, entrance));
-                            }
+                            pendingL2dTalk = null;
                             continue;
                         }
-                        if (tokens[0].Equals("se", StringComparison.OrdinalIgnoreCase))
+                        var tokens = CommandTokenizer.SplitValues(trimmed);
+                        if (tokens.Length == 0) continue;
+                        try
                         {
-                            ReplaySound(trimmed, tokens);
-                            continue;
-                        }
-                        if (tokens.Length >= 2 && tokens[0].Equals("video", StringComparison.OrdinalIgnoreCase) &&
-                            tokens[1].Equals("play", StringComparison.OrdinalIgnoreCase)) seReplay?.Apply(new[] { "se", "stop" });
-                        ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
-                        if (replayDialogue)
-                        {
-                            switch (tokens[0].ToLowerInvariant())
+                            hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
+                            if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
+                                ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
+                                (ScenarioAdvanceRules.Keyword(leaf) == "pic" || ScenarioAdvanceRules.Keyword(leaf) == "se" || IsVisualProperty(leaf) ||
+                                 IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf)))
                             {
-                                case "t": case "txt": case "tc": case "th":
-                                    dialogueIndex = i;
-                                    dialogueHidden = false;
-                                    break;
-                                case "st": case "stm": case "str":
-                                case "banner": case "banner2": case "nextepisode":
-                                case "end" when tokens.Length > 1 && !tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase):
-                                    dialogueIndex = -1;
-                                    break;
-                                case "text" when tokens.Length > 1 && tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase):
-                                case "button" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
-                                case "buttons" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
-                                    dialogueIndex = -1;
-                                    break;
-                                case "ui" when tokens.Length > 1:
-                                    var scope = tokens.Length > 2 ? tokens[2].ToLowerInvariant() : "all";
-                                    if (scope != "text" && scope != "all") break;
-                                    switch (tokens[1].ToLowerInvariant())
-                                    {
-                                        case "hided": case "hide": dialogueHidden = true; break;
-                                        case "showd": case "show": dialogueHidden = false; break;
-                                    }
-                                    break;
+                                var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
+                                float delay = 0;
+                                var inner = trimmed;
+                                while (ScenarioAdvanceRules.IsDelayed(inner) &&
+                                       ScenarioAdvanceRules.TryReadDelay(inner, out var duration, out inner))
+                                {
+                                    // Positive delayed shakes resume after Update. Their first rendered
+                                    // offset therefore lands one frame after the delay coroutine resumes.
+                                    var fps = VideoExportController.ExportFrameRate;
+                                    delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsReplayablePortraitCue(leaf))
+                                        ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
+                                }
+                                if (delay > 0 && VideoExportController.ExportFrameRate > 0 && IsShakeCommand(leaf))
+                                    delay += 1f / VideoExportController.ExportFrameRate;
+                                if (delay <= 0) DispatchOffset(leaf, entrance);
+                                else
+                                {
+                                    int insertion = delayedOffsets.FindIndex(cue => cue.remaining > delay);
+                                    delayedOffsets.Insert(insertion < 0 ? delayedOffsets.Count : insertion, (delay, leaf, entrance));
+                                }
+                                continue;
+                            }
+                            if (tokens[0].Equals("se", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ReplaySound(trimmed, tokens);
+                                continue;
+                            }
+                            if (tokens.Length >= 2 && tokens[0].Equals("video", StringComparison.OrdinalIgnoreCase) &&
+                                tokens[1].Equals("play", StringComparison.OrdinalIgnoreCase)) seReplay?.Apply(new[] { "se", "stop" });
+                            ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
+                            if (replayDialogue)
+                            {
+                                switch (tokens[0].ToLowerInvariant())
+                                {
+                                    case "t": case "txt": case "tc": case "th":
+                                        dialogueIndex = i;
+                                        dialogueHidden = false;
+                                        break;
+                                    case "st": case "stm": case "str":
+                                    case "banner": case "banner2": case "nextepisode":
+                                    case "end" when tokens.Length > 1 && !tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase):
+                                        dialogueIndex = -1;
+                                        break;
+                                    case "text" when tokens.Length > 1 && tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase):
+                                    case "button" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
+                                    case "buttons" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
+                                        dialogueIndex = -1;
+                                        break;
+                                    case "ui" when tokens.Length > 1:
+                                        var scope = tokens.Length > 2 ? tokens[2].ToLowerInvariant() : "all";
+                                        if (scope != "text" && scope != "all") break;
+                                        switch (tokens[1].ToLowerInvariant())
+                                        {
+                                            case "hided": case "hide": dialogueHidden = true; break;
+                                            case "showd": case "show": dialogueHidden = false; break;
+                                        }
+                                        break;
+                                }
                             }
                         }
+                        catch (Exception e)
+                        {
+                            Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
+                        }
                     }
-                    catch (Exception e)
+                    if (row.Owner == ScenarioAdvanceOwner.Immediate) continue;
+                    // A completed subtitle has a known duration, unlike a user click.
+                    var done = (row.Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
+                        row.Owner == ScenarioAdvanceOwner.Text && subtitleOverlay != null && hasDoneSubtitle;
+                    var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
+                        done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
+                    AdvanceOffsetCues(float.IsInfinity(elapsed) ? elapsed :
+                        ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate), elapsed);
+                    if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
+                    if (float.IsInfinity(elapsed))
                     {
-                        Debug.LogWarning($"{FormatSourceLinePrefix(i)}ReplayStageStateBeforeLine error for '{trimmed}': {e.Message}");
+                        imageFactory?.FinishBackgroundFade();
+                        imageFactory?.FinishOpacity();
+                        subtitleOverlay?.CompleteTyping();
+                        FinishReplayCoordinateMoves();
                     }
-                }
-                if (row.Owner == ScenarioAdvanceOwner.Immediate) continue;
-                // A completed subtitle has a known duration, unlike a user click.
-                var done = (row.Markers & ScenarioLineMarkers.ContinueAfterTyping) != 0 &&
-                    row.Owner == ScenarioAdvanceOwner.Text && subtitleOverlay != null && hasDoneSubtitle;
-                var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
-                    done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
-                AdvanceOffsetCues(float.IsInfinity(elapsed) ? elapsed :
-                    ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate), elapsed);
-                if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
-                if (float.IsInfinity(elapsed))
-                {
-                    imageFactory?.FinishBackgroundFade();
-                    imageFactory?.FinishOpacity();
-                    subtitleOverlay?.CompleteTyping();
-                    FinishReplayCoordinateMoves();
-                }
-                else
-                {
-                    imageFactory?.ReplayBackgroundWait(elapsed);
-                    subtitleOverlay?.ReplayWait(elapsed);
+                    else
+                    {
+                        imageFactory?.ReplayBackgroundWait(elapsed);
+                        subtitleOverlay?.ReplayWait(elapsed);
+                    }
                 }
             }
+            finally { imageFactory?.EndTransformReplay(); }
             seReplay?.Restore();
 
             if (imageFactory != null && imageFactory.HasBackgroundFade)
@@ -492,7 +508,10 @@ namespace ArisStudio
                     break;
 
                 case "cover":
-                    if (tokens.Length >= 4 && Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(tokens[1])) imageFactory?.ImageCommand(trimmed);
+                    if (tokens.Length >= 2 && (tokens[1].Equals("offset", StringComparison.OrdinalIgnoreCase) ||
+                        tokens[1].Equals("move", StringComparison.OrdinalIgnoreCase) ||
+                        tokens[1].Equals("scale", StringComparison.OrdinalIgnoreCase) ||
+                        (tokens.Length >= 4 && Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(tokens[1])))) imageFactory?.ImageCommand(trimmed);
                     else ReplayCoverCommand(tokens);
                     break;
 
@@ -669,7 +688,6 @@ namespace ArisStudio
                     {
                         cameraController?.CameraCommand(trimmed);
                         cameraController?.SnapActiveTransitionsToEnd();
-                        imageFactory?.SnapActiveTransitionsToEnd(keepBackgroundFade: true);
                     }
                     break;
 
@@ -804,24 +822,9 @@ namespace ArisStudio
                 bgSprFactory?.HideActiveAllL2d();
                 imageFactory?.ImageCommand(bgAction == "hide" ? "bg hide" : "bg hideD");
             }
-            else if (bgAction == "scale" && tokens.Length >= 3)
+            else if (bgAction == "scale" || bgAction == "offset" || bgAction == "scroll" || bgAction == "reset")
             {
-                imageFactory?.ImageCommand($"bg scale {tokens[2]} 0");
-            }
-            else if (bgAction == "scroll")
-            {
-                if (tokens.Length >= 6)
-                {
-                    imageFactory?.ImageCommand($"bg scroll {tokens[2]} {tokens[3]} {tokens[4]} {tokens[5]} 0");
-                }
-                else if (tokens.Length >= 4)
-                {
-                    imageFactory?.ImageCommand($"bg scroll {tokens[2]} {tokens[3]} 0");
-                }
-            }
-            else if (bgAction == "reset")
-            {
-                imageFactory?.ImageCommand("bg reset 0");
+                imageFactory?.ImageCommand(trimmed);
             }
         }
 
@@ -862,22 +865,12 @@ namespace ArisStudio
                     imageFactory?.ImageCommand(tokens.Length >= 3 ? $"cover hideD {target}" : "cover hideD");
                     break;
                 case "pos":
-                case "move":
                     if (tokens.Length >= 4)
                     {
                         var args = tokens.Length >= 5 && !float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _)
                             ? $"{target} {tokens[3]} {tokens[4]} 0"
                             : $"{target} {tokens[3]} 0";
                         imageFactory?.ImageCommand($"cover pos {args}");
-                    }
-                    break;
-                case "scale":
-                    if (tokens.Length >= 3)
-                    {
-                        var args = tokens.Length >= 4 && !float.TryParse(tokens[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _)
-                            ? $"{target} {tokens[3]} 0"
-                            : $"{target} 0";
-                        imageFactory?.ImageCommand($"cover scale {args}");
                     }
                     break;
                 case "clear":
@@ -1074,9 +1067,9 @@ namespace ArisStudio
             switch (verb)
             {
                 case "hide": case "hided": case "dl": case "dr":
-                case "move": case "movex": case "movey": case "movexy":
+                case "move": case "movex": case "movey": case "movexy": case "offset":
                 case "pos": case "slot": case "x": case "y": case "z":
-                case "alpha": case "hl": case "state": case "emo": case "emoinit": return true;
+                case "alpha": case "hl": case "scale": case "state": case "emo": case "emoinit": return true;
                 default: return verb.StartsWith("falldown", StringComparison.Ordinal);
             }
         }
@@ -1219,6 +1212,14 @@ namespace ArisStudio
                         tokens.Length > argStart + 1 ? tokens[argStart + 1] : null, out _, out _))
                     {
                         sprFactory.SprCommand($"s {targetId} move " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
+                        replayCoordinateMoves.Add(id);
+                    }
+                    break;
+
+                case "offset":
+                    if (Aris.Compiler.ScriptPreprocessorCore.TryReadOffset(tokens, argStart, out _, out _, out _))
+                    {
+                        sprFactory.SprCommand($"s {targetId} offset " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
                         replayCoordinateMoves.Add(id);
                     }
                     break;

@@ -98,6 +98,9 @@ namespace Aris.Compiler
             // Numeric X commands retain the base height. Keep this independent of local Y.
             private readonly HashSet<string> outsideSourceRow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+            private readonly Dictionary<string, (float x, float y)> endpoints =
+                new Dictionary<string, (float x, float y)>(StringComparer.OrdinalIgnoreCase);
+
             public void ClearMotionSlots() => motionSlots.Clear();
 
             public void RememberMotion(string id, string target)
@@ -121,6 +124,7 @@ namespace Aris.Compiler
                 foreach (var pair in hidden) result.hidden.Add(pair.Key, pair.Value);
                 foreach (var id in movedAway) result.movedAway.Add(id);
                 result.outsideSourceRow.UnionWith(outsideSourceRow);
+                foreach (var pair in endpoints) result.endpoints.Add(pair.Key, pair.Value);
                 return result;
             }
 
@@ -150,6 +154,8 @@ namespace Aris.Compiler
                     if (visible != 0 && absent == 0 && aActive != 0 && bActive != 0 && aSafe && bSafe && (visible & 255) != 0)
                         mergedMovedAway.Add(id);
                 }
+                foreach (var id in new List<string>(endpoints.Keys))
+                    if (!branch.endpoints.TryGetValue(id, out var point) || !point.Equals(endpoints[id])) endpoints.Remove(id);
                 outsideSourceRow.IntersectWith(branch.outsideSourceRow);
                 movedAway.Clear();
                 foreach (var id in mergedMovedAway) movedAway.Add(id);
@@ -164,6 +170,16 @@ namespace Aris.Compiler
                 }
             }
 
+            private static float SlotY(int mask) =>
+                mask >= 32 ? ScenarioVocabulary.SlotBackYOffsetPx * ScenarioAdvanceRules.WorldUnitsPerPixel : 0f;
+
+            public void OffsetSprite(string id, float dx, float dy)
+            {
+                motionSlots.Remove(id);
+                if (endpoints.TryGetValue(id, out var start))
+                    MoveSprite(id, (start.x + dx).ToString("R", CultureInfo.InvariantCulture), start.y + dy);
+            }
+
             public void MoveSprite(string id, string target, float? baseY = null)
             {
                 motionSlots.Remove(id);
@@ -174,6 +190,7 @@ namespace Aris.Compiler
                 var targetMask = ScenarioAdvanceRules.SlotMask(target);
                 if (targetMask != 0)
                 {
+                    if (ScenarioAdvanceRules.TryGetSlotX(targetMask, out var x)) endpoints[id] = (x, SlotY(targetMask));
                     if ((targetMask >= 32) != (namedCurrent >= 32)) outsideSourceRow.Add(id);
                     else outsideSourceRow.Remove(id);
                     if (targetMask != namedCurrent) movedAway.Add(id);
@@ -184,6 +201,8 @@ namespace Aris.Compiler
                 if (float.TryParse(target, NumberStyles.Float, CultureInfo.InvariantCulture, out var targetX) &&
                     ScenarioAdvanceRules.TryGetSlotX(namedCurrent, out var slotX))
                 {
+                    if (baseY.HasValue || endpoints.ContainsKey(id))
+                        endpoints[id] = (targetX, baseY ?? endpoints[id].y);
                     if (baseY.HasValue)
                     {
                         if (ScenarioAdvanceRules.AwayFromSlot(namedCurrent, slotX, baseY)) outsideSourceRow.Add(id);
@@ -202,6 +221,8 @@ namespace Aris.Compiler
                 if (slot == null && autoLayout != true)
                     mask = Active(id) | Retained(id) | (autoLayout.HasValue ? 0 : Free);
                 if (mask == 0) mask = Free;
+                if (ScenarioAdvanceRules.TryGetSlotX(mask, out var x)) endpoints[id] = (x, SlotY(mask));
+                else endpoints.Remove(id);
                 if (preset && !IsVisible(id))
                 {
                     hidden[id] = mask;
@@ -2506,6 +2527,14 @@ namespace Aris.Compiler
             return true;
         }
 
+        public static bool TryReadOffset(string[] tokens, int start, out float x, out float y, out float seconds)
+        {
+            x = y = seconds = 0;
+            return (tokens.Length == start + 2 || tokens.Length == start + 3) &&
+                PictureNumber(tokens[start], out x) && PictureNumber(tokens[start + 1], out y) &&
+                (tokens.Length == start + 2 || PictureNumber(tokens[start + 2], out seconds) && seconds >= 0);
+        }
+
         public static bool TryReadMoveXY(string[] tokens, int start, out float x, out float y,
             out float? speed, out float? duration)
         {
@@ -2599,16 +2628,17 @@ namespace Aris.Compiler
                     break;
                 case "hide": case "hided": break;
                 case "move":
+                case "offset":
                     if (t.Count < 5 || !PictureNumber(t[i++].Value, out cmd.X) || !PictureNumber(t[i++].Value, out cmd.Y)) return false;
                     break;
                 case "hl": case "alpha": case "scale":
-                    if (t.Count < 4 || !PictureNumber(t[i++].Value, out cmd.Value) || cmd.Value < 0 ||
-                        (cmd.Action != "scale" && !IsUnitValue(t[i - 1].Value))) return false;
+                    if (t.Count < 4 || !PictureNumber(t[i++].Value, out cmd.Value) ||
+                        (cmd.Action != "scale" && (cmd.Value < 0 || !IsUnitValue(t[i - 1].Value)))) return false;
                     break;
                 default: return false;
             }
             if (cmd.Action == "showd" || cmd.Action == "hided") return i == t.Count;
-            cmd.Seconds = cmd.Action == "alpha" || cmd.Action == "hl" ? 0 : 0.5f;
+            cmd.Seconds = cmd.Action == "alpha" || cmd.Action == "hl" || cmd.Action == "offset" ? 0 : 0.5f;
             return i == t.Count || (i + 1 == t.Count && PictureNumber(t[i].Value, out cmd.Seconds) && cmd.Seconds >= 0);
         }
 
@@ -2705,7 +2735,7 @@ namespace Aris.Compiler
         {
             switch (op)
             {
-                case "show": case "showd": case "hide": case "hided": case "move":
+                case "show": case "showd": case "hide": case "hided": case "move": case "offset":
                 case "hl": case "alpha": case "scale": case "shakex": case "shakey": case "shakerandom": return true;
                 default: return false;
             }
@@ -2723,11 +2753,12 @@ namespace Aris.Compiler
                 case "show": case "showd": case "al": case "ar": return n == 0 || (n == 1 && Position());
                 case "move": case "movex": return Position() && Timing(1);
                 case "movey": return Number(0) && Timing(1);
+                case "offset": return Number(0) && Number(1) && (n == 2 || n == 3 && Number(2) && PictureNumber(Arg(2), out var time) && time >= 0);
                 case "movexy": return Number(0) && Number(1) && Timing(2);
                 case "slot": case "pos": return n == 1 && Position();
                 case "x": case "y": case "z": return n == 1 && Number(0);
                 case "hl": case "alpha": case "scale":
-                    return Number(0) && PictureNumber(Arg(0), out var value) && value >= 0 && (op == "scale" || IsUnitValue(Arg(0))) &&
+                    return Number(0) && PictureNumber(Arg(0), out var value) && (op == "scale" || (value >= 0 && IsUnitValue(Arg(0)))) &&
                         (n == 1 || (n == 2 && Number(1) && PictureNumber(Arg(1), out var seconds) && seconds >= 0));
                 case "emo": case "state": case "skin": case "filter": return n == 1 && !string.IsNullOrWhiteSpace(Arg(0));
                 case "shakerandom": return TryShake(args.ConvertAll(t => t.Value).ToArray(), 3, out _);
@@ -2865,12 +2896,14 @@ namespace Aris.Compiler
                 case "bg":
                     if (tokens.Length >= 3 && IsImageProperty(tokens[1]) &&
                         !ValidateVisualProperty(ctx, tokens, 2, sourceLine)) return string.Empty;
+                    if (!ValidateImageOffset(ctx, tokens, sourceLine, false)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessBgCommand(ctx, line, tokens) : line;
                 case "spinebg":
                     return tokens.Length >= 2 ? ProcessSpineBgTokens(ctx, line, tokens, 1) : line;
                 case "cover":
                     if (tokens.Length >= 4 && IsImageProperty(tokens[1]) &&
                         !ValidateVisualProperty(ctx, tokens, 3, sourceLine)) return string.Empty;
+                    if (!ValidateImageOffset(ctx, tokens, sourceLine, true)) return string.Empty;
                     return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens) : line;
                 case "bgm":
                     return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens, sourceLine) : line;
@@ -3215,10 +3248,16 @@ namespace Aris.Compiler
         private static bool ValidatePortraitTween(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
         {
             var verb = tokens[index].ToLowerInvariant();
+            if (verb == "offset")
+            {
+                if (TryReadOffset(tokens, 3, out _, out _, out _)) return true;
+                ctx.AddDiagnostic(sourceLine, "Warning", "InvalidPortraitMove", "Expected offset dx dy [seconds].", verb);
+                return false;
+            }
             if (verb != "hl" && verb != "alpha" && verb != "scale") return true;
             if (TryReadTween(tokens, verb != "scale", out _, out _)) return true;
             ctx.AddDiagnostic(sourceLine, "Warning", "InvalidPortraitTween",
-                "Expected non-negative scale or brightness/opacity 0..1 and optional non-negative seconds.", verb);
+                "Expected a finite scale or brightness/opacity 0..1 and optional non-negative seconds.", verb);
             return false;
         }
 
@@ -3227,7 +3266,7 @@ namespace Aris.Compiler
             value = seconds = 0;
             return (args.Length == 4 || args.Length == 5) &&
                 float.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
-                value >= 0 && !float.IsInfinity(value) && (!unitRange || IsUnitValue(args[3])) &&
+                !float.IsNaN(value) && !float.IsInfinity(value) && (!unitRange || IsUnitValue(args[3])) &&
                 (args.Length == 4 || (float.TryParse(args[4], NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) &&
                     seconds >= 0 && !float.IsInfinity(seconds)));
         }
@@ -3321,6 +3360,12 @@ namespace Aris.Compiler
         {
             var slot = tokens.Length > start ? UnwrapBackticks(tokens[start]) : null;
             var timing = tokens.Length > start + 1 ? tokens[start + 1] : null;
+            if (verb.Equals("offset", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsSpriteGroupOperand(ctx, id) && TryReadOffset(tokens, start, out var dx, out var dy, out _))
+                    ctx.Stage.OffsetSprite(id, dx, dy);
+                return;
+            }
             if (verb.Equals("movexy", StringComparison.OrdinalIgnoreCase))
             {
                 if (!IsSpriteGroupOperand(ctx, id) && TryReadMoveXY(tokens, start, out _, out var y, out _, out _))
@@ -3412,6 +3457,17 @@ namespace Aris.Compiler
             double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
             value >= 0 && value <= 1;
 
+        private static bool ValidateImageOffset(PreprocessContext ctx, string[] tokens, int sourceLine, bool cover)
+        {
+            if (tokens.Length < 4 || !tokens[1].Equals("offset", StringComparison.OrdinalIgnoreCase)) return true;
+            var named = cover && !PictureNumber(tokens[2], out _);
+            if ((!named || !PictureNumber(UnwrapBackticks(tokens[2]), out _)) &&
+                TryReadOffset(tokens, named ? 3 : 2, out _, out _, out _)) return true;
+            ctx.AddDiagnostic(sourceLine, "Error", "InvalidImageOffset",
+                "Expected offset dx dy [seconds] with an optional non-numeric cover ID.");
+            return false;
+        }
+
         private static bool ValidateVisualProperty(PreprocessContext ctx, string[] tokens, int index, int sourceLine)
         {
             if (tokens.Length <= index || (index == 3 && string.IsNullOrWhiteSpace(UnwrapBackticks(tokens[2]))) ||
@@ -3459,7 +3515,8 @@ namespace Aris.Compiler
                 var id = EnsureImplicitBg(ctx, UnwrapBackticks(tokens[2]));
                 return "bg reveal " + FormatPreloadPathArg(id);
             }
-            if (reveal || !KnownBgVerbs.Contains(action))
+            if (reveal || !KnownBgVerbs.Contains(action) ||
+                (action.Equals("offset", StringComparison.OrdinalIgnoreCase) && (tokens.Length < 4 || tokens[1] != action)))
             {
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitBg(ctx, action));
                 return "bg set " + string.Join(" ", tokens, 1, tokens.Length - 1);
@@ -3532,7 +3589,8 @@ namespace Aris.Compiler
                 return "cover " + action.ToLowerInvariant() + " " + FormatPreloadPathArg(id) + " " + string.Join(" ", tokens, 3, tokens.Length - 3);
             }
 
-            if (!KnownCoverVerbs.Contains(action))
+            if (!KnownCoverVerbs.Contains(action) ||
+                (action.Equals("offset", StringComparison.OrdinalIgnoreCase) && (tokens.Length < 4 || tokens[1] != action)))
             {
                 tokens[1] = FormatPreloadPathArg(EnsureImplicitCover(ctx, action));
                 return "cover set " + string.Join(" ", tokens, 1, tokens.Length - 1);

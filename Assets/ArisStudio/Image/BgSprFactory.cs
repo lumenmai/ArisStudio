@@ -531,7 +531,7 @@ namespace ArisStudio.Image
         public void SetBgTransformOffset(Vector2 worldOffset, float scaleMul)
         {
             bgTransformOffset = worldOffset;
-            bgTransformScaleMul = scaleMul == 0f ? 0f : Mathf.Max(0.01f, scaleMul);
+            bgTransformScaleMul = scaleMul;
             ApplyBgTransformToPivot();
         }
 
