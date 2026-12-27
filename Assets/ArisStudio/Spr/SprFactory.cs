@@ -339,6 +339,7 @@ namespace ArisStudio.Spr
                 var t = CommandTokenizer.SplitValues(leaf);
                 if (t.Length < 2) continue;
                 var head = t[0].ToLowerInvariant();
+                if (head == "pic") continue;
                 var id = t[0];
                 var verb = t[1];
                 var arg = 2;

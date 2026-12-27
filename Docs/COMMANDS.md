@@ -23,6 +23,7 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | 指令语法 | 资源目录 / 解析规则 | 说明 |
 | :--- | :--- | :--- |
 | `load bg <id> <filename>` | `Data/Image/Background/` | 预加载背景图（`.jpg` / `.png` / `.jpeg`） |
+| `load pic <ID> bg/cover <文件名> layer=bg/mg/fg` | 选择 `bg` 或 `cover` 的静态素材目录，独立指定图层 | 全局唯一，区分大小写，可用中文、数字。文件名含空格时加双引号 |
 | `load cover <id> <filename>` | `Data/Image/Cover/` | 预加载道具/插图遮罩（`.png` / `.jpg`） |
 | `load spr <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘（不带 `.skel` 后缀），默认材质 |
 | `load sprC <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
@@ -268,6 +269,33 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `cover clear` | `0.00s` | 立即清除全部 Cover 图层 |
 
 > 说明：Cover 默认尺寸与中心偏移对齐官方 `UIScenarioPopup` + `MakePixelPerfect()`（贴图宽高奇数补偶，按 2960×1440 Fit 缩放、倍率 `1.0`、默认中心 `Y=+174` NGUI 单位，无上限钳制）；`cover add/pos/move` 的作者显式 `(x, y)` 偏移以默认中心为原点，采用 1920×1080 舞台逻辑单位。
+
+#### 独立图片（`pic`）
+
+`bg` 用于换景，`cover` 管理原有主插图与附图。`pic` 用于自由摆放静态图片。每张图需在 `load end` 前声明，初始隐藏。同层按声明顺序叠加，后声明的在上。重显不置顶，换背景或 `cover clear` 不清除独立图片。
+
+```text
+load pic A cover "纸条 1.png" layer=mg
+load pic B bg "窗户.png" layer=mg
+load end
+pic A showD [-450,0]
+pic B show 0.5
+wait 1
+pic B hideD
+pic A move 0 120 0.5
+```
+
+图层从后到前为背景 `bg`、中景 `mg`、前景 `fg`。逻辑画布 1920×1080 等比适配，原图像素乘倍率，锚点在图片中心。舞台中心为 (0,0)，向右和向上为正。显隐、位置、倍率与不透明度可并行调整，调整同一属性时从当前值接续。渐变不阻塞后续指令，先快后慢（OutQuad）。时长为非负秒数，0 立即完成。
+
+| 写法 | 效果 |
+| --- | --- |
+| `pic <ID> showD` 或 `pic <ID> show [秒]` | 立即显示或淡入（默认 0.5 秒）。可紧跟操作写一对坐标，例如 `pic A show [-300,120] 0.5`。省略位置沿用原落点，首次在中心 |
+| `pic <ID> hideD` 或 `pic <ID> hide [秒]` | 立即隐藏或淡出（默认 0.5 秒），保留位置、倍率和不透明度。隐藏期间仍能调整 |
+| `pic <ID> move X Y [秒]` | 移动到绝对坐标，默认 0.5 秒 |
+| `pic <ID> scale 倍率 [秒]` | 非负倍率，初始 1，0 不可见且可恢复。默认 0.5 秒 |
+| `pic <ID> alpha 不透明度 [秒]` | 0～1，初始 1，默认 0 秒。与显隐系数相乘，重显不重置 |
+
+旧稿中名为 `pic` 的角色仍可发言和使用动作简写。新增同名图片声明后，完整图片指令会生效。若角色 `pic` 和图片 `state` 同时存在，`pic state hide` 有歧义，改用 `s pic state hide` 指定角色，或 `pic "state" hide` 指定图片。图片 ID 可与背景、插图的别名相同。
 
 ### 5.3 全屏幕布 (`curtain`)
 

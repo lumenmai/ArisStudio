@@ -178,6 +178,25 @@ namespace ArisStudio
             // Persistent FX/filter commands are collected and replayed in source order after the main pass,
             // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
             var fxReplayCommands = new List<string>();
+            var delayedPictures = new List<(float remaining, string command)>();
+            void AdvancePictureCues(float seconds)
+            {
+                float advanced = 0;
+                while (delayedPictures.Count > 0 && delayedPictures[0].remaining <= seconds)
+                {
+                    var cue = delayedPictures[0];
+                    delayedPictures.RemoveAt(0);
+                    imageFactory?.AdvancePictures(cue.remaining - advanced);
+                    imageFactory?.RunPicture(cue.command);
+                    advanced = cue.remaining;
+                }
+                imageFactory?.AdvancePictures(seconds - advanced);
+                for (int i = 0; i < delayedPictures.Count; i++)
+                {
+                    var cue = delayedPictures[i];
+                    delayedPictures[i] = (cue.remaining - seconds, cue.command);
+                }
+            }
             string pendingL2dTalk = null;
             bgFxFactory?.Initialize();
 
@@ -221,6 +240,22 @@ namespace ArisStudio
                     try
                     {
                         hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
+                        if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
+                            ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
+                            ScenarioAdvanceRules.Keyword(leaf) == "pic")
+                        {
+                            float delay = 0;
+                            var inner = trimmed;
+                            while (ScenarioAdvanceRules.IsDelayed(inner) &&
+                                   ScenarioAdvanceRules.TryReadDelay(inner, out var duration, out inner)) delay += duration;
+                            if (delay <= 0) imageFactory?.RunPicture(leaf);
+                            else
+                            {
+                                int insertion = delayedPictures.FindIndex(cue => cue.remaining > delay);
+                                delayedPictures.Insert(insertion < 0 ? delayedPictures.Count : insertion, (delay, leaf));
+                            }
+                            continue;
+                        }
                         ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
                         if (replayDialogue)
                         {
@@ -263,6 +298,8 @@ namespace ArisStudio
                     row.Owner == ScenarioAdvanceOwner.Text && subtitleOverlay != null && hasDoneSubtitle;
                 var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
                     done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
+                AdvancePictureCues(float.IsInfinity(elapsed) ? elapsed :
+                    ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate));
                 if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
                 if (float.IsInfinity(elapsed))
                 {
@@ -299,6 +336,9 @@ namespace ArisStudio
                 }
             }
 
+            foreach (var cue in delayedPictures)
+                HandleDelayedCommand("at " + cue.remaining.ToString("R", CultureInfo.InvariantCulture) + " " + cue.command,
+                    string.Empty, null, null);
             ReplayFxCommands(fxReplayCommands);
 
             if (!string.IsNullOrEmpty(pendingL2dTalk))
@@ -361,6 +401,7 @@ namespace ArisStudio
             var cmd = tokens[0].ToLowerInvariant();
             switch (cmd)
             {
+                case "pic": imageFactory?.RunPicture(trimmed); break;
                 case "bg":
                     ReplayBgCommand(trimmed, tokens);
                     break;

@@ -258,6 +258,11 @@ namespace ArisStudio
                 }
 
                 var loadType = textSplit[1].ToLowerInvariant();
+                if (loadType == "pic" && textSplit.Length == 6)
+                {
+                    imageFactory.LoadPicture(textSplit[2], textSplit[3].ToLowerInvariant(), textSplit[4], textSplit[5].Substring(6).ToLowerInvariant());
+                    return true;
+                }
                 var assetId = textSplit[2];
                 var normalizedSignature = string.Join(" ", textSplit);
                 var sigKey = BuildPreloadSignatureKey(loadType, assetId);
@@ -551,6 +556,7 @@ namespace ArisStudio
             bool handleLoadEnd)
         {
             var newLoadsStarted = 0;
+            imageFactory?.ClearPictures();
 
             if (implicitPreloadCommands != null)
             {

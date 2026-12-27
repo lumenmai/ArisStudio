@@ -273,6 +273,8 @@ namespace Aris.Compiler
 
             public readonly Dictionary<int, List<int>> QuestionOptionSourceLines =
                 new Dictionary<int, List<int>>();
+            public readonly HashSet<string> Pictures = new HashSet<string>(StringComparer.Ordinal);
+            public readonly HashSet<string> DuplicatePictures = new HashSet<string>(StringComparer.Ordinal);
             public readonly Dictionary<string, string> KnownSprIds =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, string> KnownBgIds =
@@ -491,6 +493,12 @@ namespace Aris.Compiler
                 if (!TryTokenizeRespectingQuotes(line, out var tokens, out _) || tokens.Count < 3) continue;
                 if (tokens[1].Value.Equals("end", StringComparison.OrdinalIgnoreCase)) continue;
 
+                if (tokens[1].Value.Equals("pic", StringComparison.OrdinalIgnoreCase))
+                {
+                    var id = tokens[2].Value;
+                    if (ValidPictureLoad(line) && !ctx.Pictures.Add(id)) ctx.DuplicatePictures.Add(id);
+                    continue;
+                }
                 RegisterExplicitLoad(ctx, tokens[1].Value, tokens[2].Value);
             }
         }
@@ -1030,6 +1038,15 @@ namespace Aris.Compiler
 
         private static void ExpandAndEmitLine(PreprocessContext ctx, string line, int sourceLine)
         {
+            if (StartsWithKeyword(line, "load") && TryTokenizeRespectingQuotes(line, out var load, out _) &&
+                load.Count > 1 && load[1].Value.Equals("pic", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!ValidPictureLoad(line) || ctx.DuplicatePictures.Contains(load[2].Value))
+                {
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidPictureLoad", "Expected unique load pic <ID> bg|cover <file> layer=bg|mg|fg.");
+                    return;
+                }
+            }
             if (line.Length == 0 ||
                 line.StartsWith("//", StringComparison.Ordinal) ||
                 line.StartsWith("=", StringComparison.Ordinal) ||
@@ -2508,6 +2525,61 @@ namespace Aris.Compiler
                 TryReadMoveTiming(tokens.Length > start + 1 ? tokens[start + 1] : null, out speed, out duration);
         }
 
+        private static bool ValidPictureLoad(string line)
+        {
+            if (!TryTokenizeRespectingQuotes(line, out var t, out var unclosed) || unclosed || t.Count != 6 ||
+                string.IsNullOrWhiteSpace(t[2].Value) || string.IsNullOrWhiteSpace(t[4].Value)) return false;
+            var source = t[3].Value.ToLowerInvariant();
+            var layer = t[5].Value.ToLowerInvariant();
+            return (source == "bg" || source == "cover") &&
+                   (layer == "layer=bg" || layer == "layer=mg" || layer == "layer=fg");
+        }
+
+        public struct PictureCommand
+        {
+            public string Id, Action;
+            public float X, Y, Value, Seconds;
+            public bool Positioned;
+        }
+
+        private static bool PictureNumber(string text, out float value) =>
+            float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+            !float.IsNaN(value) && !float.IsInfinity(value);
+
+        public static bool TryPicture(string line, out PictureCommand cmd)
+        {
+            cmd = default;
+            if (!TryTokenizeRespectingQuotes(line, out var t, out var unclosed) || unclosed || t.Count < 3) return false;
+            cmd.Id = t[1].Value;
+            cmd.Action = t[2].Value.ToLowerInvariant();
+            int i = 3;
+            switch (cmd.Action)
+            {
+                case "show": case "showd":
+                    if (i < t.Count && t[i].Value.StartsWith("[", StringComparison.Ordinal))
+                    {
+                        var pair = t[i++].Value;
+                        if (!pair.EndsWith("]", StringComparison.Ordinal)) return false;
+                        var xy = pair.Substring(1, pair.Length - 2).Split(',');
+                        if (xy.Length != 2 || !PictureNumber(xy[0], out cmd.X) || !PictureNumber(xy[1], out cmd.Y)) return false;
+                        cmd.Positioned = true;
+                    }
+                    break;
+                case "hide": case "hided": break;
+                case "move":
+                    if (t.Count < 5 || !PictureNumber(t[i++].Value, out cmd.X) || !PictureNumber(t[i++].Value, out cmd.Y)) return false;
+                    break;
+                case "alpha": case "scale":
+                    if (t.Count < 4 || !PictureNumber(t[i++].Value, out cmd.Value) || cmd.Value < 0 ||
+                        (cmd.Action == "alpha" && cmd.Value > 1)) return false;
+                    break;
+                default: return false;
+            }
+            if (cmd.Action == "showd" || cmd.Action == "hided") return i == t.Count;
+            cmd.Seconds = cmd.Action == "alpha" ? 0 : 0.5f;
+            return i == t.Count || (i + 1 == t.Count && PictureNumber(t[i].Value, out cmd.Seconds) && cmd.Seconds >= 0);
+        }
+
         private static string ProcessCommandLine(PreprocessContext ctx, string line, int sourceLine)
         {
             if (string.IsNullOrEmpty(line)) return line;
@@ -2543,6 +2615,30 @@ namespace Aris.Compiler
                         return string.Empty;
                     }
                 }
+            }
+            // Resolve this overload once, before queue planning, delayed dispatch and replay.
+            if (cmd == "pic" && parsedTokens.Count > 1)
+            {
+                var id = parsedTokens[1].Value;
+                var picture = ctx.Pictures.Contains(id) && !ctx.DuplicatePictures.Contains(id);
+                var actor = !parsedTokens[1].IsFullyQuoted && KnownSprVerbs.Contains(id);
+                if (picture && TryPicture(line, out var action))
+                {
+                    if (actor && ctx.KnownSprIds.ContainsKey("pic") && id.Equals("state", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.AddDiagnostic(sourceLine, "Error", "AmbiguousPicture", "Quote the picture ID or use s pic for the character.");
+                        return string.Empty;
+                    }
+                    return line;
+                }
+                if (actor && (!picture || ctx.KnownSprIds.ContainsKey("pic")))
+                {
+                    var target = ctx.KnownSprIds.TryGetValue("pic", out var canonical) ? canonical : parsedTokens[0].Value;
+                    TrackSpriteVisibility(ctx, id, target, tokens, 2);
+                    return "s " + target + line.Substring(parsedTokens[0].Value.Length);
+                }
+                ctx.AddDiagnostic(sourceLine, "Error", "InvalidPicture", "Unknown picture ID or invalid picture arguments.");
+                return string.Empty;
             }
             switch (cmd)
             {
@@ -3708,6 +3804,7 @@ namespace Aris.Compiler
                 var line = UnwrapDelayedCommand(lines[i]);
                 var srcLine = sourceMap[i];
 
+                if (StartsWithKeyword(line, "pic")) continue;
                 if (validateReferences) CheckCommandReference(ctx, line, srcLine);
                 CheckMovement(ctx, line, srcLine);
                 if (StartsWithKeyword(line, "jump"))

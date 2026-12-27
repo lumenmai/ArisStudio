@@ -66,7 +66,7 @@ namespace ArisStudio.Image
             }
         }
 
-        internal void FinishOpacity() => AdvanceOpacity(float.MaxValue);
+        internal void FinishOpacity() { AdvanceOpacity(float.MaxValue); AdvancePictures(float.MaxValue); }
 
         private void SetOpacity(string[] args, bool bg)
         {
@@ -177,7 +177,7 @@ namespace ArisStudio.Image
         readonly Dictionary<RawImage, Vector3> coverTargetScales = new Dictionary<RawImage, Vector3>();
 
         public bool HasActiveTransition =>
-            HasOpacity ||
+            HasOpacity || PicturesMoving ||
             bgShowing ||
             bgHiding ||
             bgCrossfadeCoroutine != null ||
@@ -305,6 +305,7 @@ namespace ArisStudio.Image
 
         private void OnDestroy()
         {
+            ClearPictures();
             ClearStagedOverlap();
             if (stagedOverlap != null) Destroy(stagedOverlap.gameObject);
             if (stagedOverlapMaterial != null) Destroy(stagedOverlapMaterial);
@@ -357,6 +358,7 @@ namespace ArisStudio.Image
             CheckBackSideCanvasResize();
             CheckCoverCanvasResize();
 
+            AdvancePictures(VideoExportController.ScenarioScaledDelta);
             if (HasOpacity) AdvanceOpacity(VideoExportController.ScenarioScaledDelta);
             if (bgShowing || bgHiding) AdvanceBackgroundFade(VideoExportController.ScenarioScaledDelta);
         }
@@ -408,6 +410,7 @@ namespace ArisStudio.Image
 
         public void Initialize()
         {
+            ClearPictures();
             activePreloadCount = 0;
             backgroundLoads.Clear();
             ClearStagedOverlap();
@@ -660,6 +663,131 @@ namespace ArisStudio.Image
         }
 
 
+        // Allocate siblings synchronously. Texture completion never changes draw order.
+        private struct PictureTrack
+        {
+            internal float Current;
+            private float from, target, duration, elapsed;
+            internal bool Active => elapsed < duration;
+
+            internal void Set(float value, float seconds = 0)
+            {
+                from = Current;
+                target = value;
+                duration = seconds;
+                elapsed = 0;
+                if (!Active) Current = value;
+            }
+
+            internal void Advance(float delta)
+            {
+                if (!Active) return;
+                elapsed += delta;
+                float remaining = 1 - Mathf.Clamp01(elapsed / duration);
+                Current = Mathf.Lerp(from, target, 1 - remaining * remaining);
+            }
+        }
+
+        private sealed class Picture
+        {
+            internal RawImage Image;
+            internal PictureTrack X, Y, Scale, Alpha, Visibility;
+            internal bool Active => X.Active || Y.Active || Scale.Active || Alpha.Active || Visibility.Active;
+            internal void Render()
+            {
+                var texture = Image.texture;
+                var rect = Image.rectTransform;
+                var bounds = ((RectTransform)rect.parent).rect;
+                var fit = Mathf.Min(bounds.width / 1920f, bounds.height / 1080f);
+                var alpha = Alpha.Current * Visibility.Current;
+                Image.enabled = texture != null && alpha > 0 && Scale.Current > 0;
+                if (!Image.enabled) return;
+                rect.anchoredPosition = new Vector2(X.Current, Y.Current) * fit;
+                rect.sizeDelta = new Vector2(texture.width, texture.height) * (fit * Scale.Current);
+                WriteOpacity(Image, alpha);
+            }
+        }
+
+        private readonly Dictionary<string, Picture> pictures = new Dictionary<string, Picture>(StringComparer.Ordinal);
+        private bool PicturesMoving
+        {
+            get
+            {
+                foreach (var item in pictures.Values) if (item.Active) return true;
+                return false;
+            }
+        }
+
+        internal void ClearPictures()
+        {
+            foreach (var item in pictures.Values)
+            {
+                if (item.Image == null) continue;
+                item.Image.enabled = false;
+                if (item.Image.texture != null) RuntimeAssetRegistry.DestroyUnityObject(item.Image.texture);
+                Destroy(item.Image.gameObject);
+            }
+            pictures.Clear();
+        }
+
+        internal void LoadPicture(string id, string source, string file, string layer)
+        {
+            var image = new GameObject("pic " + id, typeof(RectTransform), typeof(RawImage)).GetComponent<RawImage>();
+            image.enabled = image.raycastTarget = false;
+            var anchor = layer == "bg" ? backgroundImage.transform : coverImage.transform;
+            image.transform.SetParent(layer == "bg" ? ResolveBackSideCanvasRect() : anchor.parent, false);
+            if (layer == "mg") image.transform.SetSiblingIndex(anchor.GetSiblingIndex());
+            var item = new Picture { Image = image };
+            item.Scale.Set(1);
+            item.Alpha.Set(1);
+            pictures.Add(id, item);
+            StartCoroutine(LoadPictureRequest(id, file, source == "bg" ? "Background" : "Cover", item));
+        }
+
+        private IEnumerator LoadPictureRequest(string id, string file, string folder, Picture item)
+        {
+            activePreloadCount++;
+            try
+            {
+                var routine = LoadImage(id, file, folder, item);
+                while (routine.MoveNext()) yield return routine.Current;
+            }
+            finally { activePreloadCount = Math.Max(0, activePreloadCount - 1); }
+        }
+
+        internal void RunPicture(string line)
+        {
+            if (!Aris.Compiler.ScriptPreprocessorCore.TryPicture(line, out var cmd) ||
+                !pictures.TryGetValue(cmd.Id, out var item)) return;
+            if (cmd.Positioned || cmd.Action == "move")
+            {
+                var duration = cmd.Positioned ? 0 : cmd.Seconds;
+                item.X.Set(cmd.X, duration);
+                item.Y.Set(cmd.Y, duration);
+            }
+            switch (cmd.Action)
+            {
+                case "show": case "showd": item.Visibility.Set(1, cmd.Seconds); break;
+                case "hide": case "hided": item.Visibility.Set(0, cmd.Seconds); break;
+                case "scale": item.Scale.Set(cmd.Value, cmd.Seconds); break;
+                case "alpha": item.Alpha.Set(cmd.Value, cmd.Seconds); break;
+            }
+            item.Render();
+        }
+
+        internal void AdvancePictures(float delta)
+        {
+            foreach (var item in pictures.Values)
+            {
+                item.X.Advance(delta);
+                item.Y.Advance(delta);
+                item.Scale.Advance(delta);
+                item.Alpha.Advance(delta);
+                item.Visibility.Advance(delta);
+                item.Render();
+            }
+        }
+
         private IEnumerator LoadImage(string nameId, string imageName, string imageType, object request = null, long coverToken = 0)
         {
             if (string.IsNullOrWhiteSpace(nameId) || string.IsNullOrWhiteSpace(imageName))
@@ -690,7 +818,7 @@ namespace ArisStudio.Image
             {
                 if (isBackground) www.timeout = 30;
                 yield return www.SendWebRequest();
-                if (isBackground && (!backgroundLoads.TryGetValue(nameId, out var current) || current != request))
+                if (!(request is Picture) && isBackground && (!backgroundLoads.TryGetValue(nameId, out var current) || current != request))
                     yield break;
 
                 if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion))
@@ -732,6 +860,18 @@ namespace ArisStudio.Image
             if (isBackground)
             {
                 texture.Apply(true, false);
+            }
+
+            if (request is Picture item)
+            {
+                if (pictures.TryGetValue(nameId, out var owner) && owner == item &&
+                    RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion))
+                {
+                    item.Image.texture = texture;
+                    item.Render();
+                }
+                else RuntimeAssetRegistry.DestroyUnityObject(texture);
+                yield break;
             }
 
             if (!RuntimeAssetRegistry.Shared.IsScopeVersionCurrent(scope, capturedScopeVersion) ||

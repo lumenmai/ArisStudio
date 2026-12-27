@@ -1646,6 +1646,7 @@ namespace ArisStudio
             string[] tt;
             switch (l[0].ToLowerInvariant())
             {
+                    case "pic": imageFactory?.RunPicture(trimmed); break;
                     case "load":
                     case "char":
                     case "target":

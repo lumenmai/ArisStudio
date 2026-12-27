@@ -221,6 +221,20 @@ internal static class InteractionTests
             """);
         Test.Require(speech.ExpandedLines.Where(cmd => cmd.StartsWith("voice play ")).SequenceEqual(
             Enumerable.Repeat("voice play line once", 3)), "dialogue, narration and chorus override voice loop");
+        const string pictures = "load spr pic hero\nload pic state cover A.png layer=mg\nload pic move bg B.png layer=fg\nload end\n";
+        var mixedPictures = Compile(pictures + "pic showD f3\npic move f2\npic move scale 1.2 0.5\npic \"state\" hide\nat 1 pic move showD\npic: \"Hello\"");
+        Test.Require(mixedPictures.ExpandedLines.Contains("s pic showD f3") && mixedPictures.ExpandedLines.Contains("s pic move f2") &&
+            mixedPictures.ExpandedLines.Contains("pic move scale 1.2 0.5") && mixedPictures.ExpandedLines.Contains("pic \"state\" hide") &&
+            mixedPictures.ExpandedLines.Contains("at 1 pic move showD") && !mixedPictures.DiagnosticDetails.Any(d => d.Severity == "Error"),
+            "picture vs portrait dispatch: " + string.Join(" | ", mixedPictures.ExpandedLines) + string.Join(" | ", mixedPictures.Diagnostics));
+        Test.Require(Compile(pictures + "pic state hide").DiagnosticDetails.Any(d => d.Code == "AmbiguousPicture"),
+            "overlapping state command must be qualified");
+        Test.Require(Compile("load pic A bg a layer=bg\nload pic A cover b layer=fg\npic A showD").DiagnosticDetails
+            .Any(d => d.Code == "InvalidPictureLoad"), "duplicate picture ID");
+        foreach (var invalidPic in new[] { "show [1,]", "showD 1", "hide -1", "scale NaN", "alpha 1.1", "move 1" })
+            Test.Require(Compile("load pic A bg a layer=bg\npic A " + invalidPic).DiagnosticDetails
+                .Any(d => d.Code == "InvalidPicture"), "invalid picture " + invalidPic);
+
         Test.Require(Compile("at -1 bg hide").DiagnosticDetails.Any(d =>
             d.Code == "InvalidDelay" && d.Severity == "Error" && d.SourceLine == 1), "negative at delay");
         var recovered = Compile("""
