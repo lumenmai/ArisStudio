@@ -209,9 +209,40 @@ namespace ArisStudio
                 return kind == "text" ? parts[1].Equals("bgAlpha", StringComparison.OrdinalIgnoreCase) :
                     (kind == "bg" || kind == "cover") && Aris.Compiler.ScriptPreprocessorCore.IsImageProperty(parts[1]);
             }
+            var dialogueIndex = -1;
+            var dialogueHidden = false;
+            bool IsDialogueVisibility(string[] words)
+            {
+                if (words.Length < 2) return false;
+                if (words[0].Equals("text", StringComparison.OrdinalIgnoreCase))
+                    return words[1].Equals("hide", StringComparison.OrdinalIgnoreCase);
+                if (!words[0].Equals("ui", StringComparison.OrdinalIgnoreCase)) return false;
+                if (words.Length > 2 && !words[2].Equals("text", StringComparison.OrdinalIgnoreCase) &&
+                    !words[2].Equals("all", StringComparison.OrdinalIgnoreCase)) return false;
+                switch (words[1].ToLowerInvariant())
+                {
+                    case "hide": case "hided": case "show": case "showd": return true;
+                    default: return false;
+                }
+            }
+            void ApplyDialogueVisibility(string[] words)
+            {
+                if (words[0].Equals("text", StringComparison.OrdinalIgnoreCase)) dialogueIndex = -1;
+                else dialogueHidden = words[1].StartsWith("hide", StringComparison.OrdinalIgnoreCase);
+            }
             void DispatchOffset(string command, SprFactory.PortraitEntry entrance)
             {
-                if (ScenarioAdvanceRules.Keyword(command) == "se")
+                var head = ScenarioAdvanceRules.Keyword(command);
+                if (head == "text" || head == "ui")
+                {
+                    var words = CommandTokenizer.SplitValues(command);
+                    if (IsDialogueVisibility(words))
+                    {
+                        ApplyDialogueVisibility(words);
+                        return;
+                    }
+                }
+                if (head == "se")
                 {
                     ReplaySound(command, CommandTokenizer.SplitValues(command));
                     return;
@@ -250,14 +281,19 @@ namespace ArisStudio
                     sprFactory?.AdvancePortraitTweens(segment);
                     portraitElapsed = to;
                 }
-                while (delayedOffsets.Count > 0 && delayedOffsets[0].remaining <= seconds)
+                while (delayedOffsets.Count > 0)
                 {
                     var cue = delayedOffsets[0];
+                    // 0.3f - 0.1f can exceed 0.2f by one ULP. A due hide must precede
+                    // the next explicit show. Keep unrelated cue deadlines unchanged.
+                    if (cue.remaining > seconds && (cue.remaining - seconds > 1e-7f ||
+                        !IsDialogueVisibility(CommandTokenizer.SplitValues(cue.command)))) break;
                     delayedOffsets.RemoveAt(0);
-                    AdvanceOffsets(cue.remaining - advanced);
-                    if (IsReplayablePortraitCue(cue.command)) AdvancePortraits(Math.Min(elapsed, cue.remaining));
+                    var dispatchTime = Math.Min(seconds, cue.remaining);
+                    AdvanceOffsets(dispatchTime - advanced);
+                    if (IsReplayablePortraitCue(cue.command)) AdvancePortraits(Math.Min(elapsed, dispatchTime));
                     DispatchOffset(cue.command, cue.entrance);
-                    advanced = cue.remaining;
+                    advanced = dispatchTime;
                 }
                 AdvanceOffsets(seconds - advanced);
                 AdvancePortraits(elapsed);
@@ -275,12 +311,10 @@ namespace ArisStudio
                 ? compiledScript.ComputeReplayPathBefore(limit)
                 : null;
             var stepCount = replayIndices != null ? replayIndices.Count : limit;
-            // Selections and endings can still show the preceding dialogue.
-            var replayDialogue = limit < textsLength &&
-                (GetScenarioLine(limit).Owner == ScenarioAdvanceOwner.Selection ||
-                 compiledScript?.Instructions[limit].Opcode == "end");
-            var dialogueIndex = -1;
-            var dialogueHidden = false;
+            var targetRow = limit < textsLength ? GetScenarioLine(limit) : default;
+            var resumeMotion = limit < textsLength && KeepsDialogueDuringMotion(targetRow);
+            var replayDialogue = resumeMotion || limit < textsLength &&
+                (targetRow.Owner == ScenarioAdvanceOwner.Selection || compiledScript?.Instructions[limit].Opcode == "end");
             replayCoordinateMoves.Clear();
             imageFactory?.BeginTransformReplay();
             try
@@ -294,6 +328,10 @@ namespace ArisStudio
                     if (!visitedRows.Add(row.Start)) continue;
                     int[] order = null;
                     PrepareBackgroundRecord(row);
+                    if (resumeMotion && row.Transition is ScenarioTransitionTiming transition &&
+                        (TransitionController.IsBackgroundOverlap(transition.CoverType) ||
+                         TransitionController.IsBackgroundOverlap(transition.RevealType)))
+                        dialogueIndex = -1;
                     var portraits = sprFactory?.PlanPortraitEntries(textsData, row, out order);
                     if (row.Transition.HasValue) { imageFactory?.FinishBackgroundFade(); imageFactory?.FinishOpacity(); textArea?.AdvanceBackgroundOpacity(float.PositiveInfinity); sprFactory?.AdvancePreviewShakes(float.PositiveInfinity); sprFactory?.AdvancePortraitTweens(float.PositiveInfinity); soundFactory?.se?.AdvanceChannelVolumes(float.PositiveInfinity); }
                     var hasDoneSubtitle = false;
@@ -316,7 +354,8 @@ namespace ArisStudio
                             if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
                                 ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
                                 (ScenarioAdvanceRules.Keyword(leaf) == "pic" || ScenarioAdvanceRules.Keyword(leaf) == "se" || IsVisualProperty(leaf) ||
-                                 IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf)))
+                                 IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf) ||
+                                 (resumeMotion && IsDialogueVisibility(CommandTokenizer.SplitValues(leaf)))))
                             {
                                 var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
                                 float delay = 0;
@@ -357,23 +396,22 @@ namespace ArisStudio
                                         dialogueHidden = false;
                                         break;
                                     case "st": case "stm": case "str":
+                                        // Clearing or fading subtitle slots does not hide boxed dialogue.
+                                        if (resumeMotion && tokens.Length > 1 && (tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase) ||
+                                            tokens[1].Equals("fadeout", StringComparison.OrdinalIgnoreCase)) &&
+                                            !CommandTokenizer.Tokenize(trimmed)[1].IsQuoted) break;
+                                        dialogueIndex = -1;
+                                        break;
                                     case "banner": case "banner2": case "nextepisode":
                                     case "end" when tokens.Length > 1 && !tokens[1].Equals("clear", StringComparison.OrdinalIgnoreCase):
                                         dialogueIndex = -1;
                                         break;
-                                    case "text" when tokens.Length > 1 && tokens[1].Equals("hide", StringComparison.OrdinalIgnoreCase):
                                     case "button" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
                                     case "buttons" when !Aris.Compiler.ScriptPreprocessorCore.SelectionShowsScript(trimmed, optionShowScriptOnSelection):
                                         dialogueIndex = -1;
                                         break;
-                                    case "ui" when tokens.Length > 1:
-                                        var scope = tokens.Length > 2 ? tokens[2].ToLowerInvariant() : "all";
-                                        if (scope != "text" && scope != "all") break;
-                                        switch (tokens[1].ToLowerInvariant())
-                                        {
-                                            case "hided": case "hide": dialogueHidden = true; break;
-                                            case "showd": case "show": dialogueHidden = false; break;
-                                        }
+                                    case "text": case "ui":
+                                        if (IsDialogueVisibility(tokens)) ApplyDialogueVisibility(tokens);
                                         break;
                                 }
                             }
@@ -414,8 +452,8 @@ namespace ArisStudio
 
             ApplyDialogueDisplayMode();
 
-            // The target button resolves its own override when dispatched, including inside a beat.
-            if (dialogueIndex >= 0 && !dialogueHidden && textArea != null)
+            // Retain temporary hides across a jump so a later ui show can reveal the same text.
+            if (dialogueIndex >= 0 && (!dialogueHidden || resumeMotion) && textArea != null)
             {
                 var fields = localizedScriptFields != null && dialogueIndex < localizedScriptFields.Length
                     ? localizedScriptFields[dialogueIndex] : null;
@@ -424,6 +462,7 @@ namespace ArisStudio
                     RestoreTextAreaCanvasGroupForDialogue();
                     textArea.SetText(dialogue[1], dialogue[3], dialogue[5], addToLog: false);
                     textArea.PlayAllText();
+                    if (dialogueHidden) ApplyUiHide("text", immediate: true);
                 }
             }
 
@@ -1048,20 +1087,44 @@ namespace ArisStudio
         private static bool IsImplicitPortraitCommand(string line) =>
             !ScenarioVocabulary.BuiltInCommandKeywords.Contains(ScenarioAdvanceRules.Keyword(line));
 
+        private bool KeepsDialogueDuringMotion(ScenarioLineInfo row)
+        {
+            if (row.Transition.HasValue) return false;
+            if (row.Owner == ScenarioAdvanceOwner.Wait) return true;
+            if (row.Owner != ScenarioAdvanceOwner.Immediate) return false;
+            for (var i = row.Start; i < row.End; i++)
+            {
+                if (!ScenarioAdvanceRules.TryGetDelayedLeaf(textsData[i], out var leaf)) continue;
+                switch (PortraitCueVerb(leaf))
+                {
+                    case "move": case "movex": case "movey": case "movexy": case "offset":
+                    case "pos": case "slot": case "x": case "y": return true;
+                }
+            }
+            return false;
+        }
+
         private bool IsDelayedEntrance(string line) => IsReplayablePortraitCue(line, true);
 
-        private bool IsReplayablePortraitCue(string line, bool entranceOnly = false)
+        private string PortraitCueVerb(string line)
         {
             var head = ScenarioAdvanceRules.Keyword(line);
-            if (head == "pic" || (head != "s" && head != "spr" && !IsImplicitPortraitCommand(line))) return false;
+            if (head == "pic" || (head != "s" && head != "spr" && !IsImplicitPortraitCommand(line))) return null;
             var words = SprFactory.SplitSpriteOperands(line);
-            if (words.Length < (head == "s" || head == "spr" ? 3 : 2)) return false;
+            if (words.Length < (head == "s" || head == "spr" ? 3 : 2)) return null;
             var verb = words[head == "s" ? 2 : 1].ToLowerInvariant();
             if (head == "s" && sprFactory != null)
             {
                 sprFactory.ReadSpriteOperands(words, false, out _, out var resolved);
                 verb = resolved.ToLowerInvariant();
             }
+            return verb;
+        }
+
+        private bool IsReplayablePortraitCue(string line, bool entranceOnly = false)
+        {
+            var verb = PortraitCueVerb(line);
+            if (verb == null) return false;
             if (SprFactory.IsEntrance(verb)) return true;
             if (entranceOnly) return false;
             switch (verb)

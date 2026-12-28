@@ -859,7 +859,7 @@ l2d hide aris_home restorebgm
 | 参数 | 说明 |
 | :--- | :--- |
 | `--script <name_or_path>` | 启动后自动加载并播放指定剧本（`0Txt/` 下脚本名或完整路径），启动首帧自动隐藏 `Run` 管理面板 |
-| `--line <N>` | 配合 `--script` 从指定 1-based 源码行开始回放前置舞台状态并播放 |
+| `--line <N>` | 配合 `--script` 从指定 1-based 源码行开始回放前置舞台状态并播放。从立绘定位、移动或等待行起播、试播或导出时，恢复当前路径仍有效的上一句对白，不重新打字、发声或写入对白记录。保留 `text hide` 与 `ui hide text` 的区别 |
 | `--target <label>` | 配合 `--script` 跳转至指定 `target <label>` 开始播放 |
 | `--auto` | 启动后自动开启 Auto 播放模式 |
 | `--user-name <value>` | 本次启动使用的玩家姓名（`[USERNAME]`） |
