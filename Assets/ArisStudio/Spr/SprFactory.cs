@@ -930,7 +930,11 @@ namespace ArisStudio.Spr
                     imageData = uwr.downloadHandler.data;
                 }
 
-                var texture = new Texture2D(1, 1);
+                // Never infer the sampler from a character name or apply it to an Extra override.
+                var wrap = root == sprDataPath ? PortraitSampling.SingleLevel(imageData) : null;
+                var texture = wrap.HasValue
+                    ? new Texture2D(1, 1, TextureFormat.RGBA32, false) { wrapMode = wrap.Value }
+                    : new Texture2D(1, 1);
                 if (!texture.LoadImage(imageData))
                 {
                     RuntimeAssetRegistry.DestroyUnityObject(texture);

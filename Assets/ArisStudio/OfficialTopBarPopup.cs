@@ -18,11 +18,6 @@ namespace ArisStudio
         private const float OfficialSkewDegrees = 10f;
         private const float SliceScale1440To1080 = 4f / 3f;
         private const float UiHideFadeDuration = 0.50f;
-        private const float AutoCardFlashDuration = 0.50f;
-        // Official FX_UI_Button_Auto "line" animation: UV.x scrolls 0.0 -> 4.0 over 10.0s.
-        private const float AutoFlowScrollCyclesPerSecond = 0.4f;
-        private const float AutoLineHdrScale = 11.98431f;
-        private const float AutoCardHdrScale = 5.99f;
         private const float TopBarButtonWidth = 284f;
         private const float TopBarButtonHeight = 122f;
         // Official FrontUI/Top/MenuPopup (2960 x 1440 Fit NGUI units):
@@ -40,9 +35,6 @@ namespace ArisStudio
         private static readonly Color MenuOpenBgColor = new Color(21f / 255f, 55f / 255f, 87f / 255f, 0.902f); // #153757 a=0.902
         private static readonly Color AutoActiveBgColor = new Color(246f / 255f, 233f / 255f, 75f / 255f, 1f); // #F6E94B
         private static readonly Color AutoActiveTextColor = new Color(75f / 255f, 33f / 255f, 22f / 255f, 1f); // #4B2116
-        private static readonly Color AutoFlowLineColor = new Color(1f, 0.85332f, 0.45755f, 1f); // #FFDA75 (official startColor)
-        private static readonly Color AutoCardFlashColor = new Color(1f, 246f / 255f, 138f / 255f, 1f); // #FFF68A (official ColorOverLifetime)
-
         private static readonly Color MenuPopupBgColor = new Color(1f, 1f, 1f, 0.784f);
         private static readonly Color MenuItemNormalColor = new Color(44f / 255f, 69f / 255f, 100f / 255f, 1f); // #2C4564
         private static readonly Color MenuItemHoverColor = new Color(59f / 255f, 90f / 255f, 128f / 255f, 1f);
@@ -91,10 +83,8 @@ namespace ArisStudio
         private Rect topBarSafeArea;
 
         private GameObject autoSelectGo;
-        private AutoButtonFlowGraphic autoFlowCardGraphic;
-        private AutoButtonFlowGraphic autoFlowLineGraphic;
+        private AutoButtonFlowGraphic autoFlow;
         private bool wasAutoSelectActive;
-        private float autoCardFlashElapsed = AutoCardFlashDuration;
         private float autoFlowScrollElapsed;
 
         private GameObject menuPopupRoot;
@@ -114,8 +104,8 @@ namespace ArisStudio
 
         internal void SetDataPath(string root)
         {
-            card.Load(root, RefreshCard);
-            line.Load(root, RefreshLine);
+            card.Load(root, RefreshFlow);
+            line.Load(root, RefreshFlow);
         }
 
         private static Texture2D CreateFlowFallback(bool ribbon)
@@ -154,25 +144,14 @@ namespace ArisStudio
             texture = null;
         }
 
-        private void RefreshLine()
+        private void RefreshFlow()
         {
-            if (autoFlowLineGraphic == null) return;
-            if (line.Texture == null && lineFallback == null) lineFallback = CreateFlowFallback(true);
-            autoFlowLineGraphic.Configure(AutoButtonFlowGraphic.FlowMesh.BorderRibbon,
-                line.Texture != null ? line.Texture : lineFallback,
-                AutoFlowLineColor, AutoLineHdrScale, false, false, false, true);
-            if (line.Texture != null) ReleaseFlowFallback(ref lineFallback);
-        }
-
-        private void RefreshCard()
-        {
-            if (autoFlowCardGraphic == null) return;
-            if (card.Texture == null && cardFallback == null) cardFallback = CreateFlowFallback(false);
-            // Keep the current wipe tint and material UV offset on a late download.
-            autoFlowCardGraphic.Configure(AutoButtonFlowGraphic.FlowMesh.CardFace,
-                card.Texture != null ? card.Texture : cardFallback,
-                autoFlowCardGraphic.color, AutoCardHdrScale, false, true, true, false);
-            if (card.Texture != null) ReleaseFlowFallback(ref cardFallback);
+            if (!autoFlow) return;
+            if (!line.Texture && !lineFallback) lineFallback = CreateFlowFallback(true);
+            if (!card.Texture && !cardFallback) cardFallback = CreateFlowFallback(false);
+            autoFlow.SetTextures(line.Texture ? line.Texture : lineFallback, card.Texture ? card.Texture : cardFallback);
+            if (line.Texture) ReleaseFlowFallback(ref lineFallback);
+            if (card.Texture) ReleaseFlowFallback(ref cardFallback);
         }
 
         private readonly List<Text> managedTexts = new List<Text>();
@@ -247,14 +226,12 @@ namespace ArisStudio
             StopUiFadeCoroutine();
             SnapHiddenTargetsRestored();
 
-            if (autoFlowLineGraphic != null) autoFlowLineGraphic.enabled = false;
-            if (autoFlowCardGraphic != null) autoFlowCardGraphic.enabled = false;
+            if (autoFlow) autoFlow.enabled = false;
             line.Dispose();
             card.Dispose();
             ReleaseFlowFallback(ref lineFallback);
             ReleaseFlowFallback(ref cardFallback);
-            autoFlowCardGraphic = null;
-            autoFlowLineGraphic = null;
+            autoFlow = null;
         }
 
         private void Update()
@@ -883,45 +860,13 @@ namespace ArisStudio
                 AutoActiveTextColor,
                 addOutline8: true);
 
-            // 3. Official FX_UI_Button_Auto layer, both nodes of the retail prefab:
-            //    fx_card = FX_MESH_UI_Side_2 + FX_TEX_Gra_L_01_clamp (0.5s activation wipe)
-            //    line    = FX_MESH_UI_Side_1 + FX_TEX_Gra_W_06b (two symmetric golden streaks
-            //              chasing each other around the 10 deg skewed perimeter, forever).
-            var flowRootGo = new GameObject("AutoFlowFx", typeof(RectTransform));
-            flowRootGo.layer = uiLayer;
-            var flowRootRt = flowRootGo.GetComponent<RectTransform>();
-            flowRootRt.SetParent(autoSelectTransform, false);
-            flowRootRt.anchorMin = flowRootRt.anchorMax = new Vector2(0.5f, 0.5f);
-            flowRootRt.sizeDelta = new Vector2(2f * 0.93461f * 140f * 1.11f, 2f * 0.381543f * 140f);
-            flowRootRt.anchoredPosition = new Vector2(0f, 5.6f);
-            flowRootRt.localScale = Vector3.one;
-            label.transform.SetAsLastSibling();
-
-            autoFlowCardGraphic = CreateAutoFlowGraphic(flowRootRt, "FxCard");
-            autoFlowCardGraphic.color = Color.clear;
-            autoFlowLineGraphic = CreateAutoFlowGraphic(flowRootRt, "FxLine");
-            RefreshCard();
-            RefreshLine();
-
-            autoCardFlashElapsed = 0f;
-            autoFlowScrollElapsed = 0f;
-        }
-
-        private static AutoButtonFlowGraphic CreateAutoFlowGraphic(RectTransform parent, string name)
-        {
-            var go = new GameObject(name, typeof(RectTransform));
-            go.layer = parent.gameObject.layer;
-
-            var rt = go.GetComponent<RectTransform>();
-            rt.SetParent(parent, false);
-            rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
-            rt.pivot = new Vector2(0.5f, 0.5f);
-            rt.localScale = Vector3.one;
-
-            return go.AddComponent<AutoButtonFlowGraphic>();
+            var root = new GameObject("AutoFlowFx", typeof(RectTransform), typeof(AutoButtonFlowGraphic));
+            root.layer = uiLayer;
+            autoFlow = root.GetComponent<AutoButtonFlowGraphic>();
+            autoFlow.rectTransform.SetParent(autoSelectTransform, false);
+            autoFlow.rectTransform.anchoredPosition = new Vector2(0f, 5.6f);
+            autoFlow.Initialize(label, patImg);
+            RefreshFlow();
         }
 
         private RectTransform CreateAutoCardClipMask(Transform parent, string name, int uiLayer)
@@ -989,7 +934,7 @@ namespace ArisStudio
             rt.pivot = new Vector2(0.5f, 0.5f);
             // The bundled Latin glyphs sit lower and have smaller ink bounds than the
             // retail UILabel face. Calibrated on the fully visible 11010 [554] labels.
-            var labelOffset = labelContent == "MENU" ? new Vector2(-3.1f, 12.5f) : new Vector2(0.7f, 11.3f);
+            var labelOffset = labelContent == "MENU" ? new Vector2(-3.1f, 11.4f) : new Vector2(0.7f, 9.6f);
             rt.offsetMin = rt.offsetMax = labelOffset;
 
             txt.text = labelContent;
@@ -1001,6 +946,7 @@ namespace ArisStudio
             txt.verticalOverflow = VerticalWrapMode.Overflow;
             txt.raycastTarget = false;
             var outline = txt.GetComponent<Outline8Effect>() ?? txt.gameObject.AddComponent<Outline8Effect>();
+            if (!addOutline8) color.a = .46f;
             outline.effectColor = color;
             var stroke = addOutline8 ? 0.9f : 0.25f;
             outline.effectDistance = new Vector2(stroke, stroke);
@@ -1030,45 +976,13 @@ namespace ArisStudio
             if (!wasAutoSelectActive)
             {
                 wasAutoSelectActive = true;
-                autoCardFlashElapsed = 0f;
                 autoFlowScrollElapsed = 0f;
             }
-
-            var dt = VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
-
-            // 1. fx_card: official 0.5s activation wipe. ColorOverLifetime #FFF68A -> black with
-            //    _Main_Texture_No = 1, while UV.y rides the official offset curve.
-            if (autoFlowCardGraphic != null)
+            else
             {
-                if (autoCardFlashElapsed < AutoCardFlashDuration)
-                {
-                    autoCardFlashElapsed += dt;
-                    var t = Mathf.Clamp01(autoCardFlashElapsed / AutoCardFlashDuration);
-                    var fade = 1f - t;
-                    autoFlowCardGraphic.color = new Color(
-                        AutoCardFlashColor.r * 0.471698f * fade,
-                        AutoCardFlashColor.g * 0.265540f * fade,
-                        AutoCardFlashColor.b * 0.122375f * fade,
-                        0f);
-                    autoFlowCardGraphic.SetUvOffset(new Vector2(0f, ScenarioUiDataLibrary.AutoCardWipeCurve.Evaluate(t)));
-                }
-                else if (autoFlowCardGraphic.color.r > 0f)
-                {
-                    autoFlowCardGraphic.color = new Color(0f, 0f, 0f, 0f);
-                    autoFlowCardGraphic.SetUvOffset(Vector2.zero);
-                }
+                autoFlowScrollElapsed += VideoExportController.IsActive ? Time.deltaTime : Time.unscaledDeltaTime;
             }
-
-            // 2. line: official UV.x scroll 0.0 -> 4.0 over 10.0s (Repeat wrap). FX_MESH_UI_Side_1's
-            //    two halves both run UV.x 0 -> 1 around opposite sides, so the single scroll makes the
-            //    two symmetric streaks chase each other around the whole border.
-            if (autoFlowLineGraphic != null)
-            {
-                autoFlowScrollElapsed += dt;
-                autoFlowLineGraphic.SetUvOffset(new Vector2(
-                    Mathf.Repeat(autoFlowScrollElapsed * AutoFlowScrollCyclesPerSecond, 4f),
-                    0f));
-            }
+            if (autoFlow) autoFlow.Render(autoFlowScrollElapsed);
         }
 
         private void ApplyMenuButtonOpenState(bool isOpen)
@@ -1099,7 +1013,12 @@ namespace ArisStudio
             {
                 menuButtonLabel.color = isOpen ? Color.white : TopButtonInactiveTextColor;
                 var outline = menuButtonLabel.GetComponent<Outline8Effect>();
-                if (outline != null) outline.effectColor = menuButtonLabel.color;
+                if (outline != null)
+                {
+                    var tint = menuButtonLabel.color;
+                    if (!isOpen) tint.a = .40f;
+                    outline.effectColor = tint;
+                }
             }
         }
 

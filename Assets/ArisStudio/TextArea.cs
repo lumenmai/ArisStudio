@@ -789,6 +789,9 @@ namespace ArisStudio
                 float em = Mathf.Max(minEm, initial - reduction * unit * language);
                 // Keep rasterized size readable for line-step probes, and scale <size> spans proportionally.
                 int targetFontSize = Mathf.RoundToInt(sized ? initial : Mathf.Max(em, Mathf.Min(initial, 12f)));
+                // Supersample only the default boxed face. emScale below keeps its authored size,
+                // line step and outline width. Explicit sizes and rich size spans stay in native units.
+                if (!sized && !explicitBoxSize.HasValue) targetFontSize *= 2;
                 tContent.fontSize = Mathf.Max(1, targetFontSize);
                 emScale = em / tContent.fontSize;
                 // Keep the locked 16:9 step for unshrunk lines (so 3 CN lines fit without shrinking)

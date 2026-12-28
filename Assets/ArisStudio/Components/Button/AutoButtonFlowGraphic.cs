@@ -4,234 +4,195 @@ using UnityEngine.UI;
 
 namespace ArisStudio
 {
-    /// <summary>Renders the AUTO card and border using the active scenario UI meshes.</summary>
+    // Render just the button in linear HDR. Scene colours, other overlays and export
+    // timing must not depend on a screen-wide post effect or a second camera.
     [RequireComponent(typeof(CanvasRenderer))]
-    [AddComponentMenu("ArisStudio/Auto Button Flow Graphic")]
-    public class AutoButtonFlowGraphic : MaskableGraphic
+    public class AutoButtonFlowGraphic : RawImage
     {
-        public const string ShaderResourceName = "ArisStudioAutoFlow";
-        public const string ShaderName = "ArisStudio/UI/AutoFlow";
-
-        public enum FlowMesh
-        {
-            CardFace = 0,
-            BorderRibbon = 1
-        }
-
-        // Exact AABB of both official meshes (x -0.9346..0.9346, y -0.38154..0.38154).
         internal const float MeshHalfWidth = 0.93461f;
         internal const float MeshHalfHeight = 0.381543f;
+        private const float ParticleSize = 140f;
+        private const float Stretch = 1.11f;
+        private const float Extent = 480f;
+        private const int MaxLevels = 8;
+        private readonly RenderTexture[] levels = new RenderTexture[MaxLevels];
+        private Material fx, face, glow;
+        private RawImage halo;
+        private UnityEngine.UI.Image decoration;
+        private RenderTexture emission, bloom;
+        private Texture ribbon, card;
 
-        [SerializeField] private FlowMesh flowMesh = FlowMesh.BorderRibbon;
-        [SerializeField] private Texture flowTexture;
-        [SerializeField] private float hdrScale = 1f;
-        [SerializeField] private bool useAlphaChannelAsMask;
-        [SerializeField] private bool forceWhiteRgb;
-        [SerializeField] private bool flipVerticalUv;
-        [SerializeField] private Vector2 uvTiling = Vector2.one;
-
-        private Material flowMaterial;
-
-        public override Texture mainTexture => flowTexture != null ? flowTexture : s_WhiteTexture;
-
-        public FlowMesh MeshKind
+        internal void Initialize(Text label, UnityEngine.UI.Image pattern)
         {
-            get => flowMesh;
-            set
-            {
-                if (flowMesh == value) return;
-                flowMesh = value;
-                SetVerticesDirty();
-            }
-        }
-
-        /// <summary>
-        /// Applies the official material parameters. The retail client renders into an HDR/bloom
-        /// buffer (official _Color.rgb = 11.98431 for "line", 5.99 for "fx_card"); _Multiply stays at
-        /// the official 1.0 so the blend alpha stays equal to the texture mask, and
-        /// <paramref name="hdrScaleValue"/> is the LDR-calibrated equivalent of that HDR gain, so the
-        /// golden core plus warm halo stays crisp and luminous without blowing out to flat white.
-        /// </summary>
-        public void Configure(
-            FlowMesh mesh,
-            Texture texture,
-            Color tint,
-            float hdrScaleValue,
-            bool useAlphaAsMask,
-            bool forceWhite,
-            bool flipV,
-            bool repeatTexture)
-        {
-            flowMesh = mesh;
-            flowTexture = PrepareTexture(texture, repeatTexture);
-            hdrScale = Mathf.Max(0f, hdrScaleValue);
-            useAlphaChannelAsMask = useAlphaAsMask;
-            forceWhiteRgb = forceWhite;
-            flipVerticalUv = flipV;
-            color = tint;
             raycastTarget = false;
-
-            PushMaterialProperties();
-            SetMaterialDirty();
-            SetVerticesDirty();
+            decoration = pattern;
+            var composite = Resources.Load<Shader>("ArisStudioAutoFlow");
+            var filter = Resources.Load<Shader>("AutoButtonBloom");
+            if (!composite || !filter || !composite.isSupported || !filter.isSupported)
+            {
+                Debug.LogWarning("AUTO effects unavailable, keeping the active button.");
+                enabled = false;
+                return;
+            }
+            fx = new Material(filter) { hideFlags = HideFlags.DontSave };
+            face = new Material(composite) { hideFlags = HideFlags.DontSave };
+            glow = new Material(composite) { hideFlags = HideFlags.DontSave };
+            material = face;
+            // Keep the actual font above the bright card. Only scattered light crosses the letters.
+            label.transform.SetAsLastSibling();
+            var child = new GameObject("AutoBloom", typeof(RectTransform), typeof(RawImage));
+            child.layer = gameObject.layer;
+            halo = child.GetComponent<RawImage>();
+            halo.rectTransform.SetParent(transform.parent, false);
+            halo.rectTransform.anchoredPosition = rectTransform.anchoredPosition;
+            halo.raycastTarget = false;
+            glow.SetFloat("_Halo", 1f);
+            glow.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcColor);
+            halo.material = glow;
+            ReleaseTargets();
         }
 
-        public void SetUvOffset(Vector2 offset)
+        internal void SetTextures(Texture line, Texture wipe)
         {
-            if (flowMaterial == null)
-            {
-                PushMaterialProperties();
-            }
-
-            if (flowMaterial != null)
-            {
-                flowMaterial.SetVector("_UvOffset", new Vector4(offset.x, offset.y, 0f, 0f));
-            }
+            ribbon = line;
+            card = wipe;
+            if (ribbon) ribbon.wrapMode = TextureWrapMode.Repeat;
+            if (card) card.wrapMode = TextureWrapMode.Clamp;
         }
 
-        // Imported effect textures are not readable, so they cannot be Instantiate()d (that raises
-        // "No texture data available. Please mark the texture readable or don't instantiate it.").
-        // Each official effect texture is only ever sampled with one wrap mode, so setting it on the
-        // shared runtime texture is both correct and allocation-free.
-        private static Texture PrepareTexture(Texture source, bool repeat)
+        private static RenderTexture Target(int w, int h, int samples = 1)
         {
-            if (source == null) return null;
-
-            var wanted = repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
-            if (source.wrapMode != wanted)
-            {
-                source.wrapMode = wanted;
-            }
-
-            return source;
+            var rt = RenderTexture.GetTemporary(w, h, 0, SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
+                ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear, samples);
+            rt.filterMode = FilterMode.Bilinear;
+            rt.wrapMode = TextureWrapMode.Clamp;
+            return rt;
         }
 
-        private void PushMaterialProperties()
+        private void ReleaseTargets()
         {
-            if (flowMaterial == null)
+            texture = Texture2D.blackTexture;
+            if (halo) halo.texture = Texture2D.blackTexture;
+            if (emission) RenderTexture.ReleaseTemporary(emission);
+            if (bloom) RenderTexture.ReleaseTemporary(bloom);
+            emission = bloom = null;
+        }
+
+        private void Resize()
+        {
+            // Padding for the outer bloom. Align the local render target to whole pixels.
+            float fit = Mathf.Min(Screen.width / 2960f, Screen.height / 1440f);
+            int width = Mathf.Clamp(Mathf.RoundToInt(Extent * fit / 8f) * 8, 160, 768);
+            if (emission && emission.width == width && emission.IsCreated() && bloom.IsCreated()) return;
+            ReleaseTargets();
+            rectTransform.sizeDelta = halo.rectTransform.sizeDelta = new Vector2(Extent, Extent * .5f);
+            texture = emission = Target(width, width / 2, 4);
+            halo.texture = bloom = Target(width / 2, width / 4);
+        }
+
+        private void Draw(ScenarioUiDataLibrary.MeshData mesh, Texture source, int pass)
+        {
+            fx.mainTexture = source;
+            if (!fx.SetPass(pass)) return;
+            GL.Begin(GL.TRIANGLES);
+            foreach (int i in mesh.tris)
             {
-                var shader = Resources.Load<Shader>(ShaderResourceName) ?? Shader.Find(ShaderName);
-                if (shader == null)
+                GL.TexCoord2(mesh.uvX[i], mesh.uvY[i]);
+                // Both particle transforms rotate 180 degrees around Y.
+                GL.Vertex3(.5f - mesh.posX[i] * ParticleSize * Stretch / Extent,
+                    .5f + mesh.posY[i] * ParticleSize * 2 / Extent, 0f);
+            }
+            GL.End();
+        }
+
+        internal void Render(float elapsed)
+        {
+            if (!isActiveAndEnabled || !fx || !card || !ribbon || !halo) return;
+            ScenarioUiDataLibrary.RetryIfNeeded();
+            Resize();
+            var previous = RenderTexture.active;
+            try
+            {
+                RenderTexture.active = emission;
+                GL.Clear(false, true, Color.clear);
+                GL.PushMatrix();
+                try
                 {
-                    Debug.LogWarning($"[AutoButtonFlowGraphic] Shader '{ShaderName}' not found.");
-                    return;
+                    GL.LoadOrtho();
+                    fx.SetFloat("_Scroll", Mathf.Repeat(elapsed * .4f, 1f));
+                    Draw(ScenarioUiDataLibrary.BorderMesh, ribbon, 0);
+                    if (elapsed < .5f)
+                    {
+                        float t = elapsed / .5f;
+                        fx.SetFloat("_Fade", 1f - t);
+                        fx.SetFloat("_Wipe", ScenarioUiDataLibrary.AutoCardWipeCurve.Evaluate(t));
+                        fx.SetTexture("_Pattern", decoration && decoration.sprite ? decoration.sprite.texture : Texture2D.blackTexture);
+                        fx.SetFloat("_HasPattern", decoration && decoration.sprite ? 1f : 0f);
+                        Draw(ScenarioUiDataLibrary.CardMesh, card, 1);
+                    }
                 }
-
-                flowMaterial = new Material(shader)
-                {
-                    name = "AutoButtonFlowGraphic",
-                    hideFlags = HideFlags.DontSave
-                };
-                flowMaterial.SetVector("_UvOffset", Vector4.zero);
-                material = flowMaterial;
+                finally { GL.PopMatrix(); }
+                Scatter();
             }
-
-            flowMaterial.SetColor("_Color", new Color(hdrScale, hdrScale, hdrScale, 1f));
-            // Official _Multiply stays 1.0: it scales rgb and alpha together, so raising it in LDR
-            // would saturate alpha and carve a dark hole where the streak is only half bright.
-            flowMaterial.SetFloat("_Multiply", 1f);
-            flowMaterial.SetFloat("_RGBRGBA", useAlphaChannelAsMask ? 1f : 0f);
-            flowMaterial.SetFloat("_Main_Texture_No", forceWhiteRgb ? 1f : 0f);
-            flowMaterial.SetFloat("_BorderRibbon", flowMesh == FlowMesh.BorderRibbon ? 1f : 0f);
-            flowMaterial.SetTexture("_MainTex", mainTexture);
-            flowMaterial.SetTextureScale("_MainTex", Vector2.one);
-            flowMaterial.SetTextureOffset("_MainTex", Vector2.zero);
+            finally { RenderTexture.active = previous; }
         }
 
-        protected override void OnEnable()
+        private void Scatter()
         {
-            base.OnEnable();
-            ScenarioUiDataLibrary.OnReloaded += SetVerticesDirty;
+            // MXFinalBloom: threshold 1, soft knee 0, diffusion 7, intensity 1.7.
+            float n = Mathf.Log(emission.width * (2960f / Extent) * .5f, 2f) + 7f - 10f;
+            int count = Mathf.Clamp(Mathf.FloorToInt(n), 2, MaxLevels);
+            float radius = (.5f + Mathf.Repeat(n, 1f)) * .5f;
+            fx.SetFloat("_Radius", radius);
+            glow.SetFloat("_Radius", radius);
+            RenderTexture low = null;
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    levels[i] = Target(emission.width >> (i + 1), Mathf.Max(1, emission.height >> (i + 1)));
+                    Graphics.Blit(i == 0 ? emission : levels[i - 1], levels[i], fx, i == 0 ? 2 : 3);
+                }
+                low = levels[count - 1];
+                levels[count - 1] = null;
+                for (int i = count - 2; i >= 0; i--)
+                {
+                    fx.SetTexture("_High", levels[i]);
+                    var next = i == 0 ? bloom : Target(levels[i].width, levels[i].height);
+                    try { Graphics.Blit(low, next, fx, 4); }
+                    catch
+                    {
+                        if (next != bloom) RenderTexture.ReleaseTemporary(next);
+                        throw;
+                    }
+                    RenderTexture.ReleaseTemporary(low);
+                    low = next;
+                }
+            }
+            finally
+            {
+                if (low && low != bloom) RenderTexture.ReleaseTemporary(low);
+                for (int i = 0; i < count; i++)
+                {
+                    if (levels[i]) RenderTexture.ReleaseTemporary(levels[i]);
+                    levels[i] = null;
+                }
+            }
         }
 
         protected override void OnDisable()
         {
-            ScenarioUiDataLibrary.OnReloaded -= SetVerticesDirty;
+            ReleaseTargets();
             base.OnDisable();
         }
 
-        // A stationary ribbon may never rebuild on its own after a late asset install.
-        private void Update() => ScenarioUiDataLibrary.RetryIfNeeded();
-
-        protected override void OnPopulateMesh(VertexHelper vh)
-        {
-            vh.Clear();
-
-            var mesh = flowMesh == FlowMesh.CardFace
-                ? ScenarioUiDataLibrary.CardMesh
-                : ScenarioUiDataLibrary.BorderMesh;
-            var posX = mesh.posX;
-            var posY = mesh.posY;
-            var uvX = mesh.uvX;
-            var uvY = mesh.uvY;
-            var tris = mesh.tris;
-
-            var rect = GetPixelAdjustedRect();
-            var vertexColor = color;
-
-            for (var i = 0; i < tris.Length; i++)
-            {
-                var v = tris[i];
-
-                // The official nodes carry localEulerAngles = (0, 180, 0), which mirrors the
-                // mesh on X so the -10 deg ribbon slant lines up with the button's +10 deg skew.
-                var normalizedX = (-posX[v] + MeshHalfWidth) / (MeshHalfWidth * 2f);
-                var normalizedY = (posY[v] + MeshHalfHeight) / (MeshHalfHeight * 2f);
-
-                var position = new Vector3(rect.xMin + rect.width * normalizedX,
-                    rect.yMin + rect.height * normalizedY, 0f);
-
-                // Official fx_card material uses scale (1, -1), offset (0, 1).
-                var resolvedUvY = flipVerticalUv ? 1f - uvY[v] : uvY[v];
-                var uv = new Vector2(uvX[v] * uvTiling.x, resolvedUvY * uvTiling.y);
-                if (flowMesh == FlowMesh.BorderRibbon)
-                {
-                    // Each consecutive pair spans the original ribbon. Extend along its
-                    // cross-section so the same moving highlight can bloom off the edge.
-                    var other = v ^ 1;
-                    // The inner arc's radius is smaller than the outer halo width.
-                    // Extending it as far as the outer arc inverts its corner triangles.
-                    float extraHalfWidths = uvY[v] < 0.5f ? 3.5f : 0.3f;
-                    position.x += (posX[other] - posX[v]) * rect.width / (2f * MeshHalfWidth) * extraHalfWidths;
-                    position.y += (posY[v] - posY[other]) * rect.height / (2f * MeshHalfHeight) * extraHalfWidths;
-                    uv.y += (uvY[v] - uvY[other]) * extraHalfWidths;
-                }
-
-                vh.AddVert(position, vertexColor, uv);
-            }
-
-            for (var i = 0; i + 2 < tris.Length; i += 3)
-            {
-                vh.AddTriangle(i, i + 1, i + 2);
-            }
-        }
-
-#if UNITY_EDITOR
-        protected override void OnValidate()
-        {
-            base.OnValidate();
-            uvTiling = new Vector2(Mathf.Max(0.001f, uvTiling.x), Mathf.Max(0.001f, uvTiling.y));
-            PushMaterialProperties();
-        }
-#endif
-
         protected override void OnDestroy()
         {
+            if (fx) Destroy(fx);
+            if (face) Destroy(face);
+            if (glow) Destroy(glow);
+            if (halo) Destroy(halo.gameObject);
             base.OnDestroy();
-
-            if (flowMaterial != null)
-            {
-                if (Application.isPlaying)
-                {
-                    Destroy(flowMaterial);
-                }
-                else
-                {
-                    DestroyImmediate(flowMaterial);
-                }
-
-                flowMaterial = null;
-            }
         }
     }
 }

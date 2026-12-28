@@ -3,12 +3,9 @@ Shader "ArisStudio/UI/AutoFlow"
     Properties
     {
         [PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
-        _Color ("Tint", Color) = (1,1,1,1)
-        _Multiply ("Multiply", Float) = 1
-        _RGBRGBA ("Use Alpha Channel As Mask (_RGBRGBA)", Float) = 0
-        _Main_Texture_No ("Force White RGB (_Main_Texture_No)", Float) = 0
-        _UvOffset ("UV Offset", Vector) = (0,0,0,0)
-        _BorderRibbon ("Bloom around border ribbon", Float) = 0
+        _DstBlend ("Destination blend", Float) = 1
+        _Halo ("Scattered light", Float) = 0
+        _Radius ("Filter radius", Float) = 0.5
 
         _StencilComp ("Stencil Comparison", Float) = 8
         _Stencil ("Stencil ID", Float) = 0
@@ -42,7 +39,7 @@ Shader "ArisStudio/UI/AutoFlow"
         Lighting Off
         ZWrite Off
         ZTest [unity_GUIZTestMode]
-        Blend One OneMinusSrcAlpha
+        Blend One [_DstBlend]
         ColorMask [_ColorMask]
 
         Pass
@@ -52,82 +49,58 @@ Shader "ArisStudio/UI/AutoFlow"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #pragma target 2.0
+            #pragma target 3.0
 
             #include "UnityCG.cginc"
             #include "UnityUI.cginc"
 
             #pragma multi_compile_local _ UNITY_UI_CLIP_RECT
-            #pragma multi_compile_local _ UNITY_UI_ALPHACLIP
-
             sampler2D _MainTex;
-            float4 _MainTex_ST, _UvOffset, _ClipRect;
-            half4 _Color;
-            float _Multiply, _RGBRGBA, _Main_Texture_No, _BorderRibbon;
+            float4 _MainTex_TexelSize, _ClipRect;
+            float _Halo, _Radius;
+            struct Varyings { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float2 local : TEXCOORD1; half opacity : COLOR; };
 
-            struct CanvasVertex
+            Varyings vert(appdata_full v)
             {
-                float4 position : POSITION;
-                float2 uv : TEXCOORD0;
-                fixed4 color : COLOR;
-                UNITY_VERTEX_INPUT_INSTANCE_ID
-            };
-
-            struct CanvasVaryings
-            {
-                float4 position : SV_POSITION;
-                float2 uv : TEXCOORD0;
-                float2 localPosition : TEXCOORD1;
-                fixed4 color : COLOR;
-                UNITY_VERTEX_OUTPUT_STEREO
-            };
-
-            CanvasVaryings vert(CanvasVertex input)
-            {
-                CanvasVaryings output;
-                UNITY_SETUP_INSTANCE_ID(input);
-                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
-                output.position = UnityObjectToClipPos(input.position);
-                output.localPosition = input.position.xy;
-                output.uv = TRANSFORM_TEX(input.uv, _MainTex) + _UvOffset.xy;
-                output.color = input.color;
-                return output;
+                Varyings o;
+                o.pos = UnityObjectToClipPos(v.vertex);
+                o.local = v.vertex.xy;
+                o.uv = v.texcoord.xy;
+                o.opacity = v.color.a;
+                return o;
             }
 
-            // The mesh extends beyond the strip. Fade the centre sample across that margin.
-            half3 RibbonGlow(float2 uv, half opacity)
+            half4 frag(Varyings i) : SV_Target
             {
-                half3 centre = GammaToLinearSpace(tex2D(_MainTex, float2(uv.x, 0.5)).rgb);
-                float height = uv.y - 0.5;
-                float halo = exp(-0.42 * height * height);
-                return half3(1.0, 0.83, 0.36) * (0.22 * centre.r * halo * opacity);
-            }
-
-            half4 frag(CanvasVaryings input) : SV_Target
-            {
-                bool ribbon = _BorderRibbon > 0.5;
-                float2 uv = input.uv;
-                if (ribbon) uv.y = saturate(uv.y);
-                half4 sprite = tex2D(_MainTex, uv);
-                half3 linearColor = GammaToLinearSpace(sprite.rgb);
-                half mask = _RGBRGBA != 0 ? sprite.a : linearColor.r;
-                half3 light = GammaToLinearSpace(input.color.rgb) * _Color.rgb;
-                if (_Main_Texture_No == 0) light *= linearColor;
-
-                // A zero-alpha card emits light without attenuating the destination.
-                half opacity = saturate(mask * input.color.a * _Color.a * _Multiply);
-                half3 emission = light * mask;
-                if (ribbon)
-                    emission = LinearToGammaSpace(light) * opacity + RibbonGlow(input.uv, input.color.a);
-
-                half4 result = half4(emission, opacity);
+                float2 uv = i.uv;
+                half3 rgb;
+                if (_Halo > .5)
+                {
+                    float2 d = abs(_MainTex_TexelSize.xy) * _Radius;
+                    half3 light = (tex2D(_MainTex, uv + d).rgb + tex2D(_MainTex, uv - d).rgb
+                        + tex2D(_MainTex, uv + float2(d.x, -d.y)).rgb + tex2D(_MainTex, uv + float2(-d.x, d.y)).rgb)
+                        * (.25 * (exp2(1.7 / 10) - 1));
+                    // Estimate the receiving surface for a gamma-space canvas. Fade the
+                    // outer padding to zero rather than painting a rectangular tile.
+                    float2 xy = (uv - .5) * float2(480,240);
+                    float2 edge = abs(float2(xy.x - xy.y * .176327, xy.y)) - float2(136, 53);
+                    half inside = 1 - smoothstep(-1, 2, max(edge.x, edge.y));
+                    float outside = length(max(edge, 0));
+                    half3 base = inside * half3(.064, .015, .008);
+                    rgb = (LinearToGammaSpace(light + base) - LinearToGammaSpace(base))
+                        * (1 - smoothstep(6, 67, outside));
+                }
+                else
+                {
+                    half3 light = tex2D(_MainTex, uv).rgb;
+                    half3 base = half3(.84, .73, .06);
+                    rgb = LinearToGammaSpace(light + base) - LinearToGammaSpace(base);
+                }
                 #ifdef UNITY_UI_CLIP_RECT
-                result *= UnityGet2DClipping(input.localPosition, _ClipRect);
+                i.opacity *= UnityGet2DClipping(i.local, _ClipRect);
                 #endif
-                #ifdef UNITY_UI_ALPHACLIP
-                clip(result.a - 0.001);
-                #endif
-                return result;
+                // Vertex alpha carries CanvasGroup fade. Zero output alpha adds light only.
+                return half4(rgb * i.opacity, 0);
             }
             ENDCG
         }
