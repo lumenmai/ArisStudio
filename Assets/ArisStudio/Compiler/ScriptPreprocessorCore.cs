@@ -4001,6 +4001,7 @@ namespace Aris.Compiler
         {
             if (sourceLine == 1) line = line?.TrimStart('﻿');
             if (string.IsNullOrEmpty(line) || line[0] == '=' || line.StartsWith("//", StringComparison.Ordinal)) return;
+            if (line.Trim().Equals("targets", StringComparison.OrdinalIgnoreCase)) return;
             var head = ScenarioAdvanceRules.Keyword(line);
             var separator = head.IndexOf(';');
             if (separator >= 0) head = head.Substring(0, separator); // e.g. #zmc;move;...
@@ -4058,6 +4059,30 @@ namespace Aris.Compiler
                 (tokens.Length <= start || (tokens.Length > start + 1 && !TryReadMoveTiming(tokens[start + 1], out _, out _))))
                 ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveX",
                     "Expected movex <slot or X> [seconds with s suffix, or legacy speed]. Skipping this movement.");
+        }
+
+        // Generated choice/question/sensei labels also have source lines. Prove
+        // the declaration against the original row rather than reserving prefixes.
+        public static List<KeyValuePair<string, int>> AuthorTargets(IReadOnlyList<string> source,
+            IReadOnlyList<string> expanded, IReadOnlyList<int> sourceMap, IEnumerable<int> destinations)
+        {
+            var result = new List<KeyValuePair<string, int>>();
+            if (source == null || expanded == null || sourceMap == null) return result;
+            foreach (var pc in destinations)
+            {
+                if (pc < 0 || pc >= expanded.Count || pc >= sourceMap.Count) continue;
+                int row = sourceMap[pc];
+                if (row < 1 || row > source.Count) continue;
+                var original = NormalizeLine(source[row - 1]);
+                if (row == 1) original = original.TrimStart('﻿').TrimStart();
+                var command = NormalizeLine(expanded[pc]);
+                if (!StartsWithKeyword(original, "target") || !StartsWithKeyword(command, "target")) continue;
+                var name = original.Substring(6).Trim();
+                if (name.Length > 0 && name.Equals(command.Substring(6).Trim(), StringComparison.OrdinalIgnoreCase))
+                    result.Add(new KeyValuePair<string, int>(name, row));
+            }
+            result.Sort((a, b) => a.Value.CompareTo(b.Value));
+            return result;
         }
 
         private static void RunStaticDiagnostics(PreprocessContext ctx, bool validateReferences)

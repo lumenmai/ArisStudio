@@ -445,6 +445,34 @@ internal static class InteractionTests
             endClearQuestion.ExpandedLines[qEndClearIdx + 1].StartsWith("jump __question_", StringComparison.OrdinalIgnoreCase),
             "question branch ending with end clear must still emit join jump");
 
+        const string original = "\uFEFFtarget  first\n// test\n\nchoice:\n- \"A\":\n  target inA\n- \"B\":\n  wait 0\nend choice\n" +
+            "question \"Q\":\n- \"A\":\n  wait 0\nend question\nsensei: \"yes\"\ntarget __choice_1_end\ntarget Old\nTARGET\tOLD\ntargets\njump absent";
+        var labels = ScriptPreprocessorCore.ProcessDetailed(
+            CompilerService.Split(original + "\ntargets extra", "normal"), g.Capabilities, g.Catalog, g.Resolver, validateReferences: true);
+        var destinations = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int pc = 0; pc < labels.ExpandedLines.Count; pc++)
+        {
+            var line = labels.ExpandedLines[pc].Trim();
+            if (line.StartsWith("target ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("target\t", StringComparison.OrdinalIgnoreCase))
+                destinations[line.Substring(7).Trim()] = pc;
+        }
+        var effective = ScriptPreprocessorCore.AuthorTargets(original.Split('\n'), labels.ExpandedLines,
+            labels.ExpandedToSourceLine, destinations.Values.Reverse());
+        Test.Require(destinations.Count > 4 && effective.Select(t => (t.Key, t.Value)).SequenceEqual(
+            new[] { ("first", 1), ("inA", 6), ("__choice_1_end", 15), ("OLD", 17) }), "targets: only live source labels in source order");
+        Test.Require(!labels.DiagnosticDetails.Any(d => d.Code == "UnknownCommand" && d.SourceLine == 18) &&
+            labels.DiagnosticDetails.Any(d => d.Code == "UnknownCommand" && d.SourceLine == 20) &&
+            labels.DiagnosticDetails.Any(d => d.Code == "DuplicateTarget" && d.SourceLine == 17) &&
+            labels.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.SourceLine == 19), "targets diagnostics");
+        Test.Require(ScriptPreprocessorCore.AuthorTargets(null, labels.ExpandedLines, labels.ExpandedToSourceLine, destinations.Values).Count == 0 &&
+            ScriptPreprocessorCore.AuthorTargets(original.Split('\n'), labels.ExpandedLines, new[] { 0, 100 }, destinations.Values).Count == 0,
+            "targets: no invented source lines");
+        const string actorSource = "load spr actorId aris_spr\nload end\nactorId showD f3\nactorId: \"hi\"\ntargets";
+        var targetsActor = Compile(actorSource.Replace("actorId", "targets"));
+        Test.Require(targetsActor.ExpandedLines.Contains("targets") &&
+            targetsActor.ExpandedLines.SequenceEqual(Compile(actorSource).ExpandedLines.Select(line => line.Replace("actorId", "targets"))),
+            "targets is only a standalone command");
+
         var missingQ = Compile("question \"Q\":\n[1] \"A\" -> no_such_target\nend question");
         Test.Require(missingQ.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_target" && d.SourceLine == 2),
             "question missing target warning should report exact option source line");

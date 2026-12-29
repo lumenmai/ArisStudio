@@ -487,12 +487,20 @@ namespace ArisStudio
             }
         }
 
-        private int PreLoadIncremental(string[] texts, List<string> implicitPreloadCommands)
+        private List<KeyValuePair<string, int>> authorTargets = new List<KeyValuePair<string, int>>();
+
+        private void ShowAuthorTargets()
+        {
+            foreach (var target in authorTargets)
+                debugConsole?.PrintLog($"Target: <color=lime>{target.Key}</color> Line: <color=lime>{target.Value}</color>");
+        }
+
+        private int PreLoadIncremental(string[] texts, List<string> implicitPreloadCommands, string[] source)
         {
             targetList.Clear();
             bookmarkList.Clear();
             currentScriptPreloadKeys.Clear();
-            var started = ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: false);
+            var started = ScanTargetsAndPreload(texts, implicitPreloadCommands, source, skipIfLoaded: true, handleLoadEnd: false);
             PruneStaleFailedPreloadSignatures();
             return started;
         }
@@ -543,16 +551,17 @@ namespace ArisStudio
             }
         }
 
-        private void PreLoad(string[] texts, List<string> implicitPreloadCommands = null, int[] sourceLineMap = null)
+        private void PreLoad(string[] texts, List<string> implicitPreloadCommands, int[] sourceLineMap, string[] source)
         {
             Initialize();
             expandedToSourceLine = sourceLineMap ?? Array.Empty<int>();
-            ScanTargetsAndPreload(texts, implicitPreloadCommands, skipIfLoaded: true, handleLoadEnd: true);
+            ScanTargetsAndPreload(texts, implicitPreloadCommands, source, skipIfLoaded: true, handleLoadEnd: true);
         }
 
         private int ScanTargetsAndPreload(
             string[] texts,
             List<string> implicitPreloadCommands,
+            string[] source,
             bool skipIfLoaded,
             bool handleLoadEnd)
         {
@@ -667,10 +676,9 @@ namespace ArisStudio
                 }
             }
 
-            foreach (var t in targetList)
-            {
-                debugConsole?.PrintLog($"Target: <color=lime>{t.Key}</color> Line: <color=lime>{t.Value}</color>");
-            }
+            authorTargets = Aris.Compiler.ScriptPreprocessorCore.AuthorTargets(
+                source, texts, expandedToSourceLine, targetList.Values);
+            ShowAuthorTargets();
 
             compiledScript = CompiledScript.CompileFromExpanded(texts, expandedToSourceLine);
 

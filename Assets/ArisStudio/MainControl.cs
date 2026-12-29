@@ -1185,8 +1185,9 @@ namespace ArisStudio
 
         private string[][] localizedScriptFields;
 
-        private PreprocessedScript LoadAsb(byte[] bytes, string path, out string[][] fields)
+        private PreprocessedScript LoadAsb(byte[] bytes, string path, out string[][] fields, out string[] rawLines)
         {
+            rawLines = null;
             var doc = AsbBinaryCodec.Read(bytes);
             AsbLocalization localization = null;
             if (path != null)
@@ -1198,6 +1199,12 @@ namespace ArisStudio
                     using var sha = SHA256.Create();
                     if (!sha.ComputeHash(stream).SequenceEqual(doc.SourceSha256))
                         Debug.LogWarning($"ASB source is stale: {source} differs from the compiled SHA-256.");
+                    else
+                    {
+                        stream.Position = 0;
+                        using var reader = new StreamReader(stream, Encoding.UTF8);
+                        rawLines = reader.ReadToEnd().Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                    }
                 }
                 string language = Environment.GetEnvironmentVariable("ARISSTUDIO_LOCALE");
                 var culture = CultureInfo.CurrentUICulture;
@@ -1282,13 +1289,14 @@ namespace ArisStudio
                 }
 
                 PreprocessedScript processed;
+                string[] rawLines;
                 string[][] fields = null;
                 int sourceLineCount;
                 if (Uri.TryCreate(www.url, UriKind.Absolute, out var uri) && uri.AbsolutePath.EndsWith(".asb", StringComparison.OrdinalIgnoreCase))
                 {
                     try
                     {
-                        processed = LoadAsb(www.downloadHandler.data, uri.IsFile ? uri.LocalPath : null, out fields);
+                        processed = LoadAsb(www.downloadHandler.data, uri.IsFile ? uri.LocalPath : null, out fields, out rawLines);
                         sourceLineCount = processed.ScenarioLines.Select(row => row.SourceEnd).DefaultIfEmpty(0).Max();
                     }
                     catch (Exception ex) when (ex is IOException || ex is InvalidDataException ||
@@ -1302,7 +1310,7 @@ namespace ArisStudio
                 {
                     var rawText = www.downloadHandler.text ?? string.Empty;
                     if (rawText.Length > 0 && rawText[0] == '\uFEFF') rawText = rawText.Substring(1);
-                    var rawLines = rawText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                    rawLines = rawText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
                     processed = ScriptPreprocessor.Process(rawLines, localDataRootPath);
                     sourceLineCount = rawLines.Length;
                 }
@@ -1316,7 +1324,7 @@ namespace ArisStudio
                 totalSourceLines = sourceLineCount;
                 hasReachedEndCommand = false;
                 currentScriptName = scriptName ?? string.Empty;
-                PreLoad(textsData, processed.ImplicitPreloadCommands, sourceLineMap);
+                PreLoad(textsData, processed.ImplicitPreloadCommands, sourceLineMap, rawLines);
                 scenarioLines = processed.ScenarioLines;
                 disabledSelections.Clear();
                 ScenarioScriptVersion++;
@@ -1571,6 +1579,7 @@ namespace ArisStudio
 
             disabledSelections.Clear();
             targetList.Clear();
+            authorTargets.Clear();
             bookmarkList.Clear();
             skipPopupTitle = string.Empty;
             skipPopupSummary = string.Empty;
@@ -1648,6 +1657,9 @@ namespace ArisStudio
             string[] tt;
             switch (l[0].ToLowerInvariant())
             {
+                    case "targets" when l.Length == 1:
+                        ShowAuthorTargets();
+                        break;
                     case "pic": imageFactory?.RunPicture(trimmed); break;
                     case "load":
                     case "char":

@@ -105,7 +105,7 @@ namespace ArisStudio
                 }
             }
 
-            var newLoadsStarted = PreLoadIncremental(textsData, processed.ImplicitPreloadCommands);
+            var newLoadsStarted = PreLoadIncremental(textsData, processed.ImplicitPreloadCommands, rawLines);
 
             if (textsLength == 0)
             {
