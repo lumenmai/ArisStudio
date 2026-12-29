@@ -20,7 +20,9 @@
 
 ## 项目简介
 
-本项目延续自 [Tualin14](https://github.com/Tualin14) 的原作（原仓库 [Tualin14/ArisStudio](https://github.com/Tualin14/ArisStudio)）。完整介绍、上手教程与配套工具见 [项目主页](https://lumenmai.github.io/)。
+本版由 **[lumenmai](https://github.com/lumenmai)** 在 [Tualin14](https://github.com/Tualin14) 的原作 [ArisStudio](https://github.com/Tualin14/ArisStudio) 基础上继续开发和维护。
+
+完整介绍、上手教程与配套工具见 [项目主页](https://lumenmai.github.io/)。
 
 ## 获取与使用
 
@@ -77,8 +79,18 @@
 
 ## License
 
-- **ArisStudio 主程序**：GPL-3.0 © [Tualin14](https://github.com/Tualin14)（除下方单独声明的组件外，衍生自原项目，沿用 GPL-3.0，见根目录 `LICENSE`）。
-- **独立脚本编译器模块**（`CompilerTools/`、`Assets/ArisStudio/Compiler/` 及 `Assets/ArisStudio/CompilerFingerprint.cs`）：Apache-2.0 © 2026 lumenmai（见 `CompilerTools/LICENSE` 与 `CompilerTools/NOTICE`）。
+### ArisStudio 主程序 · GPL-3.0
+
+- 原始项目 © [Tualin14](https://github.com/Tualin14)
+- 后续开发与新增功能 © [lumenmai](https://github.com/lumenmai)
+
+本项目基于原版 ArisStudio，由 [lumenmai](https://github.com/lumenmai) 自 2026 年 12 月起持续开发与维护，主程序遵循 [GNU GPL v3.0](LICENSE) 许可证。
+
+### 独立脚本编译器模块 · Apache-2.0
+
+© [lumenmai](https://github.com/lumenmai)
+
+该模块包括 `CompilerTools/`、`Assets/ArisStudio/Compiler/` 及 `Assets/ArisStudio/CompilerFingerprint.cs`，详见 [CompilerTools/LICENSE](CompilerTools/LICENSE) 与 [CompilerTools/NOTICE](CompilerTools/NOTICE)。
 
 ### 第三方许可
 

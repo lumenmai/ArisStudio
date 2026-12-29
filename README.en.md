@@ -20,7 +20,7 @@ Icon by [無花果洋\_wzy](https://b23.tv/RbW7CyF)
 
 ## About
 
-Aris Studio is a continuation and rework of the original [ArisStudio](https://github.com/Tualin14/ArisStudio) by [Tualin14](https://github.com/Tualin14).
+**[lumenmai](https://github.com/lumenmai)** develops and maintains this version of Aris Studio, building on the original [ArisStudio](https://github.com/Tualin14/ArisStudio) by [Tualin14](https://github.com/Tualin14).
 
 For the full overview, quick-start guide, and companion tools, visit the [project website](https://lumenmai.github.io/).
 
@@ -79,8 +79,18 @@ This is an unofficial fan-made creation tool and is not affiliated with NEXON Ga
 
 ## License
 
-- **ArisStudio Player**: GPL-3.0 © [Tualin14](https://github.com/Tualin14) (derived from the original project and licensed under GPL-3.0 except for the separately licensed module below; see `LICENSE`).
-- **Standalone Script Compiler** (`CompilerTools/`, `Assets/ArisStudio/Compiler/`, and `Assets/ArisStudio/CompilerFingerprint.cs`): Apache-2.0 © 2026 lumenmai (see `CompilerTools/LICENSE` and `CompilerTools/NOTICE`).
+### ArisStudio Player · GPL-3.0
+
+- Original project © [Tualin14](https://github.com/Tualin14)
+- Subsequent development and new features © [lumenmai](https://github.com/lumenmai)
+
+[lumenmai](https://github.com/lumenmai) has continued to develop and maintain this version of ArisStudio since December 2026. The player remains licensed under the [GNU GPL v3.0](LICENSE).
+
+### Standalone Script Compiler · Apache-2.0
+
+© [lumenmai](https://github.com/lumenmai)
+
+This module includes `CompilerTools/`, `Assets/ArisStudio/Compiler/`, and `Assets/ArisStudio/CompilerFingerprint.cs`. See [CompilerTools/LICENSE](CompilerTools/LICENSE) and [CompilerTools/NOTICE](CompilerTools/NOTICE).
 
 ### Third-Party Licenses
 
