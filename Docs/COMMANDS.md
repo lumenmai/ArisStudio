@@ -380,12 +380,18 @@ pic move A 0 120 0.5
 
 ## 6. 完整 73 种官方 `BG_*` 视觉特效与 22 种官方转场
 
+### 屏幕粒子
+
+- `rain show` 开始下雨，`rain hide` 停雨。同样用 `show`、`hide` 控制 `snow`（下雪）、`dust`（微尘）、`smoke`（烟雾）和 `speedline`（集中线）。可加 `screen` 前缀，如 `screen rain show`。`speedline s <秒数>` 定时显示集中线。
+- 四种天气各自循环发声，隐藏时停声。同种天气重复开启不重启、不叠音，前后烟共用一份声音。集中线不带天气音效，独立于官方 `BG_FocusLine`。
+- 屏幕粒子与官方 BGFX 分别控制。`rain`、`snow`、`dust`、`smoke` 分别与 `BG_Rain_L`、`BG_Snow_L`、`BG_Dust_L`、`BG_SandStorm_L` 共用音源。同源循环并存时只听到屏幕粒子，隐藏后仍在场的官方特效声按自身进度继续。官方降雨的音量系数为 0.3，其余三种及四种独立天气为 1。两类声音均受音效总音量和静音设置控制。
+
 ### 6.1 `BG_*` 视觉特效指令与核心规则
 
 - `fx show <BG_Name_or_Alias> [intensity=1.0] [bg|front]`：生成官方 BGFX 预制体；支持完整名 `UI_FX_BG_<Name>` / `BG_<Name>`、去前缀短名 `<Name>`（如 `FocusLine`、`Rain_L`）及常用简写（`rain`、`snow`、`dust`、`cherry`、`cherry_sound`、`flashback`、`red`、`gray`、`wave`、`waveshort`、`tvnoise`、`love`、`shining` 等）；传 `bg` 强制整体置于角色后方，省略则按官方 `BG` / `FG` / `Mixed` 分层自动拆分。
 - `fx hide <BG_Name>`：移除指定特效及其自动伴随滤镜与音轨。
-- `fx audio on|off`：全局开启或静音官方 BGFX 自动伴随音轨（默认 `on`）。
-- `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。
+- `fx audio on|off`：关闭时停止官方 BGFX 伴随音轨，开启后对新触发的特效生效（默认 `on`）。不控制屏幕粒子。
+- `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。`fx reset` 和无目标的 `fx hide` 效果相同，均保留屏幕粒子。
 
 `bgfx show Shader_<预设>` 给当前与后续加载的静态背景、Spine 背景和剧情立绘应用材质滤镜。名称末尾加 `_bg` 时只作用于背景，并恢复立绘原有的着色。每次只启用一个 `Shader_` 预设。`bgfx hide Shader_<预设>` 清除当前同名、同作用域的预设，`bgfx clear`、`bgfx reset` 或无参 `bgfx hide` 清除全部 BGFX 与 `Shader_`。
 
