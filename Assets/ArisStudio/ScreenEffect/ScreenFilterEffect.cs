@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using ArisStudio.Core;
 using ArisStudio.Image;
@@ -8,6 +9,54 @@ using UnityEngine;
 
 namespace ArisStudio.ScreenEffect
 {
+    // Z is the primary key only. A portrait's existing queue, entrance and
+    // material ordering are never derived from a floating point layer value.
+    internal readonly struct StageLayer
+    {
+        internal readonly UnityEngine.UI.RawImage Image;
+        internal readonly Renderer Actor;
+        internal readonly bool Filtered;
+        internal readonly int OriginalLayer;
+        private readonly float z;
+        private readonly int kind, queue, order, plane, sibling;
+
+        private StageLayer(float z, int kind, int queue, int order, bool filtered,
+            UnityEngine.UI.RawImage image, Renderer actor)
+        {
+            this.z = z;
+            this.kind = kind;
+            this.queue = queue;
+            this.order = order;
+            Filtered = filtered;
+            Image = image;
+            Actor = actor;
+            OriginalLayer = actor != null ? actor.gameObject.layer : 0;
+            plane = actor != null ? 1 : filtered ? 0 : 2;
+            sibling = image != null ? image.transform.GetSiblingIndex() : 0;
+        }
+
+        internal static StageLayer Picture(UnityEngine.UI.RawImage image, float z, bool filtered, int declaration)
+            => new StageLayer(z, 1, 0, declaration, filtered, image, null);
+        internal static StageLayer Cover(UnityEngine.UI.RawImage image)
+            => new StageLayer(15, 2, 0, image.transform.GetSiblingIndex(), false, image, null);
+        internal static StageLayer Portrait(Renderer actor, float z, int queue, int first)
+            => new StageLayer(z, 0, queue, first, true, null, actor);
+
+        internal static StageLayer Overlay(Renderer renderer)
+            => new StageLayer(0, 3, 0, 0, true, null, renderer);
+
+        internal static int Compare(StageLayer a, StageLayer b)
+        {
+            int result = a.z.CompareTo(b.z);
+            if (result == 0) result = a.kind.CompareTo(b.kind);
+            if (result == 0) result = a.queue.CompareTo(b.queue);
+            return result != 0 ? result : a.order.CompareTo(b.order);
+        }
+
+        internal bool AlreadyBehind(StageLayer other) =>
+            plane < other.plane || plane == other.plane && sibling <= other.sibling;
+    }
+
     public class ScreenFilterEffect : MonoBehaviour, ISnappableStageModule
     {
         public DebugConsole debugConsole;
@@ -113,6 +162,8 @@ namespace ArisStudio.ScreenEffect
 
         private void OnDestroy()
         {
+            RestoreLayers();
+            if (layerCamera != null) Destroy(layerCamera.gameObject);
             SetTitleBlur(false);
             StopAllFilterCoroutines();
             if (filterMaterial != null)
@@ -227,12 +278,192 @@ namespace ArisStudio.ScreenEffect
             titleCapture = null;
         }
 
+        private readonly List<StageLayer> stageLayers = new List<StageLayer>();
+        private readonly List<StageLayer> overlays = new List<StageLayer>();
+        private readonly Vector3[] corners = new Vector3[4];
+        private Camera layerCamera;
+        private SprFactory portraits;
+
+        private void RestoreLayers()
+        {
+            foreach (var layer in stageLayers)
+            {
+                if (layer.Actor != null) layer.Actor.forceRenderingOff = false;
+                if (layer.Image != null) layer.Image.canvasRenderer.SetAlpha(1);
+            }
+            stageLayers.Clear();
+        }
+
+        private void OnDisable() => RestoreLayers();
+
+        private void OnPreCull()
+        {
+            RestoreLayers();
+            if (imageFactory == null || filterMaterial == null) return;
+            imageFactory.CollectStageImages(stageLayers);
+            if (stageLayers.Count == 0) return;
+            if (portraits == null) portraits = imageFactory.GetComponent<SprFactory>();
+            if (portraits != null) portraits.CollectStagePortraits(stageLayers);
+            stageLayers.Sort(StageLayer.Compare);
+            // Keep the original camera path when BackSide, portraits and
+            // FrontSide already paint in exactly this order.
+            for (var i = 1; i < stageLayers.Count; ++i)
+            {
+                if (stageLayers[i - 1].AlreadyBehind(stageLayers[i])) continue;
+                int front = stageLayers.FindLastIndex(l => l.Actor != null);
+                if (front >= 0)
+                {
+                    ResolveBgFxFactory()?.CollectFrontRenderers(overlays);
+                    portraits?.CollectEmotions(overlays);
+                    stageLayers.InsertRange(front + 1, overlays);
+                    overlays.Clear();
+                }
+                foreach (var layer in stageLayers)
+                {
+                    if (layer.Actor != null) layer.Actor.forceRenderingOff = true;
+                    else layer.Image.canvasRenderer.SetAlpha(0);
+                }
+                return;
+            }
+            stageLayers.Clear();
+        }
+
+        private void DrawImage(UnityEngine.UI.RawImage image, RenderTexture output)
+        {
+            // Project the existing RectTransform; preserve cover fit, anchor,
+            // mirroring, per-image shake and the UI camera's fixed framing.
+            image.rectTransform.GetWorldCorners(corners);
+            var camera = image.canvas.worldCamera;
+            var p = camera.WorldToViewportPoint(corners[0]);
+            var size = camera.WorldToViewportPoint(corners[2]) - p;
+            if (size.x == 0 || size.y == 0) return;
+            var uv = image.uvRect;
+            filterMaterial.SetVector("_LayerRect", new Vector4(p.x, p.y, size.x, size.y));
+            filterMaterial.SetVector("_LayerUV", new Vector4(uv.x, uv.y, uv.width, uv.height));
+            filterMaterial.SetVector("_LayerColor", image.color);
+            Graphics.Blit(image.texture, output, filterMaterial, 6);
+        }
+
+        // The auxiliary camera is never scheduled by Unity. The same synchronous
+        // render runs for live playback and the exporter's manual Camera.Render.
+        private void DrawPortraits(int begin, int end, RenderTexture target)
+        {
+            if (layerCamera == null)
+            {
+                var go = new GameObject("Stage portrait slice") { hideFlags = HideFlags.HideAndDontSave };
+                layerCamera = go.AddComponent<Camera>();
+            }
+            var source = GetComponent<Camera>();
+            layerCamera.CopyFrom(source);
+            layerCamera.enabled = false;
+            layerCamera.transform.SetPositionAndRotation(source.transform.position, source.transform.rotation);
+            layerCamera.cullingMask = 1 << 29;
+            layerCamera.clearFlags = CameraClearFlags.SolidColor;
+            layerCamera.backgroundColor = Color.clear;
+            layerCamera.targetTexture = target;
+            layerCamera.projectionMatrix = source.projectionMatrix;
+            try
+            {
+                for (var i = begin; i < end; ++i)
+                {
+                    var actor = stageLayers[i].Actor;
+                    actor.gameObject.layer = 29;
+                    actor.forceRenderingOff = false;
+                }
+                layerCamera.Render();
+            }
+            finally
+            {
+                layerCamera.targetTexture = null;
+                for (var i = begin; i < end; ++i)
+                {
+                    var layer = stageLayers[i];
+                    layer.Actor.gameObject.layer = layer.OriginalLayer;
+                    layer.Actor.forceRenderingOff = false;
+                }
+            }
+        }
+
+        private void RenderOrderedStage(RenderTexture src, RenderTexture dest)
+        {
+            if (stageLayers.Count == 0)
+            {
+                RenderScene(src, dest);
+                return;
+            }
+
+            // Group consecutive filtered elements. A translucent image with a
+            // non-negative initial Z must never be graded with the scene behind it.
+            var active = RenderTexture.active;
+            var composite = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+            var part = RenderTexture.GetTemporary(src.width, src.height, 24, RenderTextureFormat.ARGB32);
+            var graded = RenderTexture.GetTemporary(src.width, src.height, 0, RenderTextureFormat.ARGB32);
+            var actors = RenderTexture.GetTemporary(src.width, src.height, 24, RenderTextureFormat.ARGB32);
+            try
+            {
+                Graphics.Blit(src, composite);
+                bool baseScene = true;
+                for (int i = 0; i < stageLayers.Count;)
+                {
+                    var layer = stageLayers[i];
+                    if (!layer.Filtered)
+                    {
+                        if (baseScene)
+                        {
+                            RenderScene(composite, part);
+                            Graphics.Blit(part, composite);
+                            baseScene = false;
+                        }
+                        DrawImage(layer.Image, composite);
+                        ++i;
+                        continue;
+                    }
+                    if (!baseScene)
+                    {
+                        RenderTexture.active = part;
+                        GL.Clear(true, true, Color.clear);
+                    }
+                    var output = baseScene ? composite : part;
+                    while (i < stageLayers.Count && stageLayers[i].Filtered)
+                    {
+                        int first = i;
+                        if (stageLayers[i].Actor == null)
+                        {
+                            DrawImage(stageLayers[i++].Image, output);
+                            continue;
+                        }
+                        while (i < stageLayers.Count && stageLayers[i].Actor != null) ++i;
+                        DrawPortraits(first, i, actors);
+                        Graphics.Blit(actors, output, filterMaterial, 7);
+                    }
+                    if (!baseScene)
+                    {
+                        filterMaterial.SetFloat("_LayerPass", 1);
+                        RenderScene(part, graded);
+                        filterMaterial.SetFloat("_LayerPass", 0);
+                        Graphics.Blit(graded, composite, filterMaterial, 7);
+                    }
+                }
+                if (baseScene) RenderScene(composite, dest);
+                else Graphics.Blit(composite, dest);
+            }
+            finally
+            {
+                filterMaterial.SetFloat("_LayerPass", 0);
+                RenderTexture.active = active;
+                RenderTexture.ReleaseTemporary(actors);
+                RenderTexture.ReleaseTemporary(graded);
+                RenderTexture.ReleaseTemporary(part);
+                RenderTexture.ReleaseTemporary(composite);
+            }
+        }
+
         private void OnRenderImage(RenderTexture src, RenderTexture dest)
         {
             EnsureMaterial();
             if (!titleBlur || filterMaterial == null)
             {
-                RenderScene(src, dest);
+                RenderOrderedStage(src, dest);
                 return;
             }
 
@@ -242,7 +473,7 @@ namespace ArisStudio.ScreenEffect
                 SetTitleBlur(true);
                 captureSize = size;
                 var scene = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
-                RenderScene(src, scene);
+                RenderOrderedStage(src, scene);
                 CaptureTitle(scene);
                 RenderTexture.ReleaseTemporary(scene);
             }

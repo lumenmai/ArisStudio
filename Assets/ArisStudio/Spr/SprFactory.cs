@@ -550,9 +550,40 @@ namespace ArisStudio.Spr
                 Debug.Log($"[PortraitWrite] line={entry?.Line} id={id} mask={entry?.Mask} controller={target} order={order} base={SpinePanelQueue} Q={queue} first={first}");
         }
 
+        private readonly List<SpriteRenderer> emotionRenderers = new List<SpriteRenderer>();
+
+        internal void CollectEmotions(List<StageLayer> layers)
+        {
+            foreach (var pair in portraitOrder)
+            {
+                if (!ssList.TryGetValue(pair.Key, out var go) || go == null || !go.activeInHierarchy) continue;
+                var emotion = go.transform.parent?.Find("Emotion") ?? go.transform.Find("Emotion");
+                if (emotion == null || !emotion.gameObject.activeInHierarchy) continue;
+                emotion.GetComponentsInChildren(false, emotionRenderers);
+                foreach (var icon in emotionRenderers)
+                    if (icon.enabled && !icon.forceRenderingOff) layers.Add(StageLayer.Overlay(icon));
+            }
+            emotionRenderers.Clear();
+        }
+
+        internal void CollectStagePortraits(List<StageLayer> layers)
+        {
+            foreach (var pair in portraitOrder)
+            {
+                if (!ssList.TryGetValue(pair.Key, out var go) || go == null || !go.activeInHierarchy) continue;
+                var renderer = go.GetComponent<Renderer>();
+                if (renderer == null || !renderer.enabled || renderer.forceRenderingOff) continue;
+                portraitLayers.TryGetValue(pair.Key, out var z);
+                layers.Add(StageLayer.Portrait(renderer, z, pair.Value.queue, pair.Value.first));
+            }
+        }
+
         private void SetPortraitLayer(string id, string[] args)
         {
-            if (args.Length < 4 || !TryParseFloat(args[3], out var z) || !float.IsFinite(z)) return;
+            if (args.Length < 4) return;
+            var z = 0f;
+            if (!(args.Length == 4 && args[3].Equals("reset", StringComparison.OrdinalIgnoreCase)) &&
+                (!TryParseFloat(args[3], out z) || !float.IsFinite(z))) return;
             if (z == 0f) portraitLayers.Remove(id);
             else portraitLayers[id] = z;
             if (ssList.TryGetValue(id, out var go) && go != null && go.activeSelf)

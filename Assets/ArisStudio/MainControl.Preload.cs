@@ -260,7 +260,8 @@ namespace ArisStudio
                 var loadType = textSplit[1].ToLowerInvariant();
                 if (loadType == "pic" && textSplit.Length == 6)
                 {
-                    imageFactory.LoadPicture(textSplit[2], textSplit[3].ToLowerInvariant(), textSplit[4], textSplit[5].Substring(6).ToLowerInvariant());
+                    if (!Aris.Compiler.ScriptPreprocessorCore.TryPictureLayer(textSplit[5], out var initialZ)) return false;
+                    imageFactory.LoadPicture(textSplit[2], textSplit[3].ToLowerInvariant(), textSplit[4], initialZ);
                     return true;
                 }
                 var assetId = textSplit[2];

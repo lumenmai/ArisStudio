@@ -263,6 +263,17 @@ internal static class InteractionTests
             """);
         Test.Require(speech.ExpandedLines.Where(cmd => cmd.StartsWith("voice play ")).SequenceEqual(
             Enumerable.Repeat("voice play line once", 3)), "dialogue, narration and chorus override voice loop");
+        const string depth = "load spr aris aris_spr\nload spr pic hero\nload pic z bg Board layer=fg\nload pic show cover note z=0\nload end\n";
+        foreach (var line in new[] { "pic z show 1", "pic z z+show reset", "pic show z 1", "pic \"z\" show 1",
+            "spr z aris reset", "spr z aris+pic reset", "pic z 1", "at 0.2 pic z show -10.25" })
+            Test.Require(!Compile(depth + line).DiagnosticDetails.Any(d => d.Severity == "Error"), line);
+        foreach (var layerArg in new[] { "z=NaN", "z=Infinity", "z=", "z=reset", "layer=1", "z=2.2s" })
+            Test.Require(Compile("load pic x cover note " + layerArg + "\nload end").DiagnosticDetails.Any(d => d.Code == "InvalidPictureLoad"), layerArg);
+        Test.Require(ScriptPreprocessorCore.TryPicture("pic z show 1", out var layer) && layer.Id == "show" &&
+            layer.Action == "z" && layer.Value == 1 && !layer.ResetZ, "picture depth wins over old ID z");
+        Test.Require(ScriptPreprocessorCore.TryPicture("pic z x reset", out var restored) && restored.ResetZ, "restore initial layer");
+        Test.Require(!ScriptPreprocessorCore.TryPicture("pic z x 1 0", out _) &&
+            !ScriptPreprocessorCore.TryPicture("pic z x NaN", out _), "depth has no duration");
         const string pictures = "load spr pic hero\nload pic state cover A.png layer=mg\nload pic move bg B.png layer=fg\nload end\n";
         // Only a complete verb-first form wins. Declaration order cannot change the parse.
         foreach (string loads in new[] { "", "load pic show bg B layer=bg\n", "load pic hide bg A layer=bg\nload pic show bg B layer=bg\n" })

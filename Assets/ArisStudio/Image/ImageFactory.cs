@@ -725,6 +725,8 @@ namespace ArisStudio.Image
         {
             internal RawImage Image;
             internal PictureTrack X, Y, Scale, Alpha, Light, Visibility;
+            internal float InitialZ, Z;
+            internal int Declaration;
             internal StageShake Horizontal, Vertical, Random;
             internal bool Active => Horizontal.Active || Vertical.Active || Random.Active || X.Active || Y.Active || Scale.Active || Light.Active || Alpha.Active || Visibility.Active;
             internal void Render()
@@ -756,6 +758,20 @@ namespace ArisStudio.Image
             }
         }
 
+        internal void CollectStageImages(List<StageLayer> layers)
+        {
+            foreach (var p in pictures.Values)
+                if (p.Image != null && p.Image.isActiveAndEnabled && p.Image.texture != null)
+                    layers.Add(StageLayer.Picture(p.Image, p.Z, p.InitialZ < 0, p.Declaration));
+            void AddCover(RawImage image)
+            {
+                if (image != null && image.isActiveAndEnabled && image.texture != null && image.color.a > 0)
+                    layers.Add(StageLayer.Cover(image));
+            }
+            AddCover(coverImage);
+            foreach (var pair in activeCovers) AddCover(pair.Value);
+        }
+
         internal void ClearPictures()
         {
             foreach (var item in pictures.Values)
@@ -768,14 +784,14 @@ namespace ArisStudio.Image
             pictures.Clear();
         }
 
-        internal void LoadPicture(string id, string source, string file, string layer)
+        internal void LoadPicture(string id, string source, string file, float initialZ)
         {
             var image = new GameObject("pic " + id, typeof(RectTransform), typeof(RawImage)).GetComponent<RawImage>();
             image.enabled = image.raycastTarget = false;
-            var anchor = layer == "bg" ? backgroundImage.transform : coverImage.transform;
-            image.transform.SetParent(layer == "bg" ? ResolveBackSideCanvasRect() : anchor.parent, false);
-            if (layer == "mg") image.transform.SetSiblingIndex(anchor.GetSiblingIndex());
-            var item = new Picture { Image = image };
+            var anchor = coverImage.transform;
+            image.transform.SetParent(initialZ < 0 ? ResolveBackSideCanvasRect() : anchor.parent, false);
+            if (initialZ >= 0 && initialZ <= 15) image.transform.SetSiblingIndex(anchor.GetSiblingIndex());
+            var item = new Picture { Image = image, InitialZ = initialZ, Z = initialZ, Declaration = pictures.Count };
             item.Scale.Set(1);
             item.Alpha.Set(1);
             item.Light.Set(1);
@@ -820,6 +836,7 @@ namespace ArisStudio.Image
                     else if (cmd.Action == "shakey") item.Vertical = shake;
                     else item.Random = shake;
                     break;
+                case "z": item.Z = cmd.ResetZ ? item.InitialZ : cmd.Value; break;
                 case "scale": item.Scale.Set(cmd.Value, cmd.Seconds); break;
                 case "hl": item.Light.Set(cmd.Value, cmd.Seconds); break;
                 case "alpha": item.Alpha.Set(cmd.Value, cmd.Seconds); break;

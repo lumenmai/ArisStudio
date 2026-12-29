@@ -194,6 +194,29 @@ namespace ArisStudio.ScreenEffect
             bundleLoader.SetDataRoot(effectDataPath);
         }
 
+        // The UI camera owns AboveAll renderers. The front band remains in
+        // front of the last portrait even when pictures split the scene.
+        private readonly List<Renderer> stageFx = new List<Renderer>();
+
+        internal void CollectFrontRenderers(List<StageLayer> layers)
+        {
+            foreach (var entry in activeEntries.Values)
+            {
+                if (entry.root == null) continue;
+                entry.root.GetComponentsInChildren(false, stageFx);
+                foreach (var renderer in stageFx)
+                {
+                    if (!renderer.enabled || renderer.forceRenderingOff ||
+                        renderer.gameObject.layer == UiCameraSeparation.AboveAllFxLayer) continue;
+                    bool front = entry.official
+                        ? renderer.sortingOrder == OfficialFxBundleLoader.FrontFxSortingOrder
+                        : entry.root.transform.localPosition.z == FrontLayerZ;
+                    if (front) layers.Add(StageLayer.Overlay(renderer));
+                }
+            }
+            stageFx.Clear();
+        }
+
         private readonly Dictionary<string, ActiveFxEntry> activeEntries = new Dictionary<string, ActiveFxEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Texture2D> textureCache = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<Material>> pendingTextureMaterials = new Dictionary<string, List<Material>>(StringComparer.OrdinalIgnoreCase);

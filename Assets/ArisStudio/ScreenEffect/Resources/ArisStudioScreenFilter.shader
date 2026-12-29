@@ -29,6 +29,7 @@ Shader "Hidden/ArisStudio/ScreenFilter"
         sampler2D _MainTex;
         float4 _MainTex_TexelSize;
 
+        float _LayerPass;
         float _Gray;
         float _Sepia;
         float _Blur;
@@ -136,13 +137,16 @@ Shader "Hidden/ArisStudio/ScreenFilter"
                     scene.r = SceneColor(clamp(uv + fringe, 0.001, 0.999)).r;
                     scene.b = SceneColor(clamp(uv - fringe, 0.001, 0.999)).b;
                 }
-                float3 rgb = GradeColor(scene.rgb);
+                // Isolated layers use premultiplied alpha. Perform colour operations
+                // on straight RGB so flash, tint and invert leave empty pixels empty.
+                float3 rgb = GradeColor(_LayerPass > 0 ? scene.rgb / max(scene.a, 0.00001) : scene.rgb);
                 if (noise > 0) rgb = Scanlines(rgb, input.uv, frame, noise);
                 rgb = lerp(rgb, 1 - rgb, saturate(_Invert));
 
                 float radius = length(input.uv - 0.5) * sqrt(2.0);
                 rgb *= 1 - 0.85 * saturate(_Vignette) * smoothstep(0.35, 1.05, radius);
-                return float4(lerp(rgb, _FlashColor.rgb, saturate(_FlashColor.a)), scene.a);
+                rgb = lerp(rgb, _FlashColor.rgb, saturate(_FlashColor.a));
+                return float4(_LayerPass > 0 ? rgb * scene.a : rgb, scene.a);
             }
             ENDCG
         }
@@ -227,6 +231,36 @@ Shader "Hidden/ArisStudio/ScreenFilter"
                 float3 c = tex2D(_MainTex, i.uv).rgb;
                 return float4(LinearToGammaSpaceExact(c.r), LinearToGammaSpaceExact(c.g), LinearToGammaSpaceExact(c.b), 1);
             }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "StageImage"
+            Blend One OneMinusSrcAlpha
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            float4 _LayerRect;
+            float4 _LayerColor;
+            float4 _LayerUV;
+            float4 frag(v2f_img i) : SV_Target
+            {
+                float2 uv = (i.uv - _LayerRect.xy) / _LayerRect.zw;
+                clip(min(uv, 1 - uv));
+                float4 c = tex2D(_MainTex, _LayerUV.xy + uv * _LayerUV.zw) * _LayerColor;
+                return float4(c.rgb * c.a, c.a);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "StageOver"
+            Blend One OneMinusSrcAlpha
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            float4 frag(v2f_img i) : SV_Target { return tex2D(_MainTex, i.uv); }
             ENDCG
         }
     }

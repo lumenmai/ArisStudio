@@ -989,7 +989,7 @@ namespace ArisStudio.ScreenEffect
         //   BackSide (0, z=10) < AboveBg FX (0, z=2.5) < Back chars (1..99) < Front chars (100..999)
         //   < AboveChar FX (1050, z=-2.0) < Emoticons (1200+) < FrontSide UI (Layer 5, order>=2000).
         private const int BackgroundFxSortingOrder = 0;
-        private const int FrontFxSortingOrder = 1050;
+        internal const int FrontFxSortingOrder = 1050;
 
         /// <summary>
         /// Converts the prefab's 1600-unit authoring space into the live viewport and parks it

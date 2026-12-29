@@ -1065,7 +1065,7 @@ namespace Aris.Compiler
             {
                 if (!ValidPictureLoad(line) || ctx.DuplicatePictures.Contains(load[2].Value))
                 {
-                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidPictureLoad", "Expected unique load pic <ID> bg|cover <file> layer=bg|mg|fg.");
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidPictureLoad", "Expected unique load pic <ID> bg|cover <file> layer=bg|mg|fg or z=<number>.");
                     return;
                 }
             }
@@ -2561,9 +2561,22 @@ namespace Aris.Compiler
             if (!TryTokenizeRespectingQuotes(line, out var t, out var unclosed) || unclosed || t.Count != 6 ||
                 string.IsNullOrWhiteSpace(t[2].Value) || string.IsNullOrWhiteSpace(t[4].Value)) return false;
             var source = t[3].Value.ToLowerInvariant();
-            var layer = t[5].Value.ToLowerInvariant();
             return (source == "bg" || source == "cover") &&
-                   (layer == "layer=bg" || layer == "layer=mg" || layer == "layer=fg");
+                   TryPictureLayer(t[5].Value, out _);
+        }
+
+        public static bool TryPictureLayer(string option, out float z)
+        {
+            switch (option.ToLowerInvariant())
+            {
+                case "layer=bg": z = -10; return true;
+                case "layer=mg": z = 10; return true;
+                case "layer=fg": z = 20; return true;
+                default:
+                    z = 0;
+                    return option.StartsWith("z=", StringComparison.OrdinalIgnoreCase) &&
+                           PictureNumber(option.Substring(2), out z);
+            }
         }
 
         public struct ShakeParameters
@@ -2588,7 +2601,7 @@ namespace Aris.Compiler
             public string Id, Action;
             public float X, Y, Value, Seconds;
             public ShakeParameters Shake;
-            public bool Positioned;
+            public bool Positioned, ResetZ;
         }
 
         private static bool PictureNumber(string text, out float value) =>
@@ -2613,6 +2626,10 @@ namespace Aris.Compiler
             int i = 3;
             switch (cmd.Action)
             {
+                case "z":
+                    if (!standard || t.Count != 4 || t[3].IsFullyQuoted) return false;
+                    cmd.ResetZ = t[3].Value.Equals("reset", StringComparison.OrdinalIgnoreCase);
+                    return cmd.ResetZ || PictureNumber(t[3].Value, out cmd.Value);
                 case "shakex": case "shakey": case "shakerandom":
                     for (var j = 3; j < t.Count; j++) if (t[j].IsFullyQuoted) return false;
                     return TryShake(t.ConvertAll(token => token.Value).ToArray(), 3, out cmd.Shake);
@@ -2736,7 +2753,7 @@ namespace Aris.Compiler
             switch (op)
             {
                 case "show": case "showd": case "hide": case "hided": case "move": case "offset":
-                case "hl": case "alpha": case "scale": case "shakex": case "shakey": case "shakerandom": return true;
+                case "z": case "hl": case "alpha": case "scale": case "shakex": case "shakey": case "shakerandom": return true;
                 default: return false;
             }
         }
@@ -2756,7 +2773,8 @@ namespace Aris.Compiler
                 case "offset": return Number(0) && Number(1) && (n == 2 || n == 3 && Number(2) && PictureNumber(Arg(2), out var time) && time >= 0);
                 case "movexy": return Number(0) && Number(1) && Timing(2);
                 case "slot": case "pos": return n == 1 && Position();
-                case "x": case "y": case "z": return n == 1 && Number(0);
+                case "x": case "y": return n == 1 && Number(0);
+                case "z": return n == 1 && (Number(0) || !args[3].IsFullyQuoted && args[3].Value.Equals("reset", StringComparison.OrdinalIgnoreCase));
                 case "hl": case "alpha": case "scale":
                     return Number(0) && PictureNumber(Arg(0), out var value) && (op == "scale" || (value >= 0 && IsUnitValue(Arg(0)))) &&
                         (n == 1 || (n == 2 && Number(1) && PictureNumber(Arg(1), out var seconds) && seconds >= 0));
