@@ -13,12 +13,47 @@ namespace ArisStudio.Spr
         private bool baseStateInitialized;
         private float logicalBaseX, logicalBaseY;
         private float initialLocalBaseX, initialLocalBaseY, initialLocalBaseZ;
-        private float moveX, moveY;
-        private float moveXStart, moveXDuration, moveXElapsed;
-        private float moveSlotYStart, moveSlotY;
+        // A new command can replace only one component of an XY tween.
+        private struct BaseAxis
+        {
+            public bool Active;
+            public float Target;
+            private float start, duration, elapsed;
+
+            public void Begin(ref float value, float target, float seconds)
+            {
+                start = value;
+                Target = target;
+                elapsed = 0f;
+                duration = seconds;
+                Active = seconds > 0f && value != target;
+                if (!Active) value = target;
+            }
+
+            public bool Finish(ref float value)
+            {
+                if (!Active) return false;
+                value = Target;
+                Active = false;
+                return true;
+            }
+
+            public bool Advance(ref float value, float delta)
+            {
+                if (!Active) return false;
+                elapsed += delta;
+                if (elapsed >= duration) return Finish(ref value);
+                value = Mathf.LerpUnclamped(start, Target, OfficialScenarioSpace.EaseOutQuad(elapsed / duration));
+                return true;
+            }
+        }
+
+        private BaseAxis horizontal, baseHeight;
+        private bool MovingBase => horizontal.Active || baseHeight.Active;
+        private float moveY;
         private float? moveYSpeed;
         private float moveYStart, moveYElapsed, moveYDuration;
-        private bool xMoving, yMoving;
+        private bool yMoving;
         private int lastMovementFrame;
 
         //Shake
@@ -126,7 +161,7 @@ namespace ArisStudio.Spr
         public float SlotScale => slotScale;
         public bool IsBackRow => slotScale < 0.999f;
         public bool HasActiveTransition =>
-            xMoving || yMoving || xShaking || yShaking || randomShake.Active || slideCoroutine != null;
+            MovingBase || yMoving || xShaking || yShaking || randomShake.Active || slideCoroutine != null;
 
         private void Awake()
         {
@@ -152,7 +187,7 @@ namespace ArisStudio.Spr
             EnsureBaseStateInitialized();
             randomShake = default;
             StopSlideCoroutine();
-            xMoving = false;
+            horizontal.Active = baseHeight.Active = false;
             yMoving = false;
             xShaking = false;
             yShaking = false;
@@ -183,13 +218,8 @@ namespace ArisStudio.Spr
                 dirty = true;
             }
 
-            if (xMoving)
-            {
-                logicalBaseX = moveX;
-                slotOffsetY = moveSlotY;
-                xMoving = false;
-                dirty = true;
-            }
+            dirty |= horizontal.Finish(ref logicalBaseX);
+            dirty |= baseHeight.Finish(ref slotOffsetY);
 
             if (yMoving)
             {
@@ -244,13 +274,8 @@ namespace ArisStudio.Spr
                 dirty = true;
             }
 
-            if (xMoving)
-            {
-                logicalBaseX = moveX;
-                slotOffsetY = moveSlotY;
-                xMoving = false;
-                dirty = true;
-            }
+            dirty |= horizontal.Finish(ref logicalBaseX);
+            dirty |= baseHeight.Finish(ref slotOffsetY);
 
             if (yMoving)
             {
@@ -308,24 +333,8 @@ namespace ArisStudio.Spr
             lastMovementFrame = VideoExportController.FrameNumber;
             var dirty = false;
 
-            if (xMoving)
-            {
-                EnsureBaseStateInitialized();
-                moveXElapsed += delta;
-                if (moveXDuration <= 0f || moveXElapsed >= moveXDuration)
-                {
-                    logicalBaseX = moveX;
-                    slotOffsetY = moveSlotY;
-                    xMoving = false;
-                }
-                else
-                {
-                    var eased = OfficialScenarioSpace.EaseOutQuad(moveXElapsed / moveXDuration);
-                    logicalBaseX = Mathf.LerpUnclamped(moveXStart, moveX, eased);
-                    slotOffsetY = Mathf.LerpUnclamped(moveSlotYStart, moveSlotY, eased);
-                }
-                dirty = true;
-            }
+            dirty |= horizontal.Advance(ref logicalBaseX, delta);
+            dirty |= baseHeight.Advance(ref slotOffsetY, delta);
 
             if (yMoving)
             {
@@ -417,7 +426,7 @@ namespace ArisStudio.Spr
         public float GetEffectiveX()
         {
             if (slideCoroutine != null) return isSlideOutActive ? slideOutRestX : slideTargetX;
-            if (xMoving) return moveX;
+            if (horizontal.Active) return horizontal.Target;
             return GetX();
         }
 
@@ -432,8 +441,14 @@ namespace ArisStudio.Spr
         public void Offset(float dx, float dy, float seconds)
         {
             EnsureBaseStateInitialized();
-            xMoving = false;
-            Move2X(logicalBaseX + dx, 0f, slotOffsetY + dy, seconds);
+            if (dx == 0f && dy == 0f) return;
+            // An interrupted exit must not run its pending hide callback.
+            if (dx != 0f || isSlideOutActive) StopSlideCoroutine();
+            if (!gameObject.activeInHierarchy) seconds = 0f;
+            lastMovementFrame = VideoExportController.FrameNumber;
+            if (dx != 0f) horizontal.Begin(ref logicalBaseX, logicalBaseX + dx, seconds);
+            if (dy != 0f) baseHeight.Begin(ref slotOffsetY, slotOffsetY + dy, seconds);
+            ApplySynthesizedTransform();
         }
 
         /// <summary>由 SprAnimation 写入当前动作帧的瞬时位移与 Y 缩放，与基础坐标/槽位/特写解耦合成。</summary>
@@ -454,13 +469,13 @@ namespace ArisStudio.Spr
             ApplySynthesizedTransform();
         }
 
-        internal float EffectiveBaseY => xMoving ? moveSlotY : slotOffsetY;
+        internal float EffectiveBaseY => baseHeight.Active ? baseHeight.Target : slotOffsetY;
 
         public void SetX(float x)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
-            xMoving = false;
+            horizontal.Active = baseHeight.Active = false;
             logicalBaseX = x;
             ApplySynthesizedTransform();
         }
@@ -473,42 +488,26 @@ namespace ArisStudio.Spr
             ApplySynthesizedTransform();
         }
 
-        /// <summary>
-        /// 槽位间水平移动：默认走官方 0.6s 帧率无关二次 Ease-Out；若指定正数 speed 则按 distance/speed 计算时长同样走 Ease-Out。
-        /// </summary>
-        public void Move2X(float x, float speed = 0f, float? targetSlotY = null, float? duration = null)
+        public void Move2X(float x, float speed = 0f, float? targetSlotY = null, float? duration = null,
+            bool namedSlot = false)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
-            // MoveToTarget redirects from the active tween's 'to', not its sampled position.
-            if (xMoving && speed <= 0f && duration != 0f)
+            // Official MoveToTarget restarts at the previous endpoint. Numeric
+            // coordinates and legacy positive speed instead use the sampled pose.
+            if (namedSlot && speed <= 0f && duration != 0f)
             {
-                logicalBaseX = moveX;
-                slotOffsetY = moveSlotY;
-                ApplySynthesizedTransform();
+                horizontal.Finish(ref logicalBaseX);
+                baseHeight.Finish(ref slotOffsetY);
             }
-            var startX = logicalBaseX;
-            moveSlotYStart = slotOffsetY;
-            moveSlotY = targetSlotY ?? slotOffsetY;
-            var dist = new Vector2(x - startX, moveSlotY - moveSlotYStart).magnitude;
-            moveX = x;
-
-            if (duration == 0f || dist <= 1e-4f || !gameObject.activeInHierarchy)
-            {
-                logicalBaseX = x;
-                slotOffsetY = moveSlotY;
-                xMoving = false;
-                ApplySynthesizedTransform();
-                return;
-            }
-
-            moveXStart = startX;
-            moveXElapsed = 0f;
+            float dy = targetSlotY.HasValue ? targetSlotY.Value - slotOffsetY : 0f;
+            float distance = new Vector2(x - logicalBaseX, dy).magnitude;
+            float seconds = duration ?? (speed > 0f ? Mathf.Max(0.05f, distance / speed) : OfficialSlideDuration);
+            if (!gameObject.activeInHierarchy || distance <= 1e-4f) seconds = 0f;
             lastMovementFrame = VideoExportController.FrameNumber;
-            moveXDuration = duration ?? (speed > 0f
-                ? Mathf.Max(0.05f, dist / speed)
-                : OfficialSlideDuration);
-            xMoving = true;
+            horizontal.Begin(ref logicalBaseX, x, seconds);
+            if (targetSlotY.HasValue) baseHeight.Begin(ref slotOffsetY, targetSlotY.Value, seconds);
+            ApplySynthesizedTransform();
         }
 
         private static bool SourceSlot(int mask, out OfficialSlotSlideSpec spec)
@@ -541,7 +540,7 @@ namespace ArisStudio.Spr
         // that tick once, just as a replay of the elapsed wait would do.
         private void SampleDeparture()
         {
-            if ((xMoving || yMoving) && VideoExportController.HasFrameClock &&
+            if ((MovingBase || yMoving) && VideoExportController.HasFrameClock &&
                 lastMovementFrame < VideoExportController.FrameNumber)
                 AdvanceMovement(VideoExportController.ScenarioRenderDelta);
         }
@@ -551,7 +550,7 @@ namespace ArisStudio.Spr
             EnsureBaseStateInitialized();
             SampleDeparture();
             StopSlideCoroutine();
-            xMoving = yMoving = false;
+            horizontal.Active = baseHeight.Active = yMoving = false;
         }
 
         private float SlideEndpoint(int source, bool entering, bool right, ref float restX)
@@ -580,7 +579,7 @@ namespace ArisStudio.Spr
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
-            xMoving = false;
+            horizontal.Active = baseHeight.Active = false;
 
             var startX = SlideEndpoint(source, true, fromRight, ref targetX);
             if (restoreSourceScale && SourceSlot(source, out _))
@@ -690,6 +689,7 @@ namespace ArisStudio.Spr
         public void ApplySlotTransform(float yOffset, float scale)
         {
             EnsureBaseStateInitialized();
+            baseHeight.Active = false;
             slotOffsetY = yOffset;
             slotScale = scale > 1e-4f ? scale : 1f;
             ApplySynthesizedTransform();

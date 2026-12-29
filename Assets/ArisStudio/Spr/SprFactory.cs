@@ -2636,7 +2636,7 @@ namespace ArisStudio.Spr
 
                         var targetSlot = isNamedSlot ? ScenarioAdvanceRules.SlotMask(l[3]) : 0;
                         var sprMove = sprGo.GetComponent<SprMove>();
-                        sprMove?.Move2X(targetX, speed ?? 0f, isNamedSlot ? slotY : (float?)null, duration);
+                        sprMove?.Move2X(targetX, speed ?? 0f, isNamedSlot ? slotY : (float?)null, duration, namedSlot: isNamedSlot);
                         if (!group) UpdateMovedAwayState(id, targetX, targetSlot, sprMove?.EffectiveBaseY);
                         positionedSprites.Add(id);
                     }

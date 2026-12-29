@@ -272,14 +272,17 @@ namespace ArisStudio
             void AdvanceOffsetCues(float seconds, float elapsed)
             {
                 float advanced = 0;
-                float portraitElapsed = 0;
+                float portraitElapsed = 0, movementElapsed = 0;
                 void AdvancePortraits(float to)
                 {
-                    var segment = to - portraitElapsed;
-                    if (segment <= 0) return;
-                    if (!float.IsInfinity(segment) && replayCoordinateMoves.Count != 0) sprFactory?.AdvancePreviewMoves(segment);
-                    sprFactory?.AdvancePortraitTweens(segment);
-                    portraitElapsed = to;
+                    // Exported waits consume whole frames. Sample a redirected move at
+                    // that same frame on replay, without retiming scale or brightness.
+                    if (to > movementElapsed && !float.IsInfinity(to) && replayCoordinateMoves.Count != 0)
+                        sprFactory?.AdvancePreviewMoves(to - movementElapsed);
+                    movementElapsed = to;
+                    float propertyTime = Math.Min(elapsed, to);
+                    if (propertyTime > portraitElapsed) sprFactory?.AdvancePortraitTweens(propertyTime - portraitElapsed);
+                    portraitElapsed = propertyTime;
                 }
                 while (delayedOffsets.Count > 0)
                 {
@@ -287,16 +290,17 @@ namespace ArisStudio
                     // 0.3f - 0.1f can exceed 0.2f by one ULP. A due hide must precede
                     // the next explicit show. Keep unrelated cue deadlines unchanged.
                     if (cue.remaining > seconds && (cue.remaining - seconds > 1e-7f ||
-                        !IsDialogueVisibility(CommandTokenizer.SplitValues(cue.command)))) break;
+                        !IsDialogueVisibility(CommandTokenizer.SplitValues(cue.command)) &&
+                        !(VideoExportController.ExportFrameRate > 0 && IsCoordinateCue(cue.command)))) break;
                     delayedOffsets.RemoveAt(0);
                     var dispatchTime = Math.Min(seconds, cue.remaining);
                     AdvanceOffsets(dispatchTime - advanced);
-                    if (IsReplayablePortraitCue(cue.command)) AdvancePortraits(Math.Min(elapsed, dispatchTime));
+                    if (IsReplayablePortraitCue(cue.command)) AdvancePortraits(dispatchTime);
                     DispatchOffset(cue.command, cue.entrance);
                     advanced = dispatchTime;
                 }
                 AdvanceOffsets(seconds - advanced);
-                AdvancePortraits(elapsed);
+                AdvancePortraits(seconds);
                 for (int i = 0; i < delayedOffsets.Count; i++)
                 {
                     var cue = delayedOffsets[i];
@@ -369,7 +373,10 @@ namespace ArisStudio
                                     delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsReplayablePortraitCue(leaf))
                                         ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
                                 }
-                                if (delay > 0 && VideoExportController.ExportFrameRate > 0 && IsShakeCommand(leaf))
+                                // Delayed coordinate changes also run after SprMove.Update. Their
+                                // sampled start therefore includes the dispatch frame.
+                                if (delay > 0 && VideoExportController.ExportFrameRate > 0 &&
+                                    (IsShakeCommand(leaf) || IsCoordinateCue(leaf)))
                                     delay += 1f / VideoExportController.ExportFrameRate;
                                 if (delay <= 0) DispatchOffset(leaf, entrance);
                                 else
@@ -470,8 +477,16 @@ namespace ArisStudio
             {
                 var fps = VideoExportController.ExportFrameRate;
                 // Live scheduling will supply the post-Update frame itself.
-                var remaining = fps > 0 && IsShakeCommand(cue.command)
+                bool coordinate = fps > 0 && IsCoordinateCue(cue.command);
+                var remaining = fps > 0 && (IsShakeCommand(cue.command) || coordinate)
                     ? Mathf.Max(0, cue.remaining - 1f / fps) : cue.remaining;
+                if (coordinate && remaining <= 1e-7f)
+                {
+                    // The target line still runs before this frame's delayed movement.
+                    pendingDelayedCues.Add(new PendingDelayedCue { SubCommand = cue.command, LinePrefix = string.Empty,
+                        Portrait = cue.entrance, AfterReplayUpdate = true });
+                    continue;
+                }
                 HandleDelayedCommand("at " + remaining.ToString("R", CultureInfo.InvariantCulture) + " " + cue.command,
                     string.Empty, cue.entrance, null);
             }
@@ -1086,6 +1101,15 @@ namespace ArisStudio
 
         private static bool IsImplicitPortraitCommand(string line) =>
             !ScenarioVocabulary.BuiltInCommandKeywords.Contains(ScenarioAdvanceRules.Keyword(line));
+
+        private bool IsCoordinateCue(string command)
+        {
+            switch (PortraitCueVerb(command))
+            {
+                case "move": case "movex": case "movey": case "movexy": case "offset": return true;
+                default: return false;
+            }
+        }
 
         private bool KeepsDialogueDuringMotion(ScenarioLineInfo row)
         {

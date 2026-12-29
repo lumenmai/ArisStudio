@@ -19,6 +19,7 @@ namespace ArisStudio
             public SprFactory.PortraitEntry Portrait;
             public bool ReleasesVideo;
             public Coroutine Routine;
+            public bool AfterReplayUpdate;
         }
 
         private readonly List<PendingDelayedCue> pendingDelayedCues = new List<PendingDelayedCue>();
@@ -62,6 +63,19 @@ namespace ArisStudio
             };
             pendingDelayedCues.Add(cue);
             cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue, delaySeconds, scheduleSessionVersion));
+        }
+
+        private void LateUpdate()
+        {
+            // Only exported seeks can resume midway through a dispatch frame.
+            // Keep these cues in the normal list so a reset or fast-forward still owns them.
+            for (int i = 0; i < pendingDelayedCues.Count;)
+            {
+                var cue = pendingDelayedCues[i];
+                if (!cue.AfterReplayUpdate) { i++; continue; }
+                pendingDelayedCues.RemoveAt(i);
+                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
+            }
         }
 
         private void ClearPendingDelayedCues()
