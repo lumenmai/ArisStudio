@@ -473,6 +473,18 @@ internal static class InteractionTests
             targetsActor.ExpandedLines.SequenceEqual(Compile(actorSource).ExpandedLines.Select(line => line.Replace("actorId", "targets"))),
             "targets is only a standalone command");
 
+        foreach (var transfer in new[] { "script switch arc/a", "SCRIPT\tSWITCH \"arc b/next.txt\"", "script switch arc/a.txt.txt" })
+        {
+            Test.Require(ScenarioAdvanceRules.TrySwitchPath(transfer, out var path) && path.StartsWith("arc"), transfer);
+            var flow = ScriptPreprocessorCore.ProcessDetailed(new[] { transfer }, g.Capabilities, g.Catalog, g.Resolver, validateReferences: true);
+            Test.Require(flow.DiagnosticDetails.Count == 0 && flow.ExpandedLines.Single() == transfer, "switch " + transfer);
+            Test.Require(Compile("beat:\n " + transfer + "\nend beat").DiagnosticDetails.Any(d => d.Code == "ReservedBeatCommand"), "beat switch");
+        }
+        foreach (var invalid in new[] { "script switch", "script switch ../a", "script switch a b", "script switch \"a", "script switch D:/a", "script switch //a" })
+            Test.Require(Compile(invalid).DiagnosticDetails.Any(d => d.Code == "InvalidScriptSwitch"), invalid);
+        Test.Require(!ScenarioAdvanceRules.IsScriptSwitch("script show f3") && !ScenarioAdvanceRules.IsScriptSwitch("script: hello") &&
+            !ScenarioAdvanceRules.IsScriptSwitch("script switcher a"), "literal script switch head only");
+
         var missingQ = Compile("question \"Q\":\n[1] \"A\" -> no_such_target\nend question");
         Test.Require(missingQ.DiagnosticDetails.Any(d => d.Code == "MissingTarget" && d.Key == "no_such_target" && d.SourceLine == 2),
             "question missing target warning should report exact option source line");

@@ -821,7 +821,7 @@ namespace Aris.Compiler
 
                 // Reject declarations before expansion, which may register characters or assets.
                 var beatKw = ScenarioAdvanceRules.Keyword(line);
-                if (beatKw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase) || IsEndChoiceLine(line) ||
+                if (ScenarioAdvanceRules.IsScriptSwitch(line) || beatKw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase) || IsEndChoiceLine(line) ||
                     ((beatKw == "amb" || beatKw == "ambience") &&
                      ScenarioAdvanceRules.Keyword(line.TrimStart().Substring(beatKw.Length)).Trim('"', '`') == "load"))
                 {
@@ -899,7 +899,7 @@ namespace Aris.Compiler
                         !StartsWithKeyword(line, "target") &&
                         command.StartsWith("target __sensei_", StringComparison.OrdinalIgnoreCase);
                     if ((keyword == "target" && !generatedSenseiTarget) || keyword == "bookmark" || keyword == "choice" ||
-                        keyword == "choice:" || keyword == "changetxt" || keyword == "load" ||
+                        keyword == "choice:" || ScenarioAdvanceRules.IsScriptSwitch(command) || keyword == "changetxt" || keyword == "load" ||
                         keyword == "char" || keyword == "end")
                         valid = false;
                 }
@@ -2399,6 +2399,7 @@ namespace Aris.Compiler
         private static bool IsTerminalBranchCommand(string cmd)
         {
             if (string.IsNullOrEmpty(cmd)) return false;
+            if (ScenarioAdvanceRules.IsScriptSwitch(cmd)) return true;
             if (StartsWithKeyword(cmd, "jump") ||
                 StartsWithKeyword(cmd, "loop") ||
                 StartsWithKeyword(cmd, "changetxt"))
@@ -2830,6 +2831,12 @@ namespace Aris.Compiler
             }
 
             var cmd = parsedTokens[0].Value.ToLowerInvariant();
+            if (ScenarioAdvanceRules.IsScriptSwitch(line))
+            {
+                if (!ScenarioAdvanceRules.TrySwitchPath(line, out _))
+                    ctx.AddDiagnostic(sourceLine, "Error", "InvalidScriptSwitch", "Expected one relative script path under 0Txt. Quote paths containing spaces.");
+                return line;
+            }
             if (cmd == "spr" && !unclosed) ExpandSpriteSlot(parsedTokens, ref line);
             if (cmd == "pic" && parsedTokens.Count > 1)
             {
@@ -4001,7 +4008,7 @@ namespace Aris.Compiler
         {
             if (sourceLine == 1) line = line?.TrimStart('﻿');
             if (string.IsNullOrEmpty(line) || line[0] == '=' || line.StartsWith("//", StringComparison.Ordinal)) return;
-            if (line.Trim().Equals("targets", StringComparison.OrdinalIgnoreCase)) return;
+            if (ScenarioAdvanceRules.IsScriptSwitch(line) || line.Trim().Equals("targets", StringComparison.OrdinalIgnoreCase)) return;
             var head = ScenarioAdvanceRules.Keyword(line);
             var separator = head.IndexOf(';');
             if (separator >= 0) head = head.Substring(0, separator); // e.g. #zmc;move;...

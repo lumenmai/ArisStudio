@@ -668,6 +668,7 @@ namespace ArisStudio
                     }
                     pendingL2dTalk = null;
                     break;
+                case "script" when ScenarioAdvanceRules.IsScriptSwitch(trimmed):
                 case "changetxt":
                 case "jump":
                     pendingL2dTalk = null;

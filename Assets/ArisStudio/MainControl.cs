@@ -864,7 +864,7 @@ namespace ArisStudio
         }
 
         private void LoadTextData(string txtName, ScenarioPlaybackIntent playback = ScenarioPlaybackIntent.WhenAuto,
-            int startLine = 0, string startTarget = null, string changeSource = null)
+            int startLine = 0, string startTarget = null, string changeSource = null, bool textOnly = false)
         {
             lastCliScriptUri = null;
             lastCliScriptDisplayName = null;
@@ -873,7 +873,7 @@ namespace ArisStudio
             var relativeName = NormalizeRelativeScriptName(txtName);
             if (string.IsNullOrEmpty(relativeName) ||
                 string.IsNullOrEmpty(textDataPath) ||
-                !SafePathResolver.TryResolveUnderRoot(textDataPath, ScriptFilename(relativeName), out var resolvedScriptPath))
+                !SafePathResolver.TryResolveUnderRoot(textDataPath, textOnly ? relativeName + ".txt" : ScriptFilename(relativeName), out var resolvedScriptPath))
             {
                 ReportScenarioLoadError($"{changeSource}Rejected unsafe or invalid script path: '{txtName}'");
                 return;
@@ -1744,9 +1744,17 @@ namespace ArisStudio
                         isPlaying = false;
                         break;
 
+                    case "script" when ScenarioAdvanceRules.IsScriptSwitch(trimmed):
                     case "changetxt":
                     {
-                        if (l.Length < 2 || string.IsNullOrWhiteSpace(l[1]))
+                        bool standard = ScenarioAdvanceRules.IsScriptSwitch(trimmed);
+                        string destination = l.Length > 1 ? l[1] : null;
+                        if (standard && !ScenarioAdvanceRules.TrySwitchPath(trimmed, out destination))
+                        {
+                            ReportScenarioLoadError($"{FormatCurrentSourceLinePrefix()}{currentScriptName}: Invalid script switch path: {trimmed}");
+                            break;
+                        }
+                        if (string.IsNullOrWhiteSpace(destination))
                         {
                             ReportScenarioLoadError($"{FormatCurrentSourceLinePrefix()}Missing script name in ChangeTxt command: {trimmed}");
                             break;
@@ -1754,7 +1762,7 @@ namespace ArisStudio
 
                         isPlaying = false;
                         autoAdvanceAt = null;
-                        LoadTextData(l[1], ScenarioPlaybackIntent.Play, changeSource: $"{FormatCurrentSourceLinePrefix()}{currentScriptName}: ");
+                        LoadTextData(destination, ScenarioPlaybackIntent.Play, changeSource: $"{FormatCurrentSourceLinePrefix()}{currentScriptName}: ", textOnly: standard);
                         break;
                     }
 

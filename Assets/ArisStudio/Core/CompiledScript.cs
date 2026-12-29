@@ -175,6 +175,8 @@ namespace ArisStudio.Core
                 return new ScriptInstruction(index, sourceLine, string.Empty, Array.Empty<string>(), Array.Empty<bool>(), trimmed);
             }
 
+            if (ScenarioAdvanceRules.TrySwitchPath(trimmed, out var path))
+                return new ScriptInstruction(index, sourceLine, "changetxt", new[] { path }, new[] { tokens[2].IsQuoted }, trimmed);
             var head = tokens[0].Value;
             string opcode;
             string[] args;

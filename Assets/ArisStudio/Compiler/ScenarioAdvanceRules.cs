@@ -184,6 +184,39 @@ namespace ArisStudio
         public static float NormalizeZmcDuration(float duration, bool semicolon) =>
             duration <= 0f ? 0f : semicolon ? duration / 1000f : duration;
 
+        // Only the two literal words introduce a transfer. "script" can still be a speaker or a sprite.
+        public static bool IsScriptSwitch(string command)
+        {
+            var text = command?.TrimStart();
+            return text != null && text.StartsWith("script", StringComparison.OrdinalIgnoreCase) &&
+                text.Length > 6 && (text[6] == ' ' || text[6] == '\t') && Keyword(text.Substring(6)) == "switch";
+        }
+
+        public static bool TrySwitchPath(string command, out string path)
+        {
+            path = null;
+            if (!IsScriptSwitch(command)) return false;
+            var arg = command.TrimStart().Substring(6).TrimStart().Substring(6).Trim();
+            if (arg.Length == 0) return false;
+            if (arg[0] == '"' || arg[0] == '\u0060')
+            {
+                if (arg.Length < 2 || arg[arg.Length - 1] != arg[0]) return false;
+                arg = arg.Substring(1, arg.Length - 2);
+            }
+            else if (arg.IndexOfAny(new[] { ' ', '\t' }) >= 0) return false;
+
+            arg = arg.Replace('\\', '/');
+            foreach (var part in arg.Split('/'))
+            {
+                if (part.Length == 0 || part != part.Trim() || part.EndsWith(".", StringComparison.Ordinal) ||
+                    part.IndexOfAny(new[] { ':', '"', '\u0060', '<', '>', '|', '?', '*', '\r', '\n', '\t', '\0' }) >= 0)
+                    return false;
+            }
+            if (arg.EndsWith("/.txt", StringComparison.OrdinalIgnoreCase) || arg.Equals(".txt", StringComparison.OrdinalIgnoreCase)) return false;
+            path = arg;
+            return true;
+        }
+
         public static string Keyword(string command)
         {
             var words = (command ?? string.Empty).TrimStart();
@@ -263,7 +296,7 @@ namespace ArisStudio
             if (!TryGetDelayedLeaf(command, out command)) return true;
             if (GetOwner(command) != ScenarioAdvanceOwner.Immediate) return true;
             var kw = Keyword(command);
-            if (kw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase)) return true;
+            if (IsScriptSwitch(command) || kw.StartsWith("choice(", StringComparison.OrdinalIgnoreCase)) return true;
             if ((kw == "amb" || kw == "ambience") &&
                 Keyword(command.TrimStart().Substring(kw.Length)).Trim('"', '`') == "load")
                 return true;

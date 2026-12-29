@@ -180,6 +180,7 @@ namespace Aris.Compiler
             if (ScriptPreprocessorCore.TryParseColonDialogue(body, out var speaker, out _))
                 return speaker == "_" || speaker == "-" || speaker.Equals("narrator", StringComparison.OrdinalIgnoreCase)
                     ? CstNodeKind.Narrator : CstNodeKind.Dialogue;
+            if (ScenarioAdvanceRules.IsScriptSwitch(body)) return CstNodeKind.Flow;
             switch (ScenarioAdvanceRules.Keyword(body))
             {
                 case "touch": return CstNodeKind.Touch;
