@@ -372,7 +372,7 @@ pic move A 0 120 0.5
 | 仅背景 | `filter bg red [intensity] [sec]` | `0.886` | `0.00s` | 仅背景猩红染色（角色不受影响） |
 | 仅背景 | `filter bg gray [intensity] [sec]` | `0.900` | `0.00s` | 仅背景灰阶 |
 | 仅背景 | `filter bg sepia [intensity] [sec]` | `1.000` | `0.00s` | 仅背景回忆棕 |
-| 仅背景 | `filter bg blur [intensity] [sec]` | `1.000` (`0..3.0`) | `0.00s` | 仅背景景深虚化（角色保持清晰） |
+| 仅背景 | `filter bg blur [intensity] [sec]` | `1.000` (`0..3.0`) | `0.00s` | 仅背景景深虚化（角色保持清晰）。0.4.2 修复了强度超过 1 时按 1 播放的问题，旧稿中高于 1 的值现在按实际强度生效，最高为 3。全屏模糊仍以 1 为上限 |
 | 仅背景 | `filter bg tint <color> [intensity] [sec]` | `0.700` | `0.00s` | 仅背景自定义染色 |
 | 仅背景 | `filter bg clear [sec]` | — | `0.00s` | 清除仅背景滤镜 |
 

@@ -117,6 +117,7 @@ namespace ArisStudio.ScreenEffect
         private float targetBgTintAlpha;
 
         private const float DefaultFilterDuration = 0f;
+        private const float MaxBgBlurIntensity = 3f;
         private const float DefaultFlashDuration = 0.4f;
         private const float DefaultWaveShortDuration = 0.85f;
         private const float DefaultGrayFilterIntensity = 0.9f;
@@ -750,7 +751,7 @@ namespace ArisStudio.ScreenEffect
                     break;
 
                 case "blur":
-                    ParseIntensityAndDuration(tokens, 3, out var blurVal, out var blurDur);
+                    ParseIntensityAndDuration(tokens, 3, out var blurVal, out var blurDur, maxIntensity: MaxBgBlurIntensity);
                     SetBgBlur(blurVal, blurDur);
                     break;
 
@@ -847,7 +848,7 @@ namespace ArisStudio.ScreenEffect
 
         public void SetBgBlur(float intensity, float duration = DefaultFilterDuration)
         {
-            var scaled = Mathf.Clamp(intensity, 0f, 3f);
+            var scaled = Mathf.Clamp(intensity, 0f, MaxBgBlurIntensity);
             TweenScalar(ref bgBlurCoroutine, ref targetBgBlur, () => bgBlur, v => { bgBlur = v; SyncBgFilter(); }, () => bgBlurCoroutine = null, scaled, duration, clamp01: false);
         }
 
@@ -1202,10 +1203,11 @@ namespace ArisStudio.ScreenEffect
             out float intensity,
             out float dur,
             float defaultIntensity = 1f,
-            float defaultDuration = DefaultFilterDuration)
+            float defaultDuration = DefaultFilterDuration,
+            float maxIntensity = 1f)
         {
             intensity = tokens.Length > startIndex && TryParseFloat(tokens[startIndex], out var pi)
-                ? Mathf.Clamp01(pi)
+                ? Mathf.Clamp(pi, 0f, maxIntensity)
                 : defaultIntensity;
             dur = tokens.Length > startIndex + 1 && TryParseFloat(tokens[startIndex + 1], out var pd)
                 ? pd
