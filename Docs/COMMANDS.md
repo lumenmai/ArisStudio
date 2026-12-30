@@ -390,8 +390,8 @@ pic move A 0 120 0.5
 
 - `fx show <BG_Name_or_Alias> [intensity=1.0] [bg|front]`：生成官方 BGFX 预制体；支持完整名 `UI_FX_BG_<Name>` / `BG_<Name>`、去前缀短名 `<Name>`（如 `FocusLine`、`Rain_L`）及常用简写（`rain`、`snow`、`dust`、`cherry`、`cherry_sound`、`flashback`、`red`、`gray`、`wave`、`waveshort`、`tvnoise`、`love`、`shining` 等）；传 `bg` 强制整体置于角色后方，省略则按官方 `BG` / `FG` / `Mixed` 分层自动拆分。
 - `fx hide <BG_Name>`：移除指定特效及其自动伴随滤镜与音轨。
-- `fx audio on|off`：关闭时停止官方 BGFX 伴随音轨，开启后对新触发的特效生效（默认 `on`）。不控制屏幕粒子。
-- `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。`fx reset` 和无目标的 `fx hide` 效果相同，均保留屏幕粒子。
+- `fx audio on|off`：每份新剧本默认 `on`。`off` 立即停止官方 BGFX 伴随音轨，保留画面。`on` 只允许后续触发，不补播已显示的特效。不控制屏幕粒子、环境音、音效、配乐或语音。
+- `fx clear`：移除当前全部活跃 BGFX 及伴随音轨。`fx reset` 和无目标的 `fx hide` 效果相同，均保留屏幕粒子和 `fx audio` 开关。自 0.4.2 起，旧稿若依赖清场自动恢复特效声，请在下一次 `fx show` 前显式写 `fx audio on`。
 
 `bgfx show Shader_<预设>` 给当前与后续加载的静态背景、Spine 背景和剧情立绘应用材质滤镜。名称末尾加 `_bg` 时只作用于背景，并恢复立绘原有的着色。每次只启用一个 `Shader_` 预设。`bgfx hide Shader_<预设>` 清除当前同名、同作用域的预设，`bgfx clear`、`bgfx reset` 或无参 `bgfx hide` 清除全部 BGFX 与 `Shader_`。
 

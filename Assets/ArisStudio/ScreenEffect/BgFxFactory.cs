@@ -293,6 +293,13 @@ namespace ArisStudio.ScreenEffect
 
         public void Initialize()
         {
+            ClearEffects();
+            fxAudioEnabled = true;
+        }
+
+        // Clearing effects within a script must preserve its fx audio setting.
+        private void ClearEffects()
+        {
             if (activeShaderPreset != null) ApplyScenarioFilter(null, null);
             var keys = new List<string>(activeEntries.Keys);
             foreach (var key in keys)
@@ -301,7 +308,6 @@ namespace ArisStudio.ScreenEffect
             }
             activeEntries.Clear();
             ResolveSoundFactory()?.StopBgFxAudio();
-            fxAudioEnabled = true;
         }
 
         private void OnDestroy()
@@ -365,7 +371,7 @@ namespace ArisStudio.ScreenEffect
                     }
                     else
                     {
-                        Initialize();
+                        ClearEffects();
                     }
                     break;
 
@@ -375,7 +381,7 @@ namespace ArisStudio.ScreenEffect
 
                 case "clear":
                 case "reset":
-                    Initialize();
+                    ClearEffects();
                     break;
             }
         }
