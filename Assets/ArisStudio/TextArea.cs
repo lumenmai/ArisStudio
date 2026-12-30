@@ -2335,20 +2335,18 @@ namespace ArisStudio
                 || c == '\u2018';
         }
 
-        private void SetTextSize(string size)
+        private void SetTextSize(string size, bool hasExtraArguments)
         {
             if (string.IsNullOrWhiteSpace(size))
             {
                 return;
             }
 
-            if (tContent != null)
-            {
-                tContent.text = string.Empty;
-            }
-
+            // Layout can reuse the same wrapped text. Keep its revealed
+            // prefix and the in-flight typewriter delay on valid resizes.
             var trimmed = size.Trim().ToLowerInvariant();
             var targetSize = explicitBoxSize;
+            bool valid = !hasExtraArguments;
             switch (trimmed)
             {
                 case "big":
@@ -2365,12 +2363,15 @@ namespace ArisStudio
                     {
                         targetSize = Mathf.Clamp(numericSize, 12, 160);
                     }
+                    else valid = false;
                     break;
             }
 
             explicitBoxSize = targetSize;
             if (tContent != null)
             {
+                // Preserve the legacy handling of bad values and extra tokens.
+                if (!valid) tContent.text = string.Empty;
                 LayoutDialogueBody();
                 if (!isFramelessMode && currentPreparsed.RubySpans.Count > 0)
                     UpdateRubyOverlays(typing ? currentPos : int.MaxValue);
@@ -2635,7 +2636,7 @@ namespace ArisStudio
                 case "size":
                     if (l.Length >= 3)
                     {
-                        SetTextSize(l[2]);
+                        SetTextSize(l[2], l.Length > 3);
                     }
                     break;
 
