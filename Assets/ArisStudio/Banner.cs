@@ -231,6 +231,12 @@ namespace ArisStudio
             var tt = string.IsNullOrEmpty(text) ? null : text.Split('`');
             var rawSub = fields != null && fields.Length > 0 ? fields[0] : tt != null && tt.Length >= 2 ? tt[1] : (text ?? string.Empty);
             var rawTitle = fields != null && fields.Length > 1 ? fields[1] : tt != null && tt.Length >= 4 ? tt[3] : string.Empty;
+            // A legacy one-field banner2 has a main title only. An explicit empty second field still counts.
+            if (fields != null ? fields.Length == 1 : tt?.Length == 3)
+            {
+                rawTitle = rawSub;
+                rawSub = string.Empty;
+            }
             if (t21 != null) t21.text = PreprocessBannerText(rawSub, out t21RubySpans);
             if (t22 != null) t22.text = PreprocessBannerText(rawTitle, out t22RubySpans);
 
