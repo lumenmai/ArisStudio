@@ -2686,7 +2686,7 @@ namespace ArisStudio
             }
         }
 
-        private static string ExtractCommandRemainderAfterSecondToken(string command)
+        internal static string ExtractCommandRemainderAfterSecondToken(string command)
         {
             if (string.IsNullOrWhiteSpace(command))
             {

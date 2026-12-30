@@ -80,6 +80,8 @@ namespace ArisStudio.Spr
         private Quaternion savedBaseLocalRotation;
         private Coroutine activeAnimCoroutine;
         private ActionClip activeClip;
+        private float clipElapsed;
+        private bool isFall;
         private Action activeOnComplete;
         private object actionRecord;
 
@@ -142,6 +144,11 @@ namespace ArisStudio.Spr
             return transform.parent != null ? transform.parent : transform;
         }
 
+        internal void InterruptReplayFall()
+        {
+            if (isFall) ResetProceduralPose();
+        }
+
         internal void ReleaseHeldPose()
         {
             if (activeAnimCoroutine == null && hasSavedBaseRotation) RestoreProceduralBaseline();
@@ -156,11 +163,54 @@ namespace ArisStudio.Spr
             }
 
             actionRecord = null;
+            isFall = false;
             activeClip = null;
             activeOnComplete = null;
             activeRestoreBaselineOnComplete = true;
 
             RestoreProceduralBaseline();
+        }
+
+        // Auto only: a departure can start a layout partway through a wait.
+        // Count from the clip's current float, including a deferred final tick.
+        internal float TimeToReplayDeparture(int fps)
+        {
+            if (!isFall || activeClip == null || activeOnComplete == null || activeAnimCoroutine == null)
+                return float.PositiveInfinity;
+            var end = activeClip.Duration - .25f;
+            if (fps <= 0) return Mathf.Max(0, end - clipElapsed);
+            int frames = 0;
+            for (var t = clipElapsed; t < end; t += 1f / fps) ++frames;
+            return (float)frames / fps;
+        }
+
+        // Advance the very same coroutine and completion callback that live
+        // playback owns. ResetProceduralPose still cancels an interrupted Auto.
+        internal void AdvanceReplayFall(float seconds, int fps, bool beforeUpdate)
+        {
+            if (!isFall || activeAnimCoroutine == null || activeClip == null) return;
+            var exitTime = activeClip.Duration - (activeOnComplete == null ? 0f : .25f);
+            if (fps <= 0 || float.IsInfinity(seconds)) clipElapsed += seconds;
+            else
+            {
+                var frames = Math.Round((double)seconds * fps);
+                while (frames > 0 && clipElapsed < exitTime)
+                {
+                    frames--;
+                    clipElapsed += 1f / fps;
+                    // Direct commands run in Update before this last coroutine
+                    // tick. A reset here can still cancel the pending Auto.
+                    if (beforeUpdate && frames == 0 && clipElapsed >= exitTime) return;
+                }
+            }
+            if (clipElapsed >= exitTime)
+            {
+                SnapAnimationToEnd();
+                return;
+            }
+            if (seconds <= 0) return;
+            ApplyFrame(activeClip, clipElapsed, GetBaseTransform(), GetComponent<SprMove>(),
+                activePivotToBase, activeSlotScale);
         }
 
         public void SnapAnimationToEnd()
@@ -246,6 +296,7 @@ namespace ArisStudio.Spr
 
             var clip = new ActionClip(name, ScenarioAnimationLibrary.GetAction(name));
             actionRecord = record;
+            isFall = name == "FalldownLeft" || name == "FalldownRight";
             activeClip = clip;
             activeOnComplete = onComplete;
             activeRestoreBaselineOnComplete = restoreBaselineOnComplete;
@@ -273,15 +324,15 @@ namespace ArisStudio.Spr
             activePivotToBase = pivotToBase;
             activeSlotScale = slotScale;
 
-            var elapsed = 0f;
+            clipElapsed = 0f;
             ApplyFrame(clip, 0f, baseTf, sprMove, pivotToBase, slotScale);
             // Falldown AutoHide observes the Animator exit transition (92/107 frames).
             var exitTime = onComplete == null ? clip.Duration : clip.Duration - 0.25f;
-            while (elapsed < exitTime)
+            while (clipElapsed < exitTime)
             {
                 yield return null;
-                elapsed += VideoExportController.ScenarioRenderDelta;
-                ApplyFrame(clip, Mathf.Min(elapsed, clip.Duration), baseTf, sprMove, pivotToBase, slotScale);
+                clipElapsed += VideoExportController.ScenarioRenderDelta;
+                ApplyFrame(clip, Mathf.Min(clipElapsed, clip.Duration), baseTf, sprMove, pivotToBase, slotScale);
             }
 
             activeAnimCoroutine = null;

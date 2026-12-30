@@ -27,6 +27,7 @@ namespace ArisStudio
         private Outline8Effect outline;
         private bool styleApplied;
         private bool showing;
+        private bool restoredThisFrame;
         private bool japaneseLayout;
         private float t;
         private int lastScreenWidth;
@@ -52,9 +53,27 @@ namespace ArisStudio
         private void Update()
         {
             ApplyTopLeftSafeAreaAnchor(force: false);
-            if (!showing) return;
+            if (restoredThisFrame)
+            {
+                restoredThisFrame = false;
+                return;
+            }
+            AdvanceTime(VideoExportController.ScenarioRenderDelta);
+        }
 
-            t += VideoExportController.ScenarioRenderDelta;
+        internal void ReplayWait(float seconds)
+        {
+            if (!showing || seconds <= 0) return;
+            // Replay already sampled the target frame. Its Update must not
+            // charge another tick. A new label on that line owns a fresh clock.
+            AdvanceTime(seconds);
+            restoredThisFrame = showing;
+        }
+
+        private void AdvanceTime(float seconds)
+        {
+            if (!showing) return;
+            t += seconds;
 
             if (t < TotalDuration)
             {
@@ -92,6 +111,7 @@ namespace ArisStudio
 
             t = 0f;
             SetAlpha(0f);
+            restoredThisFrame = false;
             showing = true;
             ApplyTopLeftSafeAreaAnchor(force: true);
         }

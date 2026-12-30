@@ -181,6 +181,29 @@ namespace ArisStudio
             return elapsed >= seconds ? elapsed : (float)((frames + 1) / fps);
         }
 
+        // RunDelayedCommandCoroutine adds frame deltas in single precision.
+        // This is deliberately different from comparing an absolute wait clock.
+        public static int ReplayDelayFrames(float seconds, int fps)
+        {
+            if (fps <= 0 || !(seconds > 0)) return 0;
+            var delta = 1f / fps;
+            float elapsed = 0;
+            int frames = 0;
+            while (elapsed < seconds)
+            {
+                float next = elapsed + delta;
+                if (next == elapsed) return int.MaxValue;
+                // Within each power-of-two interval the rounded step is constant.
+                // Leave boundary additions to float arithmetic, even for huge inputs.
+                var boundary = Math.Pow(2, Math.Floor(Math.Log(next, 2)) + 1);
+                float step = (float)(next + delta) - next;
+                int skip = step > 0 ? Math.Max(0, (int)Math.Ceiling((Math.Min(seconds, boundary) - next) / step) - 1) : 0;
+                elapsed = (float)(next + (double)skip * step);
+                frames += 1 + skip;
+            }
+            return frames;
+        }
+
         public static float NormalizeZmcDuration(float duration, bool semicolon) =>
             duration <= 0f ? 0f : semicolon ? duration / 1000f : duration;
 

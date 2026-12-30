@@ -20,12 +20,16 @@ namespace ArisStudio
             public bool ReleasesVideo;
             public Coroutine Routine;
             public bool AfterReplayUpdate;
+            public bool ResumedText;
+            public bool InterruptFallOnly;
+            public bool ClearPlateOnly;
+            public bool PlateScheduled;
         }
 
         private readonly List<PendingDelayedCue> pendingDelayedCues = new List<PendingDelayedCue>();
         private bool waitForSkippedScenarioBgm;
 
-        private void HandleDelayedCommand(string text, string sourceLinePrefix, SprFactory.PortraitEntry portrait, string[] fields)
+        private void HandleDelayedCommand(string text, string sourceLinePrefix, SprFactory.PortraitEntry portrait, string[] fields, bool plateScheduled = false)
         {
             if (!ScenarioAdvanceRules.TryReadDelay(text, out var delaySeconds, out var subCommand))
             {
@@ -57,6 +61,7 @@ namespace ArisStudio
             {
                 SubCommand = subCommand,
                 Fields = fields,
+                PlateScheduled = plateScheduled,
                 LinePrefix = linePrefix,
                 Portrait = portrait,
                 ReleasesVideo = ScenarioAdvanceRules.ReleasesVideo(subCommand)
@@ -65,16 +70,48 @@ namespace ArisStudio
             cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue, delaySeconds, scheduleSessionVersion));
         }
 
+        private void ResumeTimedSwitch(string command, float remaining, int fps, SprFactory.PortraitEntry portrait, string[] fields, bool resumedText)
+        {
+            var cue = new PendingDelayedCue { SubCommand = command, LinePrefix = string.Empty, Portrait = portrait,
+                ResumedText = resumedText, ClearPlateOnly = ScenarioAdvanceRules.Keyword(command) == "ui",
+                Fields = fields, InterruptFallOnly = IsShortAction(PortraitCueVerb(command)) };
+            pendingDelayedCues.Add(cue);
+            if (remaining <= 0) cue.AfterReplayUpdate = true;
+            else if (fps <= 0) cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue, remaining, scheduleSessionVersion));
+            else
+            {
+                // These frames were already counted by the single-precision
+                // delay clock. Do not turn e.g. 60 remaining ticks into 61.
+                var frames = (int)Math.Min(int.MaxValue, Math.Round((double)remaining * fps));
+                cue.Routine = StartCoroutine(RunDelayedCommandCoroutine(cue, 0, scheduleSessionVersion, frames));
+            }
+        }
+
+        private void DispatchPendingCue(PendingDelayedCue cue)
+        {
+            if (cue.ClearPlateOnly) label?.SnapActiveTransitionsToEnd();
+            else if (cue.PlateScheduled) ApplyUiCommand(cue.SubCommand, clearPlate: false);
+            else if (cue.InterruptFallOnly) InterruptReplayFall(cue.SubCommand);
+            else ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
+        }
+
+        private bool finishReplayFalls;
+
         private void LateUpdate()
         {
-            // Only exported seeks can resume midway through a dispatch frame.
+            if (finishReplayFalls)
+            {
+                finishReplayFalls = false;
+                sprFactory?.AdvanceReplayFalls(0);
+            }
+            // A seek can resume midway through a dispatch frame.
             // Keep these cues in the normal list so a reset or fast-forward still owns them.
             for (int i = 0; i < pendingDelayedCues.Count;)
             {
                 var cue = pendingDelayedCues[i];
                 if (!cue.AfterReplayUpdate) { i++; continue; }
                 pendingDelayedCues.RemoveAt(i);
-                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
+                DispatchPendingCue(cue);
             }
         }
 
@@ -107,7 +144,7 @@ namespace ArisStudio
                 {
                     StopCoroutine(cue.Routine);
                 }
-                ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
+                DispatchPendingCue(cue);
             }
         }
 
@@ -162,8 +199,15 @@ namespace ArisStudio
             }
         }
 
-        private IEnumerator RunDelayedCommandCoroutine(PendingDelayedCue cue, float delaySeconds, int expectedSessionVersion)
+        private IEnumerator RunDelayedCommandCoroutine(PendingDelayedCue cue, float delaySeconds, int expectedSessionVersion,
+            int remainingFrames = 0)
         {
+            while (remainingFrames > 0)
+            {
+                if (expectedSessionVersion != scheduleSessionVersion) yield break;
+                if (VideoExportController.ScenarioRenderDelta > 0) --remainingFrames;
+                yield return null;
+            }
             var elapsed = 0f;
             while (elapsed < delaySeconds)
             {
@@ -174,6 +218,14 @@ namespace ArisStudio
 
             if (expectedSessionVersion != scheduleSessionVersion) yield break;
 
+            // A seek registers carried delays before the target line. In continuous
+            // playback those older commands resume after the new batch instead.
+            if (cue.ResumedText)
+            {
+                cue.AfterReplayUpdate = true;
+                yield break;
+            }
+
             for (var i = 0; i < pendingDelayedCues.Count; i++)
             {
                 if (pendingDelayedCues[i] == cue)
@@ -183,7 +235,7 @@ namespace ArisStudio
                 }
             }
 
-            ExecuteDelayedSubCommand(cue.SubCommand, cue.LinePrefix, cue.Portrait, cue.Fields);
+            DispatchPendingCue(cue);
         }
 
         #region UI Visibility
@@ -446,7 +498,9 @@ namespace ArisStudio
             }
         }
 
-        public void UiCommand(string text)
+        public void UiCommand(string text) => ApplyUiCommand(text, clearPlate: true);
+
+        private void ApplyUiCommand(string text, bool clearPlate)
         {
             var tokens = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length < 2) return;
@@ -458,11 +512,11 @@ namespace ArisStudio
             {
                 case "hide":
                     l2dAutoHidUi = false;
-                    ApplyUiHide(scope, immediate: false);
+                    ApplyUiHide(scope, immediate: false, clearPlate: clearPlate);
                     break;
                 case "hided":
                     l2dAutoHidUi = false;
-                    ApplyUiHide(scope, immediate: true);
+                    ApplyUiHide(scope, immediate: true, clearPlate: clearPlate);
                     break;
                 case "show":
                     l2dAutoHidUi = false;
@@ -544,7 +598,7 @@ namespace ArisStudio
             }
         }
 
-        private void ApplyUiHide(string scope, bool immediate)
+        private void ApplyUiHide(string scope, bool immediate, bool clearPlate = true)
         {
             if (scope == "all" || scope == "menu")
             {
@@ -576,7 +630,7 @@ namespace ArisStudio
                 uiTextHidden = true;
             }
 
-            if (scope == "all" && label != null)
+            if (clearPlate && scope == "all" && label != null)
             {
                 label.gameObject.SetActive(false);
             }

@@ -189,7 +189,52 @@ namespace ArisStudio.Spr
                 request.Commands.Add(Apply);
         }
 
-        internal void ReplayHide(string id)
+        // Visual replay settles a hide immediately. The Spine controller,
+        // however, keeps ticking up to (but not including) the fade's last
+        // frame. These clocks only exist while rebuilding explicit waits.
+        private readonly Dictionary<GameObject, float> replayFades = new Dictionary<GameObject, float>();
+        private readonly HashSet<GameObject> replayActivations = new HashSet<GameObject>();
+
+        internal bool ReplayingKnownTime { get; set; }
+        internal bool ReplayLayoutMoving { get; private set; }
+        internal bool AutoLayoutMoves => autoLayoutEnabled && autoLayoutSpeed > 0f;
+
+        internal void EndAnimationReplay()
+        {
+            var fps = VideoExportController.ExportFrameRate;
+            if (fps > 0)
+                foreach (var go in replayActivations)
+                    if (go != null && go.activeInHierarchy)
+                        go.GetComponent<SprState>()?.CompensateActivationTick(1f / fps);
+            if (ReplayingKnownTime)
+                foreach (var go in ssList.Values)
+                    if (go != null) go.GetComponent<SprState>()?.EndBaseReplay();
+            ReplayingKnownTime = false;
+            ReplayLayoutMoving = false;
+            replayActivations.Clear();
+            replayFades.Clear();
+        }
+
+        internal void ReplayVisibility(string id, bool show, bool afterUpdate)
+        {
+            void Mark(string key)
+            {
+                if (!ssList.TryGetValue(key, out var go) || go == null) return;
+                bool fading = replayFades.Remove(go);
+                if (!show) replayActivations.Remove(go);
+                else if (!go.activeInHierarchy && !fading && !afterUpdate) replayActivations.Add(go);
+            }
+            if (TryResolveBatchTargets(id, out var targets, out var all))
+            {
+                // A fading free-position actor has already left showList.
+                // A real actor named "all" still takes precedence.
+                IEnumerable<string> members = all && !show ? ssList.Keys : targets;
+                foreach (var member in members) Mark(member);
+            }
+            else Mark(id);
+        }
+
+        internal void ReplayHide(string id, bool knownTime)
         {
             // Capture group membership before hide removes it from the visible list.
             // Finish only this fade. Scale and lighting have their own timers.
@@ -199,8 +244,17 @@ namespace ArisStudio.Spr
             SprCommand($"spr hide {CommandTokenizer.TargetToken(id)}");
             foreach (var member in members)
             {
-                if (ssList.TryGetValue(member, out var go) && go != null && go.activeSelf)
+                if (ssList.TryGetValue(member, out var go) && go != null &&
+                    (go.activeSelf || replayFades.ContainsKey(go)))
+                {
+                    if (knownTime)
+                    {
+                        var rate = VideoExportController.ExportFrameRate;
+                        replayFades[go] = rate <= 0 ? PortraitFade.Duration :
+                            (ScenarioAdvanceRules.ReplayDelayFrames(PortraitFade.Duration, rate) - 1f) / rate;
+                    }
                     go.GetComponent<SprState>()?.SnapTransitionToEnd();
+                }
             }
         }
 
@@ -499,8 +553,12 @@ namespace ArisStudio.Spr
                     if (!showList.Contains(previous) && (!loading.TryGetValue(previous, out var load) || !load.Showing))
                         presetSlots[previous] = SlotName(target);
                     controllerTargets.Remove(previous);
-                    if (ssList.TryGetValue(previous, out var old) && old != null && old.activeSelf)
-                        SetSpriteVisibilityDirect(old, false);
+                    if (ssList.TryGetValue(previous, out var old) && old != null)
+                    {
+                        replayFades.Remove(old);
+                        replayActivations.Remove(old);
+                        if (old.activeSelf) SetSpriteVisibilityDirect(old, false);
+                    }
                     if (loading.TryGetValue(previous, out var pending)) pending.Cancel();
                     RemoveFromShowList(previous);
                 }
@@ -2090,6 +2148,7 @@ namespace ArisStudio.Spr
 
                 if (speed > 0f)
                 {
+                    if (ReplayingKnownTime) ReplayLayoutMoving = true;
                     sprMove.Move2X(targetX, speed);
                 }
                 else
@@ -2102,10 +2161,54 @@ namespace ArisStudio.Spr
         }
 
         internal Dictionary<int, int> AnimationTracks;
-        internal void ReplayAnimationWait(float seconds)
+        internal void InterruptReplayFall(string id)
+        {
+            void Cancel(string member)
+            {
+                if (ssList.TryGetValue(member, out var go) && go != null && go.activeInHierarchy)
+                    go.GetComponent<SprAnimation>()?.InterruptReplayFall();
+            }
+            if (TryResolveBatchTargets(id, out var targets, out _))
+                foreach (var member in targets) Cancel(member);
+            else Cancel(id);
+        }
+
+        internal float NextLayoutDeparture(int fps)
+        {
+            var next = float.PositiveInfinity;
+            if (!AutoLayoutMoves) return next;
+            foreach (var go in ssList.Values)
+                if (go != null && go.activeInHierarchy && go.TryGetComponent<SprAnimation>(out var anim))
+                    next = Mathf.Min(next, anim.TimeToReplayDeparture(fps));
+            return next;
+        }
+
+        internal void AdvanceReplayFalls(float seconds, bool beforeUpdate = false)
         {
             foreach (var go in ssList.Values)
-                if (go != null && go.activeInHierarchy) go.GetComponent<SprState>()?.ReplayAnimationWait(seconds);
+                if (go != null && go.activeInHierarchy)
+                    go.GetComponent<SprAnimation>()?.AdvanceReplayFall(seconds, VideoExportController.ExportFrameRate, beforeUpdate);
+        }
+
+        internal void ReplayAnimationWait(float seconds)
+        {
+            var rate = VideoExportController.ExportFrameRate;
+            foreach (var go in ssList.Values)
+            {
+                if (go == null) continue;
+                var active = seconds;
+                if (!go.activeInHierarchy)
+                {
+                    if (!replayFades.TryGetValue(go, out var left)) continue;
+                    active = Mathf.Min(seconds, left);
+                    // At equality this is the last active frame. A second
+                    // hide can still restart the fade before deactivation.
+                    if (seconds > left + 1e-7f) replayFades.Remove(go);
+                    else replayFades[go] = Mathf.Max(0, left - seconds);
+                }
+                if (replayActivations.Remove(go) && rate > 0) active -= 1f / rate;
+                if (active > 0) go.GetComponent<SprState>()?.ReplayAnimationWait(active);
+            }
         }
 
         // Only the explicit target may span words. Keep the original spelling of
@@ -2271,6 +2374,19 @@ namespace ArisStudio.Spr
             }
 
             return false;
+        }
+
+        internal bool IsTimedLayout(string line)
+        {
+            var tokens = SplitSpriteOperands(line);
+            if (tokens.Length < 2) return false;
+            var head = tokens[0].ToLowerInvariant();
+            if ((head != "spr" && head != "s") || !IsLayoutCommand(tokens, head == "spr")) return false;
+            var automatic = tokens[1].Equals("autolayout", StringComparison.OrdinalIgnoreCase);
+            if (automatic && (tokens.Length < 3 || !TryParseAutoLayoutToggle(tokens[2], out _))) return false;
+            int speed = automatic ? 3 : 2;
+            return tokens.Length == speed || tokens.Length == speed + 1 &&
+                TryParseFloat(tokens[speed], out var value) && float.IsFinite(value);
         }
 
         internal bool IsLayoutCommand(string[] tokens, bool legacy) =>
@@ -2560,9 +2676,9 @@ namespace ArisStudio.Spr
                     if (normalizedVerb == "trackclear")
                     {
                         if (args.Length != 1) break;
-                        if (args[0].Equals("all", StringComparison.OrdinalIgnoreCase)) actor.RestoreAnimationTracks();
+                        if (args[0].Equals("all", StringComparison.OrdinalIgnoreCase)) actor.RestoreAnimationTracks(null, ReplayingKnownTime);
                         else if (ScriptPreprocessorCore.TryAnimationTrack(args[0], out var logical))
-                            actor.RestoreAnimationTracks(ScriptPreprocessorCore.AnimationSlot(AnimationTracks, logical));
+                            actor.RestoreAnimationTracks(ScriptPreprocessorCore.AnimationSlot(AnimationTracks, logical), ReplayingKnownTime);
                     }
                     else if (ScriptPreprocessorCore.AnimationOptions(args, 1, false, out var track, out var loop))
                         actor.PlayAnimationTrack(args[0], ScriptPreprocessorCore.AnimationSlot(AnimationTracks, track), loop);
@@ -2571,7 +2687,7 @@ namespace ArisStudio.Spr
 
                 case "state":
                 {
-                    if (l.Length >= 4) sprGo.GetComponent<SprState>().SetState(l[3]);
+                    if (l.Length >= 4) sprGo.GetComponent<SprState>().SetState(l[3], ReplayingKnownTime);
                     break;
                 }
 

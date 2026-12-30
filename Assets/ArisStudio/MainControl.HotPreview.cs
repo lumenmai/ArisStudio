@@ -163,6 +163,8 @@ namespace ArisStudio
             ExecuteScenarioLineCommands(MaxCommandsPerFrame);
         }
 
+        private bool knownReplayTime;
+
         private void ReplayStageStateBeforeLine(int exclusiveEndIndex)
         {
             CancelScenarioLine();
@@ -177,7 +179,17 @@ namespace ArisStudio
             // Persistent FX/filter commands are collected and replayed in source order after the main pass,
             // so `fx clear` / `filter clear` correctly cancel earlier `fx show` lines.
             var fxReplayCommands = new List<string>();
-            var delayedOffsets = new List<(float remaining, string command, SprFactory.PortraitEntry entrance)>();
+            var delayedOffsets = new List<(float remaining, string command, SprFactory.PortraitEntry entrance,
+                bool timedSwitch, int order, string[] fields, int textBatch)>();
+            int nextOrder = 0, textBatch = 0;
+            void SortReplayCues()
+            {
+                // Delays started by Update run before older coroutines resuming
+                // that frame. Commands registered together keep source order.
+                delayedOffsets.Sort((a, b) => a.remaining != b.remaining
+                    ? a.remaining.CompareTo(b.remaining) : a.textBatch != b.textBatch
+                    ? b.textBatch.CompareTo(a.textBatch) : a.order.CompareTo(b.order));
+            }
             var seReplay = soundFactory?.BeginSeReplay();
             void ReplaySound(string command, string[] tokens)
             {
@@ -225,6 +237,13 @@ namespace ArisStudio
                     default: return false;
                 }
             }
+            void ReplayLocation(string command, string[] fields) =>
+                label?.SetLabelText(command, fields != null && fields.Length > 0 ? fields[0] : null);
+            bool ClearsLocation(string[] words) =>
+                words.Length >= 2 && words[0].Equals("ui", StringComparison.OrdinalIgnoreCase) &&
+                (words[1].Equals("hide", StringComparison.OrdinalIgnoreCase) ||
+                 words[1].Equals("hided", StringComparison.OrdinalIgnoreCase)) &&
+                (words.Length == 2 || words[2].Equals("all", StringComparison.OrdinalIgnoreCase));
             void ApplyDialogueVisibility(string[] words)
             {
                 if (words[0].Equals("text", StringComparison.OrdinalIgnoreCase)) dialogueIndex = -1;
@@ -260,51 +279,156 @@ namespace ArisStudio
                 }
                 // A cue that already fired belongs to the reconstructed state. Future
                 // entrances keep their original show/slide animation and beat order.
+                if (knownReplayTime && IsShortAction(PortraitCueVerb(command)))
+                {
+                    InterruptReplayFall(command);
+                    return;
+                }
                 if (IsReplayablePortraitCue(command))
                 {
                     ReplaySpriteCommand(command, CommandTokenizer.SplitValues(command),
-                        ScenarioAdvanceRules.Keyword(command) == "spr", IsImplicitPortraitCommand(command), entrance);
+                        ScenarioAdvanceRules.Keyword(command) == "spr", IsImplicitPortraitCommand(command), entrance, afterUpdate: true);
                     return;
                 }
                 if (ScenarioAdvanceRules.Keyword(command) == "pic") imageFactory?.RunPicture(command);
                 else sprFactory?.SprCommand(IsImplicitPortraitCommand(command) ? "s " + command : command);
             }
-            void AdvanceOffsetCues(float seconds, float elapsed)
+            bool SchedulesLayout(string line)
             {
-                float advanced = 0;
+                if (!knownReplayTime || sprFactory == null) return false;
+                if (sprFactory.IsTimedLayout(line)) return true;
+                if (!sprFactory.AutoLayoutMoves) return false;
+                var action = PortraitCueVerb(line);
+                if (action == "show" || action == "showd" || action == "al" || action == "ar")
+                    return SprFactory.SplitSpriteOperands(line).Length == (IsImplicitPortraitCommand(line) ? 2 : 3);
+                return action == "hide" || action == "hided" || action == "dl" || action == "dr";
+            }
+            void AdvanceOffsetCues(float seconds, float elapsed, bool explicitWait)
+            {
+                float advanced = 0, locationStart = 0;
                 float portraitElapsed = 0, movementElapsed = 0;
-                void AdvancePortraits(float to)
+                float fallElapsed = 0, trackElapsed = 0;
+                void AdvanceTracks(float to)
                 {
-                    // Exported waits consume whole frames. Sample a redirected move at
-                    // that same frame on replay, without retiming scale or brightness.
-                    if (to > movementElapsed && !float.IsInfinity(to) && replayCoordinateMoves.Count != 0)
+                    if (!explicitWait || !(to > trackElapsed)) return;
+                    sprFactory?.ReplayAnimationWait(to - trackElapsed);
+                    trackElapsed = to;
+                }
+                void AdvanceMoves(float to)
+                {
+                    if (to <= movementElapsed || float.IsInfinity(to)) return;
+                    if (replayCoordinateMoves.Count != 0 || (sprFactory != null && sprFactory.ReplayLayoutMoving))
                         sprFactory?.AdvancePreviewMoves(to - movementElapsed);
                     movementElapsed = to;
+                }
+                void AdvancePortraits(float to, bool beforeUpdate = false)
+                {
+                    if (knownReplayTime)
+                    {
+                        // Round the cumulative timestamp, not each gap between
+                        // unrelated visual cues. Extra splits must not add ticks.
+                        int rate = VideoExportController.ExportFrameRate;
+                        float sample = rate > 0 ? (float)(Math.Round((double)to * rate) / rate) : to;
+                        while (sprFactory != null && fallElapsed < sample)
+                        {
+                            var untilExit = sprFactory.NextLayoutDeparture(rate);
+                            // A direct line can still interrupt on the boundary.
+                            // A delayed cue runs after that frame's completion.
+                            var remaining = sample - fallElapsed;
+                            if (untilExit > remaining + 1e-6f ||
+                                (beforeUpdate && untilExit >= remaining - 1e-6f)) break;
+                            fallElapsed = Mathf.Min(sample, fallElapsed + untilExit);
+                            // The completion callback runs after SprMove.Update.
+                            // Only subsequent frames belong to the new layout.
+                            var throughExit = Mathf.Min(seconds, fallElapsed + (rate > 0 ? 1f / rate : 0f));
+                            AdvanceMoves(throughExit);
+                            AdvanceTracks(throughExit);
+                            sprFactory.AdvanceReplayFalls(untilExit);
+                        }
+                        if (sample > fallElapsed || !beforeUpdate)
+                            sprFactory?.AdvanceReplayFalls(sample - fallElapsed, beforeUpdate);
+                        fallElapsed = sample;
+                    }
+                    // Exported waits consume whole frames. Sample a redirected move at
+                    // that same frame on replay, without retiming scale or brightness.
+                    AdvanceMoves(to);
                     float propertyTime = Math.Min(elapsed, to);
                     if (propertyTime > portraitElapsed) sprFactory?.AdvancePortraitTweens(propertyTime - portraitElapsed);
                     portraitElapsed = propertyTime;
                 }
-                while (delayedOffsets.Count > 0)
+                if (delayedOffsets.Count > 1) SortReplayCues();
+                for (int pending = 0; pending < delayedOffsets.Count;)
                 {
-                    var cue = delayedOffsets[0];
+                    var cue = delayedOffsets[pending];
+                    // Update can run the next line before a yielding delay resumes
+                    // on this same frame. Keep the due switch alive until then.
+                    if (cue.timedSwitch && !float.IsInfinity(seconds) &&
+                        Math.Abs(cue.remaining - seconds) <= 1e-7f)
+                    {
+                        pending++;
+                        continue;
+                    }
                     // 0.3f - 0.1f can exceed 0.2f by one ULP. A due hide must precede
                     // the next explicit show. Keep unrelated cue deadlines unchanged.
                     if (cue.remaining > seconds && (cue.remaining - seconds > 1e-7f ||
                         !IsDialogueVisibility(CommandTokenizer.SplitValues(cue.command)) &&
                         !(VideoExportController.ExportFrameRate > 0 && IsCoordinateCue(cue.command)))) break;
-                    delayedOffsets.RemoveAt(0);
+                    delayedOffsets.RemoveAt(pending);
                     var dispatchTime = Math.Min(seconds, cue.remaining);
+                    // Replacing the plate resets its tween. Do not split any
+                    // other channel or consume the first tick on dispatch.
+                    if (cue.timedSwitch && ScenarioAdvanceRules.Keyword(cue.command) == "text")
+                    {
+                        ReplayTextCommand(cue.command, CommandTokenizer.SplitValues(cue.command));
+                        continue;
+                    }
+                    if (cue.timedSwitch && ScenarioAdvanceRules.Keyword(cue.command) == "ui")
+                    {
+                        label?.SnapActiveTransitionsToEnd();
+                        continue;
+                    }
+                    if (ScenarioAdvanceRules.Keyword(cue.command) == "label")
+                    {
+                        ReplayLocation(cue.command, cue.fields);
+                        locationStart = dispatchTime;
+                        continue;
+                    }
                     AdvanceOffsets(dispatchTime - advanced);
-                    if (IsReplayablePortraitCue(cue.command)) AdvancePortraits(dispatchTime);
+                    if (IsReplayablePortraitCue(cue.command) || cue.timedSwitch) AdvancePortraits(dispatchTime);
+                    // A track that starts halfway through a wait must consume
+                    // only the remainder. A cleared or hidden track stops here.
+                    if (cue.timedSwitch || IsReplayablePortraitCue(cue.command))
+                    {
+                        // SkeletonAnimation.Update precedes positive delayed
+                        // dispatch. The first frame after a jump supplies one
+                        // Update too. Charge that tick to the preceding clip.
+                        var rate = VideoExportController.ExportFrameRate;
+                        var trackTime = cue.timedSwitch && rate > 0 ? dispatchTime + 1f / rate : dispatchTime;
+                        AdvanceTracks(Math.Min(knownReplayTime ? seconds : elapsed, trackTime));
+                        // Positive layout cues run after SprMove.Update. Charge
+                        // that tick to the previous position, never to the new path.
+                        if (SchedulesLayout(cue.command))
+                            AdvanceMoves(Math.Min(seconds, dispatchTime + (rate > 0 ? 1f / rate : 0f)));
+                    }
                     DispatchOffset(cue.command, cue.entrance);
                     advanced = dispatchTime;
                 }
+                if (knownReplayTime) label?.ReplayWait(seconds - locationStart);
                 AdvanceOffsets(seconds - advanced);
-                AdvancePortraits(seconds);
+                AdvancePortraits(seconds, beforeUpdate: true);
+                AdvanceTracks(knownReplayTime ? seconds : elapsed);
                 for (int i = 0; i < delayedOffsets.Count; i++)
                 {
                     var cue = delayedOffsets[i];
-                    delayedOffsets[i] = (cue.remaining - seconds, cue.command, cue.entrance);
+                    var remaining = cue.remaining - seconds;
+                    if (cue.timedSwitch)
+                    {
+                        var fps = VideoExportController.ExportFrameRate;
+                        remaining = fps > 0 ? (float)(Math.Round((double)remaining * fps) / fps) :
+                            remaining <= 1e-7f ? 0f : remaining;
+                    }
+                    cue.remaining = remaining;
+                    delayedOffsets[i] = cue;
                 }
             }
             string pendingL2dTalk = null;
@@ -323,13 +447,35 @@ namespace ArisStudio
             imageFactory?.BeginTransformReplay();
             try
             {
+                var rows = new List<ScenarioLineInfo>();
                 var visitedRows = new HashSet<int>();
                 for (var step = 0; step < stepCount; step++)
                 {
                     var index = replayIndices != null ? replayIndices[step] : step;
                     if (index < 0 || index >= limit) continue;
                     var row = GetScenarioLine(index);
-                    if (!visitedRows.Add(row.Start)) continue;
+                    if (visitedRows.Add(row.Start)) rows.Add(row);
+                }
+                // Unknown dwell times used to replay these switches at their
+                // source line. Only schedule deadlines we can place on the
+                // actual replay path, never on skipped branches.
+                var windows = new double[rows.Count];
+                var known = double.PositiveInfinity;
+                for (int i = rows.Count - 1; i >= 0; --i)
+                {
+                    var history = rows[i];
+                    if (history.Owner == ScenarioAdvanceOwner.Wait)
+                        known += ScenarioAdvanceRules.ReplayWaitSeconds(history.WaitSeconds, VideoExportController.ExportFrameRate);
+                    else if (history.Owner != ScenarioAdvanceOwner.Immediate) known = 0;
+                    windows[i] = known;
+                }
+                for (int rowIndex = 0; rowIndex < rows.Count; ++rowIndex)
+                {
+                    var row = rows[rowIndex];
+                    // A click between this record and the target has no known
+                    // duration. Keep the legacy departure / final-pose rule there.
+                    knownReplayTime = double.IsPositiveInfinity(windows[rowIndex]);
+                    if (sprFactory != null) sprFactory.ReplayingKnownTime = knownReplayTime;
                     int[] order = null;
                     PrepareBackgroundRecord(row);
                     if (resumeMotion && row.Transition is ScenarioTransitionTiming transition &&
@@ -355,34 +501,90 @@ namespace ArisStudio
                         try
                         {
                             hasDoneSubtitle |= Aris.Compiler.ScriptPreprocessorCore.SubtitleAdvance(trimmed) == "done";
-                            if (ScenarioAdvanceRules.IsDelayed(trimmed) &&
-                                ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var leaf) &&
+                            string leaf = null;
+                            if (ScenarioAdvanceRules.IsDelayed(trimmed) && ScenarioAdvanceRules.TryGetDelayedLeaf(trimmed, out var innerLeaf))
+                                leaf = innerLeaf;
+                            if (knownReplayTime && leaf != null && ScenarioAdvanceRules.Keyword(leaf) == "beat" &&
+                                sprFactory != null && sprFactory.HasLoadedSpr("beat"))
+                            {
+                                // In a delayed leaf the loaded name beat is a valid
+                                // shorthand. Structural beat: remains a record marker.
+                                var explicitLine = "s " + leaf;
+                                var action = PortraitCueVerb(explicitLine);
+                                if (IsFallVerb(action) || IsShortAction(action) || action == "idle" || action == "empty")
+                                    leaf = explicitLine;
+                            }
+                            var location = knownReplayTime && ScenarioAdvanceRules.Keyword(leaf ?? trimmed) == "label";
+                            var locationFields = location && localizedScriptFields != null && i < localizedScriptFields.Length
+                                ? localizedScriptFields[i] : null;
+                            if (location && leaf == null)
+                            {
+                                ReplayLocation(trimmed, locationFields);
+                                continue;
+                            }
+                            if (knownReplayTime && ClearsLocation(tokens)) label?.SnapActiveTransitionsToEnd();
+                            var clearPlate = knownReplayTime && leaf != null && ScenarioAdvanceRules.Keyword(leaf) == "ui" &&
+                                ClearsLocation(CommandTokenizer.SplitValues(leaf));
+                            var verb = leaf == null ? null : PortraitCueVerb(leaf);
+                            var timedFall = knownReplayTime && IsFallVerb(verb);
+                            var timedText = knownReplayTime && leaf != null && IsTimedTextSetting(leaf);
+                            var timedSwitch = timedText || location || timedFall || knownReplayTime && (leaf != null && sprFactory != null && sprFactory.IsTimedLayout(leaf) ||
+                                IsShortAction(verb) || verb == "state" ||
+                                (verb == "z" && IsValidPortraitLayer(leaf)) ||
+                                verb == "show" || verb == "showd" || verb == "hide" || verb == "hided") ||
+                                verb != null && IsTimedPortraitSwitch(leaf, verb);
+                            if (leaf != null &&
                                 (ScenarioAdvanceRules.Keyword(leaf) == "pic" || ScenarioAdvanceRules.Keyword(leaf) == "se" || IsVisualProperty(leaf) ||
-                                 IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf) ||
+                                 clearPlate || timedSwitch || IsPortraitShake(leaf) || IsReplayablePortraitCue(leaf) ||
                                  (resumeMotion && IsDialogueVisibility(CommandTokenizer.SplitValues(leaf)))))
                             {
-                                var entrance = IsDelayedEntrance(leaf) ? portraits?[i - row.Start] : null;
+                                bool entering = IsDelayedEntrance(leaf);
+                                var entrance = timedFall || entering ? portraits?[i - row.Start] : null;
                                 float delay = 0;
+                                long ticks = 0;
+                                var fps = VideoExportController.ExportFrameRate;
                                 var inner = trimmed;
                                 while (ScenarioAdvanceRules.IsDelayed(inner) &&
                                        ScenarioAdvanceRules.TryReadDelay(inner, out var duration, out inner))
                                 {
                                     // Positive delayed shakes resume after Update. Their first rendered
                                     // offset therefore lands one frame after the delay coroutine resumes.
-                                    var fps = VideoExportController.ExportFrameRate;
-                                    delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsReplayablePortraitCue(leaf))
-                                        ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
+                                    if ((timedSwitch || clearPlate) && fps > 0)
+                                        ticks += ScenarioAdvanceRules.ReplayDelayFrames(duration, fps);
+                                    if (!timedSwitch || fps <= 0)
+                                        delay += fps > 0 && duration > 0 && (IsShakeCommand(leaf) || IsReplayablePortraitCue(leaf))
+                                            ? ScenarioAdvanceRules.ReplayWaitSeconds(duration, fps) : duration;
                                 }
+                                if (clearPlate)
+                                {
+                                    // The plate follows the frame clock even when jumping
+                                    // to dialogue. Leave menu and text on their old path.
+                                    var at = fps > 0 ? (float)((double)ticks / fps) : delay;
+                                    if (at <= 0) label?.SnapActiveTransitionsToEnd();
+                                    else delayedOffsets.Add((at, leaf, null, true, nextOrder++, null, 0));
+                                    if (!resumeMotion) continue;
+                                }
+                                if (timedSwitch && fps > 0) delay = (float)((double)ticks / fps);
                                 // Delayed coordinate changes also run after SprMove.Update. Their
                                 // sampled start therefore includes the dispatch frame.
                                 if (delay > 0 && VideoExportController.ExportFrameRate > 0 &&
                                     (IsShakeCommand(leaf) || IsCoordinateCue(leaf)))
                                     delay += 1f / VideoExportController.ExportFrameRate;
+                                if (location && delay <= 0)
+                                {
+                                    ReplayLocation(leaf, locationFields);
+                                    continue;
+                                }
+                                if (timedSwitch && (delay > windows[rowIndex] + 1e-7 || delay <= 0))
+                                {
+                                    ReplayStageStateLine(trimmed, tokens, fxReplayCommands, ref pendingL2dTalk, portraits?[i - row.Start]);
+                                    continue;
+                                }
                                 if (delay <= 0) DispatchOffset(leaf, entrance);
                                 else
                                 {
-                                    int insertion = delayedOffsets.FindIndex(cue => cue.remaining > delay);
-                                    delayedOffsets.Insert(insertion < 0 ? delayedOffsets.Count : insertion, (delay, leaf, entrance));
+                                    delayedOffsets.Add((delay, leaf, entrance, timedSwitch, nextOrder++, locationFields,
+                                        timedText ? textBatch : 0));
                                 }
                                 continue;
                             }
@@ -435,7 +637,9 @@ namespace ArisStudio
                     var elapsed = row.Owner == ScenarioAdvanceOwner.Wait ? row.WaitSeconds :
                         done ? subtitleOverlay.BlockingDuration() : float.PositiveInfinity;
                     AdvanceOffsetCues(float.IsInfinity(elapsed) ? elapsed :
-                        ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate), elapsed);
+                        ScenarioAdvanceRules.ReplayWaitSeconds(elapsed, VideoExportController.ExportFrameRate), elapsed,
+                        row.Owner == ScenarioAdvanceOwner.Wait);
+                    if (elapsed > 0) textBatch++;
                     if (done) subtitleOverlay.CompleteTyping(blockingOnly: true);
                     if (float.IsInfinity(elapsed))
                     {
@@ -451,7 +655,13 @@ namespace ArisStudio
                     }
                 }
             }
-            finally { imageFactory?.EndTransformReplay(); }
+            finally
+            {
+                sprFactory?.EndAnimationReplay();
+                finishReplayFalls = knownReplayTime;
+                knownReplayTime = false;
+                imageFactory?.EndTransformReplay();
+            }
             seReplay?.Restore();
 
             if (imageFactory != null && imageFactory.HasBackgroundFade)
@@ -473,9 +683,16 @@ namespace ArisStudio
                 }
             }
 
+            if (delayedOffsets.Count > 1) SortReplayCues();
             foreach (var cue in delayedOffsets)
             {
                 var fps = VideoExportController.ExportFrameRate;
+                if (cue.timedSwitch)
+                {
+                    ResumeTimedSwitch(cue.command, cue.remaining, fps, cue.entrance, cue.fields,
+                        cue.textBatch < textBatch && ScenarioAdvanceRules.Keyword(cue.command) == "text");
+                    continue;
+                }
                 // Live scheduling will supply the post-Update frame itself.
                 bool coordinate = fps > 0 && IsCoordinateCue(cue.command);
                 var remaining = fps > 0 && (IsShakeCommand(cue.command) || coordinate)
@@ -488,7 +705,8 @@ namespace ArisStudio
                     continue;
                 }
                 HandleDelayedCommand("at " + remaining.ToString("R", CultureInfo.InvariantCulture) + " " + cue.command,
-                    string.Empty, cue.entrance, null);
+                    string.Empty, cue.entrance, null, plateScheduled: finishReplayFalls &&
+                        ScenarioAdvanceRules.Keyword(cue.command) == "ui" && ClearsLocation(CommandTokenizer.SplitValues(cue.command)));
             }
             ReplayFxCommands(fxReplayCommands);
 
@@ -663,7 +881,8 @@ namespace ArisStudio
                     if (tokens.Length > 1 && float.TryParse(tokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) &&
                         seconds > 0 && !float.IsInfinity(seconds))
                     {
-                        sprFactory?.ReplayAnimationWait(seconds);
+                        // Actor tracks are advanced at dispatch boundaries above.
+                        // Independent Spine backgrounds retain their own clock.
                         bgSprFactory?.ReplayAnimationWait(seconds);
                     }
                     pendingL2dTalk = null;
@@ -1150,6 +1369,88 @@ namespace ArisStudio
             return verb;
         }
 
+        private static bool IsShortAction(string verb) =>
+            verb == "jump" || verb == "hophop" || verb == "greeting" || verb == "stiff" || verb == "shake";
+
+        // Historical gestures are not re-played. Only their cancellation of
+        // the old body's pending Auto / held pose survives the jump.
+        private void InterruptReplayFall(string line)
+        {
+            var words = SprFactory.SplitSpriteOperands(line);
+            if (IsImplicitPortraitCommand(line)) sprFactory?.InterruptReplayFall(words[0]);
+            else if (sprFactory != null)
+            {
+                sprFactory.ReadSpriteOperands(words, ScenarioAdvanceRules.Keyword(line) == "spr", out var id, out _);
+                sprFactory.InterruptReplayFall(id);
+            }
+        }
+
+        private static bool IsFallVerb(string verb)
+        {
+            switch (verb)
+            {
+                case "falldownl": case "falldownr": case "falldownleft": case "falldownright":
+                case "falldownlkeep": case "falldownrkeep": case "falldownleftkeep": case "falldownrightkeep":
+                case "falldownlauto": case "falldownrauto": case "falldownleftauto": case "falldownrightauto":
+                    return true;
+                default: return false;
+            }
+        }
+
+        private static bool IsValidPortraitLayer(string command)
+        {
+            var tokens = SprFactory.SplitSpriteOperands(command);
+            int slot = IsImplicitPortraitCommand(command) ? 2 : 3;
+            return tokens.Length == slot + 1 && (tokens[slot].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
+                float.TryParse(tokens[slot], NumberStyles.Float, CultureInfo.InvariantCulture, out var z) && float.IsFinite(z));
+        }
+
+        private static bool IsTimedPortraitSwitch(string line, string verb)
+        {
+            var tokens = SprFactory.SplitSpriteOperands(line);
+            int start = IsImplicitPortraitCommand(line) ? 2 : 3;
+            int count = tokens.Length - start;
+            switch (verb)
+            {
+                case "close": case "back":
+                    return count == 0 || count == 1 && tokens[start] == "0";
+                case "closed": case "backd": case "idle": case "empty":
+                    return count == 0;
+                case "signal": case "comm": case "hologram":
+                case "silhouette": case "black": case "whitesilhouette": case "white": case "glitch":
+                    if (count == 0) return true;
+                    if (count != 1) return false;
+                    switch (tokens[start].ToLowerInvariant())
+                    {
+                        case "on": case "true": case "1": case "off": case "false": case "0": return true;
+                        default: return false;
+                    }
+                case "spine":
+                case "trackclear":
+                    if (count < 1) return false;
+                    var args = Aris.Compiler.ScriptPreprocessorCore.AnimationTokens(string.Join(" ", tokens, start, count));
+                    if (args.Length < 1 || string.IsNullOrWhiteSpace(args[0])) return false;
+                    if (verb == "spine") return Aris.Compiler.ScriptPreprocessorCore.AnimationOptions(args, 1, false, out _, out _);
+                    return args.Length == 1 && (args[0].Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                        args[0].StartsWith("track=", StringComparison.OrdinalIgnoreCase) &&
+                        Aris.Compiler.ScriptPreprocessorCore.TryAnimationTrack(args[0], out _));
+                case "skin": return count == 1;
+                case "filter":
+                    if (count == 0) return true;
+                    if (count == 2 && (!float.TryParse(tokens[start + 1], NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out var intensity) || float.IsInfinity(intensity) || float.IsNaN(intensity))) return false;
+                    if (count < 1 || count > 2) return false;
+                    switch (tokens[start].ToLowerInvariant())
+                    {
+                        case "gray": case "grey": case "grayscale": case "1":
+                        case "sepia": case "nostalgia": case "2":
+                        case "none": case "off": case "clear": case "reset": case "normal": case "0": return true;
+                        default: return false;
+                    }
+                default: return false;
+            }
+        }
+
         private bool IsReplayablePortraitCue(string line, bool entranceOnly = false)
         {
             var verb = PortraitCueVerb(line);
@@ -1184,10 +1485,21 @@ namespace ArisStudio
             (ScenarioAdvanceRules.Keyword(line) == "pic" &&
              Aris.Compiler.ScriptPreprocessorCore.TryPicture(line, out var pic) && pic.Action.StartsWith("shake", StringComparison.Ordinal));
 
-        private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand, SprFactory.PortraitEntry portrait)
+        private void ReplaySpriteCommand(string trimmed, string[] tokens, bool isOldSprSyntax, bool isImplicitSCommand, SprFactory.PortraitEntry portrait, bool afterUpdate = false)
         {
             if (sprFactory == null) return;
 
+            if (knownReplayTime && tokens.Length > (isImplicitSCommand ? 1 : 2) &&
+                IsFallVerb(tokens[isImplicitSCommand || isOldSprSyntax ? 1 : 2].ToLowerInvariant()))
+            {
+                sprFactory.SprCommand(isImplicitSCommand ? "s " + trimmed : trimmed, portrait);
+                return;
+            }
+            if (knownReplayTime && IsShortAction(PortraitCueVerb(trimmed)))
+            {
+                InterruptReplayFall(trimmed);
+                return;
+            }
             // SprFactory splits numeric operands literally. SplitValues would silently
             // turn an invalid quoted speed into a valid number only during jump replay.
             var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;
@@ -1210,20 +1522,21 @@ namespace ArisStudio
                 if (tokens.Length < 2) return;
                 if (sprFactory.IsLayoutCommand(tokens, isOldSprSyntax))
                 {
-                    sprFactory.SprCommand(tokens[1] == "layout" ? "spr layout 0" : trimmed);
+                    bool settle = tokens[1] == "layout" && (!knownReplayTime || !sprFactory.IsTimedLayout(trimmed));
+                    sprFactory.SprCommand(settle ? "spr layout 0" : trimmed);
                     return;
                 }
                 if (tokens.Length < 3) return;
                 sprFactory.ReadSpriteOperands(tokens, isOldSprSyntax, out var id, out var verb);
-                ReplayNormalizedSpriteAction(id, verb.ToLowerInvariant(), tokens, 3, portrait);
+                ReplayNormalizedSpriteAction(id, verb.ToLowerInvariant(), tokens, 3, portrait, afterUpdate);
                 return;
             }
 
             if (tokens.Length < 2) return;
-            ReplayNormalizedSpriteAction(tokens[0], tokens[1].ToLowerInvariant(), tokens, 2, portrait);
+            ReplayNormalizedSpriteAction(tokens[0], tokens[1].ToLowerInvariant(), tokens, 2, portrait, afterUpdate);
         }
 
-        private void ReplayNormalizedSpriteAction(string id, string verb, string[] tokens, int argStart, SprFactory.PortraitEntry portrait)
+        private void ReplayNormalizedSpriteAction(string id, string verb, string[] tokens, int argStart, SprFactory.PortraitEntry portrait, bool afterUpdate)
         {
             if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(verb)) return;
 
@@ -1232,6 +1545,7 @@ namespace ArisStudio
             {
                 case "emo":
                 case "emoinit":
+                    break;
                 case "jump":
                 case "hophop":
                 case "greeting":
@@ -1249,6 +1563,7 @@ namespace ArisStudio
 
                 case "show":
                 case "showd":
+                    if (knownReplayTime) sprFactory.ReplayVisibility(id, true, afterUpdate);
                     sprFactory.SprCommand(tokens.Length > argStart
                         ? $"spr showD {targetId} {tokens[argStart]}"
                         : $"spr showD {targetId}", portrait);
@@ -1282,10 +1597,11 @@ namespace ArisStudio
                     break;
 
                 case "hide":
-                    sprFactory.ReplayHide(id);
+                    sprFactory.ReplayHide(id, knownReplayTime);
                     break;
 
                 case "hided":
+                    if (knownReplayTime) sprFactory.ReplayVisibility(id, false, afterUpdate);
                     sprFactory.SprCommand($"spr hideD {targetId}");
                     break;
 
@@ -1366,6 +1682,34 @@ namespace ArisStudio
                         ? $"s {targetId} {verb} {string.Join(" ", tokens, argStart, tokens.Length - argStart)}"
                         : $"s {targetId} {verb}", portrait);
                     break;
+            }
+        }
+
+        // Schedule only the five text settings with verified playback.
+        // Other forms retain their previous replay and diagnostic behavior.
+        private static bool IsTimedTextSetting(string command)
+        {
+            if (ScenarioAdvanceRules.Keyword(command) != "text") return false;
+            var parts = command.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 3) return false;
+            var op = parts[1].ToLowerInvariant();
+            if (op == "font")
+            {
+                var name = TextArea.ExtractCommandRemainderAfterSecondToken(command);
+                return name.Length > 0 && name[0] != '"' && name[0] != '\'' &&
+                    name[name.Length - 1] != '"' && name[name.Length - 1] != '\'';
+            }
+            if (parts.Length != 3) return false;
+            var value = parts[2].ToLowerInvariant();
+            switch (op)
+            {
+                case "mode": return value == "auto" || value == "box" || value == "frameless";
+                case "lang": return value == "zh" || value == "ja";
+                case "size": return value == "small" || value == "big" || value == "medium" ||
+                    (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size) && size > 0);
+                case "interval": return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture,
+                    out var interval) && !float.IsInfinity(interval) && !float.IsNaN(interval);
+                default: return false;
             }
         }
 

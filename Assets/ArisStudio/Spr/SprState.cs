@@ -10,7 +10,7 @@ namespace ArisStudio.Spr
 {
     internal struct PortraitFade
     {
-        private const float Duration = 0.7f;
+        internal const float Duration = 0.7f;
         private static readonly Color DisappearColor = new Color(0.004f, 0.004f, 0.004f, 1f);
         private Color start;
         private float elapsed;
@@ -989,7 +989,12 @@ namespace ArisStudio.Spr
             state.Apply(sa.Skeleton);
         }
 
-        internal void RestoreAnimationTracks(int? slot = null)
+        // Only base entries actually restarted on the known replay path
+        // participate. Untouched idle and random blinking keep their clocks.
+        private bool replayIdle, replayExpression;
+        internal void EndBaseReplay() => replayIdle = replayExpression = false;
+
+        internal void RestoreAnimationTracks(int? slot = null, bool replay = false)
         {
             if (customTracks.Count == 0 || sa?.AnimationState == null ||
                 (slot.HasValue && !customTracks.Contains(slot.Value))) return;
@@ -999,7 +1004,10 @@ namespace ArisStudio.Spr
                 if (slot.HasValue && index != slot.Value) continue;
                 state.ClearTrack(index);
                 var original = index == 0 ? baseIdle : index == 1 ? baseExpression : null;
-                if (original != null) state.SetAnimation(index, original, true);
+                if (original == null) continue;
+                state.SetAnimation(index, original, true);
+                if (index == 0) replayIdle = replay;
+                else replayExpression = replay;
             }
             if (slot.HasValue) customTracks.Remove(slot.Value);
             else customTracks.Clear();
@@ -1008,12 +1016,36 @@ namespace ArisStudio.Spr
             state.Apply(sa.Skeleton);
         }
 
-        internal void ReplayAnimationWait(float seconds)
+        internal void CompensateActivationTick(float seconds)
         {
-            if (customTracks.Count != 0 && sa != null) sa.Update(seconds);
+            if (sa?.AnimationState == null) return;
+            void Rewind(int slot)
+            {
+                var clip = sa.AnimationState.GetCurrent(slot);
+                if (clip != null) clip.TrackTime = Mathf.Max(0, clip.TrackTime - seconds);
+            }
+            foreach (var slot in customTracks) Rewind(slot);
+            if (replayIdle && !customTracks.Contains(0)) Rewind(0);
+            if (replayExpression && !customTracks.Contains(1)) Rewind(1);
         }
 
-        public void SetState(string stateName)
+        internal void ReplayAnimationWait(float seconds)
+        {
+            if (sa?.AnimationState == null) return;
+            if (customTracks.Count != 0)
+            {
+                sa.Update(seconds);
+                return;
+            }
+            if (replayIdle && sa.AnimationState.GetCurrent(0) is Spine.TrackEntry idle)
+                idle.TrackTime += seconds;
+            if (replayExpression && sa.AnimationState.GetCurrent(1) is Spine.TrackEntry expression)
+                expression.TrackTime += seconds;
+        }
+
+        public void SetState(string stateName) => SetState(stateName, false);
+
+        internal void SetState(string stateName, bool replay)
         {
             if (isSpr)
             {
@@ -1028,7 +1060,8 @@ namespace ArisStudio.Spr
                 }
 
                 baseExpression = targetAnim;
-                RestoreAnimationTracks();
+                RestoreAnimationTracks(null, replay);
+                replayExpression = replay;
                 isEyeClose = false;
                 eyeCloseName = null;
                 ResetBlinkTimer();

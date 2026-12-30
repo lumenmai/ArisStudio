@@ -126,6 +126,24 @@ internal static class InteractionTests
         Test.Equal(16f / 60, 2 * ScenarioAdvanceRules.ReplayWaitSeconds(0.125f, 60),
             "successive waits each start on a frame boundary");
 
+        foreach (var fps in new[] { 24, 25, 30, 48, 50, 60, 90, 120 })
+        {
+            var elapsed = 0f;
+            for (var frame = 1; frame <= 8000; ++frame)
+            {
+                elapsed += 1f / fps;
+                if (frame <= 180 || frame % 31 == 0)
+                    Test.Equal(frame, ScenarioAdvanceRules.ReplayDelayFrames(elapsed, fps), $"delay frame {frame} at {fps}");
+            }
+        }
+        Test.Equal(61, ScenarioAdvanceRules.ReplayDelayFrames(1f, 60), "one second coroutine");
+        // CharacterActions.json retains six decimals. Using 107f / 60 shifts the 30 fps boundary.
+        Test.Equal(93, ScenarioAdvanceRules.ReplayDelayFrames(1.783333f - .25f, 60), "Auto exit at 60 fps");
+        Test.Equal(46, ScenarioAdvanceRules.ReplayDelayFrames(1.783333f - .25f, 30), "Auto exit at 30 fps");
+        Test.Equal(15, 5 * ScenarioAdvanceRules.ReplayDelayFrames(.04f, 60), "five separately scheduled layers");
+        Test.Equal(0, ScenarioAdvanceRules.ReplayDelayFrames(0f, 60), "immediate wrapper");
+        Test.Equal(int.MaxValue, ScenarioAdvanceRules.ReplayDelayFrames(float.MaxValue, 60), "stalled float addition");
+
         var visibility = Compile("""
             option showscript off
             choice(2, showscript=on):
