@@ -153,6 +153,21 @@ internal static class TableTests
             Test.Equal(both.Ids.SnapshotId, reload.GetProperty("newSnapshotId").GetString(), "reload overrides Extra");
             Test.Equal("UnknownId", Call("lookupBgm", new { id = 999 }).GetProperty("status").GetString(), "unknown BGM");
             Test.Equal("UnknownId", Call("lookupTransition", new { idToken = "999" }).GetProperty("status").GetString(), "unknown transition");
+            Test.Require(service.Diagnostics(new("load end\nbgm loop 999 full", 4))
+                .Diagnostics.Any(d => d.Code == "UnknownBgmId"), "full resolves a numeric target");
+            foreach (var command in new[] { "bgm loop 999 FULL", "bgm loop 999 Full", "bgm loop 999 \"full\"",
+                "bgm loop 999 `full`", "bgm loop 999 fu\"ll\"", "bgm loop song full extra",
+                "bgm loop full", "bgm loop full full", "bgm loop full off", "bgm loop 999 f\\ull" })
+                Test.Require(!service.Diagnostics(new("load end\n" + command, 4))
+                    .Diagnostics.Any(d => d.Code == "UnknownBgmId"), command);
+            Test.Require(!service.Diagnostics(new("load bgm 999 Theme_01.ogg\nload end\nbgm loop 999 full", 4))
+                .Diagnostics.Any(d => d.Code == "UnknownBgmId"), "numeric alias wins for full");
+            foreach (var id in new[] { "Theme_67", "full" })
+            {
+                var compiled = ScriptPreprocessorCore.ProcessDetailed(
+                    ["load end", $"bgm loop {id} full", $"bgm set {id}"], both.Capabilities, both.Catalog, both.Resolver);
+                Test.Require(compiled.ExpandedLines.Contains($"bgm loop {id} full"), "retain a later implicit key " + id);
+            }
             var loopDefault = service.Diagnostics(new("load end\nbgm loop 999 default", 4));
             Test.Require(loopDefault.Diagnostics.Any(d => d.Code == "UnknownBgmId" && d.Key == "999"),
                 "default loop resolves its numeric target");

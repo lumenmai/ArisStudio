@@ -597,7 +597,7 @@ namespace ArisStudio
                 }
 
                 case "bgm":
-                    ReplayBgmCommand(tokens);
+                    ReplayBgmCommand(trimmed, tokens);
                     break;
 
                 case "amb":
@@ -989,7 +989,7 @@ namespace ArisStudio
             }
         }
 
-        private void ReplayBgmCommand(string[] tokens)
+        private void ReplayBgmCommand(string original, string[] tokens)
         {
             if (tokens.Length < 2 || soundFactory == null) return;
             var bgmAction = tokens[1].ToLowerInvariant();
@@ -1020,9 +1020,13 @@ namespace ArisStudio
 
                 case "loop":
                 case "once":
-                    soundFactory.SoundCommand(tokens.Length > 2
+                    var replay = tokens.Length > 2
                         ? $"bgm {bgmAction} {string.Join(" ", tokens, 2, tokens.Length - 2)}"
-                        : $"bgm {bgmAction}");
+                        : $"bgm {bgmAction}";
+                    // Joining decoded tokens can turn "A full" or A "full" into A full.
+                    // Let the same raw command as live playback decide any such candidate.
+                    soundFactory.SoundCommand(bgmAction == "loop" && Aris.Compiler.ScriptPreprocessorCore.HasLiteralFullSuffix(replay)
+                        ? original : replay);
                     break;
 
                 case "v":

@@ -3653,8 +3653,12 @@ namespace Aris.Compiler
             var shorthand = !KnownBgmVerbs.Contains(action);
             var verb = shorthand ? "set" : action.ToLowerInvariant();
             var targetIndex = shorthand ? 1 : 2;
+            // Partial quoting (e.g. fu"ll") is stripped from token values. Only the
+            // literal lower-case final word may opt an old script into this policy.
+            var fullLoop = verb == "loop" && tokens.Length == 4 && tokens[3] == "full";
+            if (fullLoop && !HasLiteralFullSuffix(line)) return line;
             var namedLoop = verb == "loop" &&
-                (tokens.Length >= 5 ||
+                (fullLoop || tokens.Length >= 5 ||
                  (tokens.Length == 4 && (tokens[3].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
                                          tokens[3].Equals("off", StringComparison.OrdinalIgnoreCase) ||
                                          tokens[3].Equals("default", StringComparison.OrdinalIgnoreCase))));
@@ -3678,7 +3682,9 @@ namespace Aris.Compiler
             }
             else if (namedLoop)
             {
-                ctx.KnownBgmIds.TryGetValue(target, out canonicalId);
+                // A later play may register the implicit track. Keep its key without
+                // adding a preload just for the loop setting.
+                if (!ctx.KnownBgmIds.TryGetValue(target, out canonicalId) && fullLoop) canonicalId = target;
             }
             else
             {
@@ -3686,7 +3692,7 @@ namespace Aris.Compiler
             }
 
             var formattedId = FormatPreloadPathArg(canonicalId);
-            if (shorthand || verb == "play" || official)
+            if (shorthand || verb == "play" || official || fullLoop)
             {
                 tokens[targetIndex] = formattedId;
                 var playbackVerb = verb == "play" ? "set" : verb;
@@ -3694,6 +3700,13 @@ namespace Aris.Compiler
             }
 
             return ReplaceTokenIfChanged(line, tokens, targetIndex, formattedId);
+        }
+
+        public static bool HasLiteralFullSuffix(string line)
+        {
+            var trimmed = line.TrimEnd();
+            return trimmed.Length > 4 && char.IsWhiteSpace(trimmed[trimmed.Length - 5]) &&
+                   trimmed.EndsWith("full", StringComparison.Ordinal);
         }
 
         private static bool IsNumericBgmId(string token)

@@ -1677,12 +1677,12 @@ namespace ArisStudio.Sound
                     // A rejected interval must not cancel a Memory transition or enter the switch queue.
                     if (!IsValidBgmLoopCommand(l)) break;
                     // Restoring one key must not cancel an unrelated lobby switch or its saved music.
-                    if (!IsDefaultLoopCommand(l)) CancelL2dBgmState();
+                    if (!IsNamedLoopPolicy(l)) CancelL2dBgmState();
                     if (pendingScenarioBgm != null)
                     {
                         // The key survives a cancelled switch. Keep the playback operation in
                         // order with queued once/range commands without touching the fading source.
-                        if (IsDefaultLoopCommand(l)) RestoreDefaultLoop(l[2], applyToPlayer: false);
+                        if (IsNamedLoopPolicy(l)) ApplyNamedLoopPolicy(l[2], l[3] == "full", applyToPlayer: false);
                         pendingBgmLoopCommands.Add(l);
                     }
                     else HandleBgmLoopCommand(l);
@@ -2053,12 +2053,13 @@ namespace ArisStudio.Sound
             bgmCommandFadeCoroutine = null;
         }
 
-        private static bool IsDefaultLoopCommand(string[] command) =>
-            command.Length == 4 && command[3].Equals("default", StringComparison.OrdinalIgnoreCase);
+        private static bool IsNamedLoopPolicy(string[] command) =>
+            command.Length == 4 &&
+            (command[3] == "full" || command[3].Equals("default", StringComparison.OrdinalIgnoreCase));
 
         private bool IsValidBgmLoopCommand(string[] command)
         {
-            if (command.Length == 2 || IsDefaultLoopCommand(command)) return true;
+            if (command.Length == 2 || IsNamedLoopPolicy(command)) return true;
             if (command.Length <= 4 &&
                 (command[command.Length - 1].Equals("reset", StringComparison.OrdinalIgnoreCase) ||
                  command[command.Length - 1].Equals("off", StringComparison.OrdinalIgnoreCase))) return true;
@@ -2082,12 +2083,13 @@ namespace ArisStudio.Sound
             return false;
         }
 
-        private void RestoreDefaultLoop(string id, bool applyToPlayer = true)
+        private void ApplyNamedLoopPolicy(string id, bool full, bool applyToPlayer = true)
         {
-            bgmManualLoopOverrides.Remove(id);
+            if (full) bgmManualLoopOverrides.Add(id);
+            else bgmManualLoopOverrides.Remove(id);
             bgmLoopPoints.Remove(id);
             if (!bgmList.TryGetValue(id, out var clip) || clip == null) return;
-            if (dataBgmFiles.TryGetValue(clip, out var data))
+            if (!full && dataBgmFiles.TryGetValue(clip, out var data))
             {
                 bgmRequestedNames.TryGetValue(id, out var requested);
                 ApplyOfficialBgmLoopIfApplicable(id, requested ?? data.Path, clip);
@@ -2097,7 +2099,7 @@ namespace ArisStudio.Sound
             if (savedL2dBgmClip == clip) savedL2dBgmLoop = null;
             if (pendingL2dRestore.Clip == clip) pendingL2dRestore.Loop = null;
             if (!applyToPlayer || bgm.CurrentClip != clip) return;
-            var personal = GetCustomLoop(clip);
+            var personal = full ? default : GetCustomLoop(clip);
             if (personal.Valid && bgm.RestorePersonalLoop(personal)) return;
             bgm.ClearLoopInterval();
             bgm.Loop();
@@ -2107,9 +2109,9 @@ namespace ArisStudio.Sound
 
         private void HandleBgmLoopCommand(string[] l)
         {
-            if (IsDefaultLoopCommand(l))
+            if (IsNamedLoopPolicy(l))
             {
-                RestoreDefaultLoop(l[2]);
+                ApplyNamedLoopPolicy(l[2], l[3] == "full");
                 return;
             }
 

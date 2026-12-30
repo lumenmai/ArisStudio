@@ -741,6 +741,7 @@ end finish
 | BGM | `bgm play` / `bgm pause` / `bgm stop [fade [sec=1.0]]` | 恢复、暂停或停止（可选淡出） |
 | BGM | `bgm vol <0..1>` / `bgm fade <targetVol> <sec>` / `bgm down [sec=0.5]` | `vol` 设定逻辑音量（默认 `0.3`），显式 `bgm vol 0` 换曲后仍静音。`fade` 线性渐变。`down` 默认按非缩放时间用 `0.5s` 淡出并停轨，保留 `logicalVolume`，可显式指定秒数 |
 | BGM | `bgm loop <id> default` | 默认循环。清除此 ID 或别名先前的剧本覆盖，按个人设置、官方区间、全曲的顺序取值。必须写目标 |
+| BGM | `bgm loop <id> full` | 忽略该曲的个人和官方区间，重新启用全曲循环。保留进度和音量，不自动起播、继续或切歌。必须指定目标，末词仅接受无引号的小写 `full` |
 | BGM | `bgm loop <id> off` / `bgm loop <id> reset` | `off` 设为全曲，`reset` 恢复官方表值，无区间则用全曲。两者均跳过个人设置 |
 | BGM | `bgm loop [id] <startSec> <endSec>` | 指定区间。起点非负，终点不得超过曲长，区间至少 `0.1s`。过短时保留原循环和正在进行的切曲 |
 | BGM | `bgm once` / `bgm loop` | 当前音乐单次播放或重新启用循环。单次播放在有效个人区间终点或曲尾停止，不切歌、不重播 |
@@ -767,6 +768,8 @@ end finish
 例如 `bgm loop song 0 10` 会让 `song` 在 0 至 10 秒之间循环。随后写 `bgm loop song default` 即可撤销这条覆盖，素材库中的设置保持不变。当前曲会重新启用循环并尽量保留进度，已达新终点则回到新起点。暂停或停止时不会自动起播。指定其他曲目不会切歌。
 
 旧稿中的 `bgm loop off` 和 `bgm loop reset` 只清除当前区间，不改具名设置。`bgm once` 后只清除区间不会重新启用循环，可再写 `bgm loop`。只写 `bgm loop song` 不改变设置。
+
+从 0.4.2 起，以前被忽略的完整四词 `bgm loop song full` 开始生效，未知官方数字 ID 可能报错，已声明的数字别名优先。曲名或别名仍可叫 `full`。仅写 `bgm loop full`、给末词加引号、改用大写或追加参数均不会启用新模式。保留旧 `off`，不自动替换。
 
 **工作区个人循环**。KeiEditor 将 `Data/Bgm/` 的个人设置写入 `Extra/custom_meta.json`。多 ID 曲目先按 `dataBgmById` 的「ID/含扩展名的相对路径」查找，单 ID、无 ID 和旧设置按 `dataBgm` 中的相对路径读取。文件名及别名使用文件名表指定的默认 ID，例如 `Theme_34` 对应 34，单独保存 10034 不影响 34。选择「全部 ID」再保存才统一修改。首次分开保存时，其他 ID 保留原来的文件级设置。
 

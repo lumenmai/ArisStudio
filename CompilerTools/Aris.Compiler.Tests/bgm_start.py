@@ -30,13 +30,13 @@ def prepare(source, root, ffmpeg):
     shutil.copy2(root / 'Data/Bgm/Theme_67.ogg', root / 'Extra/Bgm/cal.ogg')
 
 
-def export(root, ffmpeg, commands, fps=60):
+def export(root, ffmpeg, commands, fps=60, start_line=1):
     folder = Path(tempfile.mkdtemp(dir=root))
     script, config = folder / 'test.txt', folder / 'cfg.json'
     status, video, log = folder / 'status.json', folder / 'test.mp4', folder / 'player.log'
     script.write_text(commands + '\nwait 1.4\nend\n', encoding='utf8')
     config.write_text(json.dumps(dict(scriptPath=str(script), statusPath=str(status),
-        outputPath=str(video), ffmpegPath=ffmpeg, width=640, height=360, fps=fps, crf=22,
+        outputPath=str(video), ffmpegPath=ffmpeg, width=640, height=360, fps=fps, startLine=start_line, crf=22,
         preset='ultrafast', tailSeconds=0.3)), encoding='utf8')
     subprocess.run([root / 'ArisStudio.exe', '-screen-width', '640', '-screen-height', '360',
                     '-screen-fullscreen', '0', '--export-config', config, '-logFile', log],
@@ -133,6 +133,49 @@ def check_default(root, ffmpeg):
     print('BGM default: play, pause, wrap, isolation, stop, lobby exit and switch order passed.')
 
 
+def check_full(root, ffmpeg):
+    # check_default prepared a three-second file with a personal [0.2, 0.8) range.
+    base = ('load bgm song Extra/Bgm/gate.ogg\nload bgm other Theme_67.ogg\nload l2d room Aris_home\n'
+            'load end\nbgm set song\nwait 0.55\n')
+    full = 'bgm loop song full'
+    play, _ = export(root, ffmpeg, base + 'bgm once\n' + full + '\nwait 2.5')
+    reference = play(0.65)
+    assert reference > 0.001 and 0.20 < play(1.15) / reference < 0.30
+    assert 0.4 < play(3.35) / reference < 0.50 and play(3.65) > 0.95 * reference
+    manual, _ = export(root, ffmpeg, base.replace('bgm set song', 'bgm loop song 0.2 0.8\nbgm set song') +
+                       full + '\nwait 2.5')
+    assert 0.20 < manual(1.15) / reference < 0.30 and manual(3.65) > 0.95 * reference
+    restored, _ = export(root, ffmpeg, base + full + '\nbgm loop song default')
+    assert 0.4 < restored(0.95) / reference < 0.5 and restored(1.25) > 0.95 * reference
+    for token in ('Full', 'FULL', '"full"', '`full`', 'fu"ll"', 'full extra'):
+        old, _ = export(root, ffmpeg, base + 'bgm once\nbgm loop song ' + token)
+        assert old(1.15) < 0.02 * reference, token
+    off, _ = export(root, ffmpeg, base + 'bgm once\nbgm loop song off\nwait 2.5')
+    assert 0.2 < off(1.15) / reference < 0.30 and off(3.65) < 0.02 * reference
+    paused, _ = export(root, ffmpeg, base + 'bgm pause\nwait 0.2\n' + full + '\nwait 0.25\nbgm play')
+    assert paused(0.85) < 0.02 * reference and paused(1.10) > 0.95 * reference
+    stopped, _ = export(root, ffmpeg, base + 'bgm stop\n' + full)
+    assert stopped(1.1) < 0.02 * reference
+    other, _ = export(root, ffmpeg, base + 'bgm once\nbgm loop other full')
+    assert other(1.15) < 0.02 * reference
+    exiting, _ = export(root, ffmpeg, base + 'l2d show room nointro novoice\nwait 1.25\n'
+                        'l2d hide restorebgm\nwait 0.12\n' + full + '\nwait 1.4')
+    # The first high segment is followed by the low tail, not a second personal cycle.
+    assert exiting(2.7) > 0.95 * reference
+    for t in (3.05, 3.36, 3.95):
+        assert 0.20 < exiting(t) / reference < 0.30
+    switch = base + 'bgm set other\nwait 0.2\n'
+    cancelled, report = export(root, ffmpeg, switch + full + '\nbgm stop\nbgm set song\nwait 0.8')
+    assert 'full track' in report.rsplit('[BGM]', 1)[-1] and 0.20 < cancelled(1.95) / reference < 0.30
+    jump = 'load bgm A Extra/Bgm/gate.ogg\nload end\nbgm set A\nbgm once\nbgm loop '
+    for token in ('A full', 'A "full"', '"A full"', 'A off', 'A Full', 'A full extra', 'A "" full'):
+        seek, _ = export(root, ffmpeg, jump + token + '\nwait 2.8', start_line=6)
+        assert seek(0.65) > 0.95 * reference, token
+        assert (seek(1.15) > 0.20 * reference) == (token in ('A full', 'A off')), token
+        assert (seek(3.65) > 0.95 * reference) == (token == 'A full'), token
+    print('BGM full: literal suffix, once, off, pause, stop, other, restore, cancellation and jump passed.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--player', type=Path, required=True)
@@ -145,3 +188,4 @@ if __name__ == '__main__':
         prepare(args.player.resolve().parent, sandbox, tool)
         check(sandbox, tool)
         check_default(sandbox, tool)
+        check_full(sandbox, tool)
