@@ -346,8 +346,8 @@ pic move A 0 120 0.5
 | :--- | :--- | :--- |
 | `cam zoom <scale> [sec=1.0] [linear\|smooth]` | `scale: 0.25..5.0` | 主镜头与背景同步推拉缩放 |
 | `cam move <x> <y> [sec=1.0] [linear\|smooth]` | 世界坐标偏移 | 镜头平移 |
-| `cam shake <intensity> [sec=1.0]` | 强度浮点值 | 25Hz Perlin 噪声阻尼镜头震动 |
-| `cam shake official [intensity=1.0] [sec=0.6]` | 强度倍率 | 官方 8 关键帧 Hermite 阻尼震动（基准振幅 `100px@1440p`，默认 `0.6s`） |
+| `cam shake <强度倍率> [秒=0.6]` | 1 为原强度，0 停止。耗时 0 按 0.6 秒播放 | 镜头带动背景和角色一起左右晃动，沿用官方背景震动的 8 个关键帧。1 倍振幅基准为 100 个官方逻辑单位，随镜头缩放。只震背景用 `bg shakeX 0 0 0` |
+| `cam shake official [强度倍率=1] [秒=0.6]` | 兼容旧稿，保留省参 | 和上行共用横向衰减曲线。自 0.4.2 起，不带 official 的旧数字写法也按倍率播放，原随机方向、幅度和省略耗时的效果会改变 |
 | `zmc\|zmlt\|zmlb\|zmrt\|zmrb [move\|smooth\|instant] <posX> <posY> [sizeX=3160] [sec=1.0]` | 官方 1440p 像素（`3160 × 2220` 设计空间） | 官方 5 锚点推拉平移（居中/左上/左下/右上/右下，`zoom = 3160 / sizeX`，默认 `Linear` 线性推拉，传 `smooth` 切换 `EaseOutQuad`；支持 `zmc reset [sec=0.5] [smooth]` 及官方分号语法 `#zmc;move;posX,posY;sizeX;ms`；不含 ZMC 的多行 `beat:` 及转场黑幕遮盖期会自动复位背景 ZMC，独立的单行 author ZMC 与 `cam` 保持不变） |
 | `cam reset [sec=1.0] [linear\|smooth]` | — | 复位镜头缩放至 `1.0`、偏移至 `(0, 0)`，并同步复位背景变换与背景 ZMC |
 

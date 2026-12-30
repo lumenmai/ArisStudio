@@ -10,6 +10,18 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        foreach (var (command, multiplier, expectedSeconds) in new[] {
+            ("cam shake 1", 1f, .6f), ("camera shake 2 0", 2f, .6f),
+            ("cam shake 0 1", 0f, 1f), ("cam shake .8 .5", .8f, .5f),
+            ("cam shake official", 1f, .6f), ("cam shake OFFICIAL 2 0", 2f, .6f),
+            ("cam shake official 0.8 0.5", .8f, .5f), ("cam shake official 0", 0f, .6f)
+        })
+        {
+            Test.Require(ScriptPreprocessorCore.TryCameraShake(command.Split(' '), .6f, out var power, out var time)
+                && power == multiplier && time == expectedSeconds, command);
+        }
+        foreach (var command in new[] { "cam shake", "cam shake bad", "cam shake NaN" })
+            Test.Require(!ScriptPreprocessorCore.TryCameraShake(command.Split(' '), .6f, out _, out _), command);
         const string shakeCast = "load spr aris aris_spr\nload pic A bg BG_Room layer=bg\nload end\n";
         foreach (var args in new[] { "0", "20 0", "20 .5 6", "32 2 9" })
             Test.Require(Compile(shakeCast + "s aris shakeRandom " + args + "\npic A shakeX " + args +

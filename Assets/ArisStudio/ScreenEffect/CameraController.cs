@@ -334,33 +334,9 @@ namespace ArisStudio.ScreenEffect
                     break;
 
                 case "shake":
-                    if (tokens.Length < 3) return;
-                    if (tokens[2].Equals("official", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var strength = tokens.Length >= 4 && TryParseFloat(tokens[3], out var parsedStrength) ? parsedStrength : 1f;
-                        var officialDur = tokens.Length >= 5 && TryParseFloat(tokens[4], out var parsedOfficialDur) && parsedOfficialDur > 0f
-                            ? parsedOfficialDur
-                            : ImageShake.OfficialDuration;
-                        StartOfficialShake(strength * OfficialShakeWorldAmplitude, officialDur);
-                        break;
-                    }
-
-                    if (!TryParseFloat(tokens[2], out var intensity)) return;
-                    if (tokens.Length >= 4 && TryParseFloat(tokens[3], out var sd))
-                    {
-                        if (sd <= 0f)
-                        {
-                            StartOfficialShake(intensity, ImageShake.OfficialDuration);
-                        }
-                        else
-                        {
-                            StartShake(intensity, sd);
-                        }
-                    }
-                    else
-                    {
-                        StartShake(intensity, DefaultDuration);
-                    }
+                    if (Aris.Compiler.ScriptPreprocessorCore.TryCameraShake(tokens, ImageShake.OfficialDuration,
+                        out var strength, out var seconds))
+                        StartOfficialShake(strength * OfficialShakeWorldAmplitude, seconds);
                     break;
 
                 case "zmc":
@@ -477,22 +453,6 @@ namespace ArisStudio.ScreenEffect
             moveCoroutine = StartCoroutine(MoveCoroutine(targetOffset, duration, easeMode));
         }
 
-        private void StartShake(float intensity, float duration)
-        {
-            StopCoroutineSafe(ref resetCoroutine);
-            StopCoroutineSafe(ref shakeCoroutine);
-            needsIdentitySync = true;
-
-            if (intensity <= 0f || duration <= 0f)
-            {
-                shakeOffset = Vector2.zero;
-                ApplyLockstepTransform();
-                return;
-            }
-
-            shakeCoroutine = StartCoroutine(ShakeCoroutine(intensity, duration));
-        }
-
         private void StartOfficialShake(float worldAmplitude, float duration)
         {
             StopCoroutineSafe(ref resetCoroutine);
@@ -579,30 +539,6 @@ namespace ArisStudio.ScreenEffect
                 var progress = Mathf.Clamp01(elapsed / duration);
                 var offsetX = worldAmplitude * curve.Evaluate(progress);
                 shakeOffset = new Vector2(offsetX, 0f);
-                needsIdentitySync = true;
-                yield return null;
-            }
-
-            shakeOffset = Vector2.zero;
-            needsIdentitySync = true;
-            shakeCoroutine = null;
-        }
-
-        private IEnumerator ShakeCoroutine(float intensity, float duration)
-        {
-            var elapsed = 0f;
-            var seedX = UnityEngine.Random.Range(0f, 100f);
-            var seedY = UnityEngine.Random.Range(100f, 200f);
-            const float frequency = 25f;
-
-            while (elapsed < duration)
-            {
-                elapsed += VideoExportController.ScenarioScaledDelta;
-                var progress = Mathf.Clamp01(elapsed / duration);
-                var damping = 1f - progress;
-                var nx = Mathf.PerlinNoise(seedX + elapsed * frequency, 0.5f) * 2f - 1f;
-                var ny = Mathf.PerlinNoise(0.5f, seedY + elapsed * frequency) * 2f - 1f;
-                shakeOffset = new Vector2(nx, ny) * (intensity * damping);
                 needsIdentitySync = true;
                 yield return null;
             }

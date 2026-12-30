@@ -2580,6 +2580,25 @@ namespace Aris.Compiler
             }
         }
 
+        // cam shake and the legacy explicit official form both use a multiplier.
+        // Only the explicit form permits an omitted strength. Never infer the
+        // units from the value or treat a zero duration as a stop request.
+        public static bool TryCameraShake(string[] tokens, float defaultSeconds, out float strength, out float seconds)
+        {
+            strength = 1f;
+            seconds = defaultSeconds;
+            if (tokens.Length < 3) return false;
+            var legacy = tokens[2].Equals("official", StringComparison.OrdinalIgnoreCase);
+            int index = legacy ? 3 : 2;
+            if (index < tokens.Length && PictureNumber(tokens[index], out var value))
+                strength = value;
+            else if (!legacy)
+                return false;
+            if (index + 1 < tokens.Length && PictureNumber(tokens[index + 1], out var duration) && duration > 0f)
+                seconds = duration;
+            return true;
+        }
+
         public struct ShakeParameters
         {
             public float Strength, Seconds;
