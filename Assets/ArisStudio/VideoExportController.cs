@@ -93,6 +93,9 @@ namespace ArisStudio
 
         public static bool IsActive { get; private set; }
         private static VideoExportConfig activeConfig;
+        // The script is compiled before capture starts. Keep the render clock
+        // inactive during loading while exposing the validated export rate.
+        internal static int ScriptFrameRate => activeConfig?.fps ?? 0;
         public static bool ActiveHideUiMenu => activeConfig != null && activeConfig.hideUiMenu;
 
         private const float MinPreloadSettleSeconds = 0.2f;

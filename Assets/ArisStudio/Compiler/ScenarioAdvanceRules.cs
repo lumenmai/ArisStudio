@@ -141,7 +141,9 @@ namespace ArisStudio
                         prior.verb == "dl" || prior.verb == "dr")
                     {
                         // Crossing an affected group or slot changes which prefab survives.
-                        if (same || (prior.mask & entrance.mask) != 0) break;
+                        // Bits above the controller mask represent selector rows.
+                        // They intersect a group, never another actor's binding.
+                        if (same || (prior.mask & entrance.mask & (prior.group ? ~0 : 511)) != 0) break;
                         continue;
                     }
                     if (!same || !IsPortraitControl(prior.verb)) continue;

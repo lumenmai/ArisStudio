@@ -80,9 +80,198 @@ namespace Aris.Compiler
             public readonly List<string> Actions = new List<string>();
         }
 
+        // Keep each delayed sequence with the state that scheduled it. A move on
+        // one branch must never be replayed against another branch's visibility.
+        private sealed class PortraitStage
+        {
+            private readonly List<PortraitPath> paths;
+            public PortraitStage() : this(new PortraitPath()) { }
+            public PortraitStage(PortraitPath path) { paths = new List<PortraitPath> { path }; }
+            private PortraitStage(List<PortraitPath> paths) { this.paths = paths; }
+            public PortraitStage Clone() => new PortraitStage(paths.ConvertAll(path => path.Clone()));
+
+            public void Merge(PortraitStage branch)
+            {
+                foreach (var path in branch.paths) AddPath(path.Clone());
+            }
+
+            private void AddPath(PortraitPath path, bool joinChoices = true)
+            {
+                foreach (var current in paths)
+                {
+                    if (!current.TryJoinQueue(path, joinChoices)) continue;
+                    current.MergeVisibility(path);
+                    return;
+                }
+                paths.Add(path);
+            }
+
+            public bool IsVisible(string id) => paths.TrueForAll(path => path.IsVisible(id));
+            public bool RepeatsMotion(string id, string target) => paths.TrueForAll(path => path.RepeatsMotion(id, target));
+            public void SetLayout(string token) { foreach (var path in paths) path.SetLayout(token); }
+            public void ShowSprite(string id, string slot = null, bool preset = false, bool slide = false)
+            {
+                foreach (var path in paths) path.ShowSprite(id, slot, preset, slide);
+            }
+            public void Hide(string id) { foreach (var path in paths) path.Hide(id); }
+            public void HideGroup(string group) { foreach (var path in paths) path.HideGroup(group); }
+            public void MoveSprite(string id, string target, float? baseY = null)
+            {
+                foreach (var path in paths) path.MoveSprite(id, target, baseY);
+            }
+            public void OffsetSprite(string id, float dx, float dy) { foreach (var path in paths) path.OffsetSprite(id, dx, dy); }
+            public void RememberMotion(string id, string target) { foreach (var path in paths) path.RememberMotion(id, target); }
+            public void ClearMotionSlots() { foreach (var path in paths) path.ClearMotionSlots(); }
+
+            private void StartSlotMove(string id, string slot)
+            {
+                foreach (var path in paths) path.StartSlotMove(id, slot);
+            }
+
+            public bool IsRowCommand(PreprocessContext ctx, string command)
+            {
+                if (TrySlotMove(command, out var move)) return !IsSpriteGroupOperand(ctx, move[2]);
+                if (!ctx.RowCue && !paths.Exists(path => path.HasRowState)) return false;
+                if (!TryTokenizeRespectingQuotes(command, out var words, out _) || words.Count < 2) return false;
+                var second = words[1].Value;
+                var third = words.Count > 2 ? words[2].Value : "";
+                bool Visibility(string verb)
+                {
+                    switch (verb.ToLowerInvariant())
+                    {
+                        case "hide": case "hided": case "show": case "showd":
+                        case "al": case "ar": case "slot": return true;
+                        default: return false;
+                    }
+                }
+                if (StartsWithKeyword(command, "spr")) return words.Count >= 3 && Visibility(second);
+                if (StartsWithKeyword(command, "s")) return Visibility(third) ||
+                    (!ctx.KnownSprIds.ContainsKey(second) && IsSpriteGroupOperand(ctx, third) &&
+                     (second.Equals("hide", StringComparison.OrdinalIgnoreCase) || second.Equals("hideD", StringComparison.OrdinalIgnoreCase)));
+                return ctx.KnownSprIds.ContainsKey(words[0].Value) && Visibility(second);
+            }
+
+            private static float RowDelay(PreprocessContext ctx, float seconds) =>
+                ctx.FrameRate > 0 ? ScenarioAdvanceRules.ReplayDelayFrames(seconds, ctx.FrameRate) : seconds;
+
+            private static float RowWait(PreprocessContext ctx, float seconds) =>
+                ctx.FrameRate > 0 ? (float)Math.Round(ScenarioAdvanceRules.ReplayWaitSeconds(seconds, ctx.FrameRate)
+                    * (double)ctx.FrameRate) : seconds;
+
+            // Track dispatch order on paths leading to a slot move. Even cues
+            // that finish before the move can straddle an immediate hide.
+            // Keep unrelated legacy paths on their original visibility rules.
+            public static void MarkRowCues(PreprocessContext ctx, List<SourceLineEntry> entries)
+            {
+                var joins = new Stack<bool>();
+                bool moves = false;
+                for (int i = entries.Count - 1; i >= 0; --i)
+                {
+                    var text = entries[i].Text;
+                    if (text.Length == 0 || text.StartsWith("//", StringComparison.Ordinal)) continue;
+                    if (IsEndChoiceLine(text) || IsEndQuestion(text))
+                    {
+                        joins.Push(moves);
+                        continue;
+                    }
+                    if (IsQuestionOptionHeader(text))
+                    {
+                        moves = joins.Count > 0 && joins.Peek();
+                        continue;
+                    }
+                    if (IsSelectionBlockOpener(text) && joins.Count > 0) joins.Pop();
+                    if (IsSelectionBlockOpener(text) || TryParseColonDialogue(text, out _, out _))
+                    {
+                        moves = false;
+                        continue;
+                    }
+                    if (TryReadWait(text, out _)) continue;
+                    var leaf = text;
+                    float delay = 0;
+                    while (ScenarioAdvanceRules.IsDelayed(leaf) &&
+                        ScenarioAdvanceRules.TryReadDelay(leaf, out var seconds, out var inner))
+                    {
+                        delay += RowDelay(ctx, seconds);
+                        leaf = inner;
+                    }
+                    if (ScenarioAdvanceRules.GetOwner(text) != ScenarioAdvanceOwner.Immediate)
+                        moves = false;
+                    if (delay > 0 && moves) ctx.RowCueLines.Add(entries[i].SourceLine);
+                    if (leaf.IndexOf('@') < 0 || !StartsWithKeyword(leaf, "spr")) continue;
+                    if (TrySlotMove(leaf, out var move) && !IsSpriteGroupOperand(ctx, move[2]) ||
+                        leaf.IndexOf('+') >= 0 && ExpandTargetList(ctx, leaf, entries[i].SourceLine, null))
+                        moves = true;
+                }
+            }
+
+            public bool TrackRowCommand(PreprocessContext ctx, string command)
+            {
+                if (!ScenarioAdvanceRules.IsDelayed(command))
+                {
+                    if (TrySlotMove(command, out var move) && !IsSpriteGroupOperand(ctx, move[2]))
+                        StartSlotMove(move[2], move[3]);
+                    return false;
+                }
+                float delay = 0;
+                while (ScenarioAdvanceRules.IsDelayed(command))
+                {
+                    if (!ScenarioAdvanceRules.TryReadDelay(command, out var seconds, out command)) return false;
+                    delay += RowDelay(ctx, seconds);
+                }
+                if (!IsRowCommand(ctx, command)) return false;
+                if (delay <= 0f)
+                {
+                    ApplyRowCommand(ctx, command);
+                    return true;
+                }
+                foreach (var path in paths) path.Enqueue(delay, command);
+                if (paths.Count > 1 && TrySlotMove(command, out _))
+                {
+                    var candidates = paths.ToArray();
+                    paths.Clear();
+                    foreach (var path in candidates) AddPath(path, joinChoices: false);
+                }
+                return false;
+            }
+
+            public void AdvanceRowCommands(PreprocessContext ctx, float seconds)
+            {
+                if (!(seconds > 0f)) return;
+                seconds = RowWait(ctx, seconds);
+                if (paths.Count == 1)
+                {
+                    paths[0].Advance(ctx, seconds);
+                    return;
+                }
+                var previous = paths.ToArray();
+                paths.Clear();
+                foreach (var path in previous)
+                {
+                    // Reuse normal visibility parsing, scoped to this branch.
+                    ctx.Stage = new PortraitStage(path);
+                    try { path.Advance(ctx, seconds); }
+                    finally { ctx.Stage = this; }
+                    AddPath(path);
+                }
+            }
+
+            public void ApplyRowCommand(PreprocessContext ctx, string command)
+            {
+                if (TrySlotMove(command, out var move)) StartSlotMove(move[2], move[3]);
+                else if (TryTokenizeRespectingQuotes(command, out var words, out _) && words.Count >= 2)
+                {
+                    var tokens = words.ConvertAll(t => t.Value).ToArray();
+                    if (StartsWithKeyword(command, "spr")) ProcessSprCommand(ctx, command, tokens);
+                    else if (StartsWithKeyword(command, "s")) ProcessSCommand(ctx, command, tokens);
+                    else TrackSpriteVisibility(ctx, tokens[1], tokens[0], tokens, 2);
+                }
+            }
+
+        }
+
         // A join can have both visible and hidden paths for one ID. Keep their
         // controller masks separate so a hidden preset never displaces a visible ID.
-        private sealed class PortraitStage
+        private sealed class PortraitPath
         {
             private const int Free = 1 << 8;
             private const int BackFree = 1 << 9;
@@ -104,87 +293,118 @@ namespace Aris.Compiler
 
             // Row selectors change on dispatch. Ownership and drawing order stay at the source.
             private readonly Dictionary<string, int> movedRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            private readonly List<(float delay, string id, string slot)> pendingMoves = new List<(float, string, string)>();
-
-            private readonly List<(float delay, string command)> pendingCommands = new List<(float, string)>();
-
-            public void QueueDelayedCommand(PreprocessContext ctx, string command)
+            // Identical prefixes are shared by clones. Independent choices at a
+            // single instant can fork and rejoin here, without multiplying paths.
+            private sealed class RowCue
             {
-                if (!ScenarioAdvanceRules.TryReadDelay(command, out var delay, out var inner)) return;
-                var total = Math.Max(0f, delay);
-                while (ScenarioAdvanceRules.TryReadDelay(inner, out var nested, out var next))
+                public readonly string Command;
+                public readonly RowCue[] Left, Right;
+                public RowCue(string command) { Command = command; }
+                public RowCue(RowCue[] left, RowCue[] right) { Left = left; Right = right; }
+            }
+
+            private readonly List<(float delay, RowCue cue)> pendingRows = new List<(float, RowCue)>();
+            public bool HasRowState => movedRows.Count != 0 || pendingRows.Count != 0;
+
+            private static bool SameMap<T>(Dictionary<string, T> a, Dictionary<string, T> b)
+            {
+                if (a.Count != b.Count) return false;
+                foreach (var pair in a)
+                    if (!b.TryGetValue(pair.Key, out var value) ||
+                        !EqualityComparer<T>.Default.Equals(pair.Value, value)) return false;
+                return true;
+            }
+
+            private static bool SameCue((float delay, RowCue cue) a, (float delay, RowCue cue) b) =>
+                a.delay == b.delay && (a.cue == b.cue ||
+                    (a.cue.Command != null && a.cue.Command == b.cue.Command));
+
+            public bool TryJoinQueue(PortraitPath other, bool joinChoices)
+            {
+                var right = other.pendingRows;
+                int first = 0;
+                while (first < pendingRows.Count && first < right.Count && SameCue(pendingRows[first], right[first]))
+                    ++first;
+                if (first == pendingRows.Count && first == right.Count) return true;
+
+                if (!joinChoices) return false;
+
+                // Different entry states or differences spanning multiple times
+                // must stay correlated, including across a partial wait.
+                if (autoLayout != other.autoLayout || !SameMap(shown, other.shown) ||
+                    !SameMap(hidden, other.hidden) || !SameMap(movedRows, other.movedRows) ||
+                    !SameMap(endpoints, other.endpoints) || !movedAway.SetEquals(other.movedAway) ||
+                    !outsideSourceRow.SetEquals(other.outsideSourceRow)) return false;
+                float time = Math.Min(first < pendingRows.Count ? pendingRows[first].delay : float.PositiveInfinity,
+                    first < right.Count ? right[first].delay : float.PositiveInfinity);
+                int i = first, j = first;
+                while (i < pendingRows.Count && pendingRows[i].delay == time) i++;
+                while (j < right.Count && right[j].delay == time) j++;
+                if (pendingRows.Count - i != right.Count - j) return false;
+                for (int k = 0; k < pendingRows.Count - i; ++k)
+                    if (!SameCue(pendingRows[i + k], right[j + k])) return false;
+                var leftCues = pendingRows.GetRange(first, i - first).ConvertAll(e => e.cue);
+                var rightCues = right.GetRange(first, j - first).ConvertAll(e => e.cue);
+                pendingRows.RemoveRange(first, i - first);
+                pendingRows.Insert(first, (time, new RowCue(leftCues.ToArray(), rightCues.ToArray())));
+                return true;
+            }
+
+            public void Enqueue(float delay, string command)
+            {
+                var index = pendingRows.FindIndex(item => item.delay > delay);
+                if (index < 0) index = pendingRows.Count;
+                // Moves for different actors do not observe each other. Until
+                // a visibility change or fork, only the last destination per ID
+                // affects the predicted state. Emit every original playback line.
+                if (TrySlotMove(command, out var current))
                 {
-                    total += Math.Max(0f, nested);
-                    inner = next;
+                    for (int i = index - 1; i >= 0 && pendingRows[i].delay == delay; --i)
+                    {
+                        if (!TrySlotMove(pendingRows[i].cue.Command, out var previous)) break;
+                        if (!StringComparer.OrdinalIgnoreCase.Equals(current[2], previous[2])) continue;
+                        pendingRows.RemoveAt(i);
+                        --index;
+                        break;
+                    }
                 }
-                if (total <= 0f)
+                pendingRows.Insert(index, (delay, new RowCue(command)));
+            }
+
+            private void Apply(PreprocessContext ctx, RowCue cue)
+            {
+                if (cue.Command != null)
                 {
-                    TrackSlotMove(ctx, inner);
-                    ApplyDelayedCommand(ctx, inner);
+                    ctx.Stage.ApplyRowCommand(ctx, cue.Command);
                     return;
                 }
-                pendingCommands.Add((total, "at 0 " + inner));
-                pendingCommands.Sort((a, b) => a.delay.CompareTo(b.delay));
+                var other = Clone(false);
+                foreach (var item in cue.Left) Apply(ctx, item);
+                var stage = ctx.Stage;
+                ctx.Stage = new PortraitStage(other);
+                try { foreach (var item in cue.Right) other.Apply(ctx, item); }
+                finally { ctx.Stage = stage; }
+                MergeVisibility(other);
             }
 
-            private void ApplyDelayedCommand(PreprocessContext ctx, string command)
+            public void Advance(PreprocessContext ctx, float seconds)
             {
-                if (!TryTokenizeRespectingQuotes(command, out var tokens, out _) || tokens.Count < 3) return;
-                var values = tokens.ConvertAll(t => t.IsFullyQuoted ? "`" + t.Value + "`" : t.Value).ToArray();
-                if (values[0].Equals("spr", StringComparison.OrdinalIgnoreCase))
+                int consumed = 0;
+                for (int i = 0; i < pendingRows.Count; i++)
                 {
-                    var verb = values[1].ToLowerInvariant();
-                    TrackSpriteVisibility(ctx, verb, values[2], PlaybackAxisOperands(values), 3);
-                }
-                else if (values[0].Equals("s", StringComparison.OrdinalIgnoreCase))
-                {
-                    var reverseGroup = (values[1].Equals("hide", StringComparison.OrdinalIgnoreCase) || values[1].Equals("hideD", StringComparison.OrdinalIgnoreCase)) && IsSpriteGroupName(values[2]);
-                    var verb = (reverseGroup ? values[1] : values[2]).ToLowerInvariant();
-                    var id = reverseGroup ? values[2] : values[1];
-                    TrackSpriteVisibility(ctx, verb, id, values, 3);
-                }
-            }
-
-            public void AdvanceDelayedCommands(PreprocessContext ctx, float seconds)
-            {
-                if (!(seconds > 0f)) return;
-                for (var i = 0; i < pendingCommands.Count;)
-                {
-                    var item = pendingCommands[i];
-                    if (item.delay > seconds)
+                    var item = pendingRows[i];
+                    if (item.delay > seconds && item.delay - seconds > 1e-7f * item.delay)
                     {
-                        pendingCommands[i] = (item.delay - seconds, item.command);
-                        i++;
+                        pendingRows[i] = (item.delay - seconds, item.cue);
                         continue;
                     }
-                    if (ScenarioAdvanceRules.TryReadDelay(item.command, out _, out var inner))
-                    {
-                        TrackSlotMove(ctx, inner);
-                        ApplyDelayedCommand(ctx, inner);
-                    }
-                    pendingCommands.RemoveAt(i);
+                    Apply(ctx, item.cue);
+                    consumed++;
                 }
+                if (consumed > 0) pendingRows.RemoveRange(0, consumed);
             }
 
-            public void TrackSlotMove(PreprocessContext ctx, string command)
-            {
-                if (string.IsNullOrEmpty(command) || command.IndexOf('@') < 0) return;
-                float delay = 0;
-                while (ScenarioAdvanceRules.IsDelayed(command) && ScenarioAdvanceRules.TryReadDelay(command, out var seconds, out var inner))
-                {
-                    delay += Math.Max(0f, seconds);
-                    command = inner;
-                }
-                if (!TrySlotMove(command, out var move) || IsSpriteGroupOperand(ctx, move[2])) return;
-                if (delay <= 0) StartSlotMove(move[2], move[3]);
-                else
-                {
-                    int index = pendingMoves.FindIndex(item => item.delay > delay);
-                    pendingMoves.Insert(index < 0 ? pendingMoves.Count : index, (delay, move[2], move[3]));
-                }
-            }
-
-            private void StartSlotMove(string id, string slot)
+            public void StartSlotMove(string id, string slot)
             {
                 MoveSprite(id, slot);
                 RememberMotion(id, slot);
@@ -194,23 +414,8 @@ namespace Aris.Compiler
             private int PossibleRows(string id, int mask)
             {
                 if (movedRows.TryGetValue(id, out var row)) return row;
+                if (mask == 0) return Free;
                 return ((mask & (31 | Free)) != 0 ? Free : 0) | ((mask & (224 | BackFree)) != 0 ? BackFree : 0);
-            }
-
-            public void AdvanceSlotMoves(float seconds)
-            {
-                int consumed = 0;
-                for (int i = 0; i < pendingMoves.Count; i++)
-                {
-                    var item = pendingMoves[i];
-                    if (item.delay <= seconds)
-                    {
-                        StartSlotMove(item.id, item.slot);
-                        consumed++;
-                    }
-                    else pendingMoves[i] = (item.delay - seconds, item.id, item.slot);
-                }
-                if (consumed > 0) pendingMoves.RemoveRange(0, consumed);
             }
 
             public void ClearMotionSlots() => motionSlots.Clear();
@@ -229,27 +434,30 @@ namespace Aris.Compiler
             private int Active(string id) => shown.TryGetValue(id, out var mask) ? mask : 0;
             private int Retained(string id) => hidden.TryGetValue(id, out var mask) ? mask : 0;
 
-            public PortraitStage Clone()
+            public PortraitPath Clone(bool includePending = true)
             {
-                var result = new PortraitStage { autoLayout = autoLayout };
+                var result = new PortraitPath { autoLayout = autoLayout };
                 foreach (var pair in shown) result.shown.Add(pair.Key, pair.Value);
                 foreach (var pair in hidden) result.hidden.Add(pair.Key, pair.Value);
                 foreach (var id in movedAway) result.movedAway.Add(id);
                 result.outsideSourceRow.UnionWith(outsideSourceRow);
                 foreach (var row in movedRows) result.movedRows.Add(row.Key, row.Value);
-                result.pendingMoves.AddRange(pendingMoves);
-                result.pendingCommands.AddRange(pendingCommands);
+                if (includePending) result.pendingRows.AddRange(pendingRows);
                 foreach (var pair in endpoints) result.endpoints.Add(pair.Key, pair.Value);
                 return result;
             }
 
-            public void Merge(PortraitStage branch)
+            public void MergeVisibility(PortraitPath branch)
             {
                 if (autoLayout != branch.autoLayout) autoLayout = null;
                 var ids = new HashSet<string>(shown.Keys, StringComparer.OrdinalIgnoreCase);
                 ids.UnionWith(hidden.Keys);
                 ids.UnionWith(branch.shown.Keys);
                 ids.UnionWith(branch.hidden.Keys);
+                // Movement can precede the first entrance. Bare show retains
+                // that row, even if neither branch has a visible actor yet.
+                ids.UnionWith(movedRows.Keys);
+                ids.UnionWith(branch.movedRows.Keys);
                 var mergedMovedAway = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var id in ids)
                 {
@@ -274,12 +482,6 @@ namespace Aris.Compiler
                 foreach (var id in new List<string>(endpoints.Keys))
                     if (!branch.endpoints.TryGetValue(id, out var point) || !point.Equals(endpoints[id])) endpoints.Remove(id);
                 outsideSourceRow.IntersectWith(branch.outsideSourceRow);
-                foreach (var item in branch.pendingMoves)
-                    if (!pendingMoves.Contains(item)) pendingMoves.Add(item);
-                pendingMoves.Sort((a, b) => a.delay.CompareTo(b.delay));
-                foreach (var item in branch.pendingCommands)
-                    if (!pendingCommands.Contains(item)) pendingCommands.Add(item);
-                pendingCommands.Sort((a, b) => a.delay.CompareTo(b.delay));
                 movedAway.Clear();
                 foreach (var id in mergedMovedAway) movedAway.Add(id);
             }
@@ -394,7 +596,8 @@ namespace Aris.Compiler
             {
                 var removed = Active(id) & mask;
                 if (removed == 0) return;
-                hidden[id] = Retained(id) | removed;
+                // Hidden free placements no longer own a displaced back-row controller.
+                hidden[id] = Retained(id) | (removed & ~BackFree) | ((removed & BackFree) != 0 ? Free : 0);
                 RemoveActive(id, removed);
                 if ((Active(id) & 255) == 0)
                 {
@@ -468,6 +671,9 @@ namespace Aris.Compiler
                 new Dictionary<string, CharProfile>(StringComparer.OrdinalIgnoreCase);
 
             public PortraitStage Stage = new PortraitStage();
+            public readonly HashSet<int> RowCueLines = new HashSet<int>();
+            public bool RowCue;
+            public int FrameRate;
 
             public readonly HashSet<string> KnownTargetNames =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -489,18 +695,11 @@ namespace Aris.Compiler
                 Result.ExpandedToSourceLine.Add(sourceLine);
                 var index = Result.ExpandedLines.Count - 1;
                 var seconds = TryReadWait(line, out var wait) ? wait : 0f;
-                if (ScenarioAdvanceRules.IsDelayed(line))
-                    Stage.QueueDelayedCommand(this, line);
-                else
-                    Stage.TrackSlotMove(this, line);
-                if (seconds > 0)
-                {
-                    Stage.AdvanceSlotMoves(seconds);
-                    Stage.AdvanceDelayedCommands(this, seconds);
-                }
+                var immediateRow = Stage.TrackRowCommand(this, line);
+                Stage.AdvanceRowCommands(this, seconds);
                 var owner = ScenarioAdvanceRules.GetOwner(line);
                 if (owner != ScenarioAdvanceOwner.Immediate || StartsWithKeyword(line, "wait") ||
-                    StartsWithKeyword(line, "target") || StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay"))
+                    StartsWithKeyword(line, "target") || (!immediateRow && ScenarioAdvanceRules.IsDelayed(line)))
                     Stage.ClearMotionSlots();
                 var markers = GetLineMarkers(line);
                 if (extraMarkers != ScenarioLineMarkers.None && owner == ScenarioAdvanceOwner.Text)
@@ -520,9 +719,9 @@ namespace Aris.Compiler
         /// Preprocesses a raw script into runtime-ready expanded lines, implicit preload commands, source line mappings, and diagnostics.
         /// </summary>
         public static PreprocessedScript Process(string[] rawLines,
-            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver)
+            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver, int frameRate = 0)
         {
-            var detailed = ProcessDetailed(rawLines, capabilities, catalog, resolver);
+            var detailed = ProcessDetailed(rawLines, capabilities, catalog, resolver, false, frameRate);
             return new PreprocessedScript
             {
                 ImplicitPreloadCommands = new List<string>(detailed.ImplicitPreloadCommands),
@@ -541,9 +740,9 @@ namespace Aris.Compiler
             ProcessDetailed(rawLines, capabilities, catalog, resolver, validateReferences: false);
 
         public static ScriptPreprocessResult ProcessDetailed(string[] rawLines,
-            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver, bool validateReferences)
+            IEngineCapabilities capabilities, IAssetCatalog catalog, IAssetResolver resolver, bool validateReferences, int frameRate = 0)
         {
-            var ctx = new PreprocessContext(capabilities, catalog, resolver);
+            var ctx = new PreprocessContext(capabilities, catalog, resolver) { FrameRate = frameRate };
             if (rawLines == null || rawLines.Length == 0)
             {
                 return ctx.Result;
@@ -565,7 +764,6 @@ namespace Aris.Compiler
             }
 
             ScanExplicitDeclarations(ctx, linesToProcess);
-
             var entries = new List<SourceLineEntry>(linesToProcess.Length);
             for (var i = 0; i < linesToProcess.Length; i++)
             {
@@ -576,6 +774,7 @@ namespace Aris.Compiler
                 });
             }
 
+            PortraitStage.MarkRowCues(ctx, entries);
             ProcessLineSequence(ctx, entries, 0);
             RunStaticDiagnostics(ctx, validateReferences);
 
@@ -1089,8 +1288,7 @@ namespace Aris.Compiler
             SetScenarioLineRange(ctx, start, sourceStart, beatEndSource, seconds, transition);
             if (hasWait)
             {
-                ctx.Stage.AdvanceSlotMoves(seconds);
-                ctx.Stage.AdvanceDelayedCommands(ctx, seconds);
+                ctx.Stage.AdvanceRowCommands(ctx, seconds);
                 ctx.Stage.ClearMotionSlots();
             }
             questionBranches?.Invoke();
@@ -1246,6 +1444,7 @@ namespace Aris.Compiler
             }
             var outLines = new List<string>(4);
             ctx.PendingLineMarkers = ScenarioLineMarkers.None;
+            ctx.RowCue = ctx.RowCueLines.Contains(sourceLine);
             ExpandSingleLine(ctx, line, sourceLine, outLines);
             var extraMarkers = ctx.PendingLineMarkers;
             ctx.PendingLineMarkers = ScenarioLineMarkers.None;
@@ -1292,9 +1491,11 @@ namespace Aris.Compiler
 
                 var innerOut = new List<string>(4);
                 var delayedStage = ctx.Stage;
-                ctx.Stage = delayedStage.Clone();
+                // Expand shorthand and multi-target lines before deciding
+                // whether to defer their visibility effects.
+                var before = delayedStage.Clone();
                 ExpandSingleLine(ctx, inner, sourceLine, innerOut);
-                ctx.Stage = delayedStage;
+                if (innerOut.Exists(command => before.IsRowCommand(ctx, command))) ctx.Stage = before;
                 if (innerOut.Exists(ScenarioAdvanceRules.IsForbiddenDelayedCommand))
                 {
                     ctx.AddDiagnostic(sourceLine, "Error", "ForbiddenDelayedCommand", "Delayed commands cannot hold scenario line advance.");
@@ -2961,11 +3162,12 @@ namespace Aris.Compiler
             var list = string.Join("+", parts);
             bool Reject()
             {
+                if (output == null) return false;
                 ctx.AddDiagnostic(sourceLine, "Error", "InvalidTargetList",
                     "Invalid, missing or repeated target or invalid shared arguments. Quote a literal ID containing '+'.");
                 return true;
             }
-            if (picture ? ctx.Pictures.Contains(list) : ctx.KnownSprIds.ContainsKey(list))
+            if (output != null && (picture ? ctx.Pictures.Contains(list) : ctx.KnownSprIds.ContainsKey(list)))
                 ctx.AddDiagnostic(sourceLine, "Warning", "LiteralPlusId", $"Multiple targets. Use \"{list}\" for a single ID.");
             var seen = new HashSet<string>(picture ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
             var commands = new List<string>();
@@ -3011,6 +3213,8 @@ namespace Aris.Compiler
                 }
                 commands.Add(single);
             }
+            // A null output probes a move list without expansion, state changes or diagnostics.
+            if (output == null) return commands.TrueForAll(cmd => TrySlotMove(cmd, out _));
             // Do not touch stage state until every member of the record passed.
             foreach (var command in commands) output.Add(ProcessCommandLine(ctx, command, sourceLine));
             return true;
@@ -3653,7 +3857,7 @@ namespace Aris.Compiler
             var third = UnwrapBackticks(tokens[2]);
             if ((second.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
                  second.Equals("hideD", StringComparison.OrdinalIgnoreCase)) &&
-                IsSpriteGroupOperand(ctx, third))
+                !ctx.KnownSprIds.ContainsKey(second) && IsSpriteGroupOperand(ctx, third))
             {
                 ctx.Stage.HideGroup(third);
                 return line;

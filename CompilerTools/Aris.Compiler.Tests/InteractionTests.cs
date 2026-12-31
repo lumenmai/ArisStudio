@@ -817,8 +817,110 @@ internal static class InteractionTests
             CheckVisibility("s a showD b1\n" + legacySlot + "\nspr hideD front", true);
         CheckVisibility("s a showD b1\nat 0.3 spr move a@f2 0.6 keep\nwait 0.1\nspr hideD front", true);
         CheckVisibility("s a showD b1\nat 0.3 spr move a@f2 0.6 keep\nwait 0.4\nspr hideD front", false);
-        var delayedMerge = Compile(pair + "choice:\n  - \"A\":\n    at 0.3 spr move a@f2 0\n  - \"B\":\n    wait 0.1\nend choice\nwait 0.5\nspr hideD front\na(pos=b3): \"After\"" );
-        Test.Require(delayedMerge.ExpandedLines.Any(x => x.Contains("spr show a b3") || x.Contains("spr showD a b3")), "delayed branch keeps possible front hide");
+        foreach (var moveFirst in new[] { true, false })
+        foreach (var group in new[] { "front", "back" })
+        {
+            var move = "at 0.3 spr move a@f2 0";
+            var branchA = moveFirst ? move : "wait 0.1";
+            var branchB = moveFirst ? "wait 0.1" : move;
+            CheckVisibility($"s a showD b1\nchoice:\n  - \"A\":\n    {branchA}\n  - \"B\":\n    {branchB}\nend choice\nwait 1\nspr hideD {group}", false);
+        }
+        foreach (var prefix in new[] { "", "at 0 ", "delay 0 at 0 " })
+        {
+            CheckVisibility($"s a showD b1\n{prefix}spr move a@f2 0 keep\nspr hideD front", false);
+            var repeated = Compile(pair + $"s a showD b1\n{prefix}spr move a@f2 0.6\na(pos=f2): \"Same\"");
+            Test.Require(!repeated.ExpandedLines.Contains("s a pos f2"), "redundant pos after " + prefix);
+        }
+        CheckVisibility("s a showD b1\nat 0.2 delay 0.6 spr move a@f2 0\nwait 0.3\nspr hideD front", true);
+        CheckVisibility("s a showD b1\nat 0.2 delay 0.6 spr move a@f2 0\nwait 1\nspr hideD front", false);
+        CheckVisibility("s a showD b1\nat 0.3 spr move a@f2 0\nwait 0.1\nwait 0.2\nspr hideD front", false);
+        foreach (var hideCommand in new[] { "s hideD front", "s front hideD", "spr hideD front" })
+        {
+            var filler = string.Concat(Enumerable.Repeat("at 0.2 spr move b@b2 0\n", 18));
+            CheckVisibility("s a showD b1\nat 0.2 spr move a@f2 0\n" + filler + "at 0.2 " + hideCommand + "\nwait 1", false);
+            CheckVisibility("s a showD b1\nat 0.2 " + hideCommand + "\n" + filler + "at 0.2 spr move a@f2 0\nwait 1", true);
+        }
+        foreach (var unrelated in new[] { "// spr move a@b2 0", "spr moveX a@f2 1s", "spr move a@b2 1s" })
+            CheckVisibility("s a showD f1\nat 1 spr hideD front\nwait 0.1\n" + unrelated, false);
+        CheckVisibility("s a showD b1\nat 0.1 spr move a@f2 0\nat 0.2 spr showD a@b1\nwait 1\nspr hideD back", false);
+        CheckVisibility("s a showD b1\nchoice:\n  - \"A\":\n    at 0.1 spr move b@b2 0\n    at 0.2 spr move a@f2 0\n  - \"B\":\n    at 0.2 spr move a@f2 0\nend choice\nwait 1\nspr hideD back", true);
+        CheckVisibility("s a showD b1\nspr move a@f2 0\ns b showD b1\nspr hideD front\ns a showD\nspr hideD front", false);
+        CheckVisibility("s a showD b1\nat 0.2 spr hideD front\nat 0.1 spr move a@f2+b@f3 0\nwait 1", false);
+        CheckVisibility("s a showD b1\nat 0.2 spr showD a@b1\nwait 0.05\nspr move a@f2 0\nwait 1\nspr hideD back", false);
+        foreach (var suffix in new[] { "", ":" })
+            CheckVisibility($"s a showD f1\nchoice:\n- \"A\"{suffix}\n  at 1 spr hideD front\n- \"B\"{suffix}\n  spr move b@b2 0\nend choice\nwait 0.1", false);
+        foreach (var commonFirst in new[] { true, false })
+        {
+            var common = "at 0.2 spr move a@f2 0";
+            var both = "at 0.2 spr move b@b2 0\n    " + common;
+            CheckVisibility($"s a showD b1\nchoice:\n  - \"A\":\n    {(commonFirst ? common : both)}\n  - \"B\":\n    {(commonFirst ? both : common)}\nend choice\nwait 1\nspr hideD back", true);
+        }
+        foreach (var reverse in new[] { false, true })
+        {
+            var one = "at 0.2 spr move a@f2 0";
+            var two = "at 0.2 spr move b@b2 0";
+            var sequenceA = one + "\n    " + two;
+            var sequenceB = two + "\n    " + one;
+            CheckVisibility($"s a showD b1\ns b showD f4\nchoice:\n  - \"A\":\n    {(reverse ? sequenceB : sequenceA)}\n  - \"B\":\n    {(reverse ? sequenceA : sequenceB)}\nend choice\nwait 1\nspr hideD back", true);
+            var hideBack = "at 0.2 spr hideD back";
+            var bFirst = "at 0.2 spr move b@f3 0\n    ";
+            var early = bFirst + one + "\n    " + hideBack;
+            var late = bFirst + hideBack + "\n    " + one;
+            var crossing = $"s a showD b1\ns b showD b2\nchoice:\n  - \"A\":\n    {(reverse ? late : early)}\n  - \"B\":\n    {(reverse ? early : late)}\nend choice\nwait 1";
+            var bothVisible = Compile(pair + crossing + "\nb(pos=b3): \"After\"");
+            Test.Require(bothVisible.Diagnostics.Count == 0 && bothVisible.ExpandedLines.Contains("s b pos b3"),
+                "both alternatives move b before hide: " + string.Join(" | ", bothVisible.ExpandedLines));
+            CheckVisibility(crossing, false);
+            foreach (var startB in new[] { "spr move b@f3 0", "at 0.1 spr move b@f3 0" })
+            {
+                var alreadyMoved = early.Replace("at 0.2 spr move b@f3 0", startB);
+                var mixedRows = $"s a showD b1\ns b showD b2\nchoice:\n  - \"A\":\n    {(reverse ? late : alreadyMoved)}\n  - \"B\":\n    {(reverse ? alreadyMoved : late)}\nend choice\nwait 1\nb(pos=b3): \"After\"";
+                var replay = Compile(pair + mixedRows);
+                Test.Require(replay.Diagnostics.Count == 0 && replay.ExpandedLines.Contains("s b pos b3"),
+                    "path-specific move before hide: " + string.Join(" | ", replay.ExpandedLines));
+            }
+            var delayedFront = "at 0.5 spr hideD front";
+            var skip = "wait 0.1";
+            CheckVisibility($"s a showD b1\nchoice:\n  - \"A\":\n    {(reverse ? delayedFront : skip)}\n  - \"B\":\n    {(reverse ? skip : delayedFront)}\nend choice\nspr move a@f2 0\nwait 1", false);
+        }
+        var repeatedChoice = "choice:\n  - \"A\":\n    at 1 spr move a@f2 0\n  - \"B\":\n    at 1 spr move a@b2 0\nend choice\n";
+        foreach (var count in new[] { 8, 10, 12, 64 })
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var alloc = GC.GetAllocatedBytesForCurrentThread();
+            CheckVisibility("s a showD b1\n" + string.Concat(Enumerable.Repeat(repeatedChoice, count)) +
+                "wait 1\nspr hideD back", false);
+            Console.WriteLine($"Row choices {count}: {timer.ElapsedMilliseconds} ms, {GC.GetAllocatedBytesForCurrentThread() - alloc} bytes allocated");
+        }
+        foreach (var laterSlot in new[] { "f3", "b3" })
+        {
+            var waitBoth = repeatedChoice.Replace("a@f2 0", "a@f2 0\n    at 2 spr move b@f3 0")
+                .Replace("a@b2 0", $"a@b2 0\n    at 2 spr move b@{laterSlot} 0");
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var alloc = GC.GetAllocatedBytesForCurrentThread();
+            CheckVisibility("s a showD b1\ns b showD b2\n" + string.Concat(Enumerable.Repeat(waitBoth, 64)) +
+                "wait 2\nspr hideD back", false);
+            Console.WriteLine($"Two times {laterSlot}: {timer.ElapsedMilliseconds} ms, {GC.GetAllocatedBytesForCurrentThread() - alloc} bytes allocated");
+        }
+        CheckVisibility("at 0.1 s a showD b1\nspr hideD back\nwait 0.2\nat 0.2 spr move a@f2 0\nwait 1", true);
+        var swapMoves = repeatedChoice.Replace("a@f2 0", "a@f2 0\n    at 2 spr move b@f3 0")
+            .Replace("a@b2 0", "a@b2 0\n    at 2 spr move b@b3 0");
+        var alternate = swapMoves.Replace(" a@", " c@").Replace(" b@", " a@").Replace(" c@", " b@");
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        CheckVisibility("s a showD b1\ns b showD b2\n" + string.Concat(Enumerable.Repeat(swapMoves + alternate, 32)) +
+            "wait 2\nspr hideD back", false);
+        Console.WriteLine($"Alternating: {started.ElapsedMilliseconds} ms, {GC.GetAllocatedBytesForCurrentThread() - bytes} bytes allocated");
+        foreach (var group in new[] { "front", "back" })
+            CheckVisibility(repeatedChoice + "wait 1\nspr showD a\nspr hideD " + group, false);
+        var beforeMove = "at 0.1 s a showD b1\nspr hideD back\nat 0.2 spr move a@f2 0";
+        CheckVisibility(beforeMove + "\nwait 1", true);
+        CheckVisibility("choice:\n  - \"A\":\n    " + beforeMove.Replace("\n", "\n    ") +
+            "\n  - \"B\":\n    s a showD f2\nend choice\nwait 1", true);
+        var nestedRows = CompilerService.Split(pair +
+            "s a showD b1\nat 0.02 delay 0.02 spr move a@f2 0\nat 0.045 spr hideD back\nwait 1\na(pos=b3): \"After\"", "normal");
+        Test.Require(ScriptPreprocessorCore.Process(nestedRows, g.Capabilities, g.Catalog, g.Resolver, 60)
+            .ExpandedLines.Contains("spr show a b3"), "two layers take four frames at 60 fps");
         var delayedOrder = Compile(pair + "s a showD b1\nat 0.3 spr move a@f2 0\nat 0.6 spr hideD front\nwait 1\na(pos=b3): \"After\"" );
         Test.Require(delayedOrder.ExpandedLines.Any(x => x.Contains("spr show a b3") || x.Contains("spr showD a b3")), "delayed move precedes delayed hide");
         foreach (var slide in new[] { "al", "ar" })
@@ -865,6 +967,14 @@ internal static class InteractionTests
         Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 3, new()
             { (0, "b", "emo", 4, false), (1, "a", "move", 4, false), (2, "b", "ar", 4, false) }) == null,
             "same-beat entrance must not jump ahead of prior move vacating that slot");
+
+        Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 3, new()
+            { (0, "a", "jump", 1 | 1024, false), (1, "b", "move", 2 | 1024, false),
+              (2, "a", "showd", 1 | 1024, false) })?.SequenceEqual(new[] { 2, 1, 0 }) == true,
+            "same selector row is not a shared controller");
+        Test.Require(ScenarioAdvanceRules.PortraitOrder(0, 3, new()
+            { (0, "a", "jump", 1 | 1024, false), (1, "back", "hide", 224 | 1024, true),
+              (2, "a", "showd", 1 | 1024, false) }) == null, "moved row still blocks group reordering");
 
         // AS-P1-01: FalldownLeftKeep / FalldownRightKeep in colon dialogue compile as actions, not expressions.
         var keepActions = Compile("""

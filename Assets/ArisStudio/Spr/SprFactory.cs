@@ -345,7 +345,6 @@ namespace ArisStudio.Spr
             movedAwayFromSlot.Clear();
             displacedRows.Clear();
             movedRows.Clear();
-            movedRows.Clear();
             presetSlots.Clear();
             loading.Clear();
             showList.Clear();
@@ -439,7 +438,11 @@ namespace ArisStudio.Spr
                 var slot = group == 0 && entrance && t.Length > arg ? ScenarioAdvanceRules.SlotMask(t[arg]) : 0;
                 if (group == 0 && entrance && t.Length == arg && !autoLayoutEnabled &&
                     presetSlots.TryGetValue(id, out var preset)) slot = ScenarioAdvanceRules.SlotMask(preset);
-                if (leaf == command && head != "th")
+                var immediateCommand = command;
+                while (ScenarioAdvanceRules.IsDelayed(immediateCommand) &&
+                    ScenarioAdvanceRules.TryReadDelay(immediateCommand, out var seconds, out var inner) && seconds == 0f)
+                    immediateCommand = inner;
+                if (leaf == immediateCommand && head != "th")
                 {
                     immediate ??= new List<(int, string, string, int, bool)>();
                     // Account for a binding changed earlier in this beat, including a
@@ -461,7 +464,9 @@ namespace ArisStudio.Spr
                         if (slotMove) destination = (source & 511) |
                             (ScenarioAdvanceRules.SlotMask(t[3]) >= 32 ? movedBack : movedFront);
                         scope = source | (entrance || slotMove ? destination : 0);
-                        if (entrance || slotMove)
+                        if (normalized == "hide" || normalized == "hided")
+                            destination = source & 511;
+                        if (entrance || slotMove || normalized == "hide" || normalized == "hided")
                         {
                             plannedSlots ??= new Dictionary<string, int>();
                             plannedSlots[id] = destination;
@@ -2537,7 +2542,11 @@ namespace ArisStudio.Spr
                 else if ((IsEntrance(normalizedVerb) || normalizedVerb == "slot") &&
                     (l.Length >= 4 ? TryParseTargetX(l[3], true, out _, out _, out _) :
                         autoLayoutEnabled || ((normalizedVerb == "al" || normalizedVerb == "ar") && controllerTargets.ContainsKey(id))))
+                {
                     movedRows.Remove(id);
+                    if (l.Length < 4 && (normalizedVerb == "al" || normalizedVerb == "ar"))
+                        movedAwayFromSlot.Remove(id);
+                }
             }
 
             // Resolve before queueing IO so the controller is claimed in script order.

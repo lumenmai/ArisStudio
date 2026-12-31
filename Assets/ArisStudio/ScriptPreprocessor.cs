@@ -14,7 +14,7 @@ namespace ArisStudio
         public static PreprocessedScript Process(string[] rawLines, string localDataRoot)
         {
             var catalog = new UnityAssetCatalog(localDataRoot);
-            return ScriptPreprocessorCore.Process(rawLines, UnityEngineCapabilities.Instance, catalog, new AssetResolver(catalog));
+            return ScriptPreprocessorCore.Process(rawLines, UnityEngineCapabilities.Instance, catalog, new AssetResolver(catalog), VideoExportController.ScriptFrameRate);
         }
 
         public static ScriptPreprocessResult ProcessDetailed(string[] rawLines, string localDataRoot)
