@@ -293,7 +293,7 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 
 | 指令语法 | 默认时长 | 说明 |
 | :--- | ---: | :--- |
-| `cover set <id> [sec=0]` | `0s` | 默认瞬显主图，指定正秒数时淡入并缩放 |
+| `cover set <id> [sec=0]` | `0s` | 省略时长或写 0 立即显示。对已显示且未在淡出的同名同图主图保留位置与倍率。正秒数重新淡入并缩放 |
 | `cover hl <id> <值> [秒=0]` | 非阻塞 | 指定主图或叠加图的亮度，0～1，默认 1，线性渐变 |
 | `cover alpha <id> <值> [秒=0]` | 非阻塞 | 仅调整指定主图或叠加图的不透明度。范围 0～1，时长非负。省略时长或填 0 立即生效，正值线性渐变 |
 | `cover setD <id>` | `0.00s` | 瞬时显示主 Cover 图 |
@@ -305,6 +305,8 @@ ArisStudio 采用与 Blue Archive 2960×1440 NGUI（`Constraint.Fit` 16:9 有效
 | `cover scale [id] <scale> [sec=0.25]` | `0.25s` | 平滑缩放主图或指定插图，保留位置。倍率 1 为原大小，0 缩到不可见且保留对象，可再放大。负数同时翻转 X/Y，非零绝对值不足 0.01 按 0.01 显示并保留方向。时长 0 立即生效。省略 ID 时作用于主图，指定插图请使用非数字别名，数字会被解释为倍率 |
 | `cover hide [id] [sec=0]` / `cover hideD [id]` | `0s` | 默认瞬隐。可写 `cover hide 0.5` 淡出主图，已加载的同名数字 ID 优先。指定 ID 时隐藏匹配图层 |
 | `cover clear` | `0.00s` | 立即清除全部 Cover 图层 |
+
+TXT 和重新编译的 ASB 中，完整写法 `cover set A 0` 与 `cover set A` 等价。时长须为未加引号的零值。旧 ASB 保留编译时的播放结果。简写 `cover A 0` 和 `cover show A 0` 仍会复位。换图、淡出中及隐藏后重显不适用同图保留规则。需要复位时，依次写 `cover pos 0 0` 和 `cover scale 1 0`。正在淡入时，等淡入完成再设置倍率。
 
 > 说明：Cover 默认尺寸与中心偏移对齐官方 `UIScenarioPopup` + `MakePixelPerfect()`（贴图宽高奇数补偶，按 2960×1440 Fit 缩放、倍率 `1.0`、默认中心 `Y=+174` NGUI 单位，无上限钳制）；`cover add/pos/move` 的作者显式 `(x, y)` 偏移以默认中心为原点，采用 1920×1080 舞台逻辑单位。
 
