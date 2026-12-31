@@ -2235,7 +2235,10 @@ namespace ArisStudio.Spr
 
         // Only the explicit target may span words. Keep the original spelling of
         // numeric arguments, including quotes which make a speed invalid.
-        internal static string[] SplitSpriteOperands(string line)
+        internal static string[] SplitSpriteOperands(string line) =>
+            ScriptPreprocessorCore.PlaybackAxisOperands(RawSpriteOperands(line));
+
+        private static string[] RawSpriteOperands(string line)
         {
             var separators = new[] { ' ', '\t' };
             var parts = line.Split(separators, StringSplitOptions.RemoveEmptyEntries);
@@ -2565,7 +2568,8 @@ namespace ArisStudio.Spr
                     UpdateMovedAwayState(id, request.BaseX.Value, 0, request.BaseY);
                 }
                 if (!group && request.Showing && args.Length >= 4 &&
-                    (verb == "move" || verb == "movex" || verb == "pos" || verb == "x"))
+                    (verb == "pos" || verb == "x" ||
+                    ((verb == "move" || verb == "movex") && ScriptPreprocessorCore.TryReadMoveX(args, 3, out _, out _))))
                 {
                     if (TryParseTargetX(args[3], verb == "pos", out var targetX, out var slotY, out var isNamedSlot, out _, out _))
                     {
@@ -2798,7 +2802,7 @@ namespace ArisStudio.Spr
                     if (l.Length >= 4 &&
                         TryParseTargetX(l[3], false, out var targetX, out var slotY, out var isNamedSlot, out _, out _))
                     {
-                        if (!ScriptPreprocessorCore.TryReadMoveTiming(l.Length >= 5 ? l[4] : null, out var speed, out var duration))
+                        if (!ScriptPreprocessorCore.TryReadMoveX(l, 3, out var speed, out var duration))
                         {
                             break;
                         }

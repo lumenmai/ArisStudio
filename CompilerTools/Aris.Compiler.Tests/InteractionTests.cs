@@ -242,6 +242,28 @@ internal static class InteractionTests
         Test.Require(ScriptPreprocessorCore.TryReadMoveXY(new[] { "2.25", "-1.5", "0.6s" }, 0,
             out var destX, out var destY, out var rate, out var seconds) &&
             destX == 2.25f && destY == -1.5f && rate == null && seconds == 0.6f, "world XY and duration");
+        foreach (var axis in new[] { "moveX a 1", "moveY a 2", "moveXY a 1 2" })
+        {
+            foreach (var t in new[] { "0", "0.6", "25", "speed 25", "speed 0", "speed -1" })
+                Test.Require(!Compile(pair + "spr " + axis + " " + t).DiagnosticDetails.Any(d => d.Code.StartsWith("InvalidMove")), axis + " " + t);
+            foreach (var t in new[] { "speed", "speed 0s", "speed NaN", "speed 2 4", "speed \"3\"" })
+                Test.Require(Compile(pair + "spr " + axis + " " + t).DiagnosticDetails.Any(d => d.Code.StartsWith("InvalidMove")), axis + " " + t);
+        }
+        foreach (var (command, expected) in new[] {
+            ("spr moveX a 1 25", "25s"), ("spr moveY a 2 0", "0s"), ("spr moveXY a 1 2 6e-1", "6e-1s"),
+            ("spr moveY a 1 speed -2", "0.6s"), ("spr moveY a 2 speed 0", "0.6s"), ("spr moveXY a 1 2 speed 25", "25"),
+            ("s a moveY 1 0", "0"), ("a moveX 1 2", "2"), ("spr moveX a b2 25", "25"),
+            ("spr move a 1 25", "25"), ("spr moveY a 1 -1", "-1"), ("spr moveX a 1 0s", "0s") })
+        {
+            var input = command.Split(' ');
+            var playback = ScriptPreprocessorCore.PlaybackAxisOperands(input);
+            Test.Require(playback.Last() == expected && !playback.Contains("speed") && string.Join(" ", input) == command, command);
+        }
+        foreach (var invalid in new[] { "NaN", "Infinity", "1e50", "0x20" })
+            Test.Require(Compile(pair + "spr moveX a " + invalid + " 0").DiagnosticDetails.Any(d => d.Code == "InvalidMoveX"),
+                "nonfinite or invalid horizontal coordinate " + invalid);
+        var axes = Compile(pair + "at 1 spr moveXY a+b 1 2 speed 4");
+        Test.Require(axes.ExpandedLines.Count(x => x.Contains("moveXY")) == 2, "grouped XY speed");
         var entrances = Compile(pair + "show a b");
         Test.Require(entrances.ExpandedLines.SequenceEqual(Compile(pair + "show a\nshow b").ExpandedLines),
             "grouped show must only show its targets, like separate show commands");

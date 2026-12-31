@@ -2519,6 +2519,28 @@ namespace Aris.Compiler
             return speakerSpec.Length > 0;
         }
 
+        // Normalize only the execution operands. The compiled line must retain the
+        // author's ordering and speed keyword for replay and source-aware edits.
+        public static string[] PlaybackAxisOperands(string[] words)
+        {
+            if (words.Length < 5 || !words[0].Equals("spr", StringComparison.OrdinalIgnoreCase)) return words;
+            var verb = words[1].ToLowerInvariant();
+            if (verb != "movex" && verb != "movey" && verb != "movexy") return words;
+            int time = verb == "movexy" ? 5 : 4;
+            if (words.Length <= time || !PictureNumber(words[3], out _) ||
+                (time == 5 && !PictureNumber(words[4], out _))) return words;
+
+            bool speed = words.Length == time + 2 && words[time] == "speed";
+            int index = speed ? time + 1 : time;
+            if (words.Length != index + 1 || !PictureNumber(words[index], out var value)) return words;
+            // A negative bare value was only ever a legacy speed.
+            if (!speed && value < 0) return words;
+            var result = new string[time + 1];
+            Array.Copy(words, result, time);
+            result[time] = speed ? (value > 0 ? words[index] : "0.6s") : words[index] + "s";
+            return result;
+        }
+
         // A bare number keeps the legacy axis-specific speed rules. Only a suffix denotes seconds.
         public static bool TryReadMoveTiming(string token, out float? speed, out float? duration)
         {
@@ -2531,6 +2553,14 @@ namespace Aris.Compiler
             if (seconds) duration = value;
             else speed = value;
             return true;
+        }
+
+        public static bool TryReadMoveX(string[] tokens, int start, out float? speed, out float? duration)
+        {
+            speed = duration = null;
+            return tokens.Length > start &&
+                (PictureNumber(tokens[start], out _) || ScenarioVocabulary.CanonicalSlots.Contains(tokens[start].ToLowerInvariant())) &&
+                TryReadMoveTiming(tokens.Length > start + 1 ? tokens[start + 1] : null, out speed, out duration);
         }
 
         public static bool TryReadOffset(string[] tokens, int start, out float x, out float y, out float seconds)
@@ -2846,13 +2876,16 @@ namespace Aris.Compiler
             bool Number(int j) => j < n && !args[j + 3].IsFullyQuoted && PictureNumber(Arg(j), out _);
             bool Position() => Number(0) || (n > 0 && !args[3].IsFullyQuoted && ScenarioVocabulary.CanonicalSlots.Contains(Arg(0).ToLowerInvariant()));
             bool Timing(int j) => n == j || (n == j + 1 && !args[j + 3].IsFullyQuoted && TryReadMoveTiming(Arg(j), out _, out _));
+            bool AxisTiming(int j) => Timing(j) ||
+                (n == j + 2 && !args[j + 3].IsFullyQuoted && Arg(j) == "speed" && Number(j + 1));
             switch (op)
             {
                 case "show": case "showd": case "al": case "ar": return n == 0 || (n == 1 && Position());
-                case "move": case "movex": return Position() && Timing(1);
-                case "movey": return Number(0) && Timing(1);
+                case "move": return Position() && Timing(1);
+                case "movex": return Number(0) ? AxisTiming(1) : Position() && Timing(1);
+                case "movey": return Number(0) && AxisTiming(1);
                 case "offset": return Number(0) && Number(1) && (n == 2 || n == 3 && Number(2) && PictureNumber(Arg(2), out var time) && time >= 0);
-                case "movexy": return Number(0) && Number(1) && Timing(2);
+                case "movexy": return Number(0) && Number(1) && AxisTiming(2);
                 case "slot": case "pos": return n == 1 && Position();
                 case "x": case "y": return n == 1 && Number(0);
                 case "z": return n == 1 && (Number(0) || !args[3].IsFullyQuoted && args[3].Value.Equals("reset", StringComparison.OrdinalIgnoreCase));
@@ -3402,7 +3435,7 @@ namespace Aris.Compiler
             {
                 var hasCanonical = ctx.KnownSprIds.TryGetValue(targetArg, out var canonicalId);
                 var targetId = hasCanonical ? canonicalId : targetArg;
-                TrackSpriteVisibility(ctx, action, targetId, tokens, 3);
+                TrackSpriteVisibility(ctx, action, targetId, PlaybackAxisOperands(tokens), 3);
                 if (hasCanonical)
                 {
                     return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
@@ -3464,7 +3497,6 @@ namespace Aris.Compiler
         private static void TrackSpriteVisibility(PreprocessContext ctx, string verb, string id, string[] tokens, int start)
         {
             var slot = tokens.Length > start ? UnwrapBackticks(tokens[start]) : null;
-            var timing = tokens.Length > start + 1 ? tokens[start + 1] : null;
             if (verb.Equals("offset", StringComparison.OrdinalIgnoreCase))
             {
                 if (!IsSpriteGroupOperand(ctx, id) && TryReadOffset(tokens, start, out var dx, out var dy, out _))
@@ -3503,7 +3535,7 @@ namespace Aris.Compiler
                 if (slot != null && !IsSpriteGroupOperand(ctx, id))
                 {
                     var moving = verb.Equals("move", StringComparison.OrdinalIgnoreCase) || verb.Equals("movex", StringComparison.OrdinalIgnoreCase);
-                    if (moving && !TryReadMoveTiming(timing, out _, out _)) return;
+                    if (moving && !TryReadMoveX(tokens, start, out _, out _)) return;
                     ctx.Stage.MoveSprite(id, slot, verb.Equals("pos", StringComparison.OrdinalIgnoreCase) ? 0f : (float?)null);
                     if (moving)
                         ctx.Stage.RememberMotion(id, slot);
@@ -4145,6 +4177,7 @@ namespace Aris.Compiler
             var tokens = operands.ConvertAll(t => t.IsFullyQuoted ? "`" + t.Value + "`" : t.Value).ToArray();
             var cmd = tokens[0].ToLowerInvariant();
             var explicitSprite = cmd == "s" || cmd == "spr";
+            if (cmd == "spr") tokens = PlaybackAxisOperands(tokens);
             var verbIndex = cmd == "s" ? 2 : 1;
             if (tokens.Length <= verbIndex || (!explicitSprite && BuiltInCommandKeywords.Contains(cmd))) return;
             var verb = tokens[verbIndex].ToLowerInvariant();
@@ -4156,7 +4189,7 @@ namespace Aris.Compiler
                 ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveY",
                     "Expected movey <Y> [seconds with s suffix, or legacy speed]. Skipping this movement.");
             if ((verb == "movex" || verb == "move") &&
-                (tokens.Length <= start || (tokens.Length > start + 1 && !TryReadMoveTiming(tokens[start + 1], out _, out _))))
+                !TryReadMoveX(tokens, start, out _, out _))
                 ctx.AddDiagnostic(sourceLine, "Warning", "InvalidMoveX",
                     "Expected movex <slot or X> [seconds with s suffix, or legacy speed]. Skipping this movement.");
         }

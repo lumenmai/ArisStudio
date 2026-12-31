@@ -1616,8 +1616,7 @@ namespace ArisStudio
 
                 case "move":
                 case "movex":
-                    if (tokens.Length > argStart && Aris.Compiler.ScriptPreprocessorCore.TryReadMoveTiming(
-                        tokens.Length > argStart + 1 ? tokens[argStart + 1] : null, out _, out _))
+                    if (Aris.Compiler.ScriptPreprocessorCore.TryReadMoveX(tokens, argStart, out _, out _))
                     {
                         sprFactory.SprCommand($"s {targetId} move " + string.Join(" ", tokens, argStart, tokens.Length - argStart));
                         replayCoordinateMoves.Add(id);
