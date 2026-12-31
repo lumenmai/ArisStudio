@@ -1960,6 +1960,8 @@ namespace ArisStudio
                         else
                         {
                             textArea.TextCommand(trimmed);
+                            if (textTokens.Length >= 2 && textTokens[1].ToLowerInvariant() == "hide")
+                                uiTextWasActiveBeforeHide = false;
                         }
                         break;
                     }
