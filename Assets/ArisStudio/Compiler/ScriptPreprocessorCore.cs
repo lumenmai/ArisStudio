@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using ArisStudio;
 using ArisStudio.Core;
 
@@ -3438,7 +3439,7 @@ namespace Aris.Compiler
                     if (tokens.Length >= 4 && IsImageProperty(tokens[1]) &&
                         !ValidateVisualProperty(ctx, tokens, 3, sourceLine)) return string.Empty;
                     if (!ValidateImageOffset(ctx, tokens, sourceLine, true)) return string.Empty;
-                    return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens) : line;
+                    return tokens.Length >= 2 ? ProcessCoverCommand(ctx, line, tokens, parsedTokens) : line;
                 case "bgm":
                     return tokens.Length >= 2 ? ProcessBgmCommand(ctx, line, tokens, sourceLine) : line;
                 case "se":
@@ -4089,7 +4090,22 @@ namespace Aris.Compiler
             return ReplaceTokenIfChanged(line, tokens, startIndex, FormatPreloadPathArg(canonicalShorthandId));
         }
 
-        private static string ProcessCoverCommand(PreprocessContext ctx, string line, string[] tokens)
+        private static bool IsZeroCoverSet(string line, List<Token> words)
+        {
+            if (words.Count != 4 || words[0].Value != "cover" || words[1].Value != "set" ||
+                string.IsNullOrWhiteSpace(words[2].Value)) return false;
+
+            // Token values lose embedded quotes. Only the entire ID may be quoted.
+            var duration = words[3].Start;
+            var plainEnd = words[2].IsFullyQuoted ? words[2].Start : duration;
+            if (line.IndexOf('"', 0, plainEnd) >= 0 || line.IndexOf('`', 0, plainEnd) >= 0 ||
+                !char.IsWhiteSpace(line[duration - 1])) return false;
+
+            // Match the raw number so underflow (e.g. 1e-80) cannot turn into an explicit zero.
+            return Regex.IsMatch(line.Substring(duration), @"\A[+-]?(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?[0-9]+)?\z");
+        }
+
+        private static string ProcessCoverCommand(PreprocessContext ctx, string line, string[] tokens, List<Token> words)
         {
             var action = UnwrapBackticks(tokens[1]);
             if (action.Equals("set", StringComparison.OrdinalIgnoreCase) ||
@@ -4102,6 +4118,12 @@ namespace Aris.Compiler
                 if (tokens.Length >= 3)
                 {
                     var canonicalId = EnsureImplicitCover(ctx, UnwrapBackticks(tokens[2]));
+                    // Fold only the full source form. Shorthand and existing ASB retain their timed reset.
+                    if (IsZeroCoverSet(line, words))
+                    {
+                        line = line.Substring(0, words[3].Start).TrimEnd();
+                        Array.Resize(ref tokens, 3);
+                    }
                     return ReplaceTokenIfChanged(line, tokens, 2, FormatPreloadPathArg(canonicalId));
                 }
                 return line;

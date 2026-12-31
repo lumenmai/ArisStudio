@@ -90,6 +90,45 @@ internal static class InteractionTests
                 new[] { "bg set reveal", "bg set reveal 0.5", "bg reveal A", "bg reveal 123" }),
             "bg reveal and legacy shorthand: " + string.Join(" | ", backgrounds.ExpandedLines));
 
+        const string covers = "load cover A photo\nload cover \"A B\" photo\nload end\n";
+        foreach (var command in new[] { "cover set A", "cover set a", "cover set \"a\"", "cover set `A`",
+            "cover  set\t\"A B\"", "cover set `a b`", "cover set 123", "cover set newPhoto" })
+        {
+            var omitted = Compile(covers + command);
+            foreach (var zero in new[] { "0", "-0.0", "+.0", "00.", "0e-3", "0E+4" })
+            {
+                var line = command + " " + zero;
+                var coverResult = Compile(covers + line);
+                Test.Equal(omitted.ExpandedLines.Last(), coverResult.ExpandedLines.Last(), line);
+                Test.Require(coverResult.ImplicitPreloadCommands.SequenceEqual(omitted.ImplicitPreloadCommands)
+                    && coverResult.ExpandedToSourceLine.SequenceEqual(omitted.ExpandedToSourceLine), line);
+            }
+        }
+        foreach (var line in new[] { "cover set A 0.5", "cover set A -1", "cover set A 1e-8", "cover set A 1e-80",
+            "cover set A -1e-800", "cover set A NaN", "cover set A Infinity", "cover set A bad", "cover set A 0 extra",
+            "cover set A 0e", "cover set A 0s", "cover set A .", "cover set A \"0\"", "cover set A 0\"\"",
+            "cover set A `0`", "cover set A \"0", "cover set \"\" 0", "cover set \" \" 0",
+            "cover show A 0", "cover showD A 0", "cover setD A 0", "cover SET A 0", "COVER set A 0" })
+            Test.Equal(line, Compile(covers + line).ExpandedLines.Last(), line);
+
+        // Canonicalization can erase embedded quotes or supply a missing separator.
+        foreach (var line in new[] { "cover se\"t\" \"A\" 0", "co`ve`r set a 0", "cover set\"\" a 0",
+            "cover`` set a 0", "cover set a\"\" 0", "cover set a`` 0", "cover set \"a\"0",
+            "cover set `a`0", "cover set a 0\"\"" })
+            Test.Equal("cover set A 0", Compile(covers + line).ExpandedLines.Last(), line);
+        foreach (var id in new[] { "A", "alpha", "hl", "offset", "`A B`" })
+            Test.Equal($"cover set {id} 0", Compile(covers + $"cover {id} 0").ExpandedLines.Last(), id);
+        foreach (var prefix in new[] { "at 0.2 ", "delay 0.2 ", "beat:\n  " })
+        {
+            var beat = prefix.StartsWith("beat");
+            foreach (var (line, expected) in new[] { ("cover set a 0", "cover set A"), ("cover A 0", "cover set A 0") })
+            {
+                var coverResult = Compile(covers + prefix + line + (beat ? "\nend beat" : ""));
+                Test.Equal((beat ? "" : prefix) + expected, coverResult.ExpandedLines.Last(), prefix + line);
+                Test.Equal(beat ? 5 : 4, coverResult.ExpandedToSourceLine.Last(), prefix + line);
+            }
+        }
+
         var alpha = Compile("""
             load bg alpha room
             load cover alpha pic
