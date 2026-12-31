@@ -38,6 +38,7 @@ namespace Aris.Compiler
             public bool IsFullyQuoted;
             public char QuoteChar;
             public int QuoteEnd;
+            public int Start;
         }
 
         private struct SourceLineEntry
@@ -1060,10 +1061,14 @@ namespace Aris.Compiler
 
         private static void ExpandAndEmitLine(PreprocessContext ctx, string line, int sourceLine)
         {
-            if (StartsWithKeyword(line, "load") && TryTokenizeRespectingQuotes(line, out var load, out _) &&
-                load.Count > 1 && load[1].Value.Equals("pic", StringComparison.OrdinalIgnoreCase))
+            if (StartsWithKeyword(line, "load") && TryTokenizeRespectingQuotes(line, out var load, out var unclosedLoad) &&
+                load.Count > 1)
             {
-                if (!ValidPictureLoad(line) || ctx.DuplicatePictures.Contains(load[2].Value))
+                if (!ValidSpriteOptions(line, load, unclosedLoad, out _, out _))
+                    ctx.AddDiagnostic(sourceLine, "Warning", "InvalidSpriteOptions",
+                        "Expected scale=<positive number> and/or idle=<animation> after the sprite asset. Ignoring the options.");
+                if (load[1].Value.Equals("pic", StringComparison.OrdinalIgnoreCase) &&
+                    (!ValidPictureLoad(line) || ctx.DuplicatePictures.Contains(load[2].Value)))
                 {
                     ctx.AddDiagnostic(sourceLine, "Error", "InvalidPictureLoad", "Expected unique load pic <ID> bg|cover <file> layer=bg|mg|fg or z=<number>.");
                     return;
@@ -2564,6 +2569,62 @@ namespace Aris.Compiler
             var source = t[3].Value.ToLowerInvariant();
             return (source == "bg" || source == "cover") &&
                    TryPictureLayer(t[5].Value, out _);
+        }
+
+        // Only a complete named tail after an explicit asset has new semantics.
+        // A three-word load, an asset named "scale=..." and old positional tails stay intact.
+        public static bool TrySpriteOptions(string line, out float scale, out string idle)
+        {
+            TryTokenizeRespectingQuotes(line, out var tokens, out var unclosed);
+            return ValidSpriteOptions(line, tokens, unclosed, out scale, out idle);
+        }
+
+        private static bool ValidSpriteOptions(string line, List<Token> tokens, bool unclosed,
+            out float scale, out string idle)
+        {
+            scale = 1f;
+            idle = null;
+            if (tokens.Count <= 4 || !(tokens[1].Value.Equals("spr", StringComparison.OrdinalIgnoreCase) ||
+                tokens[1].Value.Equals("sprC", StringComparison.OrdinalIgnoreCase))) return true;
+
+            var factor = 1f;
+            var hasScale = false;
+            string preferred = null;
+            var unknown = false;
+            for (var i = 4; i < tokens.Count; ++i)
+            {
+                var token = tokens[i];
+                var raw = line.Substring(token.Start, (i + 1 < tokens.Count ? tokens[i + 1].Start : line.Length) - token.Start).TrimEnd();
+                if (raw.StartsWith("scale=", StringComparison.Ordinal))
+                {
+                    if (hasScale || !PictureNumber(raw.Substring(6), out factor) || factor <= 0) return false;
+                    hasScale = true;
+                }
+                else if (raw.StartsWith("idle=", StringComparison.Ordinal))
+                {
+                    if (preferred != null || raw.Length == 5) return false;
+                    var value = raw.Substring(5);
+                    if (value[0] == '"' || value[0] == '`')
+                    {
+                        var pos = 1;
+                        var text = new StringBuilder();
+                        if (!ReadQuotedContent(value, ref pos, value[0], text, decodeLineBreaks: false) || pos != value.Length) return false;
+                        preferred = text.ToString();
+                    }
+                    else
+                    {
+                        if (value.IndexOf('"') >= 0 || value.IndexOf('`') >= 0) return false;
+                        preferred = value;
+                    }
+                    if (string.IsNullOrWhiteSpace(preferred)) return false;
+                }
+                else unknown = true;
+            }
+            if (!hasScale && preferred == null) return true;
+            if (unclosed || unknown || string.IsNullOrWhiteSpace(tokens[3].Value)) return false;
+            scale = factor;
+            idle = preferred;
+            return true;
         }
 
         public static bool TryPictureLayer(string option, out float z)
@@ -4599,6 +4660,7 @@ namespace Aris.Compiler
                 if (i >= len) break;
 
                 sb.Length = 0;
+                var start = i;
 
                 if (line[i] == '"' || line[i] == '`')
                 {
@@ -4608,6 +4670,7 @@ namespace Aris.Compiler
 
                     tokens.Add(new Token
                     {
+                        Start = start,
                         Value = sb.ToString(),
                         IsFullyQuoted = true,
                         QuoteEnd = i,
@@ -4632,6 +4695,7 @@ namespace Aris.Compiler
 
                     tokens.Add(new Token
                     {
+                        Start = start,
                         Value = sb.ToString(),
                         IsFullyQuoted = false,
                         QuoteChar = '\0'
@@ -4642,7 +4706,7 @@ namespace Aris.Compiler
             return tokens.Count > 0;
         }
 
-        private static bool ReadQuotedContent(string line, ref int i, char quote, StringBuilder sb)
+        private static bool ReadQuotedContent(string line, ref int i, char quote, StringBuilder sb, bool decodeLineBreaks = true)
         {
             var len = line.Length;
             while (i < len)
@@ -4657,7 +4721,7 @@ namespace Aris.Compiler
                         continue;
                     }
 
-                    if (next == 'n')
+                    if (decodeLineBreaks && next == 'n')
                     {
                         sb.Append("<br>");
                         i += 2;

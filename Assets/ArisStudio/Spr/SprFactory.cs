@@ -948,7 +948,8 @@ namespace ArisStudio.Spr
             return name;
         }
 
-        public void CreatePortrait(string nameId, string sprName, bool comm, float scale = 1f)
+        public void CreatePortrait(string nameId, string sprName, bool comm, float scale = 1f,
+            float spineScale = 1f, string preferredIdle = null)
         {
             var name = ResolvePortrait(sprName, out var root, out var images);
             var material = comm ? commMaterial : defMaterial;
@@ -958,10 +959,11 @@ namespace ArisStudio.Spr
                     LoadAndCreateCharacterGameObject(nameId, scale, name, images, material, request, root));
                 return;
             }
-            StartPortraitLoad(nameId, sprName, request => LoadAndCreateSprGameObject(nameId, root, name, material, request));
+            StartPortraitLoad(nameId, sprName, request => LoadAndCreateSprGameObject(nameId, root, name, material, request, spineScale, preferredIdle));
         }
 
-        private IEnumerator LoadAndCreateSprGameObject(string nameId, string root, string sprName, Material stateMaterial, PortraitLoad request)
+        private IEnumerator LoadAndCreateSprGameObject(string nameId, string root, string sprName, Material stateMaterial, PortraitLoad request,
+            float spineScale, string preferredIdle)
         {
             var expectedVersion = RuntimeAssetRegistry.Shared.GetScopeVersion(AssetRegistryScope);
             var trimmedSprName = (sprName ?? string.Empty).Trim();
@@ -985,7 +987,7 @@ namespace ArisStudio.Spr
             var relDir = lastSlash >= 0 ? normalizedSprName.Substring(0, lastSlash) : string.Empty;
             var defaultPngFile = (lastSlash >= 0 ? normalizedSprName.Substring(lastSlash + 1) : normalizedSprName) + ".png";
 
-            var pageFiles = ParseAtlasPageFiles(atlasTxt);
+            var pageFiles = PortraitPages(atlasTxt);
             if (pageFiles.Count == 0)
             {
                 pageFiles.Add(defaultPngFile);
@@ -1011,7 +1013,7 @@ namespace ArisStudio.Spr
                         DestroyTemporaryTextures(textures);
                         yield break;
                     }
-                    if (!CheckWebRequestSuccess(uwr, imgUri, debugConsole))
+                    if (!CheckWebRequestSuccess(uwr, $"portrait {nameId}, {trimmedSprName}.atlas, page {pageFile} ({imgUri})", debugConsole))
                     {
                         DestroyTemporaryTextures(textures);
                         yield break;
@@ -1065,7 +1067,7 @@ namespace ArisStudio.Spr
                     textures,
                     skelData,
                     stateMaterial,
-                    SprScale,
+                    SprScale * spineScale,
                     out assetHandle,
                     out atlasTextAsset);
             }
@@ -1108,7 +1110,7 @@ namespace ArisStudio.Spr
             skeletonAnimation.Initialize(false);
             skeletonAnimation.Skeleton.SetSlotsToSetupPose();
 
-            var defaultIdle = ResolveInitialIdleAnimation(skeletonAnimation.Skeleton?.Data);
+            var defaultIdle = ResolveInitialIdleAnimation(skeletonAnimation.Skeleton?.Data, preferredIdle);
             if (defaultIdle != null)
             {
                 skeletonAnimation.AnimationState.SetAnimation(0, defaultIdle, true);
@@ -1499,6 +1501,26 @@ namespace ArisStudio.Spr
             initMethod.Invoke(sprSkeletonDataAsset, new object[] { skeletonData });
 
             return sprSkeletonDataAsset;
+        }
+
+        // Spine starts a page at the start of the atlas or after a blank line.
+        // Region names such as "eye.png" are not additional texture files.
+        private static List<string> PortraitPages(string text)
+        {
+            var pages = new List<string>();
+            var pageStart = true;
+            using var reader = new StringReader(text.TrimStart('\uFEFF'));
+            while (reader.ReadLine() is string raw)
+            {
+                var line = raw.Trim();
+                if (line.Length == 0) pageStart = true;
+                else if (pageStart && !line.Contains(":"))
+                {
+                    if (!pages.Contains(line)) pages.Add(line);
+                    pageStart = false;
+                }
+            }
+            return pages;
         }
 
         public static List<string> ParseAtlasPageFiles(string atlasText)

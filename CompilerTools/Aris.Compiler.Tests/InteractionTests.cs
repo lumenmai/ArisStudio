@@ -10,6 +10,30 @@ internal static class InteractionTests
     {
         ScriptPreprocessResult Compile(string source) => ScriptPreprocessorCore.ProcessDetailed(
             CompilerService.Split(source, "normal"), g.Capabilities, g.Catalog, g.Resolver);
+        foreach (var (load, factor, idle) in new[] {
+            ("load spr hero", 1f, null), ("load sprC hero scale=0.85", 1f, null),
+            ("load spr hero Day scale=0.85", .85f, null), ("load spr hero Day idle=00", 1f, "00"),
+            ("load sprC hero Day/Different idle=Idle_01 scale=1.25", 1.25f, "Idle_01"),
+            ("load spr hero \"A B\" scale=1 idle=\"Wait A\"", 1f, "Wait A"),
+            ("load spr hero Day idle=\"a\\\"b\"", 1f, "a\"b"),
+            ("load spr hero Day idle=\"pose\\new A\"", 1f, "pose\\new A"),
+            ("load spr hero Hero.skel legacy", 1f, null)
+        })
+        {
+            Test.Require(ScriptPreprocessorCore.TrySpriteOptions(load, out var scale, out var initial)
+                && scale == factor && idle == initial, load);
+            Test.Require(!Compile(load).DiagnosticDetails.Any(d => d.Code == "InvalidSpriteOptions"), load);
+        }
+        foreach (var tail in new[] { "scale=0", "scale=-1", "scale=NaN", "scale=1e999", "idle=", "idle=\"\"",
+            "scale=1 scale=2", "idle=A idle=B", "idle=A other", "legacy scale=0.5", "idle=\"A B", "scale=1 idle=" })
+        {
+            var load = "load spr hero Day " + tail;
+            Test.Require(!ScriptPreprocessorCore.TrySpriteOptions(load, out var scale, out var idle)
+                && scale == 1f && idle == null, tail);
+            var parsed = Compile(load);
+            Test.Require(parsed.ExpandedLines.Contains(load)
+                && parsed.DiagnosticDetails.Any(d => d.Code == "InvalidSpriteOptions"), tail);
+        }
         foreach (var (command, multiplier, expectedSeconds) in new[] {
             ("cam shake 1", 1f, .6f), ("camera shake 2 0", 2f, .6f),
             ("cam shake 0 1", 0f, 1f), ("cam shake .8 .5", .8f, .5f),

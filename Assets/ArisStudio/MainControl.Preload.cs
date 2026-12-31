@@ -265,7 +265,11 @@ namespace ArisStudio
                     return true;
                 }
                 var assetId = textSplit[2];
-                var normalizedSignature = string.Join(" ", textSplit);
+                // Quoting a spr option makes it a legacy tail. Token values alone
+                // cannot distinguish it from a live option during hot preview.
+                var normalizedSignature = loadType == "spr" || loadType == "sprc"
+                    ? text
+                    : string.Join(" ", textSplit);
                 var sigKey = BuildPreloadSignatureKey(loadType, assetId);
 
                 if (skipIfLoaded && !string.IsNullOrEmpty(sigKey))
@@ -305,14 +309,11 @@ namespace ArisStudio
                 switch (loadType)
                 {
                     case "spr":
-                    {
-                        sprFactory.CreateSprGameObjectWithDef(assetId, textSplit[3]);
-                        startedAsyncLoad = true;
-                        break;
-                    }
                     case "sprc":
                     {
-                        sprFactory.CreateSprGameObjectWithComm(assetId, textSplit[3]);
+                        Aris.Compiler.ScriptPreprocessorCore.TrySpriteOptions(text, out var factor, out var idle);
+                        sprFactory.CreatePortrait(assetId, textSplit[3], loadType == "sprc",
+                            spineScale: factor, preferredIdle: idle);
                         startedAsyncLoad = true;
                         break;
                     }

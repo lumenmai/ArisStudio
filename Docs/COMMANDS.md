@@ -25,9 +25,9 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `load bg <id> <filename>` | `Data/Image/Background/` | 预加载背景图（`.jpg` / `.png` / `.jpeg`） |
 | `load pic <ID> bg/cover <文件名> layer=bg/mg/fg` 或用 `z=<数值>` 替代图层预设 | 选择 `bg` 或 `cover` 的静态素材目录，独立指定图层 | 全局唯一，区分大小写，可用中文、数字。文件名含空格时加双引号 |
 | `load cover <id> <filename>` | `Data/Image/Cover/` | 预加载道具/插图遮罩（`.png` / `.jpg`） |
-| `load spr <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘（通常省略 `.skel`，例外见下文），默认材质 |
-| `load sprC <id> <spr_asset>` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
-| `load custom <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 加载自定义 Spine 立绘，可显式指定缩放、待机动画名与贴图列表 |
+| `load spr <id> <spr_asset> [scale=<倍率>] [idle=<动画名>]` | `Data/Spr/` | 预加载 Spine 立绘（通常省略 `.skel`，例外见下文），默认材质 |
+| `load sprC <id> <spr_asset> [scale=<倍率>] [idle=<动画名>]` | `Data/Spr/` | 预加载 Spine 立绘并直接启用 `signal` 全息扫描线材质 |
+| `load custom <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 旧版自定义 Spine 立绘。贴图列表必填，自动选择待机可写 `""` |
 | `load customC <id> <scale> <idle_anim> <spr_name> [<img1.png>,...]` | `Data/Spr/` | 同 `load custom`，启用 `signal` 全息扫描线材质 |
 | `load char <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 加载自定义静态多差分立绘。已加载的 `03.png` 可用 `spr state <id> 03.png` 或 `spr state <id> 03` 切换，对白表情同样支持两种写法 |
 | `load charC <id> <scale> <folder> [<img1.png>,<img2.png>,...]` | `Data/Character/<folder>/` | 同 `load char`，启用 `signal` 全息扫描线材质 |
@@ -41,9 +41,13 @@ ArisStudio 剧本为 UTF-8 编码纯文本文件（存放于 `0Txt/*.txt`），�
 | `char <id> "<名称>" "<社团>" [spr=<spr_asset>\|spr=none] [comm]` | `Data/Spr/` | 声明角色档案并自动预加载立绘；社团留空 `""` 时页面不显示社团栏；`spr=none` 表示无立绘纯画外音；带 `comm` 启用全息材质 |
 | `load end` | — | 显式结束资源预加载区，进入正文演出 |
 
+> **Spine 加载参数**　普通和全息立绘都可写成 `load spr alice OutfitA scale=0.85 idle=Idle_01` 的形式，全息时把 `spr` 改为 `sprC`。两个参数可单独使用，须写在明确的素材代号之后。倍率为有限正数，默认 1，仅缩放骨骼，不改变站位。待机动画名区分大小写，含空格时写作 `idle="Wait A"`。省略或未找到指定动画时依次查找 `Idle_01`、`00`、第一段动画。图集列出的每张贴图都要放齐。
+>
+> **旧稿与省参**　`load spr alice` 沿用同名素材。旧版忽略的尾参只有完整匹配以上具名格式时才生效。重复、残缺或混入其他尾参时不应用这组参数。旧 `custom` 与 `customC` 使用显式贴图列表，缺少列表时跳过该立绘。清单中的裸文件名先查骨骼所在目录，再查同一素材库的 Spr 根目录。带路径的文件名从该根目录查找。不可直接删掉原清单。静态 `load char alice 1 Face [02.png,01.png]` 以第一张为默认差分，`charC` 同理。旧稿省略清单时按原顺序查找立绘，若命中骨骼，静态倍率不生效。
+
 > **Spine 立绘代号**　新导入时，一套素材放进 `Extra/Spr/<来源文件夹名>/`，同名目录已占用时拒绝覆盖。角色 ID、目录名、骨骼主名相互独立。单套用目录名，例如 `load spr alice OutfitA` 可指向 `Extra/Spr/OutfitA/Different.skel`。同目录多骨骼或同层平铺骨骼遮挡目录时，用 `目录名/骨骼主名`。保留旧平铺文件及查找顺序。仅当 `Data/Spr/` 平铺骨骼被 `Extra/Spr/` 同名目录遮挡且带后缀能准确定位时，编辑器可写出 `.skel`，例如 `load spr alice OutfitA.skel`。
 
-> **导入自定义素材说明**：自定义角色（静态多差分 PNG 单独放入 `Extra/Spr/<目录>/`，用 `load char` 载入，可在 `Extra/custom_meta.json` 中设置纵向偏移，显式列出图片时也兼容 `Extra/Character/<目录>/`；Spine 4.2 的 `.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/Spr/`，用 `load spr` 或 `load custom` 载入）、自定义背景/插图（`Extra/Image/Background/`、`Extra/Image/Cover/`，支持 `.jpg`、`.jpeg`、`.png`）、自定义音频（背景音乐 `Extra/Bgm/`、音效 `Extra/SoundEffect/`、语音 `Extra/Voice/`，支持 `.ogg`、`.wav`、`.mp3`）、自定义视频（`Extra/Video/`，编译器默认补全 `.mp4`）、自定义 L2D（`.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/L2D/`，也可从 `Extra/Spr/` 加载）及自定义字体（`.otf`/`.ttf`/`.ttc` 放入 `Extra/Fonts/`，ZIP 导入与原包保留规则见下文「字体目录」）均可按上表载入，查找本地媒体时优先使用 `Extra/`，未显式指定 `Extra/` 且未找到匹配项时再查找 `Data/`。
+> **导入自定义素材说明**：自定义角色（静态多差分 PNG 单独放入 `Extra/Spr/<目录>/`，用 `load char` 载入，可在 `Extra/custom_meta.json` 中设置纵向偏移，显式列出图片时也兼容 `Extra/Character/<目录>/`；Spine 4.2 的 `.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/Spr/`，新稿用 `load spr` 或 `load sprC` 载入）、自定义背景/插图（`Extra/Image/Background/`、`Extra/Image/Cover/`，支持 `.jpg`、`.jpeg`、`.png`）、自定义音频（背景音乐 `Extra/Bgm/`、音效 `Extra/SoundEffect/`、语音 `Extra/Voice/`，支持 `.ogg`、`.wav`、`.mp3`）、自定义视频（`Extra/Video/`，编译器默认补全 `.mp4`）、自定义 L2D（`.skel`、`.atlas` 和 `.png` 贴图放入 `Extra/L2D/`，也可从 `Extra/Spr/` 加载）及自定义字体（`.otf`/`.ttf`/`.ttc` 放入 `Extra/Fonts/`，ZIP 导入与原包保留规则见下文「字体目录」）均可按上表载入，查找本地媒体时优先使用 `Extra/`，未显式指定 `Extra/` 且未找到匹配项时再查找 `Data/`。
 
 ### 1.2 显式加载与隐式加载规则
 
