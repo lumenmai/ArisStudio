@@ -48,8 +48,8 @@ namespace ArisStudio.Spr
             }
         }
 
-        private BaseAxis horizontal, baseHeight;
-        private bool MovingBase => horizontal.Active || baseHeight.Active;
+        private BaseAxis horizontal, baseHeight, baseScale;
+        private bool MovingBase => horizontal.Active || baseHeight.Active || baseScale.Active;
         private float moveY;
         private float? moveYSpeed;
         private float moveYStart, moveYElapsed, moveYDuration;
@@ -187,7 +187,7 @@ namespace ArisStudio.Spr
             EnsureBaseStateInitialized();
             randomShake = default;
             StopSlideCoroutine();
-            horizontal.Active = baseHeight.Active = false;
+            horizontal.Active = baseHeight.Active = baseScale.Active = false;
             yMoving = false;
             xShaking = false;
             yShaking = false;
@@ -220,6 +220,7 @@ namespace ArisStudio.Spr
 
             dirty |= horizontal.Finish(ref logicalBaseX);
             dirty |= baseHeight.Finish(ref slotOffsetY);
+            dirty |= baseScale.Finish(ref slotScale);
 
             if (yMoving)
             {
@@ -276,6 +277,7 @@ namespace ArisStudio.Spr
 
             dirty |= horizontal.Finish(ref logicalBaseX);
             dirty |= baseHeight.Finish(ref slotOffsetY);
+            dirty |= baseScale.Finish(ref slotScale);
 
             if (yMoving)
             {
@@ -335,6 +337,7 @@ namespace ArisStudio.Spr
 
             dirty |= horizontal.Advance(ref logicalBaseX, delta);
             dirty |= baseHeight.Advance(ref slotOffsetY, delta);
+            dirty |= baseScale.Advance(ref slotScale, delta);
 
             if (yMoving)
             {
@@ -447,7 +450,11 @@ namespace ArisStudio.Spr
             if (!gameObject.activeInHierarchy) seconds = 0f;
             lastMovementFrame = VideoExportController.FrameNumber;
             if (dx != 0f) horizontal.Begin(ref logicalBaseX, logicalBaseX + dx, seconds);
-            if (dy != 0f) baseHeight.Begin(ref slotOffsetY, slotOffsetY + dy, seconds);
+            if (dy != 0f)
+            {
+                baseScale.Active = false;
+                baseHeight.Begin(ref slotOffsetY, slotOffsetY + dy, seconds);
+            }
             ApplySynthesizedTransform();
         }
 
@@ -475,7 +482,7 @@ namespace ArisStudio.Spr
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
-            horizontal.Active = baseHeight.Active = false;
+            horizontal.Active = baseHeight.Active = baseScale.Active = false;
             logicalBaseX = x;
             ApplySynthesizedTransform();
         }
@@ -489,7 +496,7 @@ namespace ArisStudio.Spr
         }
 
         public void Move2X(float x, float speed = 0f, float? targetSlotY = null, float? duration = null,
-            bool namedSlot = false)
+            bool namedSlot = false, float? targetScale = null)
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
@@ -499,14 +506,21 @@ namespace ArisStudio.Spr
             {
                 horizontal.Finish(ref logicalBaseX);
                 baseHeight.Finish(ref slotOffsetY);
+                baseScale.Finish(ref slotScale);
             }
             float dy = targetSlotY.HasValue ? targetSlotY.Value - slotOffsetY : 0f;
             float distance = new Vector2(x - logicalBaseX, dy).magnitude;
             float seconds = duration ?? (speed > 0f ? Mathf.Max(0.05f, distance / speed) : OfficialSlideDuration);
-            if (!gameObject.activeInHierarchy || distance <= 1e-4f) seconds = 0f;
+            // A previous keep can leave the actor at the right XY with a different base scale.
+            bool resizing = targetScale.HasValue && targetScale.Value != slotScale;
+            if (!gameObject.activeInHierarchy || (distance <= 1e-4f && !resizing)) seconds = 0f;
             lastMovementFrame = VideoExportController.FrameNumber;
             horizontal.Begin(ref logicalBaseX, x, seconds);
-            if (targetSlotY.HasValue) baseHeight.Begin(ref slotOffsetY, targetSlotY.Value, seconds);
+            if (targetSlotY.HasValue)
+            {
+                baseHeight.Begin(ref slotOffsetY, targetSlotY.Value, seconds);
+                baseScale.Begin(ref slotScale, targetScale ?? slotScale, seconds);
+            }
             ApplySynthesizedTransform();
         }
 
@@ -550,7 +564,7 @@ namespace ArisStudio.Spr
             EnsureBaseStateInitialized();
             SampleDeparture();
             StopSlideCoroutine();
-            horizontal.Active = baseHeight.Active = yMoving = false;
+            horizontal.Active = baseHeight.Active = baseScale.Active = yMoving = false;
         }
 
         private float SlideEndpoint(int source, bool entering, bool right, ref float restX)
@@ -579,7 +593,7 @@ namespace ArisStudio.Spr
         {
             EnsureBaseStateInitialized();
             StopSlideCoroutine();
-            horizontal.Active = baseHeight.Active = false;
+            horizontal.Active = baseHeight.Active = baseScale.Active = false;
 
             var startX = SlideEndpoint(source, true, fromRight, ref targetX);
             if (restoreSourceScale && SourceSlot(source, out _))
@@ -689,7 +703,7 @@ namespace ArisStudio.Spr
         public void ApplySlotTransform(float yOffset, float scale)
         {
             EnsureBaseStateInitialized();
-            baseHeight.Active = false;
+            baseHeight.Active = baseScale.Active = false;
             slotOffsetY = yOffset;
             slotScale = scale > 1e-4f ? scale : 1f;
             ApplySynthesizedTransform();

@@ -795,6 +795,38 @@ internal static class InteractionTests
                 result.ExpandedLines.Contains(visible ? "s a pos b3" : "spr show a b3"),
                 commands + " -> " + string.Join(" | ", result.ExpandedLines) + string.Join(" | ", result.Diagnostics));
         }
+        var boundMoves = Compile(pair + "spr move A@f2 0\nat 1 spr move a@b2+b@b3 0.6 keep\nspr move a@f3\nspr move b@f4 -2");
+        foreach (var cmd in new[] { "spr move a@f2 0", "at 1 spr move a@b2 0.6 keep", "at 1 spr move b@b3 0.6 keep",
+            "spr move a@f3", "spr move b f4 -2" })
+            Test.Require(boundMoves.ExpandedLines.Contains(cmd) && boundMoves.Diagnostics.Count == 0,
+                cmd + " -> " + string.Join(" | ", boundMoves.ExpandedLines) + string.Join(" | ", boundMoves.Diagnostics));
+        var quotedMove = Compile("load spr \"My Room\" hero\nload end\nspr move \"My Room\"@f3 0.6 keep");
+        Test.Require(quotedMove.Diagnostics.Count == 0 && quotedMove.ExpandedLines.Contains("spr move \"My Room\"@f3 0.6 keep"), "quoted slot move");
+        foreach (var tail in new[] { "keep", "0s keep", "-1 keep", "0 Keep", "0 keep more", "\"0\" keep" })
+            Test.Require(Compile(pair + "spr move a@b1+b@b2 " + tail).DiagnosticDetails.Any(d => d.Code == "InvalidTargetList"), tail);
+        foreach (var tail in new[] { "", " 0", " 0.6", " 0 keep", " 0.6 keep" })
+        {
+            var cross = "s a showD b1\nspr move a@f2" + tail;
+            CheckVisibility(cross + "\nspr hideD front", false);
+            CheckVisibility(cross + "\nspr hideD back", true);
+            CheckVisibility(cross + "\ns b showD b1\nspr hideD front", false);
+            CheckVisibility(cross + "\ns a showD b2\nspr hideD front", true);
+            CheckVisibility(cross + "\nspr move a@b1 0 keep\nspr hideD back", false);
+        }
+        foreach (var legacySlot in new[] { "spr move a@f2 0.6s", "spr move a@f2 -2", "spr move a f2 25", "s a move f2 25", "a move f2 25", "spr moveX a@f2 1s" })
+            CheckVisibility("s a showD b1\n" + legacySlot + "\nspr hideD front", true);
+        CheckVisibility("s a showD b1\nat 0.3 spr move a@f2 0.6 keep\nwait 0.1\nspr hideD front", true);
+        CheckVisibility("s a showD b1\nat 0.3 spr move a@f2 0.6 keep\nwait 0.4\nspr hideD front", false);
+        var delayedMerge = Compile(pair + "choice:\n  - \"A\":\n    at 0.3 spr move a@f2 0\n  - \"B\":\n    wait 0.1\nend choice\nwait 0.5\nspr hideD front\na(pos=b3): \"After\"" );
+        Test.Require(delayedMerge.ExpandedLines.Any(x => x.Contains("spr show a b3") || x.Contains("spr showD a b3")), "delayed branch keeps possible front hide");
+        var delayedOrder = Compile(pair + "s a showD b1\nat 0.3 spr move a@f2 0\nat 0.6 spr hideD front\nwait 1\na(pos=b3): \"After\"" );
+        Test.Require(delayedOrder.ExpandedLines.Any(x => x.Contains("spr show a b3") || x.Contains("spr showD a b3")), "delayed move precedes delayed hide");
+        foreach (var slide in new[] { "al", "ar" })
+            CheckVisibility($"s a showD b1\nspr move a@f2 0\nspr {slide} a\nspr hideD back", false);
+        foreach (var other in new[] { "spr move a@b2 0", "wait 1" })
+            CheckVisibility("s a showD b1\nchoice:\n  - \"A\":\n    spr move a@f2 0\n  - \"B\":\n    " + other + "\nend choice\nspr hideD front", false);
+        Test.Require(Compile(pair + "spr move front@b1 0").ExpandedLines.Contains("spr move front b1 0"), "legacy group speed");
+        Test.Require(Compile("load spr front hero\nload end\nspr move front@b1 0").ExpandedLines.Contains("spr move front@b1 0"), "literal grouped name");
         CheckVisibility("s a showD f2\ns b slot f2", true);
         CheckVisibility("s b showD b1\ns a showD f2\ns b hideD\ns b slot f2", true);
         CheckVisibility("s a showD f2\ns a hideD\ns b showD f2\ns a showD", true);

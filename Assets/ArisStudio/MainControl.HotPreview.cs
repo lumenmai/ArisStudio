@@ -1500,6 +1500,13 @@ namespace ArisStudio
                 InterruptReplayFall(trimmed);
                 return;
             }
+            // Rebuilding an @ move as legacy "s id move" loses its row and scale semantics.
+            if (isOldSprSyntax && Aris.Compiler.ScriptPreprocessorCore.TrySlotMove(trimmed, out var slotMove))
+            {
+                sprFactory.SprCommand(trimmed, portrait);
+                replayCoordinateMoves.Add(slotMove[2]);
+                return;
+            }
             // SprFactory splits numeric operands literally. SplitValues would silently
             // turn an invalid quoted speed into a valid number only during jump replay.
             var verbIndex = isOldSprSyntax || isImplicitSCommand ? 1 : 2;

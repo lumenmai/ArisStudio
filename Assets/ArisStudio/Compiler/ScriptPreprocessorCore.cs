@@ -102,6 +102,117 @@ namespace Aris.Compiler
             private readonly Dictionary<string, (float x, float y)> endpoints =
                 new Dictionary<string, (float x, float y)>(StringComparer.OrdinalIgnoreCase);
 
+            // Row selectors change on dispatch. Ownership and drawing order stay at the source.
+            private readonly Dictionary<string, int> movedRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            private readonly List<(float delay, string id, string slot)> pendingMoves = new List<(float, string, string)>();
+
+            private readonly List<(float delay, string command)> pendingCommands = new List<(float, string)>();
+
+            public void QueueDelayedCommand(PreprocessContext ctx, string command)
+            {
+                if (!ScenarioAdvanceRules.TryReadDelay(command, out var delay, out var inner)) return;
+                var total = Math.Max(0f, delay);
+                while (ScenarioAdvanceRules.TryReadDelay(inner, out var nested, out var next))
+                {
+                    total += Math.Max(0f, nested);
+                    inner = next;
+                }
+                if (total <= 0f)
+                {
+                    TrackSlotMove(ctx, inner);
+                    ApplyDelayedCommand(ctx, inner);
+                    return;
+                }
+                pendingCommands.Add((total, "at 0 " + inner));
+                pendingCommands.Sort((a, b) => a.delay.CompareTo(b.delay));
+            }
+
+            private void ApplyDelayedCommand(PreprocessContext ctx, string command)
+            {
+                if (!TryTokenizeRespectingQuotes(command, out var tokens, out _) || tokens.Count < 3) return;
+                var values = tokens.ConvertAll(t => t.IsFullyQuoted ? "`" + t.Value + "`" : t.Value).ToArray();
+                if (values[0].Equals("spr", StringComparison.OrdinalIgnoreCase))
+                {
+                    var verb = values[1].ToLowerInvariant();
+                    TrackSpriteVisibility(ctx, verb, values[2], PlaybackAxisOperands(values), 3);
+                }
+                else if (values[0].Equals("s", StringComparison.OrdinalIgnoreCase))
+                {
+                    var reverseGroup = (values[1].Equals("hide", StringComparison.OrdinalIgnoreCase) || values[1].Equals("hideD", StringComparison.OrdinalIgnoreCase)) && IsSpriteGroupName(values[2]);
+                    var verb = (reverseGroup ? values[1] : values[2]).ToLowerInvariant();
+                    var id = reverseGroup ? values[2] : values[1];
+                    TrackSpriteVisibility(ctx, verb, id, values, 3);
+                }
+            }
+
+            public void AdvanceDelayedCommands(PreprocessContext ctx, float seconds)
+            {
+                if (!(seconds > 0f)) return;
+                for (var i = 0; i < pendingCommands.Count;)
+                {
+                    var item = pendingCommands[i];
+                    if (item.delay > seconds)
+                    {
+                        pendingCommands[i] = (item.delay - seconds, item.command);
+                        i++;
+                        continue;
+                    }
+                    if (ScenarioAdvanceRules.TryReadDelay(item.command, out _, out var inner))
+                    {
+                        TrackSlotMove(ctx, inner);
+                        ApplyDelayedCommand(ctx, inner);
+                    }
+                    pendingCommands.RemoveAt(i);
+                }
+            }
+
+            public void TrackSlotMove(PreprocessContext ctx, string command)
+            {
+                if (string.IsNullOrEmpty(command) || command.IndexOf('@') < 0) return;
+                float delay = 0;
+                while (ScenarioAdvanceRules.IsDelayed(command) && ScenarioAdvanceRules.TryReadDelay(command, out var seconds, out var inner))
+                {
+                    delay += Math.Max(0f, seconds);
+                    command = inner;
+                }
+                if (!TrySlotMove(command, out var move) || IsSpriteGroupOperand(ctx, move[2])) return;
+                if (delay <= 0) StartSlotMove(move[2], move[3]);
+                else
+                {
+                    int index = pendingMoves.FindIndex(item => item.delay > delay);
+                    pendingMoves.Insert(index < 0 ? pendingMoves.Count : index, (delay, move[2], move[3]));
+                }
+            }
+
+            private void StartSlotMove(string id, string slot)
+            {
+                MoveSprite(id, slot);
+                RememberMotion(id, slot);
+                movedRows[id] = ScenarioAdvanceRules.SlotMask(slot) >= 32 ? BackFree : Free;
+            }
+
+            private int PossibleRows(string id, int mask)
+            {
+                if (movedRows.TryGetValue(id, out var row)) return row;
+                return ((mask & (31 | Free)) != 0 ? Free : 0) | ((mask & (224 | BackFree)) != 0 ? BackFree : 0);
+            }
+
+            public void AdvanceSlotMoves(float seconds)
+            {
+                int consumed = 0;
+                for (int i = 0; i < pendingMoves.Count; i++)
+                {
+                    var item = pendingMoves[i];
+                    if (item.delay <= seconds)
+                    {
+                        StartSlotMove(item.id, item.slot);
+                        consumed++;
+                    }
+                    else pendingMoves[i] = (item.delay - seconds, item.id, item.slot);
+                }
+                if (consumed > 0) pendingMoves.RemoveRange(0, consumed);
+            }
+
             public void ClearMotionSlots() => motionSlots.Clear();
 
             public void RememberMotion(string id, string target)
@@ -125,6 +236,9 @@ namespace Aris.Compiler
                 foreach (var pair in hidden) result.hidden.Add(pair.Key, pair.Value);
                 foreach (var id in movedAway) result.movedAway.Add(id);
                 result.outsideSourceRow.UnionWith(outsideSourceRow);
+                foreach (var row in movedRows) result.movedRows.Add(row.Key, row.Value);
+                result.pendingMoves.AddRange(pendingMoves);
+                result.pendingCommands.AddRange(pendingCommands);
                 foreach (var pair in endpoints) result.endpoints.Add(pair.Key, pair.Value);
                 return result;
             }
@@ -143,6 +257,8 @@ namespace Aris.Compiler
                     var bActive = branch.Active(id);
                     var aHidden = Retained(id);
                     var bHidden = branch.Retained(id);
+                    if (movedRows.ContainsKey(id) || branch.movedRows.ContainsKey(id))
+                        movedRows[id] = PossibleRows(id, aActive | aHidden) | branch.PossibleRows(id, bActive | bHidden);
                     var visible = aActive | bActive;
                     var absent = aHidden | bHidden;
                     if ((aActive | aHidden) == 0 || (bActive | bHidden) == 0)
@@ -158,6 +274,12 @@ namespace Aris.Compiler
                 foreach (var id in new List<string>(endpoints.Keys))
                     if (!branch.endpoints.TryGetValue(id, out var point) || !point.Equals(endpoints[id])) endpoints.Remove(id);
                 outsideSourceRow.IntersectWith(branch.outsideSourceRow);
+                foreach (var item in branch.pendingMoves)
+                    if (!pendingMoves.Contains(item)) pendingMoves.Add(item);
+                pendingMoves.Sort((a, b) => a.delay.CompareTo(b.delay));
+                foreach (var item in branch.pendingCommands)
+                    if (!pendingCommands.Contains(item)) pendingCommands.Add(item);
+                pendingCommands.Sort((a, b) => a.delay.CompareTo(b.delay));
                 movedAway.Clear();
                 foreach (var id in mergedMovedAway) movedAway.Add(id);
             }
@@ -214,10 +336,11 @@ namespace Aris.Compiler
                 }
             }
 
-            public void ShowSprite(string id, string slot = null, bool preset = false)
+            public void ShowSprite(string id, string slot = null, bool preset = false, bool slide = false)
             {
                 motionSlots.Remove(id);
                 if (slot != null) outsideSourceRow.Remove(id);
+                if (slot != null || autoLayout == true || (slide && ((Active(id) | Retained(id)) & 255) != 0)) movedRows.Remove(id);
                 int mask = ScenarioAdvanceRules.SlotMask(slot);
                 if (slot == null && autoLayout != true)
                     mask = Active(id) | Retained(id) | (autoLayout.HasValue ? 0 : Free);
@@ -273,7 +396,11 @@ namespace Aris.Compiler
                 if (removed == 0) return;
                 hidden[id] = Retained(id) | removed;
                 RemoveActive(id, removed);
-                if ((Active(id) & 255) == 0) movedAway.Remove(id);
+                if ((Active(id) & 255) == 0)
+                {
+                    movedAway.Remove(id);
+                    movedRows.Remove(id);
+                }
             }
 
             public void HideGroup(string group)
@@ -283,7 +410,15 @@ namespace Aris.Compiler
                 var back = group.Equals("back", StringComparison.OrdinalIgnoreCase) ||
                            group.Equals("all_back", StringComparison.OrdinalIgnoreCase);
                 foreach (var id in new List<string>(shown.Keys))
-                    Hide(id, all ? AllMask : back ? (224 | BackFree) : (31 | Free));
+                {
+                    if (!all && movedRows.TryGetValue(id, out var rows))
+                    {
+                        // At a choice join only some paths may have been hidden.
+                        if (rows == (Free | BackFree)) hidden[id] = Retained(id) | Active(id);
+                        else if (rows == (back ? BackFree : Free)) Hide(id);
+                    }
+                    else Hide(id, all ? AllMask : back ? (224 | BackFree) : (31 | Free));
+                }
             }
         }
 
@@ -354,6 +489,15 @@ namespace Aris.Compiler
                 Result.ExpandedToSourceLine.Add(sourceLine);
                 var index = Result.ExpandedLines.Count - 1;
                 var seconds = TryReadWait(line, out var wait) ? wait : 0f;
+                if (ScenarioAdvanceRules.IsDelayed(line))
+                    Stage.QueueDelayedCommand(this, line);
+                else
+                    Stage.TrackSlotMove(this, line);
+                if (seconds > 0)
+                {
+                    Stage.AdvanceSlotMoves(seconds);
+                    Stage.AdvanceDelayedCommands(this, seconds);
+                }
                 var owner = ScenarioAdvanceRules.GetOwner(line);
                 if (owner != ScenarioAdvanceOwner.Immediate || StartsWithKeyword(line, "wait") ||
                     StartsWithKeyword(line, "target") || StartsWithKeyword(line, "at") || StartsWithKeyword(line, "delay"))
@@ -943,7 +1087,12 @@ namespace Aris.Compiler
                 beatEndSource = maxEmittedSource;
             }
             SetScenarioLineRange(ctx, start, sourceStart, beatEndSource, seconds, transition);
-            if (hasWait) ctx.Stage.ClearMotionSlots();
+            if (hasWait)
+            {
+                ctx.Stage.AdvanceSlotMoves(seconds);
+                ctx.Stage.AdvanceDelayedCommands(ctx, seconds);
+                ctx.Stage.ClearMotionSlots();
+            }
             questionBranches?.Invoke();
             return i;
         }
@@ -1142,7 +1291,10 @@ namespace Aris.Compiler
                 }
 
                 var innerOut = new List<string>(4);
+                var delayedStage = ctx.Stage;
+                ctx.Stage = delayedStage.Clone();
                 ExpandSingleLine(ctx, inner, sourceLine, innerOut);
+                ctx.Stage = delayedStage;
                 if (innerOut.Exists(ScenarioAdvanceRules.IsForbiddenDelayedCommand))
                 {
                     ctx.AddDiagnostic(sourceLine, "Error", "ForbiddenDelayedCommand", "Delayed commands cannot hold scenario line advance.");
@@ -2843,6 +2995,11 @@ namespace Aris.Compiler
                     // A shared number cannot be a speed for one actor and X for another.
                     if ((op == "move" || op == "movex") && bindsSlot.HasValue && bindsSlot.Value != bound) return Reject();
                     bindsSlot = bound;
+                    if (bound && op == "move" && TrySlotMove(single, out _))
+                    {
+                        commands.Add(single);
+                        continue;
+                    }
                     if (bound)
                     {
                         var lowered = single;
@@ -2899,6 +3056,32 @@ namespace Aris.Compiler
             }
         }
 
+        // Only the adjacent @ form carries the new row and scale semantics.
+        // Keep that spelling in ExpandedLines, including the ID's original quoting.
+        public static bool TrySlotMove(string line, out string[] operands)
+        {
+            operands = null;
+            if (string.IsNullOrEmpty(line) || line.IndexOf('@') < 0 || !StartsWithKeyword(line, "spr") ||
+                !TryTokenizeRespectingQuotes(line, out var words, out var open) || open || words.Count < 3 ||
+                words[1].IsFullyQuoted || !words[1].Value.Equals("move", StringComparison.OrdinalIgnoreCase)) return false;
+            var target = words[2];
+            int at = target.IsFullyQuoted ? target.QuoteEnd : line.IndexOf('@', target.Start);
+            if (at <= target.Start || at >= line.Length || line[at] != '@') return false;
+            var id = target.IsFullyQuoted ? target.Value : line.Substring(target.Start, at - target.Start);
+            if (id.Trim().Length == 0 || (!target.IsFullyQuoted &&
+                (id.IndexOfAny(new[] { '+', '"', '\x60' }) >= 0 || at >= target.Start + target.Value.Length))) return false;
+            var tail = line.Substring(at + 1).Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            if (tail.Length < 1 || tail.Length > 3 || char.IsWhiteSpace(line[at + 1]) ||
+                !ScenarioVocabulary.CanonicalSlots.Contains(tail[0].ToLowerInvariant()) ||
+                (tail.Length == 3 && tail[2] != "keep")) return false;
+            var seconds = tail.Length > 1 ? tail[1] : "0.6";
+            if (!PictureNumber(seconds, out var value) || value < 0) return false;
+            operands = tail.Length == 3
+                ? new[] { "spr", "move", id, tail[0], seconds + "s", "keep" }
+                : new[] { "spr", "move", id, tail[0], seconds + "s" };
+            return true;
+        }
+
         // Lower the slot once so playback, jumping and offline rendering share
         // the existing positional command. A quoted "a@f1" is one literal ID.
         private static void ExpandSpriteSlot(List<Token> args, ref string line)
@@ -2949,6 +3132,15 @@ namespace Aris.Compiler
                 if (!ScenarioAdvanceRules.TrySwitchPath(line, out _))
                     ctx.AddDiagnostic(sourceLine, "Error", "InvalidScriptSwitch", "Expected one relative script path under 0Txt. Quote paths containing spaces.");
                 return line;
+            }
+            if (cmd == "spr" && TrySlotMove(line, out var move) && !IsSpriteGroupOperand(ctx, move[2]))
+            {
+                if (!ctx.KnownSprIds.TryGetValue(move[2], out var canonical) || canonical == move[2]) return line;
+                var target = parsedTokens[2];
+                var end = target.IsFullyQuoted ? target.QuoteEnd : target.Start + move[2].Length;
+                var spelling = target.IsFullyQuoted
+                    ? "\"" + canonical.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"" : canonical;
+                return line.Substring(0, target.Start) + spelling + line.Substring(end);
             }
             if (cmd == "spr" && !unclosed) ExpandSpriteSlot(parsedTokens, ref line);
             if (cmd == "pic" && parsedTokens.Count > 1)
@@ -3518,9 +3710,9 @@ namespace Aris.Compiler
             {
                 if (!IsSpriteGroupOperand(ctx, id))
                 {
-                    ctx.Stage.ShowSprite(id, slot);
-                    if (verb.Equals("al", StringComparison.OrdinalIgnoreCase) || verb.Equals("ar", StringComparison.OrdinalIgnoreCase))
-                        ctx.Stage.RememberMotion(id, slot);
+                    var slide = verb.Equals("al", StringComparison.OrdinalIgnoreCase) || verb.Equals("ar", StringComparison.OrdinalIgnoreCase);
+                    ctx.Stage.ShowSprite(id, slot, slide: slide);
+                    if (slide) ctx.Stage.RememberMotion(id, slot);
                 }
             }
             else if (verb.Equals("slot", StringComparison.OrdinalIgnoreCase) && slot != null && !IsSpriteGroupOperand(ctx, id))
@@ -4147,7 +4339,7 @@ namespace Aris.Compiler
                 var verb = tokens[head == "spr" ? 1 : 2].Value;
                 if (!KnownSprVerbs.Contains(verb) || verb.Equals("layout", StringComparison.OrdinalIgnoreCase) ||
                     verb.Equals("autolayout", StringComparison.OrdinalIgnoreCase)) return;
-                id = tokens[head == "spr" ? 2 : 1].Value;
+                id = TrySlotMove(line, out var move) ? move[2] : tokens[head == "spr" ? 2 : 1].Value;
                 // SprFactory.ReadSpriteOperands accepts "s hide[D] <group>".
                 // A loaded "hideD" can still perform the actual back action.
                 if (head == "s" && (id.Equals("hide", StringComparison.OrdinalIgnoreCase) ||
@@ -4177,7 +4369,7 @@ namespace Aris.Compiler
             var tokens = operands.ConvertAll(t => t.IsFullyQuoted ? "`" + t.Value + "`" : t.Value).ToArray();
             var cmd = tokens[0].ToLowerInvariant();
             var explicitSprite = cmd == "s" || cmd == "spr";
-            if (cmd == "spr") tokens = PlaybackAxisOperands(tokens);
+            if (cmd == "spr") tokens = TrySlotMove(line, out var move) ? move : PlaybackAxisOperands(tokens);
             var verbIndex = cmd == "s" ? 2 : 1;
             if (tokens.Length <= verbIndex || (!explicitSprite && BuiltInCommandKeywords.Contains(cmd))) return;
             var verb = tokens[verbIndex].ToLowerInvariant();
