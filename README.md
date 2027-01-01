@@ -6,7 +6,7 @@
 
 <img src="./Logo.jpg" width="720" alt="Aris Studio 爱丽丝工坊">
 
-做你自己的碧蓝档案故事 | Make your own BlueArchive story
+写下你的《碧蓝档案》故事 | Make your own Blue Archive story
 
 图标由 [無花果洋\_wzy](https://b23.tv/RbW7CyF) 制作
 
@@ -20,18 +20,31 @@
 
 ## 项目简介
 
+ArisStudio 是一款用于《碧蓝档案》同人剧情创作的播放器，支持 TXT 剧本、角色动画、场景切换、分支选项与视频导出。配合 KeiEditor，可以通过积木或源码编写剧本，随时从指定位置试播。
+
 本版由 **[lumenmai](https://github.com/lumenmai)** 在 [Tualin14](https://github.com/Tualin14) 的原作 [ArisStudio](https://github.com/Tualin14/ArisStudio) 基础上继续开发和维护。
 
-完整介绍、上手教程与配套工具见 [项目主页](https://lumenmai.github.io/)。
+[项目主页](https://lumenmai.github.io/) · [上手与问答](https://lumenmai.github.io/#/guide) · [剧本指令手册](Docs/COMMANDS.md)
 
-## 获取与使用
+## 获取与安装
 
-**加入 QQ 群获取**：[点击加入 QQ 群](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)
+当前版本面向 Windows 64 位系统，正在 [QQ 群「Kei的小伙伴们」](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4) 内测。群文件提供安装包和《安装与升级指南》。本仓库的 Releases 暂不提供安装包。
 
-- **使用手册（`使用手册.pdf`）**：图形化入门与操作指南，随群内文件附带。
-- **完整指令手册（[Docs/COMMANDS.md](Docs/COMMANDS.md)）**：完整剧本语法、官方词表、素材目录结构与命令行参数参考。
+## 首次试播
 
-> 本仓库 Releases 不提供安装包下载。
+1. 安装后打开 KeiEditor，在欢迎页点击「新建剧本」，选择「Kei的故事」模板并输入文件名。
+2. 打开「资源中心 → 本剧本缺失资源」，点击「下载所选资源」。已有离线素材包时，可通过「导入资源包」导入。
+3. 素材准备完成后，点击「从头试播」，在 ArisStudio 中查看演出效果。
+
+图文教程见播放器目录下的 `使用手册.pdf`。剧本语法、素材目录和命令行参数可查阅 [COMMANDS.md](Docs/COMMANDS.md)。
+
+## 主要功能
+
+- **角色与舞台**　支持前后排共 8 个站位、多人登场、角色移动、表情切换、Spine 动画和情绪气泡。
+- **场景与演出**　支持静态背景、动态背景、记忆大厅、镜头移动、画面特效和转场。
+- **对白与分支**　可编排对白、旁白、字幕和分支选项，设置剧情跳转与剧本切换。
+- **声音与导出**　支持音乐循环、音量调整、音效和语音播放。可按选定的分支路线离线导出带混音的 MP4 视频。
+- **开发接口**　提供独立的 .NET 剧本编译器和 `PreviewBridge` 试播接口，便于检查剧本和接入编辑工具。
 
 ## 使用播放器完成的作品
 
@@ -49,17 +62,7 @@
 
 ## 问题反馈与交流
 
-- **ArisStudio 播放器 Bug / 演出还原建议**：请在本仓库 **Issues** 提交（注明版本号、复现步骤或最小脚本文本；申请新官方效果请附游戏内出现位置）。
-- **使用咨询与社区交流**：请直接 [加入 QQ 群](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)。
-
----
-
-## 主要演进
-
-- 升级至 Unity LTS 与 Spine 4.2，支持记忆大厅 L2D、Spine 动态背景、前/后排 8 槽位立绘与 20 种官方情绪气泡。
-- 对齐游戏内的对话排版、转场、BGM 循环与压低、分支选项和结尾过场表现。
-- 新增独立 .NET 剧本编译器与实时预览接口（`PreviewBridge`），支持边写边播和离线校验。
-- 内置离线视频导出与混音，无需录屏即可稳定输出高分辨率 MP4。
+安装、使用及创作问题欢迎在 [项目 QQ 群](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4) 交流。播放器问题和演出建议可提交至本仓库的 Issues。反馈时请注明软件版本、复现步骤和实际表现。如方便，请附上能复现问题的简短剧本。建议补充游戏中的演出效果时，也请注明对应的剧情位置。
 
 ## 贡献
 

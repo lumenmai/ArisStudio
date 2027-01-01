@@ -20,18 +20,31 @@ Icon by [無花果洋\_wzy](https://b23.tv/RbW7CyF)
 
 ## About
 
+ArisStudio is a player for fan-made stories inspired by Blue Archive. It supports plain-text scripts, character animation, scene transitions, branching dialogue, and video export. The companion editor, KeiEditor, lets you work with blocks or text and start playback from a selected line.
+
 **[lumenmai](https://github.com/lumenmai)** develops and maintains this version of Aris Studio, building on the original [ArisStudio](https://github.com/Tualin14/ArisStudio) by [Tualin14](https://github.com/Tualin14).
 
-For the full overview, quick-start guide, and companion tools, visit the [project website](https://lumenmai.github.io/).
+[Project website](https://lumenmai.github.io/) · [Getting started and FAQ](https://lumenmai.github.io/#/guide) · [Script reference](Docs/COMMANDS.md)
 
-## Getting Started
+## Installation
 
-**Download via QQ Group**: [Join QQ Group](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4)
+The current 64-bit Windows build is available to testers in our [QQ group](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4). The group files include the installer and an installation and upgrade guide in Chinese. Installers are currently unavailable on GitHub Releases.
 
-- **User Manual (`使用手册.pdf`)**: Visual getting-started guide included in the group package.
-- **Command Reference ([Docs/COMMANDS.md](Docs/COMMANDS.md))**: Full script syntax, official vocabularies, asset folders, and CLI flags.
+## First playback
 
-> Installers are not distributed via GitHub Releases.
+1. Open KeiEditor and select **新建剧本** (New Script). Choose the **Kei的故事** template and enter a filename.
+2. Open **资源中心 → 本剧本缺失资源** and select **下载所选资源** to download the missing assets. To use an offline pack, select **导入资源包**.
+3. Select **从头试播** to play the script from the beginning in ArisStudio.
+
+The player folder includes an illustrated guide in Chinese, `使用手册.pdf`. See [COMMANDS.md](Docs/COMMANDS.md) for script syntax, asset directories, and command-line options.
+
+## Features
+
+- **Characters and staging** — Place characters in eight positions across two rows. Coordinate entrances, movement, expressions, Spine animations, and reaction bubbles.
+- **Scenes** — Combine static and animated backgrounds, Memorial Lobbies, camera moves, effects, and transitions.
+- **Dialogue and branches** — Write dialogue, narration, and subtitles. Add choices, jump to a scene, or continue in another script.
+- **Audio and export** — Set music loops and volume levels, add sound effects and voices, and render a chosen route to MP4 with mixed audio.
+- **Developer tools** — Check scripts with the standalone .NET compiler and start playback from an editor through `PreviewBridge`.
 
 ## Community Works
 
@@ -47,19 +60,9 @@ For the full overview, quick-start guide, and companion tools, visit the [projec
 
 </div>
 
-## Feedback & Support
+## Feedback and support
 
-- **Player bugs & official-parity reports**: Open an issue in **Issues** (include the version, reproduction steps or minimal script snippet; for new official effects, note where they appear in-game).
-- **General usage & community discussion**: [Join the QQ Group](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4).
-
----
-
-## Key Improvements
-
-- Upgraded to Unity LTS and Spine 4.2, adding Memorial Lobby L2D, Spine dynamic backgrounds, official 8-slot front/back character staging, and all 20 official emoticon bubbles.
-- Aligned dialogue layout, transitions, BGM looping/ducking, branching choices, and ending sequences with the official client.
-- Added a standalone .NET script compiler and a live preview bridge (`PreviewBridge`) for instant playback and offline script checks.
-- Built-in offline MP4 video export and audio mixing for smooth, high-resolution output without screen recording.
+For installation help and creative discussion, join our [QQ group](https://qm.qq.com/cgi-bin/qm/qr?k=1Ry16XfQDjXVWRf0gzDsc4kOgNePIhJI&jump_from=webapi&authKey=GJPU3AhGYtMF3uCpyjrovmI0I2lWJr0NlhQyoYsMLgxtu+Rw1sc+n9OgTnW2QEm4). To report a player issue, please include the version, steps to reproduce, and the result you saw. A short script that reproduces the issue is especially helpful. For requests about an in-game effect, please identify the scene where it appears.
 
 ## Contributing
 
