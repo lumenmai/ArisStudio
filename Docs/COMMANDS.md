@@ -418,6 +418,17 @@ pic move A 0 120 0.5
 | `Shader_sepia_brown` | `0.80` |
 | `Shader_night_vision` | `0.70` |
 
+`fx` 与 `bgfx` 都可使用下列写法。材质预设不需要另填强度或层级。`Shader_gray` 的强度为 0.85，屏幕滤镜 `filter gray` 的默认强度为 0.9。
+
+| 依次执行 | 执行结果 |
+| :--- | :--- |
+| `bgfx show Shader_gray` | 背景和剧情立绘都变为灰阶。 |
+| `bgfx show Shader_gray_bg` | 只保留背景灰阶，立绘恢复原有着色。 |
+| `bgfx hide Shader_gray` | 作用域不匹配，背景仍为灰阶。 |
+| `bgfx hide Shader_gray_bg` | 移除背景灰阶，保留其他 BGFX。 |
+| `bgfx show Shader_sepia` | 背景和剧情立绘都变为暖棕色。 |
+| `bgfx clear` | 清除暖棕材质预设和所有 BGFX。 |
+
 **关键运行规则**：
 1. 标记为 **One-Shot** 的特效播完后会**定格在最后一帧**，必须显式调用 `fx hide <BG_Name>` 或 `fx clear` 清理。
 2. 32 个官方 BGFX 伴随音轨已自动联动（遵循 SE 音量与静音设置并同步离线导出），支持 `fx audio on|off` 控制。
